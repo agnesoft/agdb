@@ -141,7 +141,7 @@ const showDb = computed(() => title.value !== dbName.value);
       >
         <span
           class="view-note-label"
-          title="The view, chart, colours or pinned details changed here are not saved to the dashboard"
+          title="The view, chart, colours, sizes or pinned details changed here are not saved to the dashboard"
         >
           Unsaved view
         </span>

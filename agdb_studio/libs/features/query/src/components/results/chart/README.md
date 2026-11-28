@@ -152,7 +152,7 @@ should see three lines along a date axis, 2026-05 to 2026-11:
 - **#2, memory:** 85 to 51, falling, crossing CPU at 2026-08 (62 each).
 - **#3, disk:** 6 to 26, slow growth.
 
-Each line keeps the colour its query gets in the graph's **Colours →
+Each line keeps the colour its query gets in the graph's **Style →
 Each query**. The legend names the queries, and up to four lines are also
 named at their right end. Hover over the chart, or focus it and use the arrow
 keys, to see every query's value for one month. A query without a value at

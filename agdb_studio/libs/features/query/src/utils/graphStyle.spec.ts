@@ -6,7 +6,12 @@ import type { GraphLink, GraphNode } from "../composables/types";
 import {
   GRAPH_THEME_FALLBACK,
   LINK_WIDTH,
-  LINK_WIDTH_HIGHLIGHT,
+  LINK_WIDTH_MAX,
+  LINK_HIGHLIGHT_FACTOR,
+  NODE_RADIUS,
+  NODE_SIZE_MAX,
+  nodeRadius,
+  nodeVal,
   TOOLTIP_MAX_VALUES,
   computeHighlight,
   computeLinkCurvatures,
@@ -122,16 +127,14 @@ describe("graphStyle", () => {
   });
 
   describe("custom colours", () => {
-    it("replaces the base colour but not the selection or hover state", () => {
+    it("replaces the base colour, also while selected", () => {
       const idle = emptyHighlightState();
       expect(getNodeColor(node(1), idle, theme, "#ff0000")).toBe("#ff0000");
       expect(getLinkColor(link(-1, 1, 2), idle, theme, "#ff0000")).toBe(
         "#ff0000",
       );
       const selected = { ...idle, selectedId: 1 };
-      expect(getNodeColor(node(1), selected, theme, "#ff0000")).toBe(
-        theme.selected,
-      );
+      expect(getNodeColor(node(1), selected, theme, "#ff0000")).toBe("#ff0000");
       const hovering = {
         ...idle,
         hoveredLinkId: -2,
@@ -231,15 +234,20 @@ describe("graphStyle", () => {
       );
     });
 
-    it("prioritizes selection and pending source over hover", () => {
+    it("keeps the selected node and pending source undimmed in their own colour", () => {
       const state = {
         ...emptyHighlightState(),
         selectedId: 1,
         pendingSourceId: 2,
         hoveredNodeId: 1,
+        highlightNodes: new Set([1]),
       };
-      expect(getNodeColor(node(1), state, theme)).toBe(theme.selected);
-      expect(getNodeColor(node(2), state, theme)).toBe(theme.selected);
+      expect(getNodeColor(node(1), state, theme)).toBe(theme.node);
+      expect(getNodeColor(node(2), state, theme)).toBe(theme.node);
+      expect(getNodeColor(node(2), state, theme, "#ff0000")).toBe("#ff0000");
+      expect(getNodeColor(node(2), state, theme, undefined, true)).toBe(
+        theme.uncolored,
+      );
     });
 
     it("colors the hovered node and dims unrelated nodes", () => {
@@ -273,14 +281,46 @@ describe("graphStyle", () => {
         hoveredLinkId: -2,
         highlightLinks: new Set([-2]),
       };
-      expect(getLinkColor(link(-1, 1, 2), state, theme)).toBe(theme.selected);
+      // Selected: its own colour, not dimmed by the hover elsewhere.
+      expect(getLinkColor(link(-1, 1, 2), state, theme)).toBe(theme.edge);
+      expect(getLinkColor(link(-1, 1, 2), state, theme, "#ff0000")).toBe(
+        "#ff0000",
+      );
       expect(getLinkColor(link(-2, 1, 2), state, theme)).toBe(theme.edgeAccent);
       expect(getLinkColor(link(-3, 1, 2), state, theme)).toBe(
         withAlpha(theme.edge, 0.25),
       );
-      expect(getLinkWidth(link(-1, 1, 2), state)).toBe(LINK_WIDTH_HIGHLIGHT);
-      expect(getLinkWidth(link(-2, 1, 2), state)).toBe(LINK_WIDTH_HIGHLIGHT);
+      const highlighted = LINK_WIDTH * LINK_HIGHLIGHT_FACTOR;
+      expect(getLinkWidth(link(-1, 1, 2), state)).toBe(highlighted);
+      expect(getLinkWidth(link(-2, 1, 2), state)).toBe(highlighted);
       expect(getLinkWidth(link(-3, 1, 2), state)).toBe(LINK_WIDTH);
+    });
+
+    it("spreads sized edges from the default to the widest width", () => {
+      const state = { ...emptyHighlightState(), selectedId: -1 };
+      expect(getLinkWidth(link(-2, 1, 2), state, 0)).toBe(LINK_WIDTH);
+      expect(getLinkWidth(link(-2, 1, 2), state, 1)).toBe(LINK_WIDTH_MAX);
+      expect(getLinkWidth(link(-2, 1, 2), state, 2)).toBe(LINK_WIDTH_MAX);
+      expect(getLinkWidth(link(-1, 1, 2), state, 1)).toBe(
+        LINK_WIDTH_MAX * LINK_HIGHLIGHT_FACTOR,
+      );
+    });
+  });
+
+  describe("nodeVal and nodeRadius", () => {
+    it("keeps the default size without a size", () => {
+      expect(nodeVal(undefined)).toBe(1);
+      expect(nodeRadius(undefined)).toBe(NODE_RADIUS);
+    });
+
+    it("grows the radius from the default to the biggest, clamped", () => {
+      expect(nodeVal(0)).toBe(1);
+      expect(nodeVal(1)).toBe(NODE_SIZE_MAX ** 3);
+      expect(nodeVal(-1)).toBe(1);
+      expect(nodeRadius(1)).toBeCloseTo(NODE_RADIUS * NODE_SIZE_MAX);
+      expect(nodeRadius(0.5)).toBeCloseTo(
+        NODE_RADIUS * (1 + 0.5 * (NODE_SIZE_MAX - 1)),
+      );
     });
   });
 

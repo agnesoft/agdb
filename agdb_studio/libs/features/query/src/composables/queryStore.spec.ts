@@ -944,4 +944,40 @@ describe("queryStore", () => {
       }).not.toThrow();
     });
   });
+
+  describe("sizes", () => {
+    it("sets one rule for nodes and one for edges, and clears them", () => {
+      store.addQuery(makeQuery());
+      const sizes = () => store.getQuery("q1")!.value.sizes;
+      expect(sizes()).toBeUndefined();
+      store.setSizeRule("q1", "nodes", { kind: "degree", direction: "all" });
+      store.setSizeRule("q1", "edges", { kind: "property", key: "w" });
+      expect(sizes()).toEqual({
+        nodes: { kind: "degree", direction: "all" },
+        edges: { kind: "property", key: "w" },
+      });
+      // Replaces the earlier rule, stored as a plain object again.
+      store.setSizeRule("q1", "nodes", {
+        ...sizes()!.edges!,
+        scale: "log",
+      });
+      expect(sizes()?.nodes).toEqual({
+        kind: "property",
+        key: "w",
+        scale: "log",
+      });
+      expect(() => structuredClone(toRaw(sizes()))).not.toThrow();
+      // Edges are sized by properties only.
+      store.setSizeRule("q1", "edges", { kind: "degree", direction: "in" });
+      expect(sizes()?.edges).toBeUndefined();
+      store.setSizeRule("q1", "nodes", undefined);
+      expect(sizes()).toBeUndefined();
+    });
+
+    it("ignores unknown queries", () => {
+      expect(() => {
+        store.setSizeRule("nope", "nodes", undefined);
+      }).not.toThrow();
+    });
+  });
 });

@@ -1,7 +1,8 @@
-//! The PHP emitter: lowers the IR into PHP 8.1+ code. Builder classes use
-//! method chaining, data types are plain classes with typed properties, and
-//! the conversion functions are normalizer functions. PHP has no generics at
-//! runtime so type parameters are erased; `int` and `float` stay distinct.
+//! The PHP emitter: lowers the IR into PHP 8.1+ code. The builders are
+//! classes with method chaining, the serde types the classes of
+//! [`Emitter::types`] and the conversions normalizer functions over the
+//! native union of the types they accept. PHP has no generics: the type
+//! parameters are erased and the element types are phpdoc.
 
 use crate::codegen::lowered::*;
 use crate::codegen::pass::dict_global;
@@ -9,19 +10,69 @@ use crate::codegen::pass::is_statement;
 use crate::codegen::pass::normalizer;
 use crate::codegen::pass::return_tail;
 use crate::codegen::print;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+mod client;
+mod types;
+
 /// `Result::unwrap_err` of a call that throws its error.
-const UNWRAP_ERR: &str = "function unwrap_err(callable $fn): mixed {
-    try { $fn(); }
-    catch (\\Throwable $e) { return $e; }
-    throw new \\RuntimeException(\"called `Result::unwrap_err()` on an `Ok` value\");
+const UNWRAP_ERR: &str = "/**
+ * @template E of \\Throwable
+ * @param class-string<E> $error
+ * @return E
+ */
+function unwrap_err(callable $call, string $error): \\Throwable
+{
+    try {
+        $call();
+    } catch (\\Throwable $e) {
+        if ($e instanceof $error) {
+            return $e;
+        }
+
+        throw $e;
+    }
+
+    throw new \\RuntimeException('called `Result::unwrap_err()` on an `Ok` value');
 }
 ";
 
-mod client;
-mod types;
+/// Whether the test holds for all the values.
+const EVERY: &str = "/**
+ * @param array<mixed> $values
+ * @param callable(mixed): bool $test
+ */
+function every(array $values, callable $test): bool
+{
+    foreach ($values as $value) {
+        if (!$test($value)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+";
+
+/// The (key, value) entries of a caller's object or associative array.
+const ENTRIES: &str = "/**
+ * @param object|array<mixed> $value
+ * @return array<array{string, mixed}>
+ */
+function entries(object|array $value): array
+{
+    $entries = [];
+
+    foreach (is_object($value) ? get_object_vars($value) : $value as $k => $v) {
+        $entries[] = [(string) $k, $v];
+    }
+
+    return $entries;
+}
+";
 
 /// Configuration for the PHP emitter.
 #[derive(Clone, Debug, Default)]
@@ -30,7 +81,7 @@ pub struct PhpConfig {
     pub header: String,
     /// The PHP namespace, e.g. `Agnesoft\\AgdbApi`.
     pub namespace: String,
-    /// The `require_once` for the types file, relative to the emitted file.
+    /// The `require_once` of the types file, relative to the emitted file.
     pub types_require: String,
 }
 
@@ -43,12 +94,9 @@ pub struct Php {
     /// The expressions without a PHP form, `function: expression`, emitted
     /// as `unsupported()`.
     pub unsupported: Vec<String>,
-    /// The exported values named as a schema type.
-    pub values: Vec<String>,
 }
 
 /// The PHP emitter of a lowered module.
-#[allow(dead_code)]
 pub struct Emitter<'a> {
     m: &'a Module,
     config: &'a PhpConfig,
@@ -58,33 +106,39 @@ pub struct Emitter<'a> {
     unsupported: Vec<String>,
     /// The function being emitted, for [`Php::unsupported`].
     current: String,
-    /// The locals of the current function assigned after their `let`.
-    reassigned: BTreeSet<String>,
-    /// The conversion targets other normalizers accept.
+    /// The conversion targets with an `is_into_*` guard.
     guarded: BTreeSet<String>,
-    /// The generics of the current function.
+    /// The conversion targets with a `try_into_*` of a caller's value.
+    checked: BTreeSet<String>,
+    /// The generics of the current function and its class.
     generics: Vec<Generic>,
     /// The indent of the current statement, for the bodies of its closures.
     indent: usize,
-    /// The names of the module the code uses.
-    imports: BTreeSet<String>,
-    /// The exported values named as a schema type.
-    values: BTreeSet<String>,
-    /// The methods emitted are of a client: they take their parameters by
-    /// name.
-    by_name: bool,
     /// The traits are types bounding the generics, as in a
-    /// [client](Emitter::client), not dictionaries.
+    /// [client](Emitter::client), not the callers' objects.
     pub(crate) bounded: bool,
-    /// The enums whose variants the tests build through the exported
-    /// constructors.
-    constructors: BTreeSet<String>,
     /// The helpers the code calls, such as [`UNWRAP_ERR`].
     helpers: BTreeSet<&'static str>,
+    /// The types of the arms of the normalizers, by target.
+    accepted: BTreeMap<String, Vec<Ty>>,
+    /// The types another module declares, such as the types file.
+    external: BTreeSet<String>,
+    /// The normalizers whose accepted types are being expanded.
+    expanding: RefCell<Vec<String>>,
 }
 
 impl<'a> Emitter<'a> {
     pub fn new(m: &'a Module, config: &'a PhpConfig) -> Self {
+        let accepted = m
+            .functions
+            .iter()
+            .filter_map(|f| {
+                let arms = type_case(f)?;
+                let to = f.name.trim_start_matches("into_").to_owned();
+                Some((to, arms.iter().map(|(ty, _, _)| ty.clone()).collect()))
+            })
+            .collect();
+
         Self {
             m,
             config,
@@ -93,20 +147,32 @@ impl<'a> Emitter<'a> {
             notes: Vec::new(),
             unsupported: Vec::new(),
             current: String::new(),
-            reassigned: BTreeSet::new(),
             guarded: BTreeSet::new(),
+            checked: BTreeSet::new(),
             generics: Vec::new(),
             indent: 0,
-            imports: BTreeSet::new(),
-            values: BTreeSet::new(),
-            by_name: false,
             bounded: false,
-            constructors: BTreeSet::new(),
             helpers: BTreeSet::new(),
+            accepted,
+            external: BTreeSet::new(),
+            expanding: RefCell::new(Vec::new()),
         }
     }
 
-    /// Emit the query builder module.
+    /// The emitter referring to the types the `types` module declares.
+    pub fn with_types(mut self, types: &Module) -> Self {
+        self.external = types
+            .classes
+            .keys()
+            .chain(types.enums.keys())
+            .cloned()
+            .collect();
+        self
+    }
+
+    /// The query builder module: the interfaces of the traits, the records,
+    /// the dictionaries, the normalizers, the methods of the data types and
+    /// the builders.
     pub fn module(mut self) -> Php {
         let m = self.m;
 
@@ -119,7 +185,6 @@ impl<'a> Emitter<'a> {
         }
 
         self.dicts();
-        self.constructors();
 
         for f in &m.functions {
             if let Some(arms) = type_case(f) {
@@ -128,6 +193,23 @@ impl<'a> Emitter<'a> {
             }
         }
 
+        let mut checked = BTreeSet::new();
+
+        for f in m.funcs() {
+            let mut body = f.body.clone();
+            rewrite_body(&mut body, &mut |e| {
+                if let (K::Fields(_), Ty::List(entry)) = (&e.k, &e.ty)
+                    && let Ty::Tuple(kv) = entry.as_ref()
+                {
+                    kv.iter().for_each(|t| caller_targets(t, &mut checked));
+                }
+            });
+        }
+
+        checked.retain(|t| self.accepted.contains_key(t));
+        self.guarded.extend(checked.iter().cloned());
+        self.checked = checked;
+
         for f in &m.functions {
             self.normalizer(f);
         }
@@ -135,62 +217,11 @@ impl<'a> Emitter<'a> {
         self.data_methods();
 
         for b in &m.builders {
-            self.class(&m.classes[b], *b == m.root);
+            self.class(&m.classes[b]);
         }
-
-        let head = self.php_header();
-
-        Php {
-            code: head + &self.out,
-            notes: self.notes,
-            unsupported: self.unsupported,
-            values: self.values.into_iter().collect(),
-        }
-    }
-
-    /// Emit the tests as a PHPUnit test class.
-    pub fn tests(mut self, name: &str, _module: &str, _glue: &[(&str, &str)]) -> Php {
-        let m = self.m;
-        self.constructors = constructed(m).into_iter().map(str::to_owned).collect();
-        self.line(
-            0,
-            &format!("final class {name} extends \\PHPUnit\\Framework\\TestCase {{"),
-        );
-        let mut suite: Option<&str> = None;
-
-        for (i, f) in m.tests.iter().enumerate() {
-            let (inner, test) = f
-                .name
-                .rsplit_once("::")
-                .map_or((None, f.name.as_str()), |(s, t)| (Some(s), t));
-
-            if inner != suite {
-                if suite.is_some() {
-                    self.line(0, "");
-                }
-                suite = inner;
-            } else if i > 0 {
-                self.line(0, "");
-            }
-
-            // PHPUnit has no nested grouping like TS describe blocks, so
-            // the suite prefix is included in the method name to avoid
-            // collisions (e.g. admin_dashboard::add → testAdminDashboardAdd).
-            let full = match inner {
-                Some(group) => format!("{group}::{test}"),
-                None => test.to_owned(),
-            };
-            let test_name = to_camel_case(&full);
-            self.current = f.name.clone();
-            self.reassigned = reassigned(&f.body);
-            self.line(1, &format!("public function test{test_name}(): void {{"));
-            self.block(&f.body, 2);
-            self.line(1, "}");
-        }
-
-        self.line(0, "}");
 
         let mut head = self.php_header();
+
         for h in &self.helpers {
             head.push_str(h);
             head.push('\n');
@@ -200,42 +231,261 @@ impl<'a> Emitter<'a> {
             code: head + &self.out,
             notes: self.notes,
             unsupported: self.unsupported,
-            values: Vec::new(),
+        }
+    }
+
+    /// The tests as the PHPUnit test class `name`, requiring `module` and
+    /// the PHP files of the glue modules (paths relative to the tests).
+    pub fn tests(mut self, name: &str, module: &str, glue: &[(&str, &str)]) -> Php {
+        let m = self.m;
+        self.line(
+            0,
+            &format!("final class {name} extends \\PHPUnit\\Framework\\TestCase {{"),
+        );
+
+        for (i, f) in m.tests.iter().enumerate() {
+            if i > 0 {
+                self.line(0, "");
+            }
+
+            // WHY: PHPUnit has no nested suites, the suite is in the name.
+            self.current = f.name.clone();
+            let test = to_camel_case(&f.name);
+            self.line(1, &format!("public function test{test}(): void {{"));
+
+            match f.ignore.as_deref() {
+                Some(reason) => {
+                    let reason = if reason.is_empty() { "ignored" } else { reason };
+                    self.line(
+                        2,
+                        &format!("$this->markTestSkipped('{}');", escape_php(reason)),
+                    );
+                }
+                None => {
+                    if !f.body.iter().any(|e| e.any(&asserts)) {
+                        self.line(2, "$this->expectNotToPerformAssertions();");
+                    }
+
+                    self.block(&f.body, 2);
+                }
+            }
+
+            self.line(1, "}");
+        }
+
+        self.line(0, "}");
+
+        let mut head = self.php_header();
+        let mut required: Vec<&str> = Vec::new();
+
+        for path in std::iter::once(module).chain(glue.iter().map(|(_, p)| *p)) {
+            if !path.is_empty() && !required.contains(&path) {
+                required.push(path);
+            }
+        }
+
+        for path in &required {
+            let _ = writeln!(head, "require_once __DIR__ . '/{path}';");
+        }
+
+        if !required.is_empty() {
+            head.push('\n');
+        }
+
+        for h in &self.helpers {
+            head.push_str(h);
+            head.push('\n');
+        }
+
+        Php {
+            code: head + &self.out,
+            notes: self.notes,
+            unsupported: self.unsupported,
         }
     }
 
     // ── Types ────────────────────────────────────────────────────────────
 
+    /// The native type: the element types of the arrays are erased.
     pub(crate) fn ty(&self, ty: &Ty) -> String {
         match ty {
-            Ty::Unit => "void".into(),
+            Ty::Unit => "null".into(),
             Ty::Bool => "bool".into(),
             Ty::Int(_) => "int".into(),
             Ty::Float => "float".into(),
             Ty::Str => "string".into(),
-            Ty::List(_) => "array".into(),
-            Ty::Option(inner) => {
-                let inner_ty = self.ty(inner);
-                if inner_ty == "mixed" {
-                    "mixed".into()
-                } else {
-                    format!("{inner_ty}|null")
-                }
-            }
-            Ty::Tuple(_) => "array".into(),
-            Ty::Named(name, _) if self.is_class(name) => name.clone(),
-            Ty::Named(name, _) => name.clone(),
-            Ty::Param(_) => "mixed".into(),
-            Ty::Into(to) => format!("Into{to}"),
-            Ty::Dict(..) => "mixed".into(),
-            Ty::SelfTy | Ty::Ref(_) | Ty::Result(..) | Ty::Fn | Ty::Unknown => "mixed".into(),
+            Ty::List(_) | Ty::Tuple(_) => "array".into(),
+            Ty::Option(inner) => union(vec![self.ty(inner), "null".into()], true),
+            Ty::Named(name, _) => match self.alias(name) {
+                Some(alias) => self.ty(&alias),
+                None if self.is_declared(name) => name.clone(),
+                None => "mixed".into(),
+            },
+            Ty::Param(p) if self.is_reflective(p) => "object|array".into(),
+            Ty::Param(p) => self.bound(p).unwrap_or_else(|| "mixed".into()),
+            Ty::Into(to) => self.expanded(to, true),
+            Ty::Dict(tr, _) => tr.clone(),
+            Ty::Ref(inner) => self.ty(inner),
+            Ty::Fn => "callable".into(),
+            Ty::SelfTy | Ty::Result(..) | Ty::Unknown => "mixed".into(),
         }
     }
 
-    /// The return type annotation for PHP, using `void` for unit and `mixed`
-    /// for unknown.
-    pub(crate) fn return_ty(&self, ty: &Ty) -> String {
-        self.ty(ty)
+    /// The phpdoc type, with the element types of the arrays.
+    pub(crate) fn doc_ty(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::List(inner) => format!("array<{}>", self.doc_ty(inner)),
+            Ty::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(|t| self.doc_ty(t)).collect();
+                format!("array{{{}}}", items.join(", "))
+            }
+            Ty::Option(inner) => union(vec![self.doc_ty(inner), "null".into()], false),
+            Ty::Named(name, _) => match self.alias(name) {
+                Some(alias) => self.doc_ty(&alias),
+                None => self.ty(ty),
+            },
+            Ty::Param(p) if self.is_reflective(p) => "object|array<string, mixed>".into(),
+            Ty::Into(to) => self.expanded(to, false),
+            Ty::Ref(inner) => self.doc_ty(inner),
+            _ => self.ty(ty),
+        }
+    }
+
+    /// The type of a parameter or a property: PHP 8.1 has no `null` type.
+    fn param_ty(&self, ty: &Ty) -> String {
+        match self.ty(ty).as_str() {
+            "null" => "mixed".into(),
+            t => t.into(),
+        }
+    }
+
+    fn ret_ty(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Unit => "void".into(),
+            ty => self.param_ty(ty),
+        }
+    }
+
+    fn accepted(&self, to: &str) -> &[Ty] {
+        self.accepted.get(to).map_or(&[], Vec::as_slice)
+    }
+
+    /// The union of the types the normalizer accepts, `mixed` where the
+    /// normalizers accept each other.
+    fn expanded(&self, to: &str, native: bool) -> String {
+        if self.expanding.borrow().iter().any(|t| t == to) {
+            return "mixed".into();
+        }
+
+        self.expanding.borrow_mut().push(to.to_owned());
+        let types: Vec<String> = self
+            .accepted(to)
+            .iter()
+            .map(|t| if native { self.ty(t) } else { self.doc_ty(t) })
+            .collect();
+        self.expanding.borrow_mut().pop();
+        union(types, native)
+    }
+
+    /// The type a newtype or a transparent struct stands for: its field,
+    /// as serde serializes it.
+    fn alias(&self, name: &str) -> Option<Ty> {
+        if let Some(ty) = self.m.newtypes.get(name) {
+            return Some(ty.clone());
+        }
+
+        let wire = self.m.wire.get(name)?;
+        let c = self.m.classes.get(name)?;
+        let fields: Vec<&Ty> = c
+            .fields
+            .iter()
+            .filter(|(f, _)| wire.members.get(f).is_some_and(|m| !m.skip))
+            .map(|(_, ty)| ty)
+            .collect();
+
+        match fields.as_slice() {
+            [ty] if wire.transparent || (wire.shape == Shape::Tuple && c.fields.len() == 1) => {
+                Some((*ty).clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether PHP has the type: a class, an enum or an interface.
+    fn is_declared(&self, name: &str) -> bool {
+        self.m.classes.contains_key(name)
+            || self.m.enums.contains_key(name)
+            || self.m.opaque.contains_key(name)
+            || self.m.traits.contains_key(name)
+            || self.external.contains(name)
+    }
+
+    /// Whether the enum is a PHP backed enum: externally tagged unit
+    /// variants are the strings of their names.
+    pub(crate) fn is_backed(&self, en: &str) -> bool {
+        self.m.enums.get(en).is_some_and(|e| {
+            !e.variants.is_empty()
+                && e.variants.iter().all(|v| matches!(v, Variant::Unit(_)))
+                && self
+                    .m
+                    .wire
+                    .get(en)
+                    .is_none_or(|w| w.tagging == Tagging::External)
+        })
+    }
+
+    /// Whether the values of the type are objects, compared by `==`.
+    fn is_object(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(name, _) => match self.alias(name) {
+                Some(alias) => self.is_object(&alias),
+                None => !self.is_backed(name),
+            },
+            Ty::Option(inner) | Ty::Ref(inner) => self.is_object(inner),
+            Ty::List(_) | Ty::Tuple(_) => true,
+            _ => false,
+        }
+    }
+
+    fn generic(&self, p: &str) -> Option<&Generic> {
+        self.generics.iter().find(|g| g.name == p).or_else(|| {
+            self.m
+                .functions
+                .iter()
+                .flat_map(|f| &f.generics)
+                .find(|g| g.name == p)
+        })
+    }
+
+    /// Whether the generic is bounded by a reflective trait: its values are
+    /// the objects or associative arrays of the caller.
+    fn is_reflective(&self, p: &str) -> bool {
+        !self.bounded
+            && self
+                .generic(p)
+                .is_some_and(|g| g.bounds.iter().any(|(b, _)| self.m.is_reflective(b)))
+    }
+
+    /// The trait of the module bounding the generic.
+    fn bound(&self, p: &str) -> Option<String> {
+        self.generic(p)?
+            .bounds
+            .iter()
+            .map(|(b, _)| b)
+            .find_map(|b| self.emitted_trait(b))
+    }
+
+    /// The trait, or for a marker trait its supertrait, with a PHP type.
+    fn emitted_trait(&self, name: &str) -> Option<String> {
+        match self.m.traits.get(name) {
+            Some(sigs) if !sigs.is_empty() => Some(name.to_owned()),
+            Some(_) => self
+                .m
+                .supertraits
+                .get(name)
+                .and_then(|supers| supers.iter().find_map(|s| self.emitted_trait(s))),
+            None => None,
+        }
     }
 
     /// Whether the type is a builder or opaque class.
@@ -243,8 +493,12 @@ impl<'a> Emitter<'a> {
         self.m.is_builder(name) || self.m.opaque.contains_key(name)
     }
 
-    fn is_builder_value(&self, e: &Expr) -> bool {
-        matches!(e.k, K::This) || e.ty.name().is_some_and(|n| self.is_class(n))
+    /// Whether the value is an object with the fields as properties.
+    fn has_properties(&self, e: &Expr) -> bool {
+        matches!(e.k, K::This)
+            || e.ty.name().is_some_and(|n| {
+                self.is_class(n) || (self.m.classes.contains_key(n) && self.alias(n).is_none())
+            })
     }
 
     /// The signatures of the interface of a trait.
@@ -271,7 +525,7 @@ impl<'a> Emitter<'a> {
             Lit::Bool(b) => b.to_string(),
             Lit::Int(i) => i.to_string(),
             Lit::Float(f) => format!("{f:?}"),
-            Lit::Str(s) => format!("'{}'", escape_php(s)),
+            Lit::Str(s) => php_string(s),
             Lit::Unit => "null".into(),
         }
     }
@@ -305,13 +559,25 @@ impl<'a> Emitter<'a> {
                     .collect();
                 format!("new {class}({})", args.join(", "))
             }
-            K::Construct { class, fields } => {
+            K::Construct { class, fields } if self.m.test_types.contains(class) => {
                 let fields: Vec<String> = fields
                     .iter()
-                    .map(|(name, value)| {
-                        let n = self.field_name(class, name);
-                        format!("{n}: {}", self.expr(value))
+                    .map(|(name, value)| format!("'{}' => {}", escape_php(name), self.expr(value)))
+                    .collect();
+                format!("(object) [{}]", fields.join(", "))
+            }
+            K::Construct { class, fields } if self.alias(class).is_some() && fields.len() == 1 => {
+                self.expr(&fields[0].1)
+            }
+            K::Construct { class, fields } => {
+                let wire = self.m.wire.get(class);
+                let fields: Vec<String> = fields
+                    .iter()
+                    .filter(|(name, _)| {
+                        wire.and_then(|w| w.members.get(name))
+                            .is_none_or(|m| !m.skip)
                     })
+                    .map(|(name, value)| format!("{}: {}", php_member(name), self.expr(value)))
                     .collect();
                 format!("new {class}({})", fields.join(", "))
             }
@@ -319,67 +585,49 @@ impl<'a> Emitter<'a> {
                 Some(p) => self.expr(p),
                 None => "null".into(),
             },
-            K::Variant {
-                en,
-                var,
-                payload: None,
-            } => {
-                let wire = self.variant_name(en, var);
-                format!("'{wire}'")
-            }
-            K::Variant {
-                en,
-                var,
-                payload: Some(p),
-            } if self.constructors.contains(en)
-                && matches!(self.m.variant(en, var), Some(Variant::Tuple(..))) =>
-            {
-                format!("{en}::{var}({})", self.expr(p))
-            }
-            K::Variant {
-                en,
-                var,
-                payload: Some(p),
-            } => {
-                let wire = self.variant_name(en, var);
-                format!("['{wire}' => {}]", self.expr(p))
-            }
+            K::Variant { en, var, payload } => self.variant(en, var, payload.as_deref()),
             K::Path(path) => path.join("::"),
             K::Field { base, name }
-                if name.parse::<usize>().is_ok() && !self.is_builder_value(base) =>
+                if name.parse::<usize>().is_ok() && !self.has_properties(base) =>
             {
-                format!("{}[{name}]", self.expr(base))
+                format!("{}[{name}]", self.receiver(base))
             }
-            K::Field { base, name } => {
-                let name = match &base.ty {
-                    Ty::Named(class, _) => self.field_name(class, name),
-                    _ => php_member(name),
-                };
-                format!("{}->${{name}}", self.expr(base)).replace("${name}", &name)
-            }
-            K::Payload { base, en, var } => {
-                let var = self.variant_name(en, var);
-                format!("{}['{var}']", self.expr(base))
-            }
+            K::Field { base, name } => format!("{}->{}", self.receiver(base), php_member(name)),
+            K::Payload { base, en, var } => match self.m.variant(en, var) {
+                Some(Variant::Struct(..)) => self.expr(base),
+                _ => format!("{}->value", self.receiver(base)),
+            },
             K::Unwrap(value) | K::Ref(value) | K::Deref(value) => self.expr(value),
-            K::Index { base, index } => format!("{}[{}]", self.expr(base), self.expr(index)),
+            K::Index { base, index } => {
+                format!("{}[{}]", self.receiver(base), self.expr(index))
+            }
             K::Call {
                 callee: Callee::Intrinsic(Intrinsic::UnwrapErr),
                 recv,
                 ..
             } => {
-                // PHP is synchronous: unwrap_err wraps the call in a closure
-                // that a try/catch helper catches.
+                // WHY: PHP is synchronous, the call throws its error.
                 self.helpers.insert(UNWRAP_ERR);
                 let inner = recv
                     .as_deref()
                     .map(|r| match &r.k {
-                        // Peel K::Await — PHP is sync, the call itself throws.
                         K::Await(value) => self.expr(value),
                         _ => self.expr(r),
                     })
                     .unwrap_or_default();
-                format!("unwrap_err(fn() => {inner})")
+                let error = match &e.ty {
+                    Ty::Named(name, _) => name.as_str(),
+                    _ => "\\Throwable",
+                };
+                format!("unwrap_err(fn() => {inner}, {error}::class)")
+            }
+            K::Call {
+                callee: callee @ Callee::Trait { trait_, name, .. },
+                recv,
+                args,
+            } if self.decodes(trait_, name, &e.ty) => {
+                let call = self.call(callee, recv.as_deref(), args);
+                self.decode(&e.ty, &call)
             }
             K::Call { callee, recv, args } => self.call(callee, recv.as_deref(), args),
             K::Convert { value, to } => {
@@ -387,12 +635,14 @@ impl<'a> Emitter<'a> {
             }
             K::Fields(value) => self.fields(value, &e.ty),
             K::Binary { op, l, r } => {
+                let objects = self.is_object(&l.ty) || self.is_object(&r.ty);
                 let op = match *op {
-                    "==" => "===",
-                    "!=" => "!==",
+                    "==" if !objects => "===",
+                    "!=" if !objects => "!==",
+                    "+" if l.ty == Ty::Str => ".",
                     op => op,
                 };
-                format!("{} {op} {}", self.expr(l), self.expr(r))
+                format!("{} {op} {}", self.operand(l), self.operand(r))
             }
             K::Not(value)
                 if matches!(
@@ -417,47 +667,100 @@ impl<'a> Emitter<'a> {
                 self.expr(returned(&then[0])),
                 self.expr(returned(&els[0]))
             ),
-            K::Closure { params, body } => match body.as_slice() {
-                [one] if !is_block_statement(one) => {
-                    let params: Vec<String> = params.iter().map(|p| format!("${p}")).collect();
-                    format!("fn({}) => {}", params.join(", "), self.expr(returned(one)))
-                }
-                _ => {
-                    let params: Vec<String> = params.iter().map(|p| format!("${p}")).collect();
-                    let saved = std::mem::take(&mut self.out);
-                    self.block(body, self.indent + 1);
-                    let body_str = std::mem::replace(&mut self.out, saved);
-                    // Collect captured variables for `use`.
-                    format!(
-                        "function({}) {{\n{body_str}{}}}",
-                        params.join(", "),
-                        "    ".repeat(self.indent)
-                    )
-                }
-            },
-            // PHP is synchronous: strip await.
+            K::Closure { params, body } => self.closure(params, body),
             K::Await(value) => self.expr(value),
             K::Format(pieces) => self.concat(pieces),
             K::Cast(value) => {
                 let cast = match &e.ty {
-                    Ty::Int(_) => "(int)",
-                    Ty::Float => "(float)",
-                    Ty::Bool => "(bool)",
-                    Ty::Str => "(string)",
+                    Ty::Int(_) => "(int) ",
+                    Ty::Float => "(float) ",
                     _ => "",
                 };
-                if cast.is_empty() {
-                    self.expr(value)
-                } else {
-                    format!("{cast}{}", self.expr(value))
-                }
+                format!("{cast}{}", self.operand(value))
             }
-            K::Panic(message) => format!("throw new \\RuntimeException({message:?})"),
+            K::Panic(message) => {
+                format!("throw new \\RuntimeException('{}')", escape_php(message))
+            }
             _ => self.unsupported(&print::expr(e)),
         }
     }
 
-    /// String concatenation for `format!` pieces.
+    /// The expression as the receiver of a call or a property: `new`, a
+    /// ternary or an operator in parentheses.
+    fn receiver(&mut self, e: &Expr) -> String {
+        let s = self.expr(e);
+
+        match e.k {
+            K::Construct { .. } | K::Binary { .. } | K::Closure { .. } | K::Cast(_) => {
+                format!("({s})")
+            }
+            _ => s,
+        }
+    }
+
+    /// The operand of an operator: a nested operator in parentheses.
+    fn operand(&mut self, e: &Expr) -> String {
+        let s = self.expr(e);
+
+        match e.k {
+            K::Binary { .. } => format!("({s})"),
+            _ => s,
+        }
+    }
+
+    /// A variant: the case of a backed enum or the factory of its class.
+    fn variant(&mut self, en: &str, var: &str, payload: Option<&Expr>) -> String {
+        if self.is_backed(en) {
+            return format!("{en}::{var}");
+        }
+
+        match (self.m.variant(en, var), payload) {
+            (
+                Some(Variant::Struct(..)),
+                Some(Expr {
+                    k: K::Construct { fields, .. },
+                    ..
+                }),
+            ) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(name, value)| format!("{}: {}", php_member(name), self.expr(value)))
+                    .collect();
+                format!("{en}::{var}({})", fields.join(", "))
+            }
+            (_, Some(p)) => format!("{en}::{var}({})", self.expr(p)),
+            (_, None) => format!("{en}::{var}()"),
+        }
+    }
+
+    fn closure(&mut self, params: &[String], body: &[Expr]) -> String {
+        let declared: Vec<String> = params.iter().map(|p| format!("${p}")).collect();
+        let declared = declared.join(", ");
+
+        if let [one] = body
+            && !is_block_statement(one)
+            && !mutates(one)
+        {
+            return format!("fn({declared}) => {}", self.expr(returned(one)));
+        }
+
+        let captured = captures(params, body, self.this == "$self");
+        let uses = if captured.is_empty() {
+            String::new()
+        } else {
+            let captured: Vec<String> = captured.iter().map(|c| format!("&${c}")).collect();
+            format!(" use ({})", captured.join(", "))
+        };
+        let saved = std::mem::take(&mut self.out);
+        self.block(body, self.indent + 1);
+        let body = std::mem::replace(&mut self.out, saved);
+        format!(
+            "function ({declared}){uses} {{\n{body}{}}}",
+            "    ".repeat(self.indent)
+        )
+    }
+
+    /// String concatenation of the `format!` pieces.
     fn concat(&mut self, pieces: &[Expr]) -> String {
         let mut parts = Vec::new();
         self.concat_pieces(pieces, &mut parts);
@@ -474,11 +777,18 @@ impl<'a> Emitter<'a> {
             match &p.k {
                 K::Lit(Lit::Str(s)) => {
                     if !s.is_empty() {
-                        out.push(format!("'{}'", escape_php(s)));
+                        out.push(php_string(s));
                     }
                 }
                 K::Format(nested) => self.concat_pieces(nested, out),
-                _ => out.push(self.expr(p)),
+                _ if matches!(p.ty, Ty::Bool) => {
+                    let piece = self.expr(p);
+                    out.push(format!("({piece} ? 'true' : 'false')"));
+                }
+                _ => {
+                    let piece = self.operand(p);
+                    out.push(piece);
+                }
             }
         }
     }
@@ -492,7 +802,19 @@ impl<'a> Emitter<'a> {
         } else {
             self.list(args)
         };
-        let r = recv.map(|r| self.expr(r)).unwrap_or_default();
+
+        if let (
+            Callee::Member { name, .. } | Callee::Trait { name, .. },
+            Some(Expr {
+                k: K::Path(path), ..
+            }),
+        ) = (callee, recv)
+            && let [dict] = path.as_slice()
+        {
+            return format!("{dict}::{name}({a})");
+        }
+
+        let r = recv.map(|r| self.receiver(r)).unwrap_or_default();
 
         match callee {
             Callee::Member { class, name, .. } if !self.is_class(class) => {
@@ -511,108 +833,73 @@ impl<'a> Emitter<'a> {
             }
             Callee::Static { class, name } => format!("{class}::{name}({a})"),
             Callee::Extern(name) => format!("{name}({a})"),
-            Callee::Intrinsic(i) => self.intrinsic(i, &r, &a, args),
+            Callee::Intrinsic(i) => {
+                let text = recv.is_some_and(|r| r.ty.strip_ref() == &Ty::Str);
+                self.intrinsic(i, &r, &a, args, text)
+            }
             Callee::Path(..) | Callee::Method(..) => self.unsupported(&format!("{callee:?}")),
         }
     }
 
-    fn intrinsic(&mut self, i: &Intrinsic, r: &str, a: &str, args: &[Expr]) -> String {
+    fn intrinsic(&mut self, i: &Intrinsic, r: &str, a: &str, args: &[Expr], text: bool) -> String {
         match i {
-            Intrinsic::Push => {
-                // If the receiver is a guarded expression (e.g. `($x ?? throw ...)`),
-                // PHP does not allow it in write context.  Unwrap the parenthesised
-                // null-coalescing guard and push to the left operand directly — the
-                // null case is unreachable at runtime because the builder always has
-                // at least one conditions layer.
-                if r.starts_with('(') && r.contains("?? throw") {
-                    let inner = r
-                        .strip_prefix('(')
-                        .and_then(|s| s.rsplit_once(" ?? throw"))
-                        .map_or(r.as_ref(), |(lhs, _)| lhs);
-                    format!("{inner}[] = {a}")
-                } else {
-                    format!("{r}[] = {a}")
-                }
-            }
+            // WHY: a guarded receiver is no place to write, the builders
+            // always have the element.
+            Intrinsic::Push => match r.strip_prefix('(').and_then(|s| s.rsplit_once(" ?? throw")) {
+                Some((place, _)) => format!("{place}[] = {a}"),
+                None => format!("{r}[] = {a}"),
+            },
             Intrinsic::Pop => format!("array_pop({r})"),
             Intrinsic::LastMut => format!("{r}[count({r}) - 1]"),
+            Intrinsic::Len if text => format!("strlen({r})"),
             Intrinsic::Len => format!("count({r})"),
+            Intrinsic::IsEmpty if text => format!("{r} === ''"),
             Intrinsic::IsEmpty => format!("count({r}) === 0"),
             Intrinsic::Extend => format!("array_push({r}, ...{a})"),
             Intrinsic::Reserve => "null".into(),
             Intrinsic::UnwrapOrDefault => format!("({r} ?? {a})"),
-            Intrinsic::Expect => {
-                format!("({r} ?? throw new \\RuntimeException({a}))",)
-            }
-            Intrinsic::Unwrap => {
-                format!(
-                    "({r} ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'))",
-                )
-            }
+            Intrinsic::Expect => format!("({r} ?? throw new \\RuntimeException({a}))"),
+            Intrinsic::Unwrap => format!(
+                "({r} ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'))"
+            ),
             Intrinsic::IsSome => format!("({r} !== null)"),
             Intrinsic::IsNone => format!("({r} === null)"),
-            Intrinsic::MapSome => {
-                format!("({r} === null ? null : ({a})({r}))")
-            }
-            Intrinsic::Find => {
-                format!("array_values(array_filter({r}, {a}))[0] ?? null")
-            }
+            Intrinsic::MapSome => format!("({r} === null ? null : ({a})({r}))"),
+            Intrinsic::Find => format!("(array_values(array_filter({r}, {a}))[0] ?? null)"),
             Intrinsic::Any => format!("count(array_filter({r}, {a})) > 0"),
             Intrinsic::All => format!("count(array_filter({r}, {a})) === count({r})"),
-            Intrinsic::SortByKey => format!("usort({r}, {a})"),
+            Intrinsic::SortByKey => format!("usort({r}, fn($a, $b) => ({a})($a) <=> ({a})($b))"),
             Intrinsic::Remove => format!("array_splice({r}, {a}, 1)[0]"),
             Intrinsic::Repeat => format!("str_repeat({r}, {a})"),
             Intrinsic::Assert => format!("$this->assertTrue({a})"),
-            Intrinsic::Map => format!("array_map({a}, {r})"),
+            Intrinsic::Map | Intrinsic::IterForEach => format!("array_map({a}, {r})"),
             Intrinsic::MapOk => format!("({a})({r})"),
             Intrinsic::StartsWith => format!("str_starts_with({r}, {a})"),
-            Intrinsic::IterForEach => format!("array_map({a}, {r})"),
-            Intrinsic::AssertNe => self.assert_ne(args),
-            Intrinsic::AssertEq => self.assert_eq(args),
+            Intrinsic::AssertEq => self.assert_eq(args, "assertEquals"),
+            Intrinsic::AssertNe => self.assert_eq(args, "assertNotEquals"),
             Intrinsic::MemTake | Intrinsic::MemSwap | Intrinsic::UnwrapErr => {
                 self.unsupported(&format!("{i:?}"))
             }
         }
     }
 
-    fn assert_eq(&mut self, args: &[Expr]) -> String {
+    /// PHPUnit's `expected, actual` are Rust's `left, right` swapped.
+    fn assert_eq(&mut self, args: &[Expr], assert: &str) -> String {
         let left = self.expr(&args[0]);
-        let constructors = std::mem::take(&mut self.constructors);
         let right = self.expr(&args[1]);
-        self.constructors = constructors;
-        format!("$this->assertEquals({left}, {right})")
+        format!("$this->{assert}({right}, {left})")
     }
 
-    fn assert_ne(&mut self, args: &[Expr]) -> String {
-        let left = self.expr(&args[0]);
-        let constructors = std::mem::take(&mut self.constructors);
-        let right = self.expr(&args[1]);
-        self.constructors = constructors;
-        format!("$this->assertNotEquals({left}, {right})")
+    /// Whether the call of the trait method returns a value the client
+    /// decodes: its type is a generic of the method.
+    fn decodes(&self, trait_: &str, name: &str, ty: &Ty) -> bool {
+        self.bounded
+            && is_concrete(ty)
+            && self.m.traits.get(trait_).is_some_and(|sigs| {
+                sigs.iter()
+                    .any(|f| f.name == name && f.generics.iter().any(|g| f.ret.mentions(&g.name)))
+            })
     }
-
-    // ── Variant names ────────────────────────────────────────────────────
-
-    fn variant_name(&mut self, en: &str, var: &str) -> String {
-        let Some(wire) = self.m.wire.get(en) else {
-            return var.to_owned();
-        };
-
-        if wire.tagging != Tagging::External {
-            return self.unsupported(&format!("{en} is not externally tagged"));
-        }
-
-        wire.members.get(var).map_or(var, |m| &m.name).to_owned()
-    }
-
-    fn field_name(&self, class: &str, name: &str) -> String {
-        match self.m.wire.get(class).and_then(|w| w.members.get(name)) {
-            Some(m) => m.name.clone(),
-            None => php_member(name),
-        }
-    }
-
-    // ── Statements ───────────────────────────────────────────────────────
 
     pub(crate) fn unsupported(&mut self, what: &str) -> String {
         self.unsupported.push(format!("{}: `{what}`", self.current));
@@ -623,9 +910,11 @@ impl<'a> Emitter<'a> {
         match test {
             Test::IsSome(base) => format!("{} !== null", self.expr(base)),
             Test::IsNone(base) => format!("{} === null", self.expr(base)),
-            Test::IsVariant(base, _en, var) => {
-                let base = self.expr(base);
-                format!("is_array({base}) && array_key_exists('{var}', {base})")
+            Test::IsVariant(base, en, var) if self.is_backed(en) => {
+                format!("{} === {en}::{var}", self.expr(base))
+            }
+            Test::IsVariant(base, en, var) => {
+                format!("{} instanceof {en}_{var}", self.expr(base))
             }
             Test::Eq(base, lit) => format!("{} === {}", self.expr(base), Self::lit(lit)),
         }
@@ -643,23 +932,24 @@ impl<'a> Emitter<'a> {
             .join(" && ")
     }
 
-    /// The standard PHP file header: `<?php`, the generated comment, and the
-    /// namespace when configured.
+    // ── Statements ───────────────────────────────────────────────────────
+
+    /// `<?php`, the header comment, the namespace and the types.
     pub(crate) fn php_header(&self) -> String {
-        let mut head = String::from("<?php\n");
-        head.push_str(&self.config.header);
-        head.push('\n');
+        let mut head = format!("<?php\n{}\n", self.config.header);
+
         if !self.config.namespace.is_empty() {
-            head.push('\n');
-            head.push_str(&format!("namespace {};\n", self.config.namespace));
+            let _ = write!(head, "\nnamespace {};\n", self.config.namespace);
         }
+
         if !self.config.types_require.is_empty() {
-            head.push('\n');
-            head.push_str(&format!(
-                "require_once __DIR__ . '/{}.php';\n",
+            let _ = write!(
+                head,
+                "\nrequire_once __DIR__ . '/{}.php';\n",
                 self.config.types_require
-            ));
+            );
         }
+
         head.push('\n');
         head
     }
@@ -682,7 +972,10 @@ impl<'a> Emitter<'a> {
 
     fn statement(&mut self, s: &Expr, indent: usize) {
         match &s.k {
-            K::Let { name, value } => self.binding(name, value.as_deref(), indent),
+            K::Let { name, value } => {
+                let value = value.as_deref().map_or("null".into(), |v| self.expr(v));
+                self.line(indent, &format!("${name} = {value};"));
+            }
             K::Assign { place, value } => {
                 let (place, value) = (self.expr(place), self.expr(value));
                 self.line(indent, &format!("{place} = {value};"));
@@ -724,14 +1017,26 @@ impl<'a> Emitter<'a> {
             }
             K::While { cond, body } => {
                 let cond = self.expr(cond);
-
-                if body.is_empty() {
-                    self.line(indent, &format!("while ({cond});"));
-                } else {
-                    self.line(indent, &format!("while ({cond}) {{"));
-                    self.block(body, indent + 1);
-                    self.line(indent, "}");
-                }
+                self.line(indent, &format!("while ({cond}) {{"));
+                self.block(body, indent + 1);
+                self.line(indent, "}");
+            }
+            K::Call {
+                callee: Callee::Intrinsic(Intrinsic::IterForEach),
+                recv: Some(values),
+                args,
+            } if let [
+                Expr {
+                    k: K::Closure { params, body },
+                    ..
+                },
+            ] = args.as_slice()
+                && let [param] = params.as_slice() =>
+            {
+                let values = self.expr(values);
+                self.line(indent, &format!("foreach ({values} as ${param}) {{"));
+                self.block(body, indent + 1);
+                self.line(indent, "}");
             }
             _ => {
                 let e = self.expr(s);
@@ -741,12 +1046,6 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-    }
-
-    /// PHP bindings are just `$name = value;`.
-    fn binding(&mut self, name: &str, value: Option<&Expr>, indent: usize) {
-        let value = value.map_or("null".into(), |v| self.expr(v));
-        self.line(indent, &format!("${name} = {value};"));
     }
 
     fn arm(&mut self, binds: &[(String, Expr)], body: &[Expr], indent: usize) {
@@ -794,7 +1093,7 @@ impl<'a> Emitter<'a> {
             Some(
                 els @ [
                     Expr {
-                        k: K::If { .. } | K::IfLet { .. } | K::Match { .. },
+                        k: K::If { .. } | K::IfLet { .. },
                         ..
                     },
                 ],
@@ -802,19 +1101,12 @@ impl<'a> Emitter<'a> {
                 let saved = std::mem::take(&mut self.out);
                 self.block(els, indent);
                 let nested = std::mem::replace(&mut self.out, saved);
-
-                if nested.trim_start().starts_with("if (") {
-                    let _ = write!(
-                        self.out,
-                        "{}}} else{}",
-                        "    ".repeat(indent),
-                        nested.trim_start()
-                    );
-                } else {
-                    self.line(indent, "} else {");
-                    self.block(els, indent + 1);
-                    self.line(indent, "}");
-                }
+                let _ = write!(
+                    self.out,
+                    "{}}} else{}",
+                    "    ".repeat(indent),
+                    nested.trim_start()
+                );
             }
             Some(els) if !els.is_empty() => {
                 self.line(indent, "} else {");
@@ -826,6 +1118,45 @@ impl<'a> Emitter<'a> {
     }
 
     // ── Normalizers ──────────────────────────────────────────────────────
+
+    /// The test that a value is of the runtime representation of `ty`.
+    fn guard(&mut self, ty: &Ty, v: &str) -> String {
+        match ty {
+            Ty::Bool => format!("is_bool({v})"),
+            Ty::Int(_) => format!("is_int({v})"),
+            Ty::Float => format!("is_float({v})"),
+            Ty::Str => format!("is_string({v})"),
+            Ty::Unit => format!("{v} === null"),
+            Ty::List(inner) => {
+                self.helpers.insert(EVERY);
+                let inner = self.guard(inner, "$x");
+                format!(
+                    "is_array({v}) && array_is_list({v}) && every({v}, fn(mixed $x): bool => {inner})"
+                )
+            }
+            Ty::Tuple(items) => {
+                let mut guards = vec![
+                    format!("is_array({v})"),
+                    format!("array_is_list({v})"),
+                    format!("count({v}) === {}", items.len()),
+                ];
+
+                for (i, t) in items.iter().enumerate() {
+                    guards.push(self.guard(t, &format!("{v}[{i}]")));
+                }
+
+                guards.join(" && ")
+            }
+            Ty::Option(inner) => format!("({v} === null || {})", self.guard(inner, v)),
+            Ty::Into(to) => format!("is_{}({v})", normalizer(to)),
+            Ty::Param(_) => format!("(is_object({v}) || (is_array({v}) && !array_is_list({v})))"),
+            Ty::Named(name, _) => match self.alias(name) {
+                Some(alias) => self.guard(&alias, v),
+                None => format!("{v} instanceof {name}"),
+            },
+            _ => "true".into(),
+        }
+    }
 
     fn normalizer(&mut self, f: &Func) {
         self.current = f.name.clone();
@@ -842,21 +1173,15 @@ impl<'a> Emitter<'a> {
         let mut kept = Vec::new();
 
         for (ty, pat, body) in arms {
-            if self.subsumed(&pat, f.ret.name().unwrap_or(&to)) {
-                self.notes.push(format!(
-                    "{to}: `{}` arm is the identity in PHP, dropped",
-                    print::pat(&pat)
-                ));
-                continue;
-            }
-
             let (tests, binds) = pat.projections(&v);
-            let guard = match &pat {
-                Pat::Variant { .. } => self.conditions(&tests),
-                _ => self.guard(&ty, "$v"),
+            let variant = matches!(pat, Pat::Variant { .. });
+            let guard = if variant {
+                self.conditions(&tests)
+            } else {
+                self.guard(&ty, "$v")
             };
 
-            if guard.is_empty() || guards.contains(&guard) {
+            if guards.contains(&guard) {
                 self.notes.push(format!(
                     "{to}: `{}` has the PHP representation of an earlier arm, dropped",
                     print::ty(&ty)
@@ -865,15 +1190,30 @@ impl<'a> Emitter<'a> {
             }
 
             guards.push(guard.clone());
-            kept.push((ty, binds, guard, body));
+            kept.push((ty, variant, binds, guard, body));
         }
 
-        let ret = self.ty(&f.ret);
-        self.line(0, &format!("function {}($v): {ret} {{", f.name));
+        let into = Ty::Into(to.clone());
 
+        if self.guarded.contains(&to) {
+            let asserted = self.doc_ty(&into);
+
+            if asserted != "mixed" {
+                self.tags(0, &[format!("@phpstan-assert-if-true {asserted} $v")]);
+            }
+
+            self.line(0, &format!("function is_{}(mixed $v): bool {{", f.name));
+            let all: Vec<String> = guards.iter().map(|g| format!("({g})")).collect();
+            self.line(1, &format!("return {};", all.join(" || ")));
+            self.line(0, "}\n");
+        }
+
+        self.docblock(0, &[("v".into(), into.clone())], Some(&f.ret));
+        let (param, ret) = (self.param_ty(&into), self.ret_ty(&f.ret));
+        self.line(0, &format!("function {}({param} $v): {ret} {{", f.name));
         let last = kept.len().saturating_sub(1);
 
-        for (i, (_ty, binds, guard, mut body)) in kept.into_iter().enumerate() {
+        for (i, (ty, variant, binds, guard, mut body)) in kept.into_iter().enumerate() {
             body.rewrite(&mut |e| {
                 if let K::Local(n) = &e.k
                     && let Some((_, place)) = binds.iter().find(|(b, _)| b == n)
@@ -882,11 +1222,32 @@ impl<'a> Emitter<'a> {
                     *e = place.clone();
                 }
             });
+            // WHY: the tail arm and the guards PHPStan does not narrow by
+            // (the lists, tuples and objects) cast as TS does.
             let tail = i == last;
+            let narrowed = variant
+                || matches!(
+                    ty,
+                    Ty::Bool | Ty::Int(_) | Ty::Float | Ty::Str | Ty::Named(..)
+                );
             let indent = if tail { 1 } else { 2 };
 
             if !tail {
                 self.line(1, &format!("if ({guard}) {{"));
+            }
+
+            if tail || !narrowed {
+                let value = fresh(std::slice::from_ref(&body), "value");
+                body.rewrite(&mut |e| {
+                    if matches!(&e.k, K::Local(n) if n == "v") {
+                        e.k = K::Local(value.clone());
+                    }
+                });
+                self.line(
+                    indent,
+                    &format!("/** @var {} ${value} */", self.doc_ty(&ty)),
+                );
+                self.line(indent, &format!("${value} = $v;"));
             }
 
             if is_statement(&body) {
@@ -904,131 +1265,124 @@ impl<'a> Emitter<'a> {
         }
 
         self.line(0, "}\n");
-    }
 
-    fn subsumed(&self, pat: &Pat, to: &str) -> bool {
-        let Pat::Variant { en, var, inner } = pat else {
-            return false;
-        };
-
-        if !matches!(inner.as_slice(), [Pat::Bind(_)]) {
-            return false;
-        }
-
-        match (self.m.variant(en, var), self.m.variant(to, var)) {
-            (Some(Variant::Tuple(_, a)), Some(Variant::Tuple(_, b))) => a == b,
-            _ => false,
-        }
-    }
-
-    fn guard(&self, ty: &Ty, v: &str) -> String {
-        match ty {
-            Ty::Bool => format!("is_bool({v})"),
-            Ty::Int(_) => format!("is_int({v})"),
-            Ty::Float => format!("is_float({v})"),
-            Ty::Str => format!("is_string({v})"),
-            Ty::List(_) => format!("is_array({v})"),
-            Ty::Tuple(_) => format!("is_array({v})"),
-            Ty::Option(inner) => format!("({v} === null || {})", self.guard(inner, v)),
-            Ty::Named(name, _) => {
-                if self.m.enums.contains_key(name) {
-                    format!("is_array({v})")
-                } else {
-                    format!("{v} instanceof {name}")
-                }
-            }
-            Ty::Into(to) => format!("is_{}_value({v})", normalizer(to)),
-            Ty::Param(_) => format!("is_object({v})"),
-            _ => "true".into(),
+        if self.checked.contains(&to) {
+            self.line(0, &format!("function try_{}(mixed $v): {ret} {{", f.name));
+            self.line(1, &format!("if (is_{}($v)) {{", f.name));
+            self.line(2, &format!("return {}($v);", f.name));
+            self.line(1, "}\n");
+            self.line(
+                1,
+                &format!(
+                    "throw new \\InvalidArgumentException('no {to} of ' . get_debug_type($v));"
+                ),
+            );
+            self.line(0, "}\n");
         }
     }
 
     // ── Class / function emission ────────────────────────────────────────
 
+    /// The phpdoc of the parameters and the return type PHP does not type.
+    fn docblock(&mut self, indent: usize, params: &[(String, Ty)], ret: Option<&Ty>) {
+        let mut tags = Vec::new();
+
+        for (n, t) in params {
+            let doc = self.doc_ty(t);
+
+            if doc != self.param_ty(t) {
+                tags.push(format!("@param {doc} ${n}"));
+            }
+        }
+
+        if let Some(ret) = ret.filter(|r| **r != Ty::Unit) {
+            let doc = self.doc_ty(ret);
+
+            if doc != self.ret_ty(ret) {
+                tags.push(format!("@return {doc}"));
+            }
+        }
+
+        self.tags(indent, &tags);
+    }
+
+    pub(crate) fn tags(&mut self, indent: usize, tags: &[String]) {
+        if tags.is_empty() {
+            return;
+        }
+
+        self.line(indent, "/**");
+
+        for tag in tags {
+            self.line(indent, &format!(" * {tag}"));
+        }
+
+        self.line(indent, " */");
+    }
+
     fn func(&mut self, f: &Func, indent: usize, prefix: &str) {
+        self.current = f.name.clone();
+        self.generics = f.generics.clone();
+        self.docblock(indent, &f.params, Some(&f.ret));
         let signature = self.signature(f, prefix);
-        self.reassigned = reassigned(&f.body);
         self.line(indent, &format!("{signature} {{"));
         self.block(&f.body, indent + 1);
         self.line(indent, "}");
     }
 
-    fn signature(&mut self, f: &Func, prefix: &str) -> String {
-        self.current = f.name.clone();
-        self.generics = f.generics.clone();
+    fn signature(&self, f: &Func, prefix: &str) -> String {
         let params: Vec<String> = f
             .params
             .iter()
-            .map(|(n, t)| {
-                let ty = self.ty(t);
-                if ty == "mixed" || ty == "void" || ty == "array" {
-                    format!("${n}")
-                } else {
-                    format!("{ty} ${n}")
-                }
-            })
+            .map(|(n, t)| format!("{} ${n}", self.param_ty(t)))
             .collect();
-        let params = params.join(", ");
-        let ret = self.return_ty(&f.ret);
-        let ret_annotation = if ret == "void" && f.body.is_empty() {
-            ": void".to_owned()
-        } else if ret == "mixed" {
-            String::new()
-        } else {
-            format!(": {ret}")
-        };
-        // PHP is synchronous, strip async.
-        format!("{prefix}function {}({params}){ret_annotation}", f.name)
+        format!(
+            "{prefix}function {}({}): {}",
+            f.name,
+            params.join(", "),
+            self.ret_ty(&f.ret)
+        )
     }
 
     fn trait_interface(&mut self, name: &str) {
         self.line(0, &format!("interface {name} {{"));
 
         for f in self.interface_sigs(name) {
-            let params: Vec<String> = f
-                .params
-                .iter()
-                .map(|(n, t)| {
-                    let ty = self.ty(t);
-                    if ty == "mixed" {
-                        format!("${n}")
-                    } else {
-                        format!("{ty} ${n}")
-                    }
-                })
-                .collect();
-            let ret = self.return_ty(&f.ret);
-            let ret_annotation = if ret == "mixed" {
-                String::new()
-            } else {
-                format!(": {ret}")
-            };
-            self.line(
-                1,
-                &format!(
-                    "public function {}({}){ret_annotation};",
-                    f.name,
-                    params.join(", ")
-                ),
-            );
+            self.current = f.name.clone();
+            self.generics = f.generics.clone();
+            self.docblock(1, &f.params, Some(&f.ret));
+            let signature = self.signature(f, "public ");
+            self.line(1, &format!("{signature};"));
         }
 
         self.line(0, "}\n");
     }
 
+    /// The promoted constructor of the fields.
+    fn constructor(&mut self, fields: &[(String, Ty)], body: &str) {
+        let fields: Vec<(String, Ty)> = fields
+            .iter()
+            .map(|(n, t)| (php_member(n), t.clone()))
+            .collect();
+        self.docblock(1, &fields, None);
+        let params: Vec<String> = fields
+            .iter()
+            .map(|(n, t)| format!("public {} ${n}", self.param_ty(t)))
+            .collect();
+        self.line(
+            1,
+            &format!(
+                "public function __construct({}) {{{body}}}",
+                params.join(", ")
+            ),
+        );
+    }
+
     fn record(&mut self, c: &Class) {
+        self.current = c.name.clone();
+        self.generics = c.generics.clone();
         self.line(0, &format!("class {} {{", c.name));
-
-        for (name, ty) in &c.fields {
-            let ty = self.ty(ty);
-            let ty_annotation = if ty == "mixed" {
-                String::new()
-            } else {
-                format!("{ty} ")
-            };
-            self.line(1, &format!("public {ty_annotation}${name};"));
-        }
-
+        self.constructor(&c.fields, "");
         self.line(0, "}\n");
     }
 
@@ -1039,100 +1393,24 @@ impl<'a> Emitter<'a> {
             let Some(impls) = m.classes.get(of).and_then(|c| c.trait_impls.get(tr)) else {
                 continue;
             };
-            let self_ty = self.ty(&self.self_ty(of));
-            self.line(0, &format!("${} = [", dict_global(of, tr)));
+            self.line(0, &format!("final class {} {{", dict_global(of, tr)));
             self.this = "$self";
 
-            for f in impls {
-                let params: Vec<String> = f
-                    .recv
-                    .as_ref()
-                    .map(|_| format!("{self_ty} $self"))
-                    .into_iter()
-                    .chain(f.params.iter().map(|(n, t)| {
-                        let ty = self.ty(t);
-                        if ty == "mixed" {
-                            format!("${n}")
-                        } else {
-                            format!("{ty} ${n}")
-                        }
-                    }))
-                    .collect();
-                let ret = self.return_ty(&f.ret);
-                let ret_annotation = if ret == "mixed" {
-                    String::new()
-                } else {
-                    format!(": {ret}")
-                };
-                self.line(
-                    1,
-                    &format!(
-                        "'{name}' => function({params}){ret_annotation} {{",
-                        name = f.name,
-                        params = params.join(", ")
-                    ),
-                );
-                self.reassigned = reassigned(&f.body);
-                self.block(&f.body, 2);
-                self.line(1, "},");
+            for (i, f) in impls.iter().enumerate() {
+                let mut f = f.clone();
+
+                if f.recv.is_some() {
+                    f.params.insert(0, ("self".into(), self.self_ty(of)));
+                }
+
+                if i > 0 {
+                    self.line(0, "");
+                }
+
+                self.func(&f, 1, "public static ");
             }
 
             self.this = "$this";
-            self.line(0, "];\n");
-        }
-    }
-
-    fn constructors(&mut self) {
-        let m = self.m;
-        let normalized = normalized(m);
-
-        for name in constructed(m) {
-            self.values.insert(name.to_owned());
-            self.line(0, &format!("class {name} {{"));
-            self.line(
-                1,
-                "private function __construct(private string $tag, private mixed $value) {}",
-            );
-
-            for variant in &m.enums[name].variants {
-                let wire = self.variant_name(name, variant.name());
-
-                match variant {
-                    Variant::Unit(var) => {
-                        self.line(
-                            1,
-                            &format!(
-                                "public static function {var}(): self {{ return new self('{wire}', null); }}"
-                            ),
-                        );
-                    }
-                    Variant::Tuple(var, payload) => {
-                        let (param, value) = match payload.name() {
-                            Some(x) if normalized.contains(x) => {
-                                ("mixed".to_owned(), format!("{}($v)", normalizer(x)))
-                            }
-                            _ => (self.ty(payload), "$v".into()),
-                        };
-                        let param_decl = if param == "mixed" {
-                            "$v".to_owned()
-                        } else {
-                            format!("{param} $v")
-                        };
-                        self.line(
-                            1,
-                            &format!(
-                                "public static function {var}({param_decl}): self {{ return new self('{wire}', {value}); }}"
-                            ),
-                        );
-                    }
-                    Variant::Struct(..) => {}
-                }
-            }
-
-            self.line(
-                1,
-                "public function jsonSerialize(): mixed { return [$this->tag => $this->value]; }",
-            );
             self.line(0, "}\n");
         }
     }
@@ -1163,63 +1441,43 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn class(&mut self, c: &Class, _export: bool) {
-        // A class whose name ends with `Error` is a Rust error type (it
-        // implements `std::error::Error`) and must extend `\Exception` in
-        // PHP so it can be thrown.
+    pub(crate) fn class(&mut self, c: &Class) {
+        // WHY: a Rust error type is a PHP exception to be thrown.
         let is_error = c.name.ends_with("Error");
         let extends = if is_error { " extends \\Exception" } else { "" };
+        self.current = c.name.clone();
+        self.generics = c.generics.clone();
         self.line(0, &format!("class {}{extends} {{", c.name));
+
         if !c.fields.is_empty() {
-            let fields: Vec<String> = c
-                .fields
-                .iter()
-                .map(|(n, t)| {
-                    let ty = self.ty(t);
-                    let fname = self.field_name(&c.name, n);
-                    if ty == "mixed" {
-                        format!("public ${fname}")
-                    } else {
-                        format!("public {ty} ${fname}")
-                    }
-                })
-                .collect();
-            if is_error {
-                // Error classes extend \Exception and must call the parent
-                // constructor so the standard message is set.
-                self.line(
-                    1,
-                    &format!("public function __construct({}) {{ parent::__construct($this->to_string()); }}\n", fields.join(", ")),
-                );
+            let body = if is_error {
+                " parent::__construct($this->to_string()); "
             } else {
-                self.line(
-                    1,
-                    &format!("public function __construct({}) {{}}\n", fields.join(", ")),
-                );
-            }
+                ""
+            };
+            self.constructor(&c.fields, body);
+            self.line(0, "");
         }
 
-        self.by_name = self.m.clients.contains(&c.name);
-
         for f in &c.methods {
-            if f.recv.is_some() {
-                self.func(f, 1, "public ");
+            let mut f = f.clone();
+            f.generics.splice(0..0, c.generics.iter().cloned());
+            let prefix = if f.recv.is_some() {
+                "public "
             } else {
-                let mut f = f.clone();
-                f.generics.splice(0..0, c.generics.iter().cloned());
-                self.func(&f, 1, "public static ");
-            }
-
+                "public static "
+            };
+            self.func(&f, 1, prefix);
             self.out.push('\n');
         }
 
-        self.by_name = false;
         self.out.truncate(self.out.trim_end().len());
         self.out.push('\n');
         self.line(0, "}\n");
     }
 
-    /// The entries of the object `value` as the (key, value) list `ty`.
+    /// The entries of the caller's object `value` as the (key, value) list
+    /// `ty`, converted by the normalizers.
     fn fields(&mut self, value: &Expr, ty: &Ty) -> String {
         let Ty::List(entry) = ty else {
             return self.unsupported(&print::ty(ty));
@@ -1227,37 +1485,111 @@ impl<'a> Emitter<'a> {
         let Ty::Tuple(kv) = entry.as_ref() else {
             return self.unsupported(&print::ty(ty));
         };
-        let [_k, _v] = kv.as_slice() else {
+        let [k, v] = kv.as_slice() else {
             return self.unsupported(&print::ty(ty));
         };
+        self.helpers.insert(ENTRIES);
         let object = self.expr(value);
-        // PHP: convert object properties to [key, value] pairs.
         format!(
-            "array_map(fn($k, $v) => [$k, $v], array_keys((array){object}), array_values((array){object}))"
+            "array_map(fn($e) => [{}, {}], entries({object}))",
+            self.caller_value(k, "$e[0]"),
+            self.caller_value(v, "$e[1]")
         )
+    }
+
+    /// The value `v` of a caller's object as `ty`: converted by its
+    /// normalizer, null as `None`.
+    fn caller_value(&self, ty: &Ty, v: &str) -> String {
+        match ty {
+            Ty::Option(inner) => format!("{v} === null ? null : {}", self.caller_value(inner, v)),
+            Ty::Named(n, _) if self.accepted.contains_key(n) => {
+                format!("try_{}({v})", normalizer(n))
+            }
+            _ => v.into(),
+        }
     }
 }
 
 // ── Free helpers ─────────────────────────────────────────────────────────
 
-/// The targets of the normalizers of `m`.
-fn normalized(m: &Module) -> BTreeSet<&str> {
-    m.functions
-        .iter()
-        .map(|f| f.name.trim_start_matches("into_"))
-        .collect()
+/// The normalizer targets of the caller values of the type.
+fn caller_targets(ty: &Ty, out: &mut BTreeSet<String>) {
+    match ty {
+        Ty::Option(inner) => caller_targets(inner, out),
+        Ty::Named(name, _) => {
+            out.insert(name.clone());
+        }
+        _ => {}
+    }
 }
 
-/// The enums of `m` the users build the values of.
-fn constructed(m: &Module) -> BTreeSet<&str> {
-    let normalized = normalized(m);
-    m.conversions
-        .iter()
-        .filter(|c| normalized.contains(c.to.as_str()))
-        .flat_map(|c| [Some(c.to.as_str()), c.from.name()])
-        .flatten()
-        .filter(|n| m.enums.contains_key(*n))
-        .collect()
+/// Whether the expression is an assertion of a test.
+fn asserts(e: &Expr) -> bool {
+    matches!(
+        e.k,
+        K::Call {
+            callee: Callee::Intrinsic(
+                Intrinsic::Assert | Intrinsic::AssertEq | Intrinsic::AssertNe
+            ),
+            ..
+        }
+    )
+}
+
+/// Whether the type has no generics or unknowns.
+fn is_concrete(ty: &Ty) -> bool {
+    match ty {
+        Ty::Param(_) | Ty::Unknown | Ty::SelfTy => false,
+        Ty::List(inner) | Ty::Option(inner) | Ty::Ref(inner) => is_concrete(inner),
+        Ty::Tuple(items) | Ty::Named(_, items) => items.iter().all(is_concrete),
+        _ => true,
+    }
+}
+
+/// The union of the types, `mixed` when one is; natively without the
+/// classes an `object` covers.
+fn union(types: Vec<String>, native: bool) -> String {
+    let mut atoms: Vec<&str> = Vec::new();
+
+    for t in &types {
+        for a in alternatives(t) {
+            if !atoms.contains(&a) {
+                atoms.push(a);
+            }
+        }
+    }
+
+    if atoms.is_empty() || atoms.contains(&"mixed") {
+        return "mixed".into();
+    }
+
+    if native && atoms.contains(&"object") {
+        atoms.retain(|a| !a.starts_with(char::is_uppercase));
+    }
+
+    atoms.join("|")
+}
+
+/// The alternatives of a union type.
+fn alternatives(ty: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+
+    for (i, c) in ty.char_indices() {
+        match c {
+            '<' | '{' => depth += 1,
+            '>' | '}' => depth -= 1,
+            '|' if depth == 0 => {
+                out.push(&ty[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+
+    out.push(&ty[start..]);
+    out
 }
 
 fn php_member(name: &str) -> String {
@@ -1304,6 +1636,9 @@ fn into_targets(ty: &Ty, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The order of the arms of a normalizer: the types of the Rust literals
+/// without a suffix (`i32`, `f64`) first, the way they select the `From`
+/// impl in Rust.
 fn literal_rank(ty: &Ty) -> usize {
     match ty {
         Ty::Int("i64") => 1,
@@ -1314,6 +1649,7 @@ fn literal_rank(ty: &Ty) -> usize {
     }
 }
 
+/// The order of the arms by how specific their guards are.
 fn shape_rank(ty: &Ty) -> usize {
     match ty {
         Ty::Bool | Ty::Int(_) => 0,
@@ -1325,18 +1661,77 @@ fn shape_rank(ty: &Ty) -> usize {
     }
 }
 
-/// The locals the body assigns.
-fn reassigned(body: &[Expr]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// A local named `name` or with a number the body does not use.
+fn fresh(body: &[Expr], name: &str) -> String {
+    let used = |n: &str| {
+        body.iter()
+            .any(|s| s.any(&|e| matches!(&e.k, K::Local(x) if x == n)))
+    };
+    let mut out = name.to_owned();
+    let mut i = 0;
+
+    while used(&out) {
+        out = format!("{name}{i}");
+        i += 1;
+    }
+
+    out
+}
+
+/// Whether the expression writes a place: a closure of it captures by
+/// reference.
+fn mutates(e: &Expr) -> bool {
+    e.any(&|e| {
+        matches!(
+            e.k,
+            K::Assign { .. }
+                | K::Call {
+                    callee: Callee::Intrinsic(
+                        Intrinsic::Push
+                            | Intrinsic::Pop
+                            | Intrinsic::Extend
+                            | Intrinsic::Remove
+                            | Intrinsic::SortByKey
+                            | Intrinsic::IterForEach
+                    ),
+                    ..
+                }
+        )
+    })
+}
+
+/// The locals of the enclosing function a closure body uses.
+fn captures(params: &[String], body: &[Expr], this: bool) -> Vec<String> {
+    let mut used = BTreeSet::new();
+    let mut bound: BTreeSet<String> = params.iter().cloned().collect();
     let mut body = body.to_vec();
-    rewrite_body(&mut body, &mut |e| {
-        if let K::Assign { place, .. } = &e.k
-            && let K::Local(name) = &place.k
-        {
+    rewrite_body(&mut body, &mut |e| match &e.k {
+        K::Local(n) => {
+            used.insert(n.clone());
+        }
+        K::This if this => {
+            used.insert("self".to_owned());
+        }
+        K::Let { name, .. } => {
+            bound.insert(name.clone());
+        }
+        K::Closure { params, .. } => bound.extend(params.iter().cloned()),
+        K::IfLet { pat, .. } => pat_binds(pat, &mut bound),
+        K::Match { arms, .. } => arms.iter().for_each(|(p, _)| pat_binds(p, &mut bound)),
+        _ => {}
+    });
+    used.difference(&bound).cloned().collect()
+}
+
+fn pat_binds(pat: &Pat, out: &mut BTreeSet<String>) {
+    match pat {
+        Pat::Bind(name) => {
             out.insert(name.clone());
         }
-    });
-    out
+        Pat::Variant { inner, .. } => inner.iter().for_each(|p| pat_binds(p, out)),
+        Pat::Struct { fields, .. } => fields.iter().for_each(|(_, p)| pat_binds(p, out)),
+        Pat::Wild | Pat::Lit(_) => {}
+    }
 }
 
 /// Escape a string for PHP single-quoted strings.
@@ -1354,6 +1749,29 @@ fn escape_php(s: &str) -> String {
     out
 }
 
+/// The string literal: double quoted with escapes when it has control characters.
+fn php_string(s: &str) -> String {
+    if !s.chars().any(char::is_control) {
+        return format!("'{}'", escape_php(s));
+    }
+
+    let mut out = String::from("\"");
+
+    for c in s.chars() {
+        match c {
+            '"' => out += "\\\"",
+            '\\' => out += "\\\\",
+            '$' => out += "\\$",
+            '\n' => out += "\\n",
+            '\t' => out += "\\t",
+            c if c.is_control() => out += &format!("\\u{{{:x}}}", u32::from(c)),
+            c => out.push(c),
+        }
+    }
+
+    out + "\""
+}
+
 /// Whether the statement has no expression form.
 fn is_block_statement(e: &Expr) -> bool {
     match &e.k {
@@ -1365,7 +1783,7 @@ fn is_block_statement(e: &Expr) -> bool {
     }
 }
 
-/// Convert snake_case to CamelCase for PHPUnit test method names.
+/// The PHPUnit method name of a test: `suite::a_b` is `SuiteAB`.
 fn to_camel_case(s: &str) -> String {
     s.split(['_', ':'])
         .filter_map(|word| {
@@ -1376,7 +1794,6 @@ fn to_camel_case(s: &str) -> String {
         })
         .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1580,7 +1997,7 @@ fn second() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testFirst(): void {\n        $r = Root::new();\n        $this->assertEquals($r->q(), new Q(n: 1));\n    }\n\n    public function testSecond(): void {\n        $a = into_A([1, 2]);\n        $n = E_get('X');\n        throw new \\RuntimeException(\"p\");\n    }\n}\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testFirst(): void {\n        $r = Root::new();\n        $this->assertEquals(new Q(n: 1), $r->q());\n    }\n\n    public function testSecond(): void {\n        $this->expectNotToPerformAssertions();\n        $a = into_A([1, 2]);\n        $n = E_get(E::X);\n        throw new \\RuntimeException('p');\n    }\n}\n"
                 );
                 assert_eq!(php.unsupported, Vec::<String>::new());
             }
@@ -1613,7 +2030,7 @@ fn t() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testT(): void {\n        $r = Root::new();\n        $this->assertEquals($r->id(V::Id(1)), ['Id' => 1]);\n        $this->assertNotEquals($r->id(V::Name('a')), 'None');\n        $w = ['P' => 1];\n    }\n}\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testT(): void {\n        $r = Root::new();\n        $this->assertEquals(V::Id(1), $r->id(V::Id(1)));\n        $this->assertNotEquals(V::None(), $r->id(V::Name('a')));\n        $w = W::P(1);\n    }\n}\n"
                 );
                 assert!(php.unsupported.is_empty());
             }
@@ -1642,7 +2059,7 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testChecks(): void {\n        $o = 1;\n        $v = [2, 1];\n        $a = ($o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        $this->assertTrue(($o !== null));\n        $this->assertTrue(!($o === null));\n        $d = ($o === null ? null : (fn($x) => $x + 1)($o));\n        $f = array_values(array_filter($v, fn($x) => $x === 1))[0] ?? null;\n        $this->assertTrue(count(array_filter($v, fn($x) => $x === 1)) > 0);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x > 0)) === count($v));\n        usort($v, fn($x) => $x);\n        $r = array_splice($v, 0, 1)[0];\n        $this->assertNotEquals(1, 2);\n    }\n}\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testChecks(): void {\n        $o = 1;\n        $v = [2, 1];\n        $a = ($o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        $this->assertTrue(($o !== null));\n        $this->assertTrue(!($o === null));\n        $d = ($o === null ? null : (fn($x) => $x + 1)($o));\n        $f = (array_values(array_filter($v, fn($x) => $x === 1))[0] ?? null);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x === 1)) > 0);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x > 0)) === count($v));\n        usort($v, fn($a, $b) => (fn($x) => $x)($a) <=> (fn($x) => $x)($b));\n        $r = array_splice($v, 0, 1)[0];\n        $this->assertNotEquals(2, 1);\n    }\n}\n"
                 );
                 assert_eq!(php.unsupported, Vec::<String>::new());
             }
@@ -1669,7 +2086,7 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nfunction unwrap_err(callable $fn): mixed {\n    try { $fn(); }\n    catch (\\Throwable $e) { return $e; }\n    throw new \\RuntimeException(\"called `Result::unwrap_err()` on an `Ok` value\");\n}\n\nfinal class Routes extends \\PHPUnit\\Framework\\TestCase {\n    public function testLoginLogsIn(): void {\n        $server = Server::new();\n        $status = $server->api->login();\n        $name = next_name('user');\n        $agent = Helpers::agent();\n        $pair = unsupported();\n        $port = unsupported();\n        $this->assertNotEquals($status, 0);\n    }\n\n    public function testLoginFails(): void {\n        $server = Server::new();\n        $status = unwrap_err(fn() => $server->api->fail())->status;\n        $code = unwrap_err(fn() => $server->api->ping())->status;\n        $root = Root::new();\n        $this->assertTrue(count($server->address()) === 0);\n    }\n\n    public function testLogoutLogsOut(): void {\n        $server = Server::new();\n        $this->assertNotEquals($server->dir, 'admin');\n    }\n\n    public function testStatus(): void {\n        $server = Server::new();\n        $this->assertEquals($server->dir, 'admin');\n    }\n}\n"
+                    "<?php\n// header\n\nnamespace Test;\n\n/**\n * @template E of \\Throwable\n * @param class-string<E> $error\n * @return E\n */\nfunction unwrap_err(callable $call, string $error): \\Throwable\n{\n    try {\n        $call();\n    } catch (\\Throwable $e) {\n        if ($e instanceof $error) {\n            return $e;\n        }\n\n        throw $e;\n    }\n\n    throw new \\RuntimeException('called `Result::unwrap_err()` on an `Ok` value');\n}\n\nfinal class Routes extends \\PHPUnit\\Framework\\TestCase {\n    public function testLoginLogsIn(): void {\n        $server = Server::new();\n        $status = $server->api->login();\n        $name = next_name('user');\n        $agent = Helpers::agent();\n        $pair = unsupported();\n        $port = unsupported();\n        $this->assertNotEquals(0, $status);\n    }\n\n    public function testLoginFails(): void {\n        $server = Server::new();\n        $status = unwrap_err(fn() => $server->api->fail(), ApiError::class)->status;\n        $code = unwrap_err(fn() => $server->api->ping(), ApiError::class)->status;\n        $root = Root::new();\n        $this->assertTrue($server->address() === '');\n    }\n\n    public function testLogoutLogsOut(): void {\n        $server = Server::new();\n        $this->assertNotEquals('admin', $server->dir);\n    }\n\n    public function testStatus(): void {\n        $this->markTestSkipped('needs a server');\n    }\n}\n"
                 );
                 assert_eq!(
                     php.unsupported,
@@ -1677,6 +2094,24 @@ fn checks() {
                         "login::logs_in: `/* unsupported: unknown function `Pair` */`",
                         "login::logs_in: `/* unsupported: unknown path `PORT` */`",
                     ]
+                );
+            }
+
+            #[test]
+            fn tests_should_require_the_module_and_the_glue_once() {
+                let (mut m, errors) = tested("pub struct Root;", &[], "#[test]\nfn t() {}", &[]);
+                assert_eq!(errors, Vec::<String>::new());
+                passes(&mut m);
+
+                let php = Emitter::new(&m, &config()).tests(
+                    "Suite",
+                    "m.php",
+                    &[("glue", "g.php"), ("same", "m.php"), ("none", "")],
+                );
+
+                assert_eq!(
+                    php.code,
+                    "<?php\n// header\n\nnamespace Test;\n\nrequire_once __DIR__ . '/m.php';\nrequire_once __DIR__ . '/g.php';\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testT(): void {\n        $this->expectNotToPerformAssertions();\n    }\n}\n"
                 );
             }
 
@@ -1690,13 +2125,246 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testT(): void {\n    }\n\n    public function testU(): void {\n    }\n}\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testT(): void {\n        $this->markTestSkipped('ignored');\n    }\n\n    public function testU(): void {\n        $this->markTestSkipped('slow');\n    }\n}\n"
                 );
             }
         }
 
         mod module {
             use super::*;
+
+            #[test]
+            fn module_should_emit_the_strings_struct_variants_dicts_loops_and_checked_values() {
+                let list = |t: Ty| Ty::List(Box::new(t));
+                let x = Ty::named("X");
+                let b = Expr::local("b", Ty::Bool);
+                let n = Expr::local("n", Ty::named("N"));
+                let l = Expr::local("l", list(Ty::Int("u64")));
+                let s = Expr::local("s", Ty::named("S"));
+                let v = |t: Ty| Expr::local("v", t);
+                let closure = |params: &[&str], body: Vec<Expr>| {
+                    Expr::new(K::Closure {
+                        params: params.iter().map(|p| (*p).to_owned()).collect(),
+                        body,
+                    })
+                };
+                let binary = |op: &'static str, l: Expr, r: Expr| {
+                    Expr::new(K::Binary {
+                        op,
+                        l: l.boxed(),
+                        r: r.boxed(),
+                    })
+                };
+                let construct = |class: &str, field: &str, value: Expr| {
+                    Expr::new(K::Construct {
+                        class: class.into(),
+                        fields: vec![(field.into(), value)],
+                    })
+                };
+                let str_ = |s: &str| Expr::typed(K::Lit(Lit::Str(s.into())), Ty::Str);
+                let body = vec![
+                    str_("a\"\\$\n\t\0b"),
+                    Expr::typed(K::Format(vec![str_("x"), b.clone()]), Ty::Str),
+                    Expr::typed(
+                        K::Variant {
+                            en: "S".into(),
+                            var: "V".into(),
+                            payload: Some(construct("V", "a", int(1)).boxed()),
+                        },
+                        Ty::named("S"),
+                    ),
+                    Expr::new(K::Payload {
+                        base: s.clone().boxed(),
+                        en: "S".into(),
+                        var: "V".into(),
+                    }),
+                    construct("Tt", "a", int(1)),
+                    construct("N", "0", str_("n")),
+                    call(
+                        Callee::Trait {
+                            trait_: "Tr".into(),
+                            name: "add".into(),
+                            types: Vec::new(),
+                        },
+                        Some(Expr::new(K::Path(vec!["C_Tr".into()]))),
+                        vec![int(3)],
+                    ),
+                    construct("D", "a", int(1)).field("a", Ty::Int("u64")),
+                    binary("-", binary("+", int(1), int(2)), int(3)),
+                    binary("+", str_("a"), str_("b")),
+                    call(
+                        Callee::Intrinsic(Intrinsic::Len),
+                        Some(str_("t")),
+                        Vec::new(),
+                    ),
+                    Expr::local("d", Ty::named("D")).field("0", Ty::Int("u64")),
+                    binary("==", n.clone(), str_("n")),
+                    binary("==", l.clone(), Expr::new(K::Array(Vec::new()))),
+                    call(
+                        Callee::Intrinsic(Intrinsic::UnwrapErr),
+                        Some(b.clone()),
+                        Vec::new(),
+                    ),
+                    call(
+                        Callee::Intrinsic(Intrinsic::IterForEach),
+                        Some(l.clone()),
+                        vec![closure(&["i"], vec![Expr::local("i", Ty::Int("u64"))])],
+                    ),
+                    closure(
+                        &[],
+                        vec![
+                            Expr::new(K::IfLet {
+                                pat: variant(
+                                    "S",
+                                    "V",
+                                    vec![Pat::Struct {
+                                        name: "V".into(),
+                                        fields: vec![
+                                            ("a".into(), Pat::Bind("q".into())),
+                                            ("b".into(), Pat::Wild),
+                                        ],
+                                    }],
+                                ),
+                                value: s.clone().boxed(),
+                                then: vec![Expr::local("q", Ty::Int("u64"))],
+                                els: None,
+                            }),
+                            Expr::new(K::Match {
+                                value: n.clone().boxed(),
+                                arms: vec![
+                                    (Pat::Lit(Lit::Str("a".into())), vec![int(1)]),
+                                    (Pat::Bind("m".into()), vec![Expr::local("m", Ty::Str)]),
+                                ],
+                            }),
+                            closure(
+                                &["y"],
+                                vec![
+                                    let_("w", Expr::local("y", Ty::Int("u64"))),
+                                    Expr::local("w", Ty::Int("u64")),
+                                ],
+                            ),
+                        ],
+                    ),
+                    Expr::typed(
+                        K::Fields(Expr::local("o", Ty::Param("T".into())).boxed()),
+                        list(Ty::Tuple(vec![x.clone(), Ty::Option(Box::new(x.clone()))])),
+                    ),
+                ];
+                let rest = Func::new(
+                    "rest",
+                    vec![
+                        ("b".into(), Ty::Bool),
+                        ("n".into(), Ty::named("N")),
+                        ("l".into(), l.ty.clone()),
+                        ("s".into(), Ty::named("S")),
+                        ("f".into(), Ty::Fn),
+                        ("o".into(), Ty::Param("T".into())),
+                    ],
+                    Ty::Unit,
+                    body,
+                );
+                let get = Func {
+                    recv: Some(Recv::Ref),
+                    ..Func::new(
+                        "get",
+                        Vec::new(),
+                        Ty::Unit,
+                        vec![closure(
+                            &[],
+                            vec![
+                                let_("z", Expr::typed(K::This, Ty::named("S"))),
+                                Expr::local("z", Ty::named("S")),
+                            ],
+                        )],
+                    )
+                };
+                let case = |name: &str, to: &str, arms: Vec<(Ty, Pat, Expr)>| {
+                    Func::new(
+                        name,
+                        vec![("v".into(), Ty::Into(to.into()))],
+                        Ty::named(to),
+                        vec![ret(Expr::new(K::TypeCase {
+                            value: v(Ty::Into(to.into())).boxed(),
+                            arms,
+                        }))],
+                    )
+                };
+                let bind = || Pat::Bind("v".into());
+                let into_x = case(
+                    "into_X",
+                    "X",
+                    vec![
+                        (
+                            Ty::Int("u64"),
+                            bind(),
+                            Expr::variant("X", "P", Some(v(Ty::Int("u64")))),
+                        ),
+                        (Ty::named("N"), bind(), v(Ty::Unknown)),
+                        (Ty::Fn, bind(), Expr::local("value", Ty::Unknown)),
+                        (Ty::Into("Y".into()), bind(), v(Ty::Unknown)),
+                        (x.clone(), bind(), v(x.clone())),
+                    ],
+                );
+                let into_y = case("into_Y", "Y", vec![(Ty::Str, bind(), v(Ty::Str))]);
+                let impl_ = |name: &str| {
+                    Func::new(
+                        name,
+                        vec![("n".into(), Ty::Int("u64"))],
+                        Ty::Int("u64"),
+                        vec![ret(Expr::local("n", Ty::Int("u64")))],
+                    )
+                };
+                let m = Module {
+                    root: "Root".into(),
+                    builders: vec!["Root".into()],
+                    classes: [
+                        class("Root", Vec::new(), vec![rest]),
+                        class("D", vec![("a", Ty::Int("u64"))], Vec::new()),
+                        (
+                            "C".to_owned(),
+                            Class {
+                                trait_impls: [("Tr".to_owned(), vec![impl_("add"), impl_("sub")])]
+                                    .into_iter()
+                                    .collect(),
+                                ..class("C", Vec::new(), Vec::new()).1
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    enums: [
+                        en(
+                            "S",
+                            vec![Variant::Struct(
+                                "V".into(),
+                                vec![("a".into(), Ty::Int("u64"))],
+                            )],
+                            vec![get],
+                        ),
+                        en(
+                            "X",
+                            vec![Variant::Tuple("P".into(), Ty::Int("u64"))],
+                            Vec::new(),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    functions: vec![into_x, into_y],
+                    dicts: [("Tr".to_owned(), "C".to_owned())].into_iter().collect(),
+                    newtypes: [("N".to_owned(), Ty::Str)].into_iter().collect(),
+                    test_types: ["Tt".to_owned()].into_iter().collect(),
+                    ..Module::default()
+                };
+
+                let php = Emitter::new(&m, &config()).module();
+
+                assert_eq!(php.unsupported, Vec::<String>::new());
+                assert_eq!(php.notes, Vec::<String>::new());
+                assert_eq!(
+                    php.code,
+                    "<?php\n// header\n\nnamespace Test;\n\n/**\n * @param object|array<mixed> $value\n * @return array<array{string, mixed}>\n */\nfunction entries(object|array $value): array\n{\n    $entries = [];\n\n    foreach (is_object($value) ? get_object_vars($value) : $value as $k => $v) {\n        $entries[] = [(string) $k, $v];\n    }\n\n    return $entries;\n}\n\n/**\n * @template E of \\Throwable\n * @param class-string<E> $error\n * @return E\n */\nfunction unwrap_err(callable $call, string $error): \\Throwable\n{\n    try {\n        $call();\n    } catch (\\Throwable $e) {\n        if ($e instanceof $error) {\n            return $e;\n        }\n\n        throw $e;\n    }\n\n    throw new \\RuntimeException('called `Result::unwrap_err()` on an `Ok` value');\n}\n\nfinal class C_Tr {\n    public static function add(int $n): int {\n        return $n;\n    }\n\n    public static function sub(int $n): int {\n        return $n;\n    }\n}\n\n/**\n * @phpstan-assert-if-true int|string|callable|X $v\n */\nfunction is_into_X(mixed $v): bool {\n    return (is_int($v)) || (is_string($v)) || ($v instanceof X) || (is_into_Y($v)) || (true);\n}\n\nfunction into_X(int|string|callable|X $v): X {\n    if (is_int($v)) {\n        return X::P($v);\n    }\n    if (is_string($v)) {\n        return $v;\n    }\n    if ($v instanceof X) {\n        return $v;\n    }\n    if (is_into_Y($v)) {\n        /** @var string $value */\n        $value = $v;\n        return $value;\n    }\n    /** @var callable $value0 */\n    $value0 = $v;\n    return $value;\n}\n\nfunction try_into_X(mixed $v): X {\n    if (is_into_X($v)) {\n        return into_X($v);\n    }\n\n    throw new \\InvalidArgumentException('no X of ' . get_debug_type($v));\n}\n\n/**\n * @phpstan-assert-if-true string $v\n */\nfunction is_into_Y(mixed $v): bool {\n    return (is_string($v));\n}\n\nfunction into_Y(string $v): mixed {\n    /** @var string $value */\n    $value = $v;\n    return $value;\n}\n\nfunction S_get(S $self): void {\n    function () use (&$self) {\n        $z = $self;\n        $z;\n    };\n}\n\nclass Root {\n    /**\n     * @param array<int> $l\n     */\n    public static function rest(bool $b, string $n, array $l, S $s, callable $f, mixed $o): void {\n        \"a\\\"\\\\\\$\\n\\t\\u{0}b\";\n        'x' . ($b ? 'true' : 'false');\n        S::V(a: 1);\n        $s;\n        (object) ['a' => 1];\n        'n';\n        C_Tr::add(3);\n        (new D(a: 1))->a;\n        (1 + 2) - 3;\n        'a' . 'b';\n        strlen('t');\n        $d->_0;\n        $n === 'n';\n        $l == [];\n        unwrap_err(fn() => $b, \\Throwable::class);\n        foreach ($l as $i) {\n            $i;\n        }\n        function () use (&$n, &$s) {\n            if ($s instanceof S_V) {\n                $q = $s->a;\n                $q;\n            }\n            if ($n === 'a') {\n                1;\n            } else {\n                $m = $n;\n                $m;\n            }\n            function ($y) {\n                $w = $y;\n                $w;\n            };\n        };\n        array_map(fn($e) => [try_into_X($e[0]), $e[1] === null ? null : try_into_X($e[1])], entries($o));\n    }\n}\n\n"
+                );
+            }
 
             #[test]
             fn module_should_emit_the_expressions_and_statements_of_the_builder_methods() {
@@ -1973,7 +2641,7 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\ninterface Refl {\n    public function make(int $n);\n}\n\nclass Root {\n    public function exprs(bool $b, $l, E $e, $t, $s, $o, $r, D $n, $dict, $x, $pp): void {\n        1.5;\n        true;\n        'A';\n        $t[0];\n        $e[0];\n        $root->_0;\n        $e['B'];\n        $l[0];\n        !($b !== true);\n        !(count($l) === 0);\n        !$b;\n        $y = ($b ? 1 : 2);\n        function($x) {\n            $z = $x;\n            return $x;\n        };\n        fn() => new D(a: 1);\n        unsupported();\n        E_f($e, 1);\n        E_g($e);\n        Root::new(1);\n        ext(1);\n        unsupported();\n        unsupported();\n        array_map(fn($x) => $x, $l);\n        array_pop($l);\n        $l[count($l) - 1];\n        count($l);\n        array_push($l, ...$l);\n        ($l ?? 0);\n        ($l ?? throw new \\RuntimeException('e'));\n        unsupported();\n        unsupported();\n        unsupported();\n        unsupported();\n        $r = 1;\n        $r = 2;\n        $a = [];\n        $u = [];\n        $c = new D(a: 1);\n        $cu = new D(a: 1);\n        $v = ['B' => 1];\n        $n = null;\n        3;\n        if ($b) {\n            4;\n        }\n        if ($b) {\n            5;\n        } else {\n            6;\n        }\n        if ($b) {\n            7;\n        } elseif ($b !== true) {\n            8;\n        }\n        if (is_array($e) && array_key_exists('A', $e)) {\n            9;\n        }\n        if (is_array($e) && array_key_exists('B', $e)) {\n            $p = $e['B'];\n            return $p;\n        }\n        if (true) {\n            10;\n        }\n        while ($b);\n        while ($b) {\n            11;\n        }\n        if (is_array($e) && array_key_exists('A', $e)) {\n            12;\n        } elseif ($e === 1) {\n            13;\n        } else {\n            $w = $e;\n            return $w;\n        }\n        if (is_array($e) && array_key_exists('A', $e)) {\n            14;\n        } else {\n            15;\n        }\n        return null;\n    }\n\n    public static function new(): Root {\n    }\n}\n\n"
+                    "<?php\n// header\n\nnamespace Test;\n\ninterface Refl {\n    public function make(int $n): mixed;\n}\n\nclass Root {\n    /**\n     * @param array<int|null> $l\n     * @param array{int, string} $t\n     * @param object|array<string, mixed>|null $o\n     * @param object|array<string, mixed> $x\n     */\n    public function exprs(bool $b, array $l, E $e, array $t, mixed $s, object|array|null $o, int $r, D $n, Refl $dict, object|array $x, mixed $pp): void {\n        1.5;\n        true;\n        E::A();\n        $t[0];\n        $e[0];\n        $root->_0;\n        $e->value;\n        $l[0];\n        !($b !== true);\n        !(count($l) === 0);\n        !$b;\n        $y = ($b ? 1 : 2);\n        function ($x) {\n            $z = $x;\n            return $x;\n        };\n        fn() => new D(a: 1);\n        unsupported();\n        E_f($e, 1);\n        E_g($e);\n        Root::new(1);\n        ext(1);\n        unsupported();\n        unsupported();\n        array_map(fn($x) => $x, $l);\n        array_pop($l);\n        $l[count($l) - 1];\n        count($l);\n        array_push($l, ...$l);\n        ($l ?? 0);\n        ($l ?? throw new \\RuntimeException('e'));\n        unsupported();\n        unsupported();\n        unsupported();\n        unsupported();\n        $r = 1;\n        $r = 2;\n        $a = [];\n        $u = [];\n        $c = new D(a: 1);\n        $cu = new D(a: 1);\n        $v = E::B(1);\n        $n = null;\n        3;\n        if ($b) {\n            4;\n        }\n        if ($b) {\n            5;\n        } else {\n            6;\n        }\n        if ($b) {\n            7;\n        } elseif ($b !== true) {\n            8;\n        }\n        if ($e instanceof E_A) {\n            9;\n        }\n        if ($e instanceof E_B) {\n            $p = $e->value;\n            return $p;\n        }\n        if (true) {\n            10;\n        }\n        while ($b) {\n        }\n        while ($b) {\n            11;\n        }\n        if ($e instanceof E_A) {\n            12;\n        } elseif ($e === 1) {\n            13;\n        } else {\n            $w = $e;\n            return $w;\n        }\n        if ($e instanceof E_A) {\n            14;\n        } else {\n            15;\n        }\n        return null;\n    }\n\n    public static function new(): Root {\n    }\n}\n\n"
                 );
                 assert_eq!(php.notes, Vec::<String>::new());
                 assert_eq!(
@@ -2168,7 +2836,7 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\ninterface Refl {\n}\n\n$C_Tr = [\n    'add' => function(int $n): int {\n        return $n;\n    },\n];\n\nclass X {\n    private function __construct(private string $tag, private mixed $value) {}\n    public static function P(int $v): self { return new self('P', $v); }\n    public static function B(bool $v): self { return new self('B', $v); }\n    public function jsonSerialize(): mixed { return [$this->tag => $this->value]; }\n}\n\nclass Y {\n    private function __construct(private string $tag, private mixed $value) {}\n    public static function P(int $v): self { return new self('P', $v); }\n    public static function Q(int $v): self { return new self('Q', $v); }\n    public static function R(int $v): self { return new self('R', $v); }\n    public function jsonSerialize(): mixed { return [$this->tag => $this->value]; }\n}\n\nclass Z {\n    private function __construct(private string $tag, private mixed $value) {}\n    public static function Z1($v): self { return new self('Z1', into_X($v)); }\n    public function jsonSerialize(): mixed { return [$this->tag => $this->value]; }\n}\n\nfunction into_X($v): X {\n    if (is_bool($v)) {\n        return ['B' => $v];\n    }\n    if (is_int($v)) {\n        return ['P' => $v];\n    }\n    if (is_float($v)) {\n        return $v;\n    }\n    if (is_string($v)) {\n        return $v;\n    }\n    if (is_array($v)) {\n        return $v;\n    }\n    if ($v instanceof D) {\n        return $v;\n    }\n    if ($v instanceof Nope) {\n        return $v;\n    }\n    if (is_array($v) && array_key_exists('Q', $v)) {\n        return ['P' => $v['Q']];\n    }\n    if (is_array($v) && array_key_exists('R', $v)) {\n        return ['P' => 0];\n    }\n    if (is_into_Z_value($v)) {\n        return $v;\n    }\n    if (is_object($v)) {\n        return $v;\n    }\n    return $v;\n}\n\nfunction into_Z($v): Z {\n    if (is_array($v)) {\n        return $v;\n    }\n    return $v;\n}\n\nfunction D_get(D $self): int {\n    return $self->a;\n}\n\nfunction D_make(): D {\n    return 1;\n}\n\n"
+                    "<?php\n// header\n\nnamespace Test;\n\n/**\n * @param array<mixed> $values\n * @param callable(mixed): bool $test\n */\nfunction every(array $values, callable $test): bool\n{\n    foreach ($values as $value) {\n        if (!$test($value)) {\n            return false;\n        }\n    }\n\n    return true;\n}\n\ninterface Refl {\n}\n\nfinal class C_Tr {\n    public static function add(int $n): int {\n        return $n;\n    }\n}\n\nfunction is_into_X(mixed $v): bool {\n    return (is_bool($v)) || (is_int($v)) || (is_float($v)) || (is_string($v)) || (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_int($x))) || (is_array($v) && array_is_list($v) && count($v) === 2 && is_string($v[0]) && is_int($v[1])) || (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => $x instanceof U)) || ($v instanceof X) || ($v instanceof U) || ($v instanceof D) || ($v instanceof Nope) || ($v instanceof Y_P) || ($v instanceof Y_Q) || ($v instanceof Y_R) || (is_into_Z($v)) || ((is_object($v) || (is_array($v) && !array_is_list($v)))) || ($v === null);\n}\n\nfunction into_X(mixed $v): X {\n    if (is_bool($v)) {\n        return X::B($v);\n    }\n    if (is_int($v)) {\n        return X::P($v);\n    }\n    if (is_float($v)) {\n        return $v;\n    }\n    if (is_string($v)) {\n        return $v;\n    }\n    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_int($x))) {\n        /** @var array<int> $value */\n        $value = $v;\n        return $value;\n    }\n    if (is_array($v) && array_is_list($v) && count($v) === 2 && is_string($v[0]) && is_int($v[1])) {\n        /** @var array{string, int} $value */\n        $value = $v;\n        return $value;\n    }\n    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => $x instanceof U)) {\n        /** @var array<U> $value */\n        $value = $v;\n        return $value;\n    }\n    if ($v instanceof X) {\n        return $v;\n    }\n    if ($v instanceof U) {\n        return $v;\n    }\n    if ($v instanceof D) {\n        return $v;\n    }\n    if ($v instanceof Nope) {\n        return $v;\n    }\n    if ($v instanceof Y_P) {\n        return X::P($v->value);\n    }\n    if ($v instanceof Y_Q) {\n        return X::P($v->value);\n    }\n    if ($v instanceof Y_R) {\n        return X::P(0);\n    }\n    if (is_into_Z($v)) {\n        /** @var mixed $value */\n        $value = $v;\n        return $value;\n    }\n    if ((is_object($v) || (is_array($v) && !array_is_list($v)))) {\n        /** @var object|array<string, mixed> $value */\n        $value = $v;\n        return $value;\n    }\n    /** @var null $value */\n    $value = $v;\n    return $value;\n}\n\nfunction is_into_Z(mixed $v): bool {\n    return (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_into_X($x))) || (is_array($v) && array_is_list($v) && count($v) === 1 && is_into_X($v[0])) || ($v instanceof Z) || (($v === null || is_into_X($v)));\n}\n\nfunction into_Z(mixed $v): Z {\n    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_into_X($x))) {\n        /** @var array<mixed> $value */\n        $value = $v;\n        return $value;\n    }\n    if (is_array($v) && array_is_list($v) && count($v) === 1 && is_into_X($v[0])) {\n        /** @var array{mixed} $value */\n        $value = $v;\n        return $value;\n    }\n    if ($v instanceof Z) {\n        return $v;\n    }\n    /** @var mixed $value */\n    $value = $v;\n    return $value;\n}\n\nfunction D_get(D $self): int {\n    return $self->a;\n}\n\nfunction D_make(): D {\n    return 1;\n}\n\n"
                 );
                 assert_eq!(
                     php.notes,
@@ -2176,14 +2844,7 @@ fn checks() {
                         "X: `i64` has the PHP representation of an earlier arm, dropped",
                         "X: `u8` has the PHP representation of an earlier arm, dropped",
                         "X: `str` has the PHP representation of an earlier arm, dropped",
-                        "X: `(str, u64)` has the PHP representation of an earlier arm, dropped",
-                        "X: `Vec<U>` has the PHP representation of an earlier arm, dropped",
                         "X: `Vec<u64>` has the PHP representation of an earlier arm, dropped",
-                        "X: `X` has the PHP representation of an earlier arm, dropped",
-                        "X: `U` has the PHP representation of an earlier arm, dropped",
-                        "X: `Y::P(p)` arm is the identity in PHP, dropped",
-                        "Z: `(impl Into<X>)` has the PHP representation of an earlier arm, dropped",
-                        "Z: `Z` has the PHP representation of an earlier arm, dropped",
                     ]
                 );
                 assert_eq!(
@@ -2437,10 +3098,10 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nrequire_once __DIR__ . '/types.php';\n\ninterface Tr {\n    public function f($p): int;\n}\n\nclass R {\n    public float $a;\n    public $b;\n}\n\n$D_Tr = [\n    'id' => function(D $self, $p) {\n        return $p;\n    },\n];\n\nclass K {\n    private function __construct(private string $tag, private mixed $value) {}\n    public static function Ku(): self { return new self('Ku', null); }\n    public static function Kt(int $v): self { return new self('Kt', $v); }\n    public function jsonSerialize(): mixed { return [$this->tag => $this->value]; }\n}\n\nfunction into_K($v): K {\n    if (is_int($v)) {\n        return ['Kt' => $v];\n    }\n    return 1;\n}\n\nclass Root {\n    public function rest(bool $b, IntoK $into): void {\n        A::B;\n        $x->y;\n        $d->x;\n        new D(x: 1);\n        $d;\n        $d;\n        (int)1;\n        (float)1;\n        (bool)1;\n        (string)1;\n        1;\n        '';\n        'a\\'b' . $x . 1;\n        D_make(1);\n        $l[] = 1;\n        $l[] = 2;\n        str_repeat($s, 2);\n        array_map(fn() => 1, $l);\n        ['b' => 1];\n        'unsupported()';\n        array_map(fn($k, $v) => [$k, $v], array_keys((array)$d), array_values((array)$d));\n        function() {\n            $z = 1;\n        };\n        fn() => ($b ? 1 : 2);\n        function() {\n            if ($b) {\n                1;\n            }\n        };\n        if ($b) {\n            3;\n        } else {\n            4;\n        }\n        if ($o !== null) {\n            $y = $o;\n            return $y;\n        }\n        if ($o === null) {\n            return $y;\n        }\n    }\n\n    public function empty(): void {\n    }\n\n    public function param($p) {\n        return $p;\n    }\n}\n\n"
+                    "<?php\n// header\n\nrequire_once __DIR__ . '/types.php';\n\n/**\n * @param object|array<mixed> $value\n * @return array<array{string, mixed}>\n */\nfunction entries(object|array $value): array\n{\n    $entries = [];\n\n    foreach (is_object($value) ? get_object_vars($value) : $value as $k => $v) {\n        $entries[] = [(string) $k, $v];\n    }\n\n    return $entries;\n}\n\ninterface Tr {\n    public function f(mixed $p): int;\n}\n\nclass R {\n    public function __construct(public float $a, public mixed $b) {}\n}\n\nfinal class D_Tr {\n    public static function id(D $self, mixed $p): mixed {\n        return $p;\n    }\n}\n\nfunction into_K(int|E $v): K {\n    if (is_int($v)) {\n        return K::Kt($v);\n    }\n    /** @var E $value */\n    $value = $v;\n    return 1;\n}\n\nclass Root {\n    public function rest(bool $b, int|E $into): void {\n        A::B;\n        $x->y;\n        $d->a;\n        new D(a: 1);\n        $d;\n        $d;\n        (int) 1;\n        (float) 1;\n        1;\n        1;\n        1;\n        '';\n        'a\\'b' . $x . 1;\n        D_make(1);\n        $l[] = 1;\n        $l[] = 2;\n        str_repeat($s, 2);\n        array_map(fn() => 1, $l);\n        E::B(1);\n        I::A();\n        array_map(fn($e) => [$e[0], $e[1]], entries($d));\n        function () {\n            $z = 1;\n        };\n        fn() => ($b ? 1 : 2);\n        function () use (&$b) {\n            if ($b) {\n                1;\n            }\n        };\n        if ($b) {\n            3;\n        } else {\n            4;\n        }\n        if ($o !== null) {\n            $y = $o;\n            return $y;\n        }\n        if ($o === null) {\n            return $y;\n        }\n    }\n\n    public function empty(): void {\n    }\n\n    public function param(mixed $p): mixed {\n        return $p;\n    }\n}\n\n"
                 );
                 assert_eq!(php.notes, Vec::<String>::new());
-                assert_eq!(php.unsupported, ["rest: `I is not externally tagged`"]);
+                assert_eq!(php.unsupported, Vec::<String>::new());
             }
 
             #[test]

@@ -8,36 +8,32 @@ impl Emitter<'_> {
     /// The [client](crate::SourceCrate::lower_client) module: the consts,
     /// the traits as the types the target implements (an abstract class
     /// when they provide methods), the methods of the data types as
-    /// functions and the builders as exported classes.
+    /// functions and the builders as classes. The values of the calls
+    /// returning a generic of the trait are decoded from their JSON.
     pub fn client(mut self) -> Php {
         let m = self.m;
         self.bounded = true;
 
-        // Constants
         for (name, value) in &m.consts {
             self.current = name.clone();
             let value = self.expr(value);
             self.line(0, &format!("const {name} = {value};\n"));
         }
 
-        // Traits as abstract classes or interfaces
         for (name, sigs) in &m.traits {
             self.trait_type(name, sigs);
         }
 
-        // Data type methods as free functions
         self.data_methods();
 
-        // Builder/client classes
         for b in &m.builders {
-            self.class(&m.classes[b], true);
+            self.class(&m.classes[b]);
         }
 
         Php {
-            code: self.php_header() + &self.out + "\n",
+            code: self.php_header() + &self.out,
             notes: self.notes,
             unsupported: self.unsupported,
-            values: Vec::new(),
         }
     }
 
@@ -45,12 +41,10 @@ impl Emitter<'_> {
         let supers = self.m.supertraits.get(name).cloned().unwrap_or_default();
 
         if sigs.is_empty() {
-            // Empty trait — just a marker, skip in PHP.
             return;
         }
 
         if sigs.iter().all(|f| f.body.is_empty()) {
-            // All abstract methods → interface
             let extends = if supers.is_empty() {
                 String::new()
             } else {
@@ -59,15 +53,13 @@ impl Emitter<'_> {
             self.line(0, &format!("interface {name}{extends} {{"));
 
             for f in sigs {
-                let sig = self.abstract_signature(f);
-                self.line(1, &format!("{sig};"));
+                self.abstract_method(f, "public ");
             }
 
             self.line(0, "}\n");
             return;
         }
 
-        // Has provided methods → abstract class
         if !supers.is_empty() {
             self.current = name.to_owned();
             self.unsupported("a trait with provided methods and supertraits");
@@ -75,10 +67,13 @@ impl Emitter<'_> {
 
         self.line(0, &format!("abstract class {name} {{"));
 
-        for f in sigs {
+        for (i, f) in sigs.iter().enumerate() {
+            if i > 0 {
+                self.line(0, "");
+            }
+
             if f.body.is_empty() {
-                let sig = self.abstract_signature(f);
-                self.line(1, &format!("{sig};"));
+                self.abstract_method(f, "abstract public ");
             } else {
                 self.func(f, 1, "public ");
             }
@@ -87,20 +82,12 @@ impl Emitter<'_> {
         self.line(0, "}\n");
     }
 
-    /// The signature of an abstract method.
-    fn abstract_signature(&mut self, f: &Func) -> String {
+    fn abstract_method(&mut self, f: &Func, prefix: &str) {
         self.current = f.name.clone();
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|(n, t)| format!("{} ${n}", self.ty(t)))
-            .collect();
-        let ret = self.return_ty(&f.ret);
-        format!(
-            "abstract public function {}({}): {ret}",
-            f.name,
-            params.join(", ")
-        )
+        self.generics = f.generics.clone();
+        self.docblock(1, &f.params, Some(&f.ret));
+        let signature = self.signature(f, prefix);
+        self.line(1, &format!("{signature};"));
     }
 }
 
@@ -110,6 +97,7 @@ mod tests {
     use crate::codegen::php::PhpConfig;
     use crate::codegen::test_utilities::CLIENT;
     use crate::codegen::test_utilities::client_passed;
+    use crate::codegen::test_utilities::client_passed_of;
 
     fn emitted(api: &str) -> Php {
         let m = client_passed(api);
@@ -134,7 +122,50 @@ mod tests {
                 assert_eq!(php.unsupported, Vec::<String>::new());
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nrequire_once __DIR__ . '/types.php';\n\nconst PREFIX = '/api';\n\nabstract class Http {\n    abstract public function get(string $uri): array;\n    public function status(string $uri): int {\n        return $this->get($uri)[0];\n    }\n}\n\nfunction Kind_to_string(Kind $self): string {\n    if (is_array($self) && array_key_exists('File', $self)) {\n        return 'file';\n    } else {\n        return 'memory';\n    }\n}\n\nclass Api {\n    public function __construct(public $client, public string $base, public string|null $token) {}\n\n    public static function new($client, string $address): Api {\n        $base = (str_starts_with($address, 'http') ? $address : 'http://' . $address . '/api');\n        return new Api($client, $base, null);\n    }\n\n    public function base(): string {\n        return $this->base;\n    }\n\n    public function kind(Kind $kind, int $n): int {\n        return (function($tuple1) {\n            $status = $tuple1[0];\n            return $status;\n        })($this->client->get($this->base . '/' . Kind_to_string($kind) . '/' . $n));\n    }\n\n    public function login(): int {\n        $tuple1 = $this->client->get($this->base . '/login');\n        $status = $tuple1[0];\n        $token = $tuple1[1];\n        $this->token = $token;\n        return $status;\n    }\n\n    public function ping(): int {\n        return $this->client->status($this->base . '/ping');\n    }\n\n    public function fail(): int {\n        throw new ApiError(1, 'fail');\n    }\n}\n\nclass ApiError extends \\Exception {\n    public function __construct(public int $status, public string $description) { parent::__construct($this->to_string()); }\n\n    public function to_string(): string {\n        return $this->status . ': {' . $this->description . '}';\n    }\n}\n\n\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nrequire_once __DIR__ . '/types.php';\n\nconst PREFIX = '/api';\n\nabstract class Http {\n    /**\n     * @return array{int, mixed}\n     */\n    abstract public function get(string $uri): array;\n\n    public function status(string $uri): int {\n        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->get($uri)))[0];\n    }\n}\n\nfunction Kind_to_string(Kind $self): string {\n    if ($self === Kind::File) {\n        return 'file';\n    } else {\n        return 'memory';\n    }\n}\n\nclass Api {\n    public function __construct(public Http $client, public string $base, public string|null $token) {}\n\n    public static function new(Http $client, string $address): Api {\n        $base = (str_starts_with($address, 'http') ? $address : 'http://' . $address . '/api');\n        return new Api($client, $base, null);\n    }\n\n    public function base(): string {\n        return $this->base;\n    }\n\n    public function kind(Kind $kind, int $n): int {\n        return (function ($tuple1) {\n            $status = $tuple1[0];\n            return $status;\n        })((fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->get($this->base . '/' . Kind_to_string($kind) . '/' . $n))));\n    }\n\n    public function login(): int {\n        $tuple1 = $this->client->get($this->base . '/login');\n        $status = $tuple1[0];\n        $token = $tuple1[1];\n        $this->token = $token;\n        return $status;\n    }\n\n    public function ping(): int {\n        return $this->client->status($this->base . '/ping');\n    }\n\n    public function fail(): int {\n        throw new ApiError(1, 'fail');\n    }\n}\n\nclass ApiError extends \\Exception {\n    public function __construct(public int $status, public string $description) { parent::__construct($this->to_string()); }\n\n    public function to_string(): string {\n        return $this->status . ': {' . $this->description . '}';\n    }\n}\n\n"
+                );
+            }
+
+            #[test]
+            fn client_should_name_and_decode_the_types_of_the_types_module() {
+                let m = client_passed_of(
+                    r#"pub trait Http {
+    async fn get<T>(&self, uri: &str) -> (u16, T);
+}
+pub struct Api<C: Http> {
+    client: C,
+}
+impl<C: Http> Api<C> {
+    pub async fn items(&self, item: &c::Item) -> (u16, Vec<c::Item>) {
+        self.client.get("/items").await
+    }
+}
+"#,
+                    "pub struct Item;",
+                );
+                let types = Module {
+                    classes: [(
+                        "Item".to_owned(),
+                        Class {
+                            name: "Item".into(),
+                            generics: Vec::new(),
+                            fields: Vec::new(),
+                            methods: Vec::new(),
+                            trait_impls: Default::default(),
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Module::default()
+                };
+                let config = PhpConfig::default();
+
+                let php = Emitter::new(&m, &config).with_types(&types).client();
+
+                assert_eq!(php.unsupported, Vec::<String>::new());
+                assert_eq!(
+                    php.code,
+                    "<?php\n\n\ninterface Http {\n    /**\n     * @return array{int, mixed}\n     */\n    public function get(string $uri): array;\n}\n\nclass Api {\n    public function __construct(public Http $client) {}\n\n    /**\n     * @return array{int, array<Item>}\n     */\n    public function items(Item $item): array {\n        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, Item::fromJson(...))])(json_array($this->client->get('/items')));\n    }\n}\n\n"
                 );
             }
 
@@ -199,7 +230,7 @@ impl<T: Plain + Marker> B<T> {
                 assert_eq!(php.unsupported, Vec::<String>::new());
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nrequire_once __DIR__ . '/types.php';\n\ninterface Plain extends Base {\n    abstract public function f(): int;\n}\n\nclass B {\n    public function __construct(public $t) {}\n\n    public function g(): int {\n        return $this->t->f();\n    }\n}\n\n\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nrequire_once __DIR__ . '/types.php';\n\ninterface Plain extends Base {\n    public function f(): int;\n}\n\nclass B {\n    public function __construct(public Plain $t) {}\n\n    public function g(): int {\n        return $this->t->f();\n    }\n}\n\n"
                 );
             }
         }

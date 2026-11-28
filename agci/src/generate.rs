@@ -121,11 +121,22 @@ pub(crate) const PHP_TYPES: &str = "agdb_api/php/src/types.php";
 /// The PHP client generated from [`API`], relative to the repository root.
 pub(crate) const PHP_API: &str = "agdb_api/php/src/api.php";
 
-/// The PHP tests of the builder API, relative to the repository root.
-const PHP_TESTS: &str = "agdb_api/php/tests/query_builder_test.php";
+/// The PHP tests of the builder API, relative to the repository root: PHPUnit
+/// requires the file to be named as the class.
+const PHP_TESTS: &str = "agdb_api/php/tests/QueryBuilderTest.php";
+
+/// The require of [`PHP`] in [`PHP_TESTS`].
+const PHP_MODULE: &str = "../src/query_builder.php";
+
+/// The handwritten PHP of the trait impls the types of [`TESTS`] derive, relative to
+/// [`PHP_TESTS`].
+const PHP_DERIVED: &str = "query_builder_derived.php";
+
+/// The handwritten PHP of [`GLUE`], relative to [`PHP_ROUTES`].
+const PHP_GLUE: &str = "test_server.php";
 
 /// The PHP route tests of the API client, relative to the repository root.
-const PHP_ROUTES: &str = "agdb_api/php/tests/api_test.php";
+const PHP_ROUTES: &str = "agdb_api/php/tests/ApiTest.php";
 
 /// The query builder of the clients from the agdb source: the lowered module is dumped to `dump`
 /// after loading and after each pass as `NN_<pass>.rs.txt`.
@@ -399,14 +410,14 @@ fn emit_php(
 ) -> Result<(), CIError> {
     let php_types = PhpEmitter::new(m, &php_config("")).types();
     let php_builder = PhpEmitter::new(m, &php_config("types")).module();
-    let php_client = php_client(platform, client_m, &dump.join("php_client"), errors)?;
-    let php_tests =
-        PhpEmitter::new(m, &php_config("")).tests("QueryBuilderTest", "", &[(DERIVED, "")]);
-    let php_route_tests = PhpEmitter::new(routes, &php_config("test_server")).tests(
-        "ApiTest",
-        "",
-        &[(API, ""), (GLUE, "")],
+    let php_client = php_client(platform, client_m, m, &dump.join("php_client"), errors)?;
+    let php_tests = PhpEmitter::new(m, &php_config("")).tests(
+        "QueryBuilderTest",
+        PHP_MODULE,
+        &[(DERIVED, PHP_DERIVED)],
     );
+    let php_route_tests =
+        PhpEmitter::new(routes, &php_config("")).tests("ApiTest", "", &[(GLUE, PHP_GLUE)]);
 
     let fs = platform.fs();
     fs.write(Path::new(root).join(PHP_TYPES), php_types.code)?;
@@ -436,10 +447,12 @@ fn emit_php(
     Ok(())
 }
 
-/// The PHP client module `m` after its passes, dumped to `dump`.
+/// The PHP client module `m` after its passes, dumped to `dump`, using the `types` of the
+/// builder module.
 fn php_client(
     platform: &impl Platform,
     mut m: Module,
+    types: &Module,
     dump: &Path,
     errors: &mut Vec<agsource::Error>,
 ) -> Result<agsource::codegen::php::Php, CIError> {
@@ -455,7 +468,9 @@ fn php_client(
         .with(EraseCasts)
         .with(RemoveDeadHelpers);
     run_from(platform, &mut m, &passes, dump, 5, errors)?;
-    Ok(PhpEmitter::new(&m, &php_config("types")).client())
+    Ok(PhpEmitter::new(&m, &php_config("types"))
+        .with_types(types)
+        .client())
 }
 
 /// The PHP config: the namespace and optional types require path.

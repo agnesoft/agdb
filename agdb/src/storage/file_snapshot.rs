@@ -1,5 +1,5 @@
 use super::page_cache::CACHE_PAGE_SIZE;
-use super::page_cache::PageCache;
+use super::page_cache::PageCaches;
 use crate::DbError;
 use agplatform::Fs;
 use agplatform::Platform;
@@ -24,19 +24,17 @@ pub(crate) struct FileShared<P: Platform> {
     // WHY: set by the first snapshot, before the first write transaction, so that no
     // write goes unrecorded.
     recording: AtomicBool,
-    caching: AtomicBool,
+    cache: PageCaches,
     newest: AtomicU64,
     state: Mutex<FileState>,
 }
 
 struct FileState {
-    cache: Option<PageCache>,
-    // WHY: odd while the writer writes the file and changes with every write, so a reader
-    // does not cache a page that a write overlapped.
-    seq: u64,
     versions: VecDeque<(u64, Records)>,
     spare: Option<Records>,
-    pins: BTreeMap<u64, usize>,
+    // WHY: sorted by version; a deque keeps its capacity, unlike a map that allocates
+    // with every snapshot after the previous one was dropped.
+    pins: VecDeque<(u64, usize)>,
     committed: u64,
 }
 
@@ -131,12 +129,21 @@ impl Records {
 }
 
 impl FileState {
+    fn pin(&mut self, version: u64) {
+        match self
+            .pins
+            .binary_search_by_key(&version, |&(pinned, _)| pinned)
+        {
+            Ok(at) => self.pins[at].1 += 1,
+            Err(at) => self.pins.insert(at, (version, 1)),
+        }
+    }
+
     fn prune(&mut self) -> u64 {
         let oldest = self
             .pins
-            .keys()
-            .next()
-            .map_or(self.committed, |&oldest| oldest.min(self.committed));
+            .front()
+            .map_or(self.committed, |&(oldest, _)| oldest.min(self.committed));
 
         while self
             .versions
@@ -164,14 +171,12 @@ impl<P: Platform> FileShared<P> {
         Self {
             file,
             recording: AtomicBool::new(false),
-            caching: AtomicBool::new(false),
+            cache: PageCaches::new(),
             newest: AtomicU64::new(0),
             state: Mutex::new(FileState {
-                cache: None,
-                seq: 0,
                 versions: VecDeque::new(),
                 spare: None,
-                pins: BTreeMap::new(),
+                pins: VecDeque::new(),
                 committed: 0,
             }),
         }
@@ -180,31 +185,18 @@ impl<P: Platform> FileShared<P> {
     fn lock(&self) -> MutexGuard<'_, FileState> {
         self.state.lock().unwrap_or_else(|poisoned| {
             self.state.clear_poison();
-            let mut state = poisoned.into_inner();
-
-            if let Some(cache) = &mut state.cache {
-                cache.clear();
-            }
-
-            state
+            poisoned.into_inner()
         })
     }
 
     #[cfg(test)]
     pub(crate) fn has_cache(&self) -> bool {
-        self.lock().cache.is_some()
+        self.cache.is_active()
     }
 
     #[cfg(test)]
     pub(crate) fn poison(&self) {
-        let _ = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    let _guard = self.state.lock().unwrap();
-                    panic!("poison");
-                })
-                .join()
-        });
+        self.cache.poison();
     }
 
     #[cfg(test)]
@@ -218,13 +210,11 @@ impl<P: Platform> FileShared<P> {
 
     #[cfg(test)]
     pub(crate) fn is_poisoned(&self) -> bool {
-        self.state.is_poisoned()
+        self.cache.is_poisoned()
     }
 
-    pub(crate) fn set_cache(&self, cache: Option<PageCache>) {
-        let mut state = self.lock();
-        self.caching.store(cache.is_some(), Ordering::Relaxed);
-        state.cache = cache;
+    pub(crate) fn set_cache(&self, capacity: Option<u64>) {
+        self.cache.set(capacity);
     }
 
     pub(crate) fn recording(&self) -> bool {
@@ -257,21 +247,7 @@ impl<P: Platform> FileShared<P> {
     }
 
     pub(crate) fn write<T>(&self, pos: u64, end: u64, f: impl FnOnce(&FileHandle<P>) -> T) -> T {
-        // WHY: only the writer sets the cache, so it cannot appear meanwhile.
-        if !self.caching.load(Ordering::Relaxed) {
-            return f(&self.file);
-        }
-
-        self.lock().seq += 1;
-        let result = f(&self.file);
-        let mut state = self.lock();
-
-        if let Some(cache) = &mut state.cache {
-            cache.invalidate(pos, end);
-        }
-
-        state.seq += 1;
-        result
+        self.cache.write(pos, end, || f(&self.file))
     }
 
     pub(crate) fn read(
@@ -285,13 +261,9 @@ impl<P: Platform> FileShared<P> {
             return Ok(());
         }
 
-        let mut state = None;
-
-        if cached
-            && self.caching.load(Ordering::Relaxed)
-            && cacheable(pos, pos + buffer.len() as u64)
-        {
-            state = Some(self.read_cached(self.lock(), pos, buffer)?);
+        if cached && self.cache.is_active() && cacheable(pos, pos + buffer.len() as u64) {
+            self.cache
+                .read(pos, buffer, |pos, buffer| self.read_file(pos, buffer))?;
         } else {
             self.read_file(pos, buffer)?;
         }
@@ -301,9 +273,8 @@ impl<P: Platform> FileShared<P> {
         if let Some(version) = version
             && version < self.newest.load(Ordering::Acquire)
         {
-            let state = state.get_or_insert_with(|| self.lock());
-
-            for (_, records) in state
+            for (_, records) in self
+                .lock()
                 .versions
                 .iter()
                 .rev()
@@ -314,45 +285,6 @@ impl<P: Platform> FileShared<P> {
         }
 
         Ok(())
-    }
-
-    fn read_cached<'a>(
-        &'a self,
-        mut guard: MutexGuard<'a, FileState>,
-        pos: u64,
-        buffer: &mut [u8],
-    ) -> Result<MutexGuard<'a, FileState>, DbError> {
-        let end = pos + buffer.len() as u64;
-        let mut page_buffer = Vec::new();
-
-        for page in pos / CACHE_PAGE_SIZE..=(end - 1) / CACHE_PAGE_SIZE {
-            let page_pos = page * CACHE_PAGE_SIZE;
-            let from = pos.max(page_pos);
-            let to = end.min(page_pos + CACHE_PAGE_SIZE);
-            let target = &mut buffer[(from - pos) as usize..(to - pos) as usize];
-            let in_page = (from - page_pos) as usize..(to - page_pos) as usize;
-
-            if let Some(bytes) = guard.cache.as_mut().and_then(|cache| cache.get(page)) {
-                target.copy_from_slice(&bytes[in_page]);
-                continue;
-            }
-
-            let seq = guard.seq;
-            drop(guard);
-            page_buffer.resize(CACHE_PAGE_SIZE as usize, 0);
-            self.read_file(page_pos, &mut page_buffer)?;
-            target.copy_from_slice(&page_buffer[in_page]);
-            guard = self.lock();
-
-            if guard.seq == seq
-                && seq.is_multiple_of(2)
-                && let Some(cache) = &mut guard.cache
-            {
-                cache.insert(page, &page_buffer);
-            }
-        }
-
-        Ok(guard)
     }
 
     fn read_file(&self, pos: u64, buffer: &mut [u8]) -> Result<(), DbError> {
@@ -373,6 +305,7 @@ impl<P: Platform> FileShared<P> {
 trait Source: Send + Sync {
     fn read(&self, version: u64, pos: u64, buffer: &mut [u8]) -> Result<(), DbError>;
     fn unpin(&self, version: u64);
+    fn stop_recording_if_sole(&self, version: u64) -> bool;
 }
 
 impl<P: Platform> Source for FileShared<P> {
@@ -380,14 +313,28 @@ impl<P: Platform> Source for FileShared<P> {
         FileShared::read(self, pos, buffer, true, Some(version))
     }
 
+    fn stop_recording_if_sole(&self, version: u64) -> bool {
+        let state = self.lock();
+        let sole = state.pins.len() == 1 && state.pins[0] == (version, 1);
+
+        if sole {
+            self.recording.store(false, Ordering::Relaxed);
+        }
+
+        sole
+    }
+
     fn unpin(&self, version: u64) {
         let mut state = self.lock();
 
-        if let Some(count) = state.pins.get_mut(&version) {
-            *count -= 1;
+        if let Ok(at) = state
+            .pins
+            .binary_search_by_key(&version, |&(pinned, _)| pinned)
+        {
+            state.pins[at].1 -= 1;
 
-            if *count == 0 {
-                state.pins.remove(&version);
+            if state.pins[at].1 == 0 {
+                state.pins.remove(at);
                 self.newest.store(state.prune(), Ordering::Release);
             }
         }
@@ -414,7 +361,7 @@ impl FileSnapshot {
         }
 
         // WHY: a pin only keeps more records, nothing to prune.
-        *shared.lock().pins.entry(version).or_default() += 1;
+        shared.lock().pin(version);
 
         Self {
             source: Arc::clone(shared) as Arc<dyn Source>,
@@ -425,6 +372,12 @@ impl FileSnapshot {
 
     pub(crate) fn len(&self) -> u64 {
         self.len
+    }
+
+    /// Stops recording the old bytes if this is the only snapshot, for a commit that
+    /// keeps readers from taking it. The next snapshot records again.
+    pub(crate) fn stop_recording_if_sole(&self) -> bool {
+        self.source.stop_recording_if_sole(self.version)
     }
 
     pub(crate) fn read(&self, pos: u64, len: u64) -> Result<Vec<u8>, DbError> {

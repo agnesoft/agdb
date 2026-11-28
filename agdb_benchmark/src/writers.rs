@@ -58,7 +58,7 @@ impl<S: StorageData> Writer<S> {
 
     fn write_post(&mut self, title: &str, body: &str) -> BenchResult<()> {
         let duration = measured(|| {
-            self.db.0.write()?.transaction_mut(|t| -> BenchResult<()> {
+            self.db.0.transaction_mut(|t| -> BenchResult<()> {
                 let id = t
                     .exec_mut(
                         QueryBuilder::insert()
@@ -95,7 +95,7 @@ impl<S: StorageData> Writer<S> {
     fn write_comment(&mut self, body: &str) -> BenchResult<bool> {
         if let Some(post_id) = self.last_post()? {
             let duration = measured(|| {
-                self.db.0.write()?.transaction_mut(|t| -> BenchResult<()> {
+                self.db.0.transaction_mut(|t| -> BenchResult<()> {
                     let id = t
                         .exec_mut(
                             QueryBuilder::insert()
@@ -134,7 +134,6 @@ impl<S: StorageData> Writer<S> {
         if let Some(post) = self
             .db
             .0
-            .read()?
             .exec(
                 QueryBuilder::search()
                     .depth_first()
@@ -296,42 +295,41 @@ pub(crate) fn start_post_writers<S: StorageData + Send + Sync + 'static>(
 ) -> BenchResult<Writers<S>> {
     let start = Instant::now();
     let tasks =
-        db.0.read()?
-            .exec(
-                QueryBuilder::search()
-                    .from("users")
-                    .limit(config.posters.count)
-                    .where_()
-                    .neighbor()
-                    .query(),
-            )?
-            .elements
-            .into_iter()
-            .map(|e| {
-                let id = e.id;
-                let db = db.clone();
-                let write_delay = Duration::from_millis(if config.posters.delay_ms == 0 {
-                    0
-                } else {
-                    config.posters.delay_ms % id.0 as u64
-                });
-                let posts = config.posters.posts;
-                let title = config.posters.title.to_string();
-                let body = config.posters.body.to_string();
+        db.0.exec(
+            QueryBuilder::search()
+                .from("users")
+                .limit(config.posters.count)
+                .where_()
+                .neighbor()
+                .query(),
+        )?
+        .elements
+        .into_iter()
+        .map(|e| {
+            let id = e.id;
+            let db = db.clone();
+            let write_delay = Duration::from_millis(if config.posters.delay_ms == 0 {
+                0
+            } else {
+                config.posters.delay_ms % id.0 as u64
+            });
+            let posts = config.posters.posts;
+            let title = config.posters.title.to_string();
+            let body = config.posters.body.to_string();
 
-                tokio::task::spawn(async move {
-                    let mut writer = Writer::new(id, db);
+            tokio::task::spawn(async move {
+                let mut writer = Writer::new(id, db);
 
-                    for i in 0..posts {
-                        let _ = writer.write_post(&format!("{title} {i}"), &format!("{body} {i}"));
-                        tokio::time::sleep(write_delay).await;
-                    }
+                for i in 0..posts {
+                    let _ = writer.write_post(&format!("{title} {i}"), &format!("{body} {i}"));
+                    tokio::time::sleep(write_delay).await;
+                }
 
-                    writer.end = start.elapsed();
-                    writer
-                })
+                writer.end = start.elapsed();
+                writer
             })
-            .collect::<Vec<JoinHandle<Writer<S>>>>();
+        })
+        .collect::<Vec<JoinHandle<Writer<S>>>>();
 
     Ok(Writers { tasks })
 }
@@ -342,49 +340,48 @@ pub(crate) fn start_comment_writers<S: StorageData + Send + Sync + 'static>(
 ) -> BenchResult<Writers<S>> {
     let start = Instant::now();
     let tasks =
-        db.0.read()?
-            .exec(
-                QueryBuilder::search()
-                    .from("users")
-                    .offset(config.posters.count)
-                    .limit(config.commenters.count)
-                    .where_()
-                    .neighbor()
-                    .query(),
-            )?
-            .elements
-            .into_iter()
-            .map(|e| {
-                let id = e.id;
-                let db = db.clone();
-                let write_delay = Duration::from_millis(if config.commenters.delay_ms == 0 {
-                    0
-                } else {
-                    config.commenters.delay_ms % id.0 as u64
-                });
-                let comments = config.commenters.comments;
-                let body = config.commenters.body.to_string();
+        db.0.exec(
+            QueryBuilder::search()
+                .from("users")
+                .offset(config.posters.count)
+                .limit(config.commenters.count)
+                .where_()
+                .neighbor()
+                .query(),
+        )?
+        .elements
+        .into_iter()
+        .map(|e| {
+            let id = e.id;
+            let db = db.clone();
+            let write_delay = Duration::from_millis(if config.commenters.delay_ms == 0 {
+                0
+            } else {
+                config.commenters.delay_ms % id.0 as u64
+            });
+            let comments = config.commenters.comments;
+            let body = config.commenters.body.to_string();
 
-                tokio::task::spawn(async move {
-                    let mut writer = Writer::new(id, db);
-                    let mut written = 0;
+            tokio::task::spawn(async move {
+                let mut writer = Writer::new(id, db);
+                let mut written = 0;
 
-                    while written != comments {
-                        if writer
-                            .write_comment(&format!("{body} {written}"))
-                            .unwrap_or(false)
-                        {
-                            written += 1;
-                        }
-
-                        tokio::time::sleep(write_delay).await;
+                while written != comments {
+                    if writer
+                        .write_comment(&format!("{body} {written}"))
+                        .unwrap_or(false)
+                    {
+                        written += 1;
                     }
 
-                    writer.end = start.elapsed();
-                    writer
-                })
+                    tokio::time::sleep(write_delay).await;
+                }
+
+                writer.end = start.elapsed();
+                writer
             })
-            .collect::<Vec<JoinHandle<Writer<S>>>>();
+        })
+        .collect::<Vec<JoinHandle<Writer<S>>>>();
 
     Ok(Writers { tasks })
 }

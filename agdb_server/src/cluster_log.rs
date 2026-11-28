@@ -93,7 +93,7 @@ impl ClusterLog {
     }
 
     pub(crate) async fn cluster_log(&self) -> ServerResult<(u64, u64, u64)> {
-        self.0.transaction_mut(|t| {
+        self.0.transaction(|t| {
             if let Some(e) = t
                 .exec(
                     QueryBuilder::select()

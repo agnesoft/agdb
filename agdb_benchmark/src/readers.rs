@@ -53,7 +53,7 @@ impl<S: StorageData> Reader<S> {
     fn read_comments(&mut self, limit: u64) -> BenchResult<bool> {
         if let Some(post_id) = self.last_post()? {
             let duration = measured(|| {
-                let _comments = self.db.0.read()?.exec(
+                let _comments = self.db.0.exec(
                     QueryBuilder::select()
                         .ids(
                             QueryBuilder::search()
@@ -80,7 +80,7 @@ impl<S: StorageData> Reader<S> {
         let mut result = false;
 
         let duration = measured(|| {
-            let posts = self.db.0.read()?.exec(
+            let posts = self.db.0.exec(
                 QueryBuilder::select()
                     .ids(
                         QueryBuilder::search()
@@ -109,7 +109,6 @@ impl<S: StorageData> Reader<S> {
         if let Some(post) = self
             .db
             .0
-            .read()?
             .exec(
                 QueryBuilder::search()
                     .depth_first()

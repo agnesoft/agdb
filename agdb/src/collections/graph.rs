@@ -21,7 +21,8 @@ pub(crate) const GRAPH_SIZE: usize = 2 * RECORDS_SIZE;
 // [previous edge from][previous edge to] then [data u64], 32 B with
 // `U32` ids, 64 B with `U64` ones (8 B of 0 at the end).
 // Free: [VACANT][next free slot][previous free slot] in fields of the
-// width, VACANT all ones for a node and 0 (no node) for an edge.
+// width, VACANT all ones for a node and 0 (no node) for an edge. The
+// previous free slot of the head is stale and never read.
 const NODE_SHIFT: u32 = 5;
 const NODE_FIRST: u64 = 0;
 const NODE_COUNT: u64 = 16;
@@ -737,19 +738,21 @@ impl Records {
     fn unlink(&mut self, view: &mut impl ViewMut, slot: u64) -> Result<(), DbError> {
         let width = self.width;
         let next = self.get(view, slot, width)?;
-        let previous = self.get(view, slot, 2 * width)?;
+        self.frees -= 1;
 
-        if previous == 0 {
+        // WHY: skipping the new head's previous saves touching its page
+        if slot == self.free {
             self.free = next;
-        } else {
-            self.set(view, previous, width, next)?;
+            return Ok(());
         }
+
+        let previous = self.get(view, slot, 2 * width)?;
+        self.set(view, previous, width, next)?;
 
         if next != 0 {
             self.set(view, next, 2 * width, previous)?;
         }
 
-        self.frees -= 1;
         Ok(())
     }
 
@@ -889,10 +892,14 @@ pub(crate) mod tests {
 
         while slot != 0 {
             assert!(free.insert(slot));
-            assert_eq!(
-                records.get(view, slot, 2 * records.width).unwrap(),
-                previous
-            );
+
+            if previous != 0 {
+                assert_eq!(
+                    records.get(view, slot, 2 * records.width).unwrap(),
+                    previous
+                );
+            }
+
             previous = slot;
             slot = records.get(view, slot, records.width).unwrap();
         }
@@ -1203,7 +1210,8 @@ pub(crate) mod tests {
                         graph.insert_edge(view, alloc, DbId(2), DbId(2))?;
                         graph.remove_node(view, DbId(5), discard)?;
                         graph.remove_node(view, DbId(9), discard)?;
-                        graph.insert_node_at(view, alloc, DbId(5))?;
+                        graph.remove_node(view, DbId(11), discard)?;
+                        graph.insert_node_at(view, alloc, DbId(9))?;
                         graph.next_free(view, false, graph.free_head(false))?;
                         graph.insert_node_at(view, alloc, DbId(40))?;
                         graph.insert_edge_at(view, alloc, DbId(-30), DbId(2), DbId(3))?;

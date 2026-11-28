@@ -14,13 +14,12 @@ use agdb_api::ServerDatabase as ServerDatabaseStat;
 use reqwest::Client;
 use reqwest::ClientBuilder;
 use std::sync::Arc;
-use std::sync::RwLock;
 
 pub(crate) const BENCHMARK_USERNAME: &str = "agdb_benchmark";
 pub(crate) const BENCHMARK_PASSWORD: &str = "agdb_benchmark";
 pub(crate) const BENCHMARK_DATABASE: &str = "benchmark";
 
-pub(crate) struct Database<S: StorageData>(pub(crate) Arc<RwLock<DbImpl<S>>>);
+pub(crate) struct Database<S: StorageData>(pub(crate) Arc<DbImpl<S>>);
 
 pub(crate) struct DatabaseSize {
     pub(crate) original: u64,
@@ -44,15 +43,15 @@ impl<S: StorageData> Database<S> {
                 .aliases(["users", "posts"])
                 .query(),
         )?;
-        Ok(Self(Arc::new(RwLock::new(db))))
+        Ok(Self(Arc::new(db)))
     }
 
     pub(crate) fn stat(&mut self, _config: &Config) -> BenchResult<DatabaseSize> {
-        let original_size = self.0.read()?.size();
+        let original_size = self.0.size();
 
-        self.0.write()?.optimize_storage()?;
+        self.0.optimize_storage()?;
 
-        let db_size = self.0.read()?.size();
+        let db_size = self.0.size();
 
         Ok(DatabaseSize {
             original: original_size,

@@ -7,7 +7,6 @@ use super::file_snapshot::FileShared;
 use super::file_snapshot::FileSnapshot;
 use super::file_snapshot::Records;
 use super::overlay::Overlay;
-use super::page_cache::PageCache;
 use super::ranges::Ranges;
 use super::segments::Segments;
 use super::write_ahead_log::WriteAheadLog;
@@ -202,8 +201,22 @@ impl<P: Platform> FileStorageImpl<P> {
     }
 
     pub(crate) fn spill(&mut self, bytes: &Segments) -> Result<(), DbError> {
-        if self.overlay_limit < self.wal.staged_len() + self.overlay.size() {
+        if self.over_overlay_limit() {
             self.write_held(bytes)?;
+        }
+
+        Ok(())
+    }
+
+    fn over_overlay_limit(&self) -> bool {
+        self.overlay_limit < self.wal.staged_len() + self.overlay.size()
+    }
+
+    fn spill_held(&mut self) -> Result<(), DbError> {
+        // WHY: only held changes are written, so no bytes are needed and none are allocated
+        // on every write.
+        if self.over_overlay_limit() {
+            self.write_held(&Segments::default())?;
         }
 
         Ok(())
@@ -497,7 +510,7 @@ impl<P: Platform + Default + 'static> StorageData for FileStorageImpl<P> {
         let (low, high) = (new_len.min(self.len), new_len.max(self.len));
         self.stage_read(low, high)?;
         self.hold_len(new_len);
-        self.spill(&Segments::default())
+        self.spill_held()
     }
 
     fn write(&mut self, pos: u64, bytes: &[u8]) -> Result<(), DbError> {
@@ -509,7 +522,7 @@ impl<P: Platform + Default + 'static> StorageData for FileStorageImpl<P> {
         self.stage_read(pos, end)?;
         self.overlay.write(pos, bytes);
         self.len = self.len.max(end);
-        self.spill(&Segments::default())
+        self.spill_held()
     }
 
     fn set_memory_limit(&mut self, limit: Option<u64>) {
@@ -517,7 +530,7 @@ impl<P: Platform + Default + 'static> StorageData for FileStorageImpl<P> {
 
         if limit != self.memory_limit {
             self.memory_limit = limit;
-            self.shared.set_cache(limit.and_then(PageCache::new));
+            self.shared.set_cache(limit);
         }
     }
 

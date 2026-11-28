@@ -485,10 +485,13 @@ impl<S: StorageData> ConcurrentRoot<S> {
         // in place. The slot stays locked until `publish_in_place`, so readers wait
         // rather than see the placeholder or unflushed bytes, hence only small unsynced commits.
         if Arc::strong_count(&current) == 1
-            && let StorageSnapshot::Segments(bytes) = &current.bytes
-            && bytes.holders() == 2
             && let Some((written, SyncMode::None)) = transaction.written()
             && written <= IN_PLACE
+            && match &current.bytes {
+                StorageSnapshot::Segments(bytes) => bytes.holders() == 2,
+                // WHY: last, as it stops recording the old bytes that no reader can need.
+                StorageSnapshot::File(file) => file.stop_recording_if_sole(),
+            }
         {
             let spare = Snapshots::spare(std::mem::replace(
                 &mut *current,

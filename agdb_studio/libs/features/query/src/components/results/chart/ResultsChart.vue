@@ -291,9 +291,15 @@ const update = (next: ChartConfig) => emit("update:config", next);
   border: 1px solid var(--color-border);
   border-radius: 4px;
   background-color: var(--graph-background);
+  // The widget around it is the frame.
   &.compact {
+    gap: 0.25rem;
     min-height: 0;
-    padding: 0.5rem;
+    padding: 0.25rem;
+    border: none;
+    .head {
+      min-height: 1.25rem;
+    }
   }
 }
 .strip {

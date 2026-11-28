@@ -77,7 +77,14 @@ const run = async (
   await nextTick();
 };
 
-const mountResults = (props: { keepView?: boolean; compact?: boolean } = {}) =>
+const mountResults = (
+  props: {
+    keepView?: boolean;
+    compact?: boolean;
+    toolbarTo?: HTMLElement;
+    collapseViews?: boolean;
+  } = {},
+) =>
   mount(QueryResults, {
     props,
     attachTo: document.body,
@@ -816,6 +823,146 @@ describe("QueryResults", () => {
     expect(wrapper.find("[data-testid=chart-settings-toggle]").exists()).toBe(
       true,
     );
+    wrapper.unmount();
+  });
+
+  it("sums the results up on one line when compact", async () => {
+    const wrapper = mountResults({ compact: true });
+    await run([
+      { result: 2, elements: [el(1), el(-2, 1, 1)] },
+      { result: 1, elements: [el(1)] },
+    ]);
+    expect(wrapper.find("[data-testid=results-chip]").exists()).toBe(false);
+    const summary = wrapper.get(".short-summary");
+    // Element 1 from both queries is counted once, as the graph shows it.
+    expect(summary.text()).toMatch(/^2 queries · 1 nodes · 1 edges/);
+    // The details are read out after the line, as the tooltip shows them.
+    const details = summary.get(".visually-hidden").text();
+    expect(details).toMatch(
+      /^#1 · result: 2 · 1 nodes · 1 edges; #2 · result: 1 · 1 nodes; unique: 2/,
+    );
+    // The run time is shown on the line already, and in the tooltip.
+    expect(details).not.toContain("run at");
+    expect(summary.attributes("title")).toContain("run at");
+    expect(summary.attributes("title")).toContain(
+      "#1 · result: 2 · 1 nodes · 1 edges",
+    );
+    expect(summary.attributes("title")).toContain("unique: 2");
+    await run([{ result: 1, elements: [el(0)] }], ["select", "select.keys"]);
+    expect(wrapper.get(".short-summary").text()).toMatch(/^1 other/);
+    await run([{ result: 42, elements: [] }], ["select", "select.node_count"]);
+    expect(wrapper.get(".short-summary").text()).toMatch(/^result: 42/);
+    wrapper.unmount();
+  });
+
+  it("shows the views and colours as labelled icons when compact", async () => {
+    const wrapper = mountResults({ compact: true });
+    await run([{ result: 1, elements: [el(1)] }]);
+    const table = wrapper.get("[data-testid=view-table]");
+    expect(table.text()).toBe("");
+    expect(table.attributes("aria-label")).toBe("Table");
+    expect(wrapper.get("[data-testid=colors-toggle]").text()).toBe("");
+    await table.trigger("click");
+    expect(table.attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find("[data-testid=results-table]").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("shows the toolbar in a given place", async () => {
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    const wrapper = mountResults({ compact: true, toolbarTo: target });
+    await run([{ result: 1, elements: [el(1)] }]);
+    expect(target.querySelector("[data-testid=results-summary]")).not.toBe(
+      null,
+    );
+    expect(wrapper.element.querySelector("[data-testid=results-summary]")).toBe(
+      null,
+    );
+    expect(wrapper.classes()).toContain("toolbar-elsewhere");
+    wrapper.unmount();
+    target.remove();
+  });
+
+  it("puts the views and the summary in a menu when collapsed", async () => {
+    const wrapper = mountResults({ compact: true, collapseViews: true });
+    await run([
+      { result: 2, elements: [el(1), el(-2, 1, 1)] },
+      { result: 1, elements: [el(1)] },
+    ]);
+    const menu = () => document.querySelector("[data-testid=views-menu]");
+    const toggle = wrapper.get("[data-testid=views-toggle]");
+    expect(toggle.attributes("aria-label")).toBe("View: Graph");
+    expect(wrapper.find("[data-testid=results-summary]").exists()).toBe(false);
+    expect(wrapper.find("[data-testid=view-table]").exists()).toBe(false);
+    expect(menu()).toBe(null);
+
+    await toggle.trigger("click");
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    const summary = menu()?.querySelector("[data-testid=results-summary]");
+    expect(summary?.textContent).toContain("2 queries · 1 nodes · 1 edges");
+    expect(summary?.textContent).toContain("#2 · result: 1 · 1 nodes");
+    // Focus is on the view shown.
+    expect(document.activeElement?.getAttribute("data-testid")).toBe(
+      "view-graph",
+    );
+
+    menu()?.querySelector<HTMLElement>("[data-testid=view-table]")?.click();
+    await nextTick();
+    expect(menu()).toBe(null);
+    expect(wrapper.find("[data-testid=results-table]").exists()).toBe(true);
+    expect(toggle.attributes("aria-label")).toBe("View: Table");
+    expect(document.activeElement).toBe(toggle.element);
+    wrapper.unmount();
+  });
+
+  it("closes the views menu on Escape and on a click outside", async () => {
+    const wrapper = mountResults({ compact: true, collapseViews: true });
+    await run([{ result: 1, elements: [el(1)] }]);
+    const menu = () => document.querySelector("[data-testid=views-menu]");
+    const toggle = wrapper.get("[data-testid=views-toggle]");
+    await toggle.trigger("click");
+    // One query: the line says it all, without the per-query lines.
+    expect(menu()?.querySelector(".views-summary-line")).toBe(null);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(menu()).toBe(null);
+    expect(document.activeElement).toBe(toggle.element);
+
+    await toggle.trigger("click");
+    // A click right after another one is dropped as the same click.
+    await new Promise((resolve) => setTimeout(resolve));
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true }),
+    );
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(menu()).toBe(null);
+    wrapper.unmount();
+  });
+
+  it("closes the views menu when the views are shown in full", async () => {
+    const wrapper = mountResults({ compact: true, collapseViews: true });
+    await run([{ result: 1, elements: [el(1)] }]);
+    const menu = () => document.querySelector("[data-testid=views-menu]");
+    await wrapper.get("[data-testid=views-toggle]").trigger("click");
+    await wrapper.setProps({ collapseViews: false });
+    // Escape goes on to the colours panel, not to the menu gone.
+    await wrapper.get("[data-testid=colors-toggle]").trigger("click");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(panel(wrapper).exists()).toBe(false);
+    await wrapper.setProps({ collapseViews: true });
+    expect(menu()).toBe(null);
+    wrapper.unmount();
+  });
+
+  it("does not repeat the line in its details for one query", async () => {
+    const wrapper = mountResults({ compact: true });
+    await run([{ result: 1, elements: [el(1)] }]);
+    const summary = wrapper.get(".short-summary");
+    expect(summary.get(".visually-hidden").text()).toBe("");
+    expect(summary.attributes("title")).toMatch(/^run at /);
     wrapper.unmount();
   });
 

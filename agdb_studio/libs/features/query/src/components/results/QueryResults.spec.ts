@@ -966,6 +966,32 @@ describe("QueryResults", () => {
     wrapper.unmount();
   });
 
+  it("keeps offering the summary view while it is the kept view", async () => {
+    const wrapper = mountResults({
+      compact: true,
+      keepView: true,
+      collapseViews: true,
+    });
+    await run([{ result: 42, elements: [] }], ["select", "select.node_count"]);
+    await wrapper.get("[data-testid=view-toggle]").trigger("click");
+    document.querySelector<HTMLElement>("[data-testid=views-scalar]")?.click();
+    await nextTick();
+
+    await run([{ result: 1, elements: [el(1)] }]);
+    expect(wrapper.find("[data-testid=result-scalar]").exists()).toBe(true);
+    const toggle = wrapper.get("[data-testid=view-toggle]");
+    expect(toggle.attributes("aria-label")).toBe("View: Summary");
+
+    await toggle.trigger("click");
+    document.querySelector<HTMLElement>("[data-testid=views-table]")?.click();
+    await nextTick();
+    await toggle.trigger("click");
+    expect(
+      document.querySelector<HTMLElement>("[data-testid=views-scalar]"),
+    ).toBe(null);
+    wrapper.unmount();
+  });
+
   it("charts without a query store entry", async () => {
     const wrapper = mount(QueryResults, {
       global: { provide: { queryId: ref(undefined) } },

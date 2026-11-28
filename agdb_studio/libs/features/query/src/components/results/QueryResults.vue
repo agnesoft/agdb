@@ -161,7 +161,7 @@ const viewOptions = computed(() => {
     { key: "chart", label: "Chart", icon: LuChartColumn },
     { key: "json", label: "JSON", icon: LuBraces },
   ];
-  if (autoView.value === "scalar") {
+  if (autoView.value === "scalar" || view.value === "scalar") {
     options.unshift({ key: "scalar", label: "Summary", icon: LuSigma });
   }
   return options;

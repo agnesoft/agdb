@@ -238,10 +238,14 @@ export const rampColor = (ramp: readonly string[], t: number): string => {
 
 const DIM_ALPHA = 0.25;
 
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+
 /**
  * `custom` replaces the default colour, e.g. from a colour rule; it is kept
  * on hover, as the hover colour could be mistaken for a palette colour.
- * While colours are in use (`colored`), nodes without one are neutral.
+ * While colours are in use (`colored`), nodes without one are neutral. The
+ * selected node (and the add-edge source) keeps its colour undimmed: a halo
+ * marks it instead, so the colour still tells what it is.
  */
 export const getNodeColor = (
   node: GraphNode,
@@ -250,12 +254,6 @@ export const getNodeColor = (
   custom?: string,
   colored = false,
 ): string => {
-  if (node.id === state.selectedId || node.id === state.pendingSourceId) {
-    return theme.selected;
-  }
-  if (node.id === state.hoveredNodeId) {
-    return custom ?? theme.hover;
-  }
   const base =
     custom ??
     (colored
@@ -263,6 +261,12 @@ export const getNodeColor = (
       : node.source === "context"
         ? theme.contextNode
         : theme.node);
+  if (node.id === state.selectedId || node.id === state.pendingSourceId) {
+    return base;
+  }
+  if (node.id === state.hoveredNodeId) {
+    return custom ?? theme.hover;
+  }
   if (hasHover(state) && !state.highlightNodes.has(node.id)) {
     return withAlpha(base, DIM_ALPHA);
   }
@@ -275,15 +279,14 @@ export const getLinkColor = (
   theme: GraphTheme,
   custom?: string,
 ): string => {
-  if (link.id === state.selectedId) {
-    return theme.selected;
-  }
-  if (state.highlightLinks.has(link.id)) {
-    return custom ?? theme.edgeAccent;
-  }
   const base =
     custom ??
     (link.elementSource === "context" ? theme.contextEdge : theme.edge);
+  // The selected edge keeps its colour undimmed; width and particles mark it.
+  if (link.id === state.selectedId) return base;
+  if (state.highlightLinks.has(link.id)) {
+    return custom ?? theme.edgeAccent;
+  }
   if (hasHover(state)) {
     return withAlpha(base, DIM_ALPHA);
   }
@@ -291,12 +294,42 @@ export const getLinkColor = (
 };
 
 export const LINK_WIDTH = 1.5;
-export const LINK_WIDTH_HIGHLIGHT = 3;
+/** The width of the widest edge while edges are sized by a value. */
+export const LINK_WIDTH_MAX = 5;
+/** Selected and hovered edges are this much wider than they would be. */
+export const LINK_HIGHLIGHT_FACTOR = 2;
 
-export const getLinkWidth = (link: GraphLink, state: HighlightState): number =>
-  link.id === state.selectedId || state.highlightLinks.has(link.id)
-    ? LINK_WIDTH_HIGHLIGHT
-    : LINK_WIDTH;
+/** The radius of a default node (the library's `nodeRelSize`). */
+export const NODE_RADIUS = 4;
+/** The radius of the biggest node, as a multiple of the default, while nodes are sized. */
+export const NODE_SIZE_MAX = 4;
+
+/**
+ * The library's `nodeVal` for a size (0 smallest, 1 biggest; undefined is
+ * the default). The library takes the cube root for the radius, so sizes
+ * compare by volume rather than radius, which would exaggerate big values.
+ */
+export const nodeVal = (size: number | undefined): number =>
+  size === undefined ? 1 : (1 + clamp01(size) * (NODE_SIZE_MAX - 1)) ** 3;
+
+/** The radius of a node drawn with `nodeVal(size)`. */
+export const nodeRadius = (size: number | undefined): number =>
+  NODE_RADIUS * Math.cbrt(nodeVal(size));
+
+/** The width of an edge (0 thinnest, 1 widest; undefined is the default). */
+export const getLinkWidth = (
+  link: GraphLink,
+  state: HighlightState,
+  size?: number,
+): number => {
+  const base =
+    size === undefined
+      ? LINK_WIDTH
+      : LINK_WIDTH + clamp01(size) * (LINK_WIDTH_MAX - LINK_WIDTH);
+  return link.id === state.selectedId || state.highlightLinks.has(link.id)
+    ? base * LINK_HIGHLIGHT_FACTOR
+    : base;
+};
 
 /**
  * Assigns a curvature to every link so that parallel edges between the same

@@ -1,5 +1,6 @@
 import type { ResultView } from "@agdb-studio/query/src/utils/resultShape";
 import type { ColorConfig } from "@agdb-studio/query/src/utils/graphColorRules";
+import type { SizeConfig } from "@agdb-studio/query/src/utils/graphSizeRules";
 import type { PinnedDetail } from "@agdb-studio/query/src/composables/types";
 import type { ChartConfig } from "@agdb-studio/query/src/utils/chartConfig";
 
@@ -47,6 +48,8 @@ export type Widget = {
   view?: ResultView;
   /** Graph colouring, as in the query view. */
   colors?: ColorConfig;
+  /** Graph sizing of nodes and edges, as in the query view. */
+  sizes?: SizeConfig;
   /** Element details pinned on the graph, with where their cards were dragged. */
   pins?: PinnedDetail[];
   /** What the chart view shows. */

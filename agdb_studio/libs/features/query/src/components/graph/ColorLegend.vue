@@ -7,17 +7,22 @@ import {
   type LegendScale,
 } from "../../utils/graphColorRules";
 import { rampGradient, type RampName } from "../../utils/graphStyle";
+import type { SizeLegendEntry } from "../../utils/graphSizeRules";
 
 /**
- * What the graph's colours mean, so they never carry meaning on their own.
- * Grouped by where a colour comes from, as the same colour can mean a
- * property value in one group and a query in another.
+ * What the graph's colours and sizes mean, so they never carry meaning on
+ * their own. Colours are grouped by where they come from, as the same colour
+ * can mean a property value in one group and a query in another.
  */
-const props = defineProps<{
-  entries: readonly LegendEntry[];
-  palette: readonly string[];
-  ramps: Readonly<Record<RampName, readonly string[]>>;
-}>();
+const props = withDefaults(
+  defineProps<{
+    entries: readonly LegendEntry[];
+    palette: readonly string[];
+    ramps: Readonly<Record<RampName, readonly string[]>>;
+    sizes?: readonly SizeLegendEntry[];
+  }>(),
+  { sizes: () => [] },
+);
 
 const emit = defineEmits<{ edit: [] }>();
 
@@ -86,13 +91,34 @@ const scaleBackground = (scale: LegendScale) =>
         </li>
       </ul>
     </section>
+    <section v-if="sizes.length" class="legend-group" data-testid="size-legend">
+      <h6 class="legend-title">Size</h6>
+      <ul class="legend-entries" aria-label="Sizes">
+        <li
+          v-for="entry in sizes"
+          :key="entry.target"
+          class="legend-entry"
+          data-testid="size-legend-entry"
+        >
+          <span class="legend-label"
+            >{{ entry.target }}: {{ entry.label }}</span
+          >
+          <span class="legend-scale">
+            <span class="size-dot small" aria-hidden="true"></span>
+            <span class="scale-end">{{ entry.start }}</span>
+            <span class="size-dot big" aria-hidden="true"></span>
+            <span class="scale-end">{{ entry.end }}</span>
+          </span>
+        </li>
+      </ul>
+    </section>
     <button
       type="button"
       class="button button-transparent legend-edit"
       data-testid="color-legend-edit"
       @click="emit('edit')"
     >
-      Edit colours
+      Edit style
     </button>
   </div>
 </template>
@@ -166,5 +192,18 @@ const scaleBackground = (scale: LegendScale) =>
 }
 .legend-label {
   word-break: break-word;
+}
+.size-dot {
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background-color: var(--color-text-muted);
+  &.small {
+    width: 0.3rem;
+    height: 0.3rem;
+  }
+  &.big {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
 }
 </style>

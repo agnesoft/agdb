@@ -5,6 +5,7 @@ import type {
   PaletteSlot,
 } from "@agdb-studio/query/src/utils/graphColorRules";
 import { readChartConfig } from "@agdb-studio/query/src/utils/chartConfig";
+import { readSizeConfig } from "@agdb-studio/query/src/utils/graphSizeRules";
 import { isRampName } from "@agdb-studio/query/src/utils/graphStyle";
 import {
   DEFAULT_WIDGET_SIZE,
@@ -197,6 +198,7 @@ export const readWidget = (value: unknown): Widget | undefined => {
     RESULT_VIEWS.find((v) => v === value.view) ??
     (typeof value.view === "string" ? V1_VIEWS[value.view] : undefined);
   const colors = readColors(value.colors);
+  const sizes = readSizeConfig(value.sizes);
   const pins = readPins(value.pins);
   const chart = readChartConfig(value.chart);
   const refresh = value.refreshSeconds;
@@ -208,6 +210,7 @@ export const readWidget = (value: unknown): Widget | undefined => {
     rows: widgetRows,
     ...(view ? { view } : {}),
     ...(colors ? { colors } : {}),
+    ...(sizes ? { sizes } : {}),
     ...(pins.length ? { pins } : {}),
     ...(chart ? { chart } : {}),
     ...(typeof refresh === "number" && isRefreshInterval(refresh)

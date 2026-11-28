@@ -5,6 +5,7 @@ import {
   LuChartLine,
   LuChartPie,
   LuHash,
+  LuPalette,
 } from "@kalimahapps/vue-icons";
 import {
   ADDITIVE_AGGREGATES,
@@ -33,6 +34,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "update:config": [config: ChartConfig];
+  /** Asks for the title, colours and names (in a dialog of their own). */
+  style: [];
 }>();
 
 const KINDS: { kind: ChartKind; label: string; icon: Component }[] = [
@@ -93,11 +96,19 @@ const unavailable = (aggregate: ChartAggregate): string | undefined => {
 const asAggregate = (value: string) =>
   CHART_AGGREGATES.find((a) => a === value);
 
-const setGroup = (value: string) =>
-  update({
+/**
+ * Groups by another property or by query. The colours and names of items
+ * are keyed by the groups' values (or rows), so they go with the old groups
+ * instead of landing on another property's equal values.
+ */
+const setGroup = (value: string) => {
+  const { colors: _c, names: _n, ...rest } = props.saved ?? props.config;
+  emit("update:config", {
+    ...rest,
     groupBy:
       value === BY_QUERY ? { by: "query" } : { by: "property", key: value },
   });
+};
 
 const setAggregate = (aggregate: ChartAggregate) => {
   if (aggregate === "count") return update({ measure: { aggregate } });
@@ -232,6 +243,17 @@ const selectValue = (event: Event) => (event.target as HTMLSelectElement).value;
     >
       No numeric properties to sum or average.
     </p>
+    <button
+      type="button"
+      class="style-toggle"
+      aria-haspopup="dialog"
+      title="Title, colours and names"
+      data-testid="chart-style-toggle"
+      @click="emit('style')"
+    >
+      <LuPalette aria-hidden="true" />
+      <span>Style</span>
+    </button>
   </div>
 </template>
 
@@ -298,6 +320,27 @@ const selectValue = (event: Event) => (event.target as HTMLSelectElement).value;
       outline: none;
       border-color: var(--color-border-hover);
     }
+  }
+}
+.style-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 1.75rem;
+  padding: 0 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  cursor: pointer;
+  &:hover {
+    background: var(--color-background-mute);
+    color: var(--color-text);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--color-border-hover);
+    outline-offset: 1px;
   }
 }
 .note {

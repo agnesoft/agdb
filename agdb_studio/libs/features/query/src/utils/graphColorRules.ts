@@ -80,7 +80,7 @@ export const numericValue = (value: string): number | undefined => {
 };
 
 /** A gradient end, without float noise such as 0.30000000000000004. */
-const formatScaleEnd = (value: number) =>
+export const formatScaleEnd = (value: number) =>
   value.toLocaleString(undefined, { maximumFractionDigits: 3 });
 
 /** Colouring of a query's graph; kept with the query. */
@@ -115,8 +115,10 @@ export const hasColoring = (config: ColorConfig | undefined): boolean =>
     Object.keys(config.rows).length > 0 ||
     Object.keys(config.elements).length > 0);
 
-const valueOf = (element: GraphElement, key: string): string | undefined =>
-  element.values.find((v) => v.key === key)?.value;
+export const valueOf = (
+  element: GraphElement,
+  key: string,
+): string | undefined => element.values.find((v) => v.key === key)?.value;
 
 /** Where a colour comes from, in the order they override each other. */
 export type ColorSource = "element" | "property" | "query";
@@ -159,7 +161,7 @@ export type ColorOptions = {
 type Match = { key: string; color: ColorRef };
 
 /** Edges have endpoints; nodes have a `source` too, but it says where they came from. */
-const isLink = (element: GraphElement): element is GraphLink =>
+export const isLink = (element: GraphElement): element is GraphLink =>
   "target" in element;
 
 /** A distance rule's start node, if known. */

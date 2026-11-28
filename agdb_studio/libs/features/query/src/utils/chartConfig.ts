@@ -1,5 +1,7 @@
 import type { DbValue, QueryResult } from "@agnesoft/agdb_api";
 import { dbValueToString, dedupeResultElements } from "./graphDataUtils";
+import type { PaletteSlot } from "./graphColorRules";
+import { GRAPH_THEME_FALLBACK } from "./graphStyle";
 
 export const CHART_KINDS = ["bar", "line", "donut", "stat"] as const;
 export type ChartKind = (typeof CHART_KINDS)[number];
@@ -30,7 +32,54 @@ export type ChartConfig = {
   measure: ChartMeasure;
   /** Kept while the chart is another kind, which ignores it. */
   split?: ChartSplit;
+  /** Shown instead of the generated label. */
+  title?: string;
+  /**
+   * The colour of bars (those without one of their own or of their query's
+   * row) and of a single line; other charts ignore it.
+   */
+  color?: PaletteSlot;
+  /**
+   * Colours of groups and series by item key (see `ChartPoint.itemKey`),
+   * over `color` and the defaults. Kept while another kind or split keys its
+   * items otherwise, so they apply again on switching back; a new grouping
+   * drops them (and `names`).
+   */
+  colors?: Record<string, PaletteSlot>;
+  /** Names of groups and series by item key, shown instead of their label. */
+  names?: Record<string, string>;
 };
+
+/** The look of a chart (title, colours, names), apart from what it shows. */
+export const CHART_STYLE_FIELDS = [
+  "title",
+  "color",
+  "colors",
+  "names",
+] as const;
+
+/** Colours in the chart palette (the graph's). */
+export const CHART_PALETTE_SIZE = GRAPH_THEME_FALLBACK.palette.length;
+
+/** Longest custom title kept. */
+export const MAX_CHART_TITLE = 120;
+
+/** Longest name of a bar, slice or line kept. */
+export const MAX_ITEM_NAME = 60;
+
+/**
+ * A chart's colour or name of an item, if one is set: its own entries only,
+ * as item keys are data values (e.g. "constructor").
+ */
+export const ownEntry = <T>(
+  map: Record<string, T> | undefined,
+  key: string | undefined,
+): T | undefined =>
+  map && key !== undefined && Object.hasOwn(map, key) ? map[key] : undefined;
+
+/** A key that can be set on a plain object without touching its prototype. */
+export const isSafeKey = (key: string): boolean =>
+  key !== "" && key !== "__proto__";
 
 /** Whether the chart draws a series per query. */
 export const isSplit = (config: ChartConfig): boolean =>
@@ -61,6 +110,10 @@ export const chartLabel = (config: ChartConfig): string => {
   const label = `${measure} by ${config.groupBy.by === "query" ? "query" : config.groupBy.key}`;
   return isSplit(config) ? `${label}, per query` : label;
 };
+
+/** The chart's custom title, else its generated label. */
+export const chartTitle = (config: ChartConfig): string =>
+  config.title?.trim() || chartLabel(config);
 
 /** The number in a value, if it is one (numbers, and strings that read as one). */
 export const numericValue = (native: unknown): number | undefined => {
@@ -194,13 +247,65 @@ export const readChartConfig = (value: unknown): ChartConfig | undefined => {
   else if (isKey(stored.key)) measure = { aggregate, key: stored.key };
   else return undefined;
 
-  // An unknown split is left out rather than losing the whole chart.
+  // An unknown split or style is left out rather than losing the whole chart.
   const split = isRecord(value.split) && value.split.by === "query";
   return {
     kind,
     groupBy,
     measure,
     ...(split ? { split: { by: "query" } } : {}),
+    ...readChartStyle(value),
+  };
+};
+
+const isSlot = (value: unknown): value is PaletteSlot =>
+  typeof value === "number" &&
+  Number.isInteger(value) &&
+  value >= 0 &&
+  value < CHART_PALETTE_SIZE;
+
+/** Most colours or names kept per chart; old groups' entries pile up. */
+export const MAX_STYLE_ENTRIES = 200;
+
+/**
+ * The entries of a stored map that pass `valid`, if any do: the last ones,
+ * as an entry set again is moved to the end (see `ChartStyle`).
+ */
+const readMap = <T>(
+  value: unknown,
+  valid: (entry: unknown) => entry is T,
+): Record<string, T> | undefined => {
+  if (!isRecord(value)) return undefined;
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, T] => isSafeKey(entry[0]) && valid(entry[1]),
+  );
+  return entries.length
+    ? Object.fromEntries(entries.slice(-MAX_STYLE_ENTRIES))
+    : undefined;
+};
+
+const isName = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+/** The valid style fields of a stored chart; invalid ones are left out. */
+const readChartStyle = (
+  value: Record<string, unknown>,
+): Pick<ChartConfig, (typeof CHART_STYLE_FIELDS)[number]> => {
+  const title = isName(value.title)
+    ? value.title.trim().slice(0, MAX_CHART_TITLE)
+    : undefined;
+  const colors = readMap(value.colors, isSlot);
+  const names = readMap(value.names, isName);
+  if (names) {
+    for (const key of Object.keys(names)) {
+      names[key] = names[key]!.trim().slice(0, MAX_ITEM_NAME);
+    }
+  }
+  return {
+    ...(title ? { title } : {}),
+    ...(isSlot(value.color) ? { color: value.color } : {}),
+    ...(colors ? { colors } : {}),
+    ...(names ? { names } : {}),
   };
 };
 
@@ -229,4 +334,15 @@ export const copyChartConfig = (config: ChartConfig): ChartConfig => ({
   groupBy: { ...config.groupBy },
   measure: { ...config.measure },
   ...(config.split ? { split: { ...config.split } } : {}),
+  ...(config.title ? { title: config.title } : {}),
+  ...(config.color === undefined ? {} : { color: config.color }),
+  ...(config.colors ? { colors: { ...config.colors } } : {}),
+  ...(config.names ? { names: { ...config.names } } : {}),
 });
+
+/** The config without its style: generated title, default colours and names. */
+export const unstyledChart = (config: ChartConfig): ChartConfig => {
+  const rest = { ...config };
+  for (const field of CHART_STYLE_FIELDS) delete rest[field];
+  return rest;
+};

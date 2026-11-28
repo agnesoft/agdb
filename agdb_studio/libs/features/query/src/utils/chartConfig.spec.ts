@@ -5,15 +5,18 @@ vi.mock("@agnesoft/agdb_api", async (importOriginal) => {
 });
 import {
   chartLabel,
+  chartTitle,
   copyChartConfig,
   dbValueNumber,
   isSplit,
   measureLabel,
   numericValue,
+  ownEntry,
   readChartConfig,
   resultKeys,
   showableChart,
   suggestChart,
+  unstyledChart,
   type ChartConfig,
 } from "./chartConfig";
 import { chartElement as el, chartResult as result } from "./chartTestData";
@@ -205,5 +208,94 @@ describe("chartConfig", () => {
     const copy = copyChartConfig(config);
     expect(copy).toEqual(config);
     expect(copy.groupBy).not.toBe(config.groupBy);
+  });
+
+  describe("style", () => {
+    const bar: ChartConfig = {
+      kind: "bar",
+      groupBy: { by: "property", key: "type" },
+      measure: { aggregate: "count" },
+    };
+    const styled: ChartConfig = {
+      ...bar,
+      title: "Stock",
+      color: 2,
+      colors: { book: 4 },
+      names: { book: "Books" },
+    };
+
+    it("shows a custom title, else the generated label", () => {
+      expect(chartTitle(bar)).toBe("Count by type");
+      expect(chartTitle({ ...bar, title: "  Stock " })).toBe("Stock");
+      expect(chartTitle({ ...bar, title: "   " })).toBe("Count by type");
+    });
+
+    it("reads a stored style", () => {
+      expect(readChartConfig(styled)).toEqual(styled);
+      expect(
+        readChartConfig({ ...bar, title: ` ${"x".repeat(200)} ` }),
+      ).toEqual({ ...bar, title: "x".repeat(120) });
+    });
+
+    it("leaves out invalid style entries, keeping the chart", () => {
+      expect(
+        readChartConfig({
+          ...bar,
+          title: 3,
+          color: 7,
+          colors: { book: 1, pen: -1, cup: 1.5, mug: "2", "": 1 },
+          names: { book: "Books", pen: " ", cup: 3 },
+        }),
+      ).toEqual({ ...bar, colors: { book: 1 }, names: { book: "Books" } });
+      expect(
+        readChartConfig({ ...bar, title: "", colors: { a: 9 }, names: [] }),
+      ).toEqual(bar);
+      // No prototype keys; names are trimmed and capped.
+      expect(
+        readChartConfig({
+          ...bar,
+          colors: JSON.parse('{"__proto__": 1, "book": 2}'),
+          names: { book: ` ${"b".repeat(100)} ` },
+        }),
+      ).toEqual({
+        ...bar,
+        colors: { book: 2 },
+        names: { book: "b".repeat(60) },
+      });
+    });
+
+    it("copies the style apart from the original", () => {
+      const copy = copyChartConfig(styled);
+      expect(copy).toEqual(styled);
+      expect(copy.colors).not.toBe(styled.colors);
+      expect(copy.names).not.toBe(styled.names);
+      expect(copyChartConfig({ ...bar, color: 0 })).toEqual({
+        ...bar,
+        color: 0,
+      });
+    });
+
+    it("keeps at most 200 colours or names, the last set", () => {
+      const many = Object.fromEntries(
+        Array.from({ length: 250 }, (_, i) => [`g${i}`, 1]),
+      );
+      const read = readChartConfig({ ...bar, colors: many });
+      expect(Object.keys(read?.colors ?? {})).toHaveLength(200);
+      expect(read?.colors?.g49).toBeUndefined();
+      expect(read?.colors?.g50).toBe(1);
+      expect(read?.colors?.g249).toBe(1);
+    });
+
+    it("reads a map's own entries only", () => {
+      const names = { book: "Books" };
+      expect(ownEntry(names, "book")).toBe("Books");
+      expect(ownEntry(names, "constructor")).toBeUndefined();
+      expect(ownEntry(names, undefined)).toBeUndefined();
+      expect(ownEntry(undefined, "book")).toBeUndefined();
+    });
+
+    it("drops the style", () => {
+      expect(unstyledChart(styled)).toEqual(bar);
+    });
   });
 });

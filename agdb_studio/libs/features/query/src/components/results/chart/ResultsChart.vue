@@ -1,23 +1,36 @@
 <script lang="ts" setup>
 import type { QueryResult } from "@agnesoft/agdb_api";
-import { computed, ref, useTemplateRef } from "vue";
+import { computed, nextTick, ref, useTemplateRef } from "vue";
 import { onClickOutside, useElementSize } from "@vueuse/core";
 import { LuSlidersHorizontal } from "@kalimahapps/vue-icons";
 import {
   chartLabel,
+  chartTitle,
+  isSafeKey,
   isSplit,
+  ownEntry,
   resultKeys,
   showableChart,
   suggestChart,
   type ChartConfig,
 } from "../../../utils/chartConfig";
-import { computeChart, computeSeries } from "../../../utils/chartData";
+import {
+  computeChart,
+  computeSeries,
+  type ChartPoint,
+  type ChartQuery,
+} from "../../../utils/chartData";
 import {
   OTHER_COLOR,
+  distinctSlots,
   formatValue,
+  itemColor,
+  itemName,
   paletteColor,
 } from "../../../utils/chartScale";
+import type { ChartStyleItem } from "./ChartStyle.vue";
 import ChartSettings from "./ChartSettings.vue";
+import ChartStyleDialog from "./ChartStyleDialog.vue";
 import ChartBar from "./ChartBar.vue";
 import ChartLine, { type LineSeries } from "./ChartLine.vue";
 import ChartDonut from "./ChartDonut.vue";
@@ -27,8 +40,8 @@ const props = defineProps<{
   results: QueryResult[];
   /** Unset shows a chart suggested from the results. */
   config?: ChartConfig;
-  /** Labels of the queries of the batch, for charts by query. */
-  queryLabels?: string[];
+  /** The queries of the batch, for charts by query. */
+  queries?: ChartQuery[];
   /** The query has run (else there is nothing to chart yet). */
   ran?: boolean;
   /** Settings in a popover instead of a strip, e.g. on a dashboard widget. */
@@ -44,22 +57,105 @@ const saved = computed(() => props.config ?? suggestChart(props.results));
 const chart = computed(() => showableChart(saved.value));
 const keys = computed(() => resultKeys(props.results));
 const data = computed(() =>
-  computeChart(props.results, chart.value, props.queryLabels),
+  computeChart(props.results, chart.value, props.queries),
 );
-const label = computed(() => chartLabel(chart.value));
+const label = computed(() => chartTitle(chart.value));
 
 /** A line per query of the batch, along the property grouped by. */
 const series = computed(() => {
   const { groupBy, measure } = chart.value;
   if (!isSplit(chart.value) || groupBy.by !== "property") return undefined;
-  return computeSeries(props.results, groupBy.key, measure, props.queryLabels);
+  return computeSeries(
+    props.results,
+    groupBy.key,
+    measure,
+    seriesQueries.value,
+  );
 });
 
+/**
+ * The queries with the colour each line has: the one picked for it, else its
+ * row's, so that the lines left take colours none of these has.
+ */
+const seriesQueries = computed<ChartQuery[]>(() =>
+  props.results.map((_, i) => {
+    const query = props.queries?.[i];
+    const slot =
+      ownEntry(chart.value.colors, query?.rowId ?? `query-${i}`) ?? query?.slot;
+    return {
+      label: query?.label ?? `#${i + 1}`,
+      ...(query?.rowId === undefined ? {} : { rowId: query.rowId }),
+      ...(slot === undefined ? {} : { slot }),
+    };
+  }),
+);
+
 /** Donut slices need a positive share of the whole. */
-const shown = computed(() =>
+const positive = computed(() =>
   chart.value.kind === "donut"
     ? data.value.points.filter((p) => p.value > 0)
     : data.value.points,
+);
+
+/**
+ * The slot an item is drawn in unless one is picked for it: its query's row
+ * colour, else a slice one the others do not have and a bar the chart's
+ * colour. (A line takes its series slot.)
+ */
+const defaultSlot = (point: ChartPoint, index: number): number =>
+  chart.value.kind === "donut"
+    ? (donutSlots.value[index] ?? 0)
+    : (point.defaultSlot ?? chart.value.color ?? 0);
+
+/**
+ * Slices keep apart: those without a picked or row colour take the colours
+ * no other slice has.
+ */
+const donutSlots = computed(() =>
+  // "Other" (always last) is neutral and takes none.
+  distinctSlots(
+    positive.value
+      .filter((p) => !p.other)
+      .map((p) => ownEntry(chart.value.colors, p.itemKey) ?? p.defaultSlot),
+  ),
+);
+
+/** What colours and names can be picked for: bars, slices or lines. */
+const items = computed<ChartStyleItem[]>(() => {
+  const { kind } = chart.value;
+  if (series.value) {
+    return series.value.series.flatMap((s) =>
+      s.itemKey === undefined || !isSafeKey(s.itemKey)
+        ? []
+        : [{ itemKey: s.itemKey, label: s.label, defaultSlot: s.slot ?? 0 }],
+    );
+  }
+  if (kind !== "bar" && kind !== "donut") return [];
+  return positive.value.flatMap((p, i) =>
+    p.itemKey === undefined || p.other || !isSafeKey(p.itemKey)
+      ? []
+      : [
+          {
+            itemKey: p.itemKey,
+            label: p.label,
+            defaultSlot: defaultSlot(p, i),
+            ...(kind === "bar" && p.defaultSlot !== undefined
+              ? { ownDefault: true }
+              : {}),
+          },
+        ],
+  );
+});
+
+/** The points as drawn: with their picked names and colours. */
+const shown = computed(() =>
+  positive.value.map((p, i): ChartPoint => ({
+    ...p,
+    label: itemName(chart.value.names, p, p.label),
+    ...(p.other
+      ? {}
+      : { color: itemColor(chart.value.colors, p, defaultSlot(p, i)) }),
+  })),
 );
 
 /** What the line chart draws: the series, or the one line of the points. */
@@ -70,23 +166,31 @@ const lines = computed<{
   if (series.value) {
     return {
       xs: series.value.xs,
-      series: series.value.series.map((s) => ({
-        key: s.key,
-        label: s.label,
-        short: s.short,
-        color: s.slot === undefined ? OTHER_COLOR : paletteColor(s.slot),
-        values: s.values,
-      })),
+      series: series.value.series.map((s) => {
+        const name = itemName(chart.value.names, s, s.label);
+        return {
+          key: s.key,
+          label: name,
+          // A given name is shown at the line's end, shortened as needed.
+          ...(name === s.label ? { short: s.short } : {}),
+          color:
+            s.slot === undefined
+              ? OTHER_COLOR
+              : itemColor(chart.value.colors, s, s.slot),
+          values: s.values,
+        };
+      }),
     };
   }
   return {
-    xs: shown.value,
+    // Not renamed: the X labels place the points along a number or date axis.
+    xs: positive.value,
     series: [
       {
         key: "value",
         label: label.value,
-        color: paletteColor(0),
-        values: shown.value.map((p) => p.value),
+        color: paletteColor(chart.value.color ?? 0),
+        values: positive.value.map((p) => p.value),
       },
     ],
   };
@@ -145,7 +249,7 @@ const footnote = computed(() => {
     const what = groupBy.by === "query" ? "queries" : "groups";
     notes.push(`${folded} smaller ${what} in "Other"`);
   }
-  const dropped = data.value.points.length - shown.value.length;
+  const dropped = data.value.points.length - positive.value.length;
   if (dropped) {
     const groups = dropped === 1 ? "group" : "groups";
     notes.push(`${dropped} ${groups} of zero or less not shown`);
@@ -161,6 +265,29 @@ const size = computed(() => ({
 }));
 
 const settingsOpen = ref(false);
+/** The title, colours and names, in a dialog (over the popover's place). */
+const styleOpen = ref(false);
+const openStyle = () => {
+  settingsOpen.value = false;
+  styleOpen.value = true;
+};
+
+const root = useTemplateRef<HTMLElement>("root");
+/**
+ * Closes the dialog, giving the focus back to where it was opened from: the
+ * Style button, or (its popover closed) the settings button.
+ */
+const closeStyle = async () => {
+  styleOpen.value = false;
+  await nextTick();
+  root.value
+    ?.querySelector<HTMLElement>(
+      props.compact
+        ? '[data-testid="chart-settings-toggle"]'
+        : '[data-testid="chart-style-toggle"]',
+    )
+    ?.focus();
+};
 const popover = useTemplateRef<HTMLElement>("popover");
 onClickOutside(popover, () => (settingsOpen.value = false));
 
@@ -168,7 +295,12 @@ const update = (next: ChartConfig) => emit("update:config", next);
 </script>
 
 <template>
-  <div class="results-chart" :class="{ compact }" data-testid="results-chart">
+  <div
+    ref="root"
+    class="results-chart"
+    :class="{ compact }"
+    data-testid="results-chart"
+  >
     <ChartSettings
       v-if="!compact"
       class="strip"
@@ -177,6 +309,7 @@ const update = (next: ChartConfig) => emit("update:config", next);
       :keys="keys"
       :queries="results.length"
       @update:config="update"
+      @style="openStyle"
     />
     <div class="head">
       <span class="title" data-testid="chart-title">{{ label }}</span>
@@ -205,6 +338,7 @@ const update = (next: ChartConfig) => emit("update:config", next);
           :keys="keys"
           :queries="results.length"
           @update:config="update"
+          @style="openStyle"
         />
       </div>
     </div>
@@ -241,6 +375,15 @@ const update = (next: ChartConfig) => emit("update:config", next);
         />
       </template>
     </div>
+    <ChartStyleDialog
+      v-if="styleOpen"
+      :config="chart"
+      :saved="saved"
+      :items="items"
+      :generated-title="chartLabel(chart)"
+      @update:config="update"
+      @close="closeStyle"
+    />
     <p v-if="footnote" class="footnote" data-testid="chart-footnote">
       {{ footnote }}
     </p>
@@ -255,7 +398,7 @@ const update = (next: ChartConfig) => emit("update:config", next);
         <thead>
           <tr>
             <td />
-            <th v-for="s in series.series" :key="s.key" scope="col">
+            <th v-for="s in lines.series" :key="s.key" scope="col">
               {{ s.label }}
             </th>
           </tr>
@@ -270,7 +413,11 @@ const update = (next: ChartConfig) => emit("update:config", next);
         </tbody>
       </template>
       <tbody v-else>
-        <tr v-for="point in shown" :key="point.key">
+        <!-- A single line's X labels are its data's, not renamed. -->
+        <tr
+          v-for="point in chart.kind === 'line' ? positive : shown"
+          :key="point.key"
+        >
           <th scope="row">{{ point.label }}</th>
           <td>{{ formatValue(point.value) }}</td>
         </tr>
@@ -348,19 +495,33 @@ const update = (next: ChartConfig) => emit("update:config", next);
   top: 2.25rem;
   right: 0.5rem;
   z-index: var(--z-index-dropdown);
+  // One column that scrolls when the widget is short: wrapping (as the
+  // strip does) would start a second column beside it instead.
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
   width: max-content;
   max-width: min(20rem, calc(100% - 1rem));
   max-height: calc(100% - 2.75rem);
-  overflow: auto;
+  overflow: hidden auto;
   padding: 0.6rem;
   border: 1px solid var(--color-border);
   border-radius: 0.375rem;
   background: var(--color-background);
   box-shadow: 0 4px 12px rgb(0 0 0 / 15%);
+  > :deep(*) {
+    flex-shrink: 0;
+    min-width: 0;
+  }
   :deep(.field) {
     justify-content: space-between;
+  }
+  // The chart types wrap in a narrow widget rather than widen it.
+  :deep(.kinds) {
+    flex-wrap: wrap;
+  }
+  :deep(.style-toggle) {
+    align-self: flex-start;
   }
 }
 .area {

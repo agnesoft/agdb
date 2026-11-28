@@ -29,8 +29,8 @@ describe("chartData", () => {
   it("counts elements by a property, largest first", () => {
     const data = computeChart(shop, byType({ aggregate: "count" }));
     expect(data.points).toEqual([
-      { key: "book", label: "book", value: 2 },
-      { key: "pen", label: "pen", value: 2 },
+      { key: "book", label: "book", value: 2, itemKey: "book" },
+      { key: "pen", label: "pen", value: 2, itemKey: "pen" },
     ]);
     // Element 5 has no type.
     expect(data.skipped).toBe(1);
@@ -92,9 +92,22 @@ describe("chartData", () => {
       groupBy: { by: "query" },
       measure: { aggregate: "count" },
     };
-    expect(computeChart(results, config, ["#1 node_count"]).points).toEqual([
-      { key: "query-0", label: "#1 node_count", value: 40 },
-      { key: "query-1", label: "#2", value: 2 },
+    expect(
+      computeChart(results, config, [
+        { label: "#1 node_count", rowId: "row-a", slot: 3 },
+      ]).points,
+    ).toEqual([
+      // Keyed by the query's row (so its colour and name follow it) and
+      // coloured as the row unless picked.
+      {
+        key: "query-0",
+        label: "#1 node_count",
+        value: 40,
+        itemKey: "row-a",
+        defaultSlot: 3,
+      },
+      // A query without a row is keyed by its place.
+      { key: "query-1", label: "#2", value: 2, itemKey: "query-1" },
     ]);
     expect(
       values(results, {
@@ -249,7 +262,9 @@ describe("chartData", () => {
     ];
 
     it("draws a series per query along shared X, with gaps", () => {
-      const data = computeSeries(days, "day", { aggregate: "count" }, ["#1 a"]);
+      const data = computeSeries(days, "day", { aggregate: "count" }, [
+        { label: "#1 a", rowId: "row-a", slot: 4 },
+      ]);
       expect(data.axis).toBe("date");
       expect(data.xs.map((x) => x.label)).toEqual([
         "2026-01-01",
@@ -261,7 +276,9 @@ describe("chartData", () => {
           key: "query-0",
           label: "#1 a",
           short: "#1",
-          slot: 0,
+          // The row's colour, over its place in the batch.
+          slot: 4,
+          itemKey: "row-a",
           values: [1, 2, undefined],
         },
         // Element 1 counts in each query that returned it.
@@ -269,7 +286,9 @@ describe("chartData", () => {
           key: "query-1",
           label: "#2",
           short: "#2",
+          // Its place's slot, which no row colour has.
           slot: 1,
+          itemKey: "query-1",
           values: [undefined, 1, 1],
         },
       ]);
@@ -306,6 +325,24 @@ describe("chartData", () => {
       expect(data.xs.map((x) => x.label)).toEqual(["even", "odd"]);
       expect(data.series.at(-1)?.values).toEqual([6, 5]);
       expect(data.folded).toBe(3);
+    });
+
+    it("leaves the colours of folded queries to the lines drawn", () => {
+      const batch = Array.from({ length: 7 }, (_, i) =>
+        result([el(i + 1, { type: "a" })]),
+      );
+      // Only the queries folded into Other have row colours.
+      const queries = batch.map((_, i) => ({
+        label: `#${i + 1}`,
+        ...(i >= 4 ? { slot: i - 4 } : {}),
+      }));
+      const data = computeSeries(
+        batch,
+        "type",
+        { aggregate: "count" },
+        queries,
+      );
+      expect(data.series.map((s) => s.slot)).toEqual([0, 1, 2, 3, undefined]);
     });
   });
 });

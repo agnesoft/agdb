@@ -10,6 +10,13 @@ import {
 import { mount } from "@vue/test-utils";
 import QueryGraph from "./QueryGraph.vue";
 import type { ColorRef } from "../../utils/graphColorRules";
+import {
+  GRAPH_THEME_FALLBACK,
+  LINK_WIDTH,
+  nodeRadius,
+  nodeVal,
+} from "../../utils/graphStyle";
+import { HALO_SCALE } from "../../utils/selectionHalo";
 import ForceGraph3D from "3d-force-graph";
 import { nextTick, reactive, ref } from "vue";
 import {
@@ -44,6 +51,8 @@ vi.mock("../../utils/graphDataUtils", () => ({
   ),
 }));
 
+const sceneMock = vi.hoisted(() => ({ add: vi.fn() }));
+
 vi.mock("3d-force-graph", () => {
   const METHODS = [
     "graphData",
@@ -61,7 +70,11 @@ vi.mock("3d-force-graph", () => {
     "linkDirectionalArrowRelPos",
     "linkDirectionalArrowColor",
     "linkDirectionalParticles",
+    "linkDirectionalParticleColor",
     "linkDirectionalParticleWidth",
+    "linkDirectionalParticleSpeed",
+    "nodeVal",
+    "onEngineTick",
     "linkLabel",
     "onNodeHover",
     "onLinkHover",
@@ -82,6 +95,7 @@ vi.mock("3d-force-graph", () => {
     _destructor: vi.fn(),
     // Projects graph coordinates 1:1 to the screen.
     graph2ScreenCoords: vi.fn((x: number, y: number) => ({ x, y })),
+    scene: vi.fn(() => sceneMock),
   };
   for (const method of METHODS) {
     instance[method] = vi.fn().mockReturnValue(instance);
@@ -384,6 +398,8 @@ describe("QueryGraph", () => {
       paletteSize: ref(5),
       colorResolver: ref({}),
       colorOf: vi.fn((): ColorRef | undefined => undefined),
+      sizeResolver: ref({}),
+      sizeOf: vi.fn((_element: object): number | undefined => undefined),
       clickNode: vi.fn(),
       openMenu: vi.fn(),
       closeMenu: vi.fn(),
@@ -477,6 +493,29 @@ describe("QueryGraph", () => {
       actions.pendingEdgeSourceId.value = 1;
       await nextTick();
       expect(instance?.linkColor.mock.calls.length).toBe(before + 2);
+      wrapper.unmount();
+    });
+
+    it("runs particles along the selected edge, keeping its colour", async () => {
+      const { wrapper, actions, instance } = mountWithActions();
+      const latest = (name: string) =>
+        instance?.[name].mock.lastCall?.[0] as (link: object) => unknown;
+      expect(latest("linkDirectionalParticles")(link)).toBe(0);
+      actions.selectedId.value = link.id;
+      await nextTick();
+      expect(latest("linkDirectionalParticles")(link)).toBe(4);
+      // Wider than the (highlighted) edge, so the particles show around it.
+      expect(latest("linkDirectionalParticleWidth")(link)).toBe(
+        (latest("linkWidth")(link) as number) + 2,
+      );
+      const other = { ...link, id: -9 };
+      expect(latest("linkDirectionalParticleWidth")(other)).toBe(2);
+      expect(latest("linkDirectionalParticleColor")(link)).toBe(
+        GRAPH_THEME_FALLBACK.selected,
+      );
+      expect(latest("linkDirectionalParticleColor")(other)).toBe(
+        latest("linkColor")(other),
+      );
       wrapper.unmount();
     });
 
@@ -624,6 +663,136 @@ describe("QueryGraph", () => {
         await nextTick();
         await runFrame();
         expect(frames).toHaveLength(0);
+        wrapper.unmount();
+      });
+
+      type Halo = {
+        visible: boolean;
+        position: { x: number; y: number };
+        scale: { x: number };
+      };
+      /** The selection halo and the add-edge source halo, as added to the scene. */
+      const halos = () => {
+        const [selection, source] = (sceneMock.add.mock.calls[0] ??
+          []) as Halo[];
+        return { selection: selection!, source: source! };
+      };
+
+      it("puts a halo around the selected node and the add-edge source", async () => {
+        const { actions, a } = laidOut();
+        const { wrapper } = mountWithActions(actions);
+        const { selection, source } = halos();
+        expect(selection.visible).toBe(false);
+        expect(source.visible).toBe(false);
+
+        actions.selectedId.value = 1;
+        await nextTick();
+        await runFrame();
+        expect(selection.visible).toBe(true);
+        expect(selection.position).toMatchObject({ x: 10, y: 20 });
+        // Follows the node while it is selected.
+        a.x = 30;
+        await runFrame();
+        expect(selection.position.x).toBe(30);
+
+        // Adding an edge from another node marks both.
+        actions.pendingEdgeSourceId.value = 2;
+        await nextTick();
+        await runFrame();
+        expect(source.visible).toBe(true);
+        expect(source.position).toMatchObject({ x: 50, y: 60 });
+        expect(selection.visible).toBe(true);
+        // From the selected node: one halo, the source's.
+        actions.pendingEdgeSourceId.value = 1;
+        await nextTick();
+        await runFrame();
+        expect(source.position.x).toBe(30);
+        expect(selection.visible).toBe(false);
+
+        actions.pendingEdgeSourceId.value = undefined;
+        actions.selectedId.value = -3;
+        await nextTick();
+        await runFrame();
+        expect(selection.visible).toBe(false);
+        expect(source.visible).toBe(false);
+        expect(frames).toHaveLength(0);
+        wrapper.unmount();
+      });
+
+      it("stops following a selected node the graph doesn't show", async () => {
+        const { actions } = laidOut();
+        const { wrapper } = mountWithActions(actions);
+        actions.selectedId.value = 99;
+        await nextTick();
+        await runFrame();
+        expect(halos().selection.visible).toBe(false);
+        expect(frames).toHaveLength(0);
+        wrapper.unmount();
+      });
+
+      it("sizes nodes and edges, the halo around the sized node", async () => {
+        const { actions, a, edge } = laidOut();
+        actions.sizeOf.mockImplementation((element: object) =>
+          (element as { id: number }).id === 1 ? 1 : undefined,
+        );
+        const { wrapper, instance } = mountWithActions(actions);
+        const latest = (name: string) =>
+          instance?.[name].mock.lastCall?.[0] as (element: object) => number;
+        expect(latest("nodeVal")(a)).toBe(nodeVal(1));
+        expect(latest("nodeVal")({ ...a, id: 2 })).toBe(1);
+        expect(latest("linkWidth")(edge)).toBe(LINK_WIDTH);
+
+        const halo = halos().selection;
+        actions.selectedId.value = 1;
+        await nextTick();
+        await runFrame();
+        expect(halo.scale.x).toBeCloseTo(nodeRadius(1) * HALO_SCALE);
+        wrapper.unmount();
+      });
+
+      it("keeps the halo and the selected edge's particles still with reduced motion", async () => {
+        vi.stubGlobal(
+          "matchMedia",
+          vi.fn((query: string) => ({
+            matches: query.includes("reduced-motion"),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          })),
+        );
+        const { actions, a, edge } = laidOut();
+        const { wrapper, instance, handler } = mountWithActions(actions);
+        const { selection } = halos();
+        actions.selectedId.value = 1;
+        await nextTick();
+        await runFrame();
+        expect(selection.visible).toBe(true);
+        // Nothing pulses, so no frame is asked for until the layout moves.
+        expect(frames).toHaveLength(0);
+        a.x = 40;
+        handler("onEngineTick")();
+        await runFrame();
+        expect(selection.position.x).toBe(40);
+        expect(frames).toHaveLength(0);
+
+        actions.selectedId.value = edge.id;
+        await nextTick();
+        const speed = instance?.linkDirectionalParticleSpeed.mock
+          .lastCall?.[0] as (link: object) => number;
+        expect(speed(edge)).toBe(0);
+        expect(speed({ ...edge, id: -9 })).toBeGreaterThan(0);
+        wrapper.unmount();
+      });
+
+      it("waits with the halo until the selected node is laid out", async () => {
+        const actions = makeActions();
+        const { wrapper } = mountWithActions(actions);
+        const halo = halos().selection;
+        actions.selectedId.value = 1;
+        await nextTick();
+        await runFrame();
+        expect(halo.visible).toBe(false);
+        // Keeps checking until the layout places the node.
+        expect(frames).toHaveLength(1);
         wrapper.unmount();
       });
 

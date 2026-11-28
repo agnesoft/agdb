@@ -3,7 +3,8 @@ import { mount } from "@vue/test-utils";
 import { ref, type Ref } from "vue";
 import { useAdmin } from "@agdb-studio/router/src/admin";
 
-const { data, observer } = vi.hoisted(() => ({
+const { data, observer, size } = vi.hoisted(() => ({
+  size: { width: 0 },
   data: {
     error: undefined as unknown as import("vue").Ref<string | undefined>,
     loading: undefined as unknown as import("vue").Ref<boolean>,
@@ -22,19 +23,29 @@ const { data, observer } = vi.hoisted(() => ({
   },
 }));
 vi.mock("../composables/widgetQuery", () => ({ useWidgetQuery: () => data }));
-vi.mock("@vueuse/core", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@vueuse/core")>()),
-  useIntersectionObserver: (
-    _target: unknown,
-    callback: typeof observer.callback,
-  ) => {
-    observer.callback = callback;
-  },
-}));
+vi.mock("@vueuse/core", async (importOriginal) => {
+  const { ref: vueRef } = await import("vue");
+  return {
+    ...(await importOriginal<typeof import("@vueuse/core")>()),
+    // The width the test sets, read when the widget mounts.
+    useElementSize: () => ({ width: vueRef(size.width) }),
+    useIntersectionObserver: (
+      _target: unknown,
+      callback: typeof observer.callback,
+    ) => {
+      observer.callback = callback;
+    },
+  };
+});
 vi.mock("@agdb-studio/query/src/components/results/QueryResults.vue", () => ({
   default: {
     name: "QueryResults",
-    props: { keepView: Boolean },
+    props: {
+      keepView: Boolean,
+      compact: Boolean,
+      toolbarTo: Object,
+      collapseViews: Boolean,
+    },
     template: '<div class="results" />',
   },
 }));
@@ -77,6 +88,7 @@ describe("DashboardWidget", () => {
     data.resetDisplay.mockClear();
     data.shownWidget.mockReset();
     observer.callback = undefined;
+    size.width = 0;
   });
 
   it("shows the query results only while on screen", async () => {
@@ -188,6 +200,51 @@ describe("DashboardWidget", () => {
     document.body.click();
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".menu-items").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("shows the results' controls in its header", async () => {
+    const wrapper = mountWidget({});
+    observer.callback?.([{ isIntersecting: true }]);
+    await wrapper.vm.$nextTick();
+    const results = wrapper.findComponent({ name: "QueryResults" });
+    expect(results.props("compact")).toBe(true);
+    expect(results.props("toolbarTo")).toBe(
+      wrapper.find("header .results-controls").element,
+    );
+    wrapper.unmount();
+  });
+
+  it("puts the views in a menu when narrow", async () => {
+    const collapsed = async (width: number) => {
+      size.width = width;
+      const wrapper = mountWidget({});
+      observer.callback?.([{ isIntersecting: true }]);
+      await wrapper.vm.$nextTick();
+      const value = wrapper
+        .findComponent({ name: "QueryResults" })
+        .props("collapseViews");
+      // The header's narrow styles follow the same width.
+      expect(wrapper.classes("narrow")).toBe(value);
+      wrapper.unmount();
+      return value;
+    };
+    expect(await collapsed(320)).toBe(true);
+    expect(await collapsed(600)).toBe(false);
+    // Not measured yet (e.g. hidden): the full controls.
+    expect(await collapsed(0)).toBe(false);
+  });
+
+  it("does not repeat the database next to a title naming it", () => {
+    const wrapper = mountWidget({ widget: { ...widget, title: "o/d" } });
+    expect(wrapper.find("[data-testid=widget-db]").exists()).toBe(false);
+    expect(wrapper.find("h3").text()).toBe("o/d");
+    wrapper.unmount();
+  });
+
+  it("shows the database next to another title", () => {
+    const wrapper = mountWidget({});
+    expect(wrapper.get("[data-testid=widget-db]").text()).toBe("o/d");
     wrapper.unmount();
   });
 

@@ -1,4 +1,5 @@
 import type { ColorConfig } from "../utils/graphColorRules";
+import type { SizeConfig } from "../utils/graphSizeRules";
 import type { ResultView } from "../utils/resultShape";
 import type { ChartConfig } from "../utils/chartConfig";
 import type {
@@ -136,6 +137,8 @@ export type Query = {
   results: QueryResults;
   /** How the graph colours elements (rules, per row, per element). */
   colors?: ColorConfig;
+  /** How the graph sizes nodes and edges. */
+  sizes?: SizeConfig;
   /** The results view the user picked; unset lets the results pick one. */
   view?: ResultView;
   /** Elements whose details stay shown on the graph, in pinning order. */

@@ -14,6 +14,11 @@ import {
   type ColorConfig,
 } from "@agdb-studio/query/src/utils/graphColorRules";
 import { copyChartConfig } from "@agdb-studio/query/src/utils/chartConfig";
+import {
+  copySizeConfig,
+  hasSizing,
+  type SizeConfig,
+} from "@agdb-studio/query/src/utils/graphSizeRules";
 import { buildQueryFromSteps } from "@agdb-studio/query/src/utils/queryExecutionUtils";
 import { WIDGET_TABS, type Widget, type WidgetRow } from "../types";
 
@@ -51,7 +56,7 @@ const copyPins = (pins: readonly PinnedDetail[]): PinnedDetail[] =>
     offset ? { id, offset: { x: offset.x, y: offset.y } } : { id },
   );
 
-/** Puts a widget's rows, colours, view and chart into a (new) query store entry. */
+/** Puts a widget's rows, colours, sizes, view and chart into a (new) query store entry. */
 export const seedQuery = (queryId: string, widget: Widget): void => {
   const queryStore = useQueryStore();
   const query =
@@ -63,7 +68,7 @@ export const seedQuery = (queryId: string, widget: Widget): void => {
   seedDisplay(queryId, widget);
 };
 
-/** Writes how the widget shows its results (colours, view, pinned details, chart) into its query store entry. */
+/** Writes how the widget shows its results (colours, sizes, view, pinned details, chart) into its query store entry. */
 export const seedDisplay = (queryId: string, widget: Widget): void => {
   const queryStore = useQueryStore();
   const query = queryStore.getQuery(queryId);
@@ -72,16 +77,18 @@ export const seedDisplay = (queryId: string, widget: Widget): void => {
   query.value.colors = widget.colors
     ? copyColorConfig(widget.colors)
     : undefined;
+  query.value.sizes = widget.sizes ? copySizeConfig(widget.sizes) : undefined;
   queryStore.setView(queryId, widget.view);
   queryStore.setPins(queryId, widget.pins ? copyPins(widget.pins) : []);
   queryStore.setChart(queryId, widget.chart);
 };
 
-/** The widget with the colours, view, pinned details and chart of a query store entry. */
+/** The widget with the colours, sizes, view, pinned details and chart of a query store entry. */
 export const withDisplay = (widget: Widget, query: Query): Widget => {
   const result: Widget = { ...widget };
   delete result.view;
   delete result.colors;
+  delete result.sizes;
   delete result.pins;
   delete result.chart;
   if (query.view) result.view = query.view;
@@ -90,10 +97,13 @@ export const withDisplay = (widget: Widget, query: Query): Widget => {
   if (query.colors && hasColoring(query.colors)) {
     result.colors = copyColorConfig(query.colors);
   }
+  if (query.sizes && hasSizing(query.sizes)) {
+    result.sizes = copySizeConfig(query.sizes);
+  }
   return result;
 };
 
-/** The widget as edited in a query store entry: rows, colours, view, pins and chart. */
+/** The widget as edited in a query store entry: rows, colours, sizes, view, pins and chart. */
 export const widgetFromQuery = (base: Widget, query: Query): Widget =>
   withDisplay(
     {
@@ -120,18 +130,23 @@ const stableJson = (value: unknown): string | undefined =>
 const coloring = (colors: ColorConfig | undefined) =>
   colors && hasColoring(colors) ? colors : undefined;
 
+/** Sizes worth keeping: unset when nothing is sized. */
+const sizing = (sizes: SizeConfig | undefined) =>
+  sizes && hasSizing(sizes) ? sizes : undefined;
+
 /** Pins worth keeping: unset when there are none. */
 const pinning = (pins: PinnedDetail[] | undefined) =>
   pins?.length ? pins : undefined;
 
 /**
- * The entry shows the results differently (colours, view, pinned details or chart)
+ * The entry shows the results differently (colours, sizes, view, pinned details or chart)
  * than the widget saves. Reads the entry in full (not a raw copy), so a
  * computed using this tracks every nested change.
  */
 export const displayDiffers = (widget: Widget, query: Query): boolean =>
   (query.view ?? undefined) !== widget.view ||
   stableJson(coloring(query.colors)) !== stableJson(coloring(widget.colors)) ||
+  stableJson(sizing(query.sizes)) !== stableJson(sizing(widget.sizes)) ||
   stableJson(pinning(query.pins)) !== stableJson(pinning(widget.pins)) ||
   stableJson(query.chart) !== stableJson(widget.chart);
 

@@ -62,6 +62,10 @@ describe("dashboardDocument", () => {
           rows: { r1: 3 },
           elements: { 5: 4 },
         },
+        sizes: {
+          nodes: { kind: "degree", direction: "in" },
+          edges: { kind: "property", key: "w", scale: "log" },
+        },
         refreshSeconds: 30,
       }),
     ]);

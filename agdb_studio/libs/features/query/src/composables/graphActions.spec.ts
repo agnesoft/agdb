@@ -389,6 +389,63 @@ describe("graphActions", () => {
     });
   });
 
+  describe("sizing", () => {
+    it("sizes nodes by their shown connections", async () => {
+      setupQuery();
+      const actions = createActions(ref("q1"));
+      await nextTick();
+      expect(actions.sizeRules.value).toEqual({});
+      expect(actions.sizeOf(graphNode(1))).toBeUndefined();
+
+      // Node 1 has the one edge (1 → 2) going out, node 2 none.
+      actions.setSizeRule("nodes", { kind: "degree", direction: "out" });
+      expect(actions.sizeRules.value).toEqual({
+        nodes: { kind: "degree", direction: "out" },
+      });
+      expect(actions.sizeLegend.value).toEqual([
+        {
+          target: "nodes",
+          label: "outgoing connections",
+          start: "0",
+          end: "1",
+        },
+      ]);
+      expect(actions.graphData.value.nodes.map(actions.sizeOf)).toEqual([1, 0]);
+
+      actions.setSizeRule("nodes", undefined);
+      expect(actions.sizeLegend.value).toEqual([]);
+    });
+
+    it("offers the numeric keys of the shown nodes and edges apart", async () => {
+      setupQuery();
+      elementValues.describe.mockImplementation((element) => ({
+        ...element,
+        values:
+          element.id > 0
+            ? [
+                { key: "price", value: String(element.id) },
+                { key: "name", value: element.id === 1 ? "a" : "2" },
+                { key: "age", value: "30" },
+              ]
+            : [{ key: "weight", value: "3" }],
+      }));
+      const actions = createActions(ref("q1"));
+      await nextTick();
+      expect(actions.sizeKeys.value).toEqual({
+        nodes: ["age", "price"],
+        edges: ["weight"],
+      });
+      elementValues.describe.mockImplementation((element) => element);
+    });
+
+    it("does nothing without a query id", () => {
+      setupQuery();
+      const actions = createActions(ref(undefined));
+      actions.setSizeRule("nodes", { kind: "degree", direction: "all" });
+      expect(actions.sizeRules.value).toEqual({});
+    });
+  });
+
   describe("pinning", () => {
     it("pins with Shift+click or the menu and describes pinned elements", async () => {
       setupQuery();

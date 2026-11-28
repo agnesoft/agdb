@@ -42,6 +42,11 @@ import {
   type PaletteSlot,
 } from "../utils/graphColorRules";
 import { searchStart } from "../utils/graphDistance";
+import {
+  buildSizeResolver,
+  type NodeSizeRule,
+  type SizeTarget,
+} from "../utils/graphSizeRules";
 import { GRAPH_THEME_FALLBACK } from "../utils/graphStyle";
 
 export type PanelMode = "view" | "edit";
@@ -278,6 +283,50 @@ export const createGraphActions = (
   const colorLegend = computed(() => colorResolver.value.legend);
   const colorRules = computed(() => query.value?.colors?.rules ?? []);
   const rowColors = computed(() => query.value?.colors?.rows ?? {});
+
+  /**
+   * Sizing of the shown graph. Connections are counted over the edges the
+   * graph shows, so edges to elements that aren't shown don't count.
+   */
+  const sizeResolver = computed(() =>
+    buildSizeResolver(
+      query.value?.sizes,
+      [...graphData.value.nodes, ...graphData.value.links].map(
+        elementValues.describe,
+      ),
+    ),
+  );
+  /**
+   * The size of an element (0 smallest, 1 biggest), or undefined for the
+   * default. Values are read when the resolver is built, so the id is enough.
+   */
+  const sizeOf = (element: GraphElement): number | undefined =>
+    sizeResolver.value.sizeOf(element);
+  /** Keys whose every value reads as a number, among the shown nodes and edges. */
+  const sizeKeys = computed(() => {
+    const numericKeys = (elements: readonly GraphElement[]) => {
+      const numeric = new Map<string, boolean>();
+      for (const element of elements) {
+        for (const v of elementValues.describe(element).values) {
+          const isNumber = numericValue(v.value) !== undefined;
+          numeric.set(v.key, (numeric.get(v.key) ?? true) && isNumber);
+        }
+      }
+      return [...numeric.entries()]
+        .filter(([, isNumber]) => isNumber)
+        .map(([key]) => key)
+        .sort((a, b) => a.localeCompare(b));
+    };
+    return {
+      nodes: numericKeys(graphData.value.nodes),
+      edges: numericKeys(graphData.value.links),
+    };
+  });
+  const sizeLegend = computed(() => sizeResolver.value.legend);
+  const sizeRules = computed(() => query.value?.sizes ?? {});
+  const setSizeRule = (target: SizeTarget, rule: NodeSizeRule | undefined) => {
+    if (queryId?.value) queryStore.setSizeRule(queryId.value, target, rule);
+  };
 
   const setElementColor = (element: GraphElement, slot?: PaletteSlot) => {
     if (queryId?.value)
@@ -728,6 +777,12 @@ export const createGraphActions = (
     setRowColor,
     setColorRules,
     clearColors,
+    sizeResolver,
+    sizeOf,
+    sizeLegend,
+    sizeKeys,
+    sizeRules,
+    setSizeRule,
     unpin,
     openMenu,
     closeMenu,

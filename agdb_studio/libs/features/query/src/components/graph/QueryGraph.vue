@@ -7,6 +7,7 @@ import { useGraphActions } from "../../composables/graphActions";
 import { carryOverLayout } from "../../utils/graphLayout";
 import {
   GRAPH_THEME_FALLBACK,
+  NODE_RADIUS,
   computeHighlight,
   computeLinkCurvatures,
   emptyHighlightState,
@@ -14,7 +15,9 @@ import {
   getLinkWidth,
   getNodeColor,
   linkTooltip,
+  nodeRadius,
   nodeTooltip,
+  nodeVal,
   readGraphTheme,
   type GraphTheme,
   type HighlightState,
@@ -24,6 +27,10 @@ import {
   createLinkGradientMaterials,
   GRADIENT_MAX_LINKS,
 } from "../../utils/linkGradient";
+import {
+  createSelectionHalo,
+  type SelectionHalo,
+} from "../../utils/selectionHalo";
 
 /**
  * 3d-force-graph uses generic node/link objects internally.
@@ -55,6 +62,12 @@ let zoomTimer: ReturnType<typeof setTimeout> | undefined;
 let colorSchemeQuery: MediaQueryList | undefined;
 let resizeObserver: ResizeObserver | undefined;
 
+const pulse = !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+/** Marks the selected node around it, keeping its colour. */
+const selectionHalo = createSelectionHalo({ pulse });
+/** Marks the node an edge is being added from, still while the edge is added. */
+const sourceHalo = createSelectionHalo({ pulse: false });
+
 /* v8 ignore start -- @preserve: accessors are invoked by the WebGL renderer */
 /** The colour a colour rule gives the element, if any. */
 const customColor = (element: GraphNode | GraphLink): string | undefined => {
@@ -83,23 +96,44 @@ const linkMaterial = (link: object) =>
   currentLinks.length > GRADIENT_MAX_LINKS
     ? null
     : gradients.material(linkColor(link), linkCurvature(link) !== 0);
-const linkWidth = (link: object) => getLinkWidth(asGraphLink(link), highlight);
+const linkWidth = (link: object) =>
+  getLinkWidth(asGraphLink(link), highlight, actions.sizeOf(asGraphLink(link)));
+const nodeSize = (node: object) => nodeVal(actions.sizeOf(asGraphNode(node)));
 const linkCurvature = (link: object) =>
   curvatures.get(asGraphLink(link).id) ?? 0;
-const linkParticles = (link: object) =>
-  asGraphLink(link).id === highlight.hoveredLinkId ? 3 : 0;
+/** The selected edge keeps particles running, so it shows without its colour changing. */
+const linkParticles = (link: object) => {
+  const id = asGraphLink(link).id;
+  if (id === highlight.selectedId) return 4;
+  return id === highlight.hoveredLinkId ? 3 : 0;
+};
+const linkParticleColor = (link: object) =>
+  asGraphLink(link).id === highlight.selectedId
+    ? theme.selected
+    : linkColor(link);
+/** The library's particle speed; reduced motion keeps the selected edge's still. */
+const PARTICLE_SPEED = 0.01;
+const linkParticleSpeed = (link: object) =>
+  !pulse && asGraphLink(link).id === highlight.selectedId ? 0 : PARTICLE_SPEED;
+/** Wider than the selected edge itself, so its particles show around it. */
+const linkParticleWidth = (link: object) =>
+  asGraphLink(link).id === highlight.selectedId ? linkWidth(link) + 2 : 2;
 /* v8 ignore stop -- @preserve */
 
 /** Re-applies the style accessors so the renderer picks up the new state. */
 const restyle = () => {
   if (!graphInstance) return;
   graphInstance
+    .nodeVal(nodeSize)
     .nodeColor(nodeColor)
     .linkColor(linkColor)
     .linkMaterial(linkMaterial)
     .linkWidth(linkWidth)
     .linkDirectionalArrowColor(linkColor)
-    .linkDirectionalParticles(linkParticles);
+    .linkDirectionalParticles(linkParticles)
+    .linkDirectionalParticleColor(linkParticleColor)
+    .linkDirectionalParticleWidth(linkParticleWidth)
+    .linkDirectionalParticleSpeed(linkParticleSpeed);
 };
 
 const setHighlight = (hovered: { node?: GraphNode; link?: GraphLink }) => {
@@ -201,14 +235,59 @@ type Positioned = { x?: number; y?: number; z?: number };
 const isPositioned = (value: unknown): value is Positioned =>
   typeof value === "object" && value !== null;
 
+const shownNode = (id: number) => shownNodes.find((n) => n.id === id);
+
+/** Where the layout has put a node, once it has. */
+const nodePosition = (id: number): Positioned | undefined => {
+  const node: unknown = shownNode(id);
+  return isPositioned(node) ? node : undefined;
+};
+
+/**
+ * Keeps a halo on a node; true while it needs the next frame: the node is
+ * shown but not laid out yet, or the halo pulses. Otherwise layout ticks
+ * move it along.
+ */
+const placeHalo = (
+  halo: SelectionHalo,
+  id: number | undefined,
+  color: string,
+  time: number,
+  pulsing: boolean,
+): boolean => {
+  const node = id !== undefined && id > 0 ? shownNode(id) : undefined;
+  if (!isPositioned(node) || node.x === undefined) {
+    halo.hide();
+    return node !== undefined;
+  }
+  halo.show(color, nodeRadius(actions.sizeOf(node)));
+  halo.place(node.x, node.y ?? 0, node.z ?? 0, time);
+  return pulsing;
+};
+
+/** Places both halos; true while either needs the next frame. */
+const placeHalos = (time: number): boolean => {
+  const sourceId = actions.pendingEdgeSourceId.value;
+  const selectedId = actions.selectedId.value;
+  const source = placeHalo(sourceHalo, sourceId, theme.edgeAccent, time, false);
+  // One halo per node: the source's marks it while an edge is added.
+  const selected = placeHalo(
+    selectionHalo,
+    selectedId === sourceId ? undefined : selectedId,
+    theme.selected,
+    time,
+    pulse,
+  );
+  return source || selected;
+};
+
 /** Screen position (px, relative to the graph) of a node or an edge's middle. */
 const elementPoint = (id: number): Point | undefined => {
   /* v8 ignore if -- @preserve */
   if (!graphInstance) return undefined;
   let position: Positioned | undefined;
   if (id > 0) {
-    const node: unknown = shownNodes.find((n) => n.id === id);
-    if (isPositioned(node)) position = node;
+    position = nodePosition(id);
   } else {
     const link = currentLinks.find((l) => l.id === id);
     // The library replaces the endpoint ids with the node objects.
@@ -257,8 +336,9 @@ const markerId = `graph-arrow-${useId()}`;
 let frame: number | undefined;
 
 /** Follows the layout and camera each frame while anything is attached. */
-const track = () => {
+const track = (time = 0) => {
   frame = undefined;
+  const following = placeHalos(time);
   const anchors: Record<number, Point> = {};
   for (const id of actions.pinnedIds.value) {
     const point = elementPoint(id);
@@ -277,7 +357,7 @@ const track = () => {
   const to = target ?? pointer;
   rubberBand.value = from && to ? { from, to, snapped: !!target } : undefined;
 
-  if (actions.pinnedIds.value.length || sourceId !== undefined) {
+  if (actions.pinnedIds.value.length || sourceId !== undefined || following) {
     frame = requestAnimationFrame(track);
   }
 };
@@ -287,7 +367,11 @@ const startTracking = () => {
 };
 
 watch(
-  () => [actions.pinnedIds.value.length, actions.pendingEdgeSourceId.value],
+  () => [
+    actions.pinnedIds.value.length,
+    actions.pendingEdgeSourceId.value,
+    actions.selectedId.value,
+  ],
   () => startTracking(),
 );
 
@@ -365,8 +449,9 @@ onMounted(() => {
     graphInstance = new ForceGraph3D(graphContainer.value)
       .graphData(graphData.value)
       .backgroundColor(theme.background)
-      .nodeRelSize(4)
+      .nodeRelSize(NODE_RADIUS)
       .nodeOpacity(0.95)
+      .nodeVal(nodeSize)
       .nodeColor(nodeColor)
       .nodeLabel((node) =>
         nodeTooltip(actions.describeElement(asGraphNode(node))),
@@ -380,7 +465,9 @@ onMounted(() => {
       .linkDirectionalArrowRelPos(1)
       .linkDirectionalArrowColor(linkColor)
       .linkDirectionalParticles(linkParticles)
-      .linkDirectionalParticleWidth(2)
+      .linkDirectionalParticleColor(linkParticleColor)
+      .linkDirectionalParticleWidth(linkParticleWidth)
+      .linkDirectionalParticleSpeed(linkParticleSpeed)
       .linkLabel((link) =>
         linkTooltip(actions.describeElement(asGraphLink(link))),
       )
@@ -393,8 +480,11 @@ onMounted(() => {
       .onBackgroundClick(onBackgroundClick)
       .onBackgroundRightClick(onBackgroundRightClick)
       .onEngineStop(onEngineStop)
+      // Halos follow their nodes as the layout moves them.
+      .onEngineTick(startTracking)
       .height(clientHeight)
       .width(clientWidth);
+    graphInstance.scene().add(selectionHalo.object, sourceHalo.object);
 
     // Follow container size changes (window resize, layout changes).
     if (typeof ResizeObserver !== "undefined") {
@@ -436,9 +526,9 @@ watch(graphData, (newData) => {
   }
 });
 
-// Colour rules changed, or the elements they apply to.
+// Colour or size rules changed, or the elements they apply to.
 watch(
-  () => actions.colorResolver.value,
+  () => [actions.colorResolver.value, actions.sizeResolver.value],
   () => restyle(),
 );
 
@@ -457,6 +547,8 @@ onUnmounted(() => {
   colorSchemeQuery?.removeEventListener?.("change", applyTheme);
   resizeObserver?.disconnect();
   gradients.dispose();
+  selectionHalo.dispose();
+  sourceHalo.dispose();
   /* v8 ignore else -- @preserve */
   if (graphInstance) {
     graphInstance._destructor();

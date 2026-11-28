@@ -92,4 +92,36 @@ describe("ColorLegend", () => {
     expect(swatch).toHaveLength(1);
     expect(swatch[0]!.attributes("style")).toContain("rgb(255, 255, 255)");
   });
+
+  it("shows what the smallest and biggest sizes stand for", () => {
+    const wrapper = mount(ColorLegend, {
+      props: {
+        palette: [],
+        ramps,
+        entries: [],
+        sizes: [
+          { target: "nodes", label: "connections", start: "0", end: "12" },
+          { target: "edges", label: "weight", start: "1", end: "5" },
+        ],
+      },
+    });
+    expect(wrapper.find("[data-testid=color-legend-group]").exists()).toBe(
+      false,
+    );
+    const entries = wrapper.findAll("[data-testid=size-legend-entry]");
+    expect(
+      entries.map((e) => [
+        e.get(".legend-label").text(),
+        ...e.findAll(".scale-end").map((end) => end.text()),
+      ]),
+    ).toEqual([
+      ["nodes: connections", "0", "12"],
+      ["edges: weight", "1", "5"],
+    ]);
+    // Without sizes there is no size group.
+    const plain = mount(ColorLegend, {
+      props: { palette: [], ramps, entries: [] },
+    });
+    expect(plain.find("[data-testid=size-legend]").exists()).toBe(false);
+  });
 });

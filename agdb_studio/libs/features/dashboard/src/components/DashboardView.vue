@@ -337,7 +337,7 @@ const undoRemove = (widget: RemovedWidget) => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   grid-auto-rows: 16rem;
-  gap: 1rem;
+  gap: 0.5rem;
 }
 @media (max-width: 900px) {
   .grid {

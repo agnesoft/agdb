@@ -1,6 +1,10 @@
 <script lang="ts" setup>
 import { computed, ref, toRef, useTemplateRef, watch } from "vue";
-import { onClickOutside, useIntersectionObserver } from "@vueuse/core";
+import {
+  onClickOutside,
+  useElementSize,
+  useIntersectionObserver,
+} from "@vueuse/core";
 import {
   AkChevronDownSmall,
   AkChevronRightSmall,
@@ -100,21 +104,35 @@ useIntersectionObserver(body, ([entry]) => {
 });
 const showResults = computed(() => visible.value || maximized.value);
 const firstLoad = computed(() => loading.value && !query.value?.lastRun);
+
+/** The results' summary, views and colours, shown in the header. */
+const controls = useTemplateRef<HTMLElement>("controls");
+
+/** Below this width the views are in a menu (and the header leaves more out). */
+const NARROW_WIDTH = 480;
+const { width } = useElementSize(useTemplateRef<HTMLElement>("frame"));
+const narrow = computed(() => width.value > 0 && width.value < NARROW_WIDTH);
+
+const dbName = computed(() => `${props.widget.owner}/${props.widget.db}`);
+const title = computed(() => props.widget.title || "Untitled");
+/** The database is not repeated next to a title naming it already. */
+const showDb = computed(() => title.value !== dbName.value);
 </script>
 
 <template>
   <section
+    ref="frame"
     class="dashboard-widget"
-    :class="{ maximized }"
+    :class="{ maximized, narrow }"
     :style="maximized ? undefined : gridStyle"
     :data-testid="`widget-${widget.id}`"
   >
     <header>
-      <h3 class="title" :title="widget.title || 'Untitled'">
-        {{ widget.title || "Untitled" }}
+      <h3 class="title" :title="title">
+        {{ title }}
       </h3>
-      <span class="db" :title="`${widget.owner}/${widget.db}`">
-        {{ widget.owner }}/{{ widget.db }}
+      <span v-if="showDb" class="db" :title="dbName" data-testid="widget-db">
+        {{ dbName }}
       </span>
       <div
         v-if="displayChanged"
@@ -122,6 +140,7 @@ const firstLoad = computed(() => loading.value && !query.value?.lastRun);
         data-testid="widget-view-changed"
       >
         <span
+          class="view-note-label"
           title="The view, chart, colours or pinned details changed here are not saved to the dashboard"
         >
           Unsaved view
@@ -142,6 +161,7 @@ const firstLoad = computed(() => loading.value && !query.value?.lastRun);
           Reset
         </button>
       </div>
+      <div ref="controls" class="results-controls"></div>
       <div class="actions">
         <button
           type="button"
@@ -228,7 +248,14 @@ const firstLoad = computed(() => loading.value && !query.value?.lastRun);
     <div ref="body" class="body">
       <p v-if="error" class="error" data-testid="widget-error">{{ error }}</p>
       <SpinnerIcon v-else-if="firstLoad" />
-      <QueryResults v-else-if="showResults" :key="revision" keep-view compact />
+      <QueryResults
+        v-else-if="showResults && controls"
+        :key="revision"
+        keep-view
+        compact
+        :toolbar-to="controls"
+        :collapse-views="narrow"
+      />
     </div>
   </section>
 </template>
@@ -242,6 +269,8 @@ const firstLoad = computed(() => loading.value && !query.value?.lastRun);
   border: 1px solid var(--color-border);
   border-radius: 0.5rem;
   background: var(--color-background-soft);
+  // The header fits its room (see the narrow layout below).
+  container-type: inline-size;
   &.maximized {
     position: fixed;
     inset: 1rem;
@@ -254,20 +283,20 @@ header {
   flex: none;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.6rem;
   border-bottom: 1px solid var(--color-border);
 }
 .title {
-  min-width: 0;
+  flex: 0 1 auto;
+  min-width: 3rem;
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.9rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .db {
-  // Pushes the note and actions to the right.
-  margin-right: auto;
   flex-shrink: 1;
   min-width: 0;
   font-size: 0.75rem;
@@ -277,9 +306,18 @@ header {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+// Takes the room left, pushing the results' controls and the actions right;
+// in a narrow widget it shrinks (the summary is cut short) with the title.
+.results-controls {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+}
 .actions {
   display: flex;
-  gap: 0.25rem;
+  flex: none;
+  gap: 0.125rem;
   button,
   a {
     display: flex;
@@ -360,6 +398,33 @@ header {
     &:hover {
       background: var(--color-background-mute);
     }
+  }
+}
+// A narrow widget (its views in a menu) leaves out the database and the
+// note's label (its buttons stay).
+.narrow {
+  .db,
+  .view-note-label {
+    display: none;
+  }
+  .view-note {
+    padding-left: 0;
+    button:first-of-type {
+      border-left: none;
+      border-radius: 999px 0 0 999px;
+    }
+  }
+}
+// A very narrow one (e.g. on a phone) has the results' controls on a second line.
+@container (max-width: 18rem) {
+  header {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+  .results-controls {
+    order: 1;
+    flex-basis: 100%;
+    justify-content: flex-start;
   }
 }
 .body {

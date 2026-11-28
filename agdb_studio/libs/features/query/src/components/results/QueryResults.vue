@@ -8,6 +8,7 @@ import {
   ref,
   useId,
   watch,
+  type Component,
   type Ref,
 } from "vue";
 import QueryGraph from "../graph/QueryGraph.vue";
@@ -18,7 +19,15 @@ import ResultsJson from "./ResultsJson.vue";
 import ResultScalar from "./ResultScalar.vue";
 import ResultsChart from "./chart/ResultsChart.vue";
 import ColorsPanel from "../graph/ColorsPanel.vue";
-import { LuPalette } from "@kalimahapps/vue-icons";
+import {
+  AkChevronDownSmall,
+  LuBraces,
+  LuChartColumn,
+  LuPalette,
+  LuSigma,
+  LuTable2,
+  LuWaypoints,
+} from "@kalimahapps/vue-icons";
 import { onClickOutside } from "@vueuse/core";
 import { useAnchoredPopover } from "../../composables/anchoredPopover";
 import { rampGradient } from "../../utils/graphStyle";
@@ -57,8 +66,21 @@ const props = defineProps<{
    * whose results may briefly be empty.
    */
   keepView?: boolean;
-  /** Little room (e.g. a dashboard widget): chart settings open in a popover. */
+  /**
+   * Little room (e.g. a dashboard widget): chart settings open in a popover,
+   * the summary is one line and the views and colours are icon buttons.
+   */
   compact?: boolean;
+  /**
+   * Where the toolbar is shown instead of above the results (e.g. a widget
+   * header); the element must be in the page when the results mount.
+   */
+  toolbarTo?: HTMLElement;
+  /**
+   * Even less room (e.g. a narrow widget): the views are in a menu behind one
+   * button, and the summary is shown at the top of that menu.
+   */
+  collapseViews?: boolean;
 }>();
 
 const queryId = inject<Ref<string | undefined>>("queryId");
@@ -133,34 +155,73 @@ const selectView = (next: ResultView) => {
 };
 
 const viewOptions = computed(() => {
-  const options: { key: ResultView; label: string }[] = [
-    { key: "graph", label: "Graph" },
-    { key: "table", label: "Table" },
-    { key: "chart", label: "Chart" },
-    { key: "json", label: "JSON" },
+  const options: { key: ResultView; label: string; icon: Component }[] = [
+    { key: "graph", label: "Graph", icon: LuWaypoints },
+    { key: "table", label: "Table", icon: LuTable2 },
+    { key: "chart", label: "Chart", icon: LuChartColumn },
+    { key: "json", label: "JSON", icon: LuBraces },
   ];
-  if (autoView.value === "scalar") {
-    options.unshift({ key: "scalar", label: "Summary" });
+  if (autoView.value === "scalar" || view.value === "scalar") {
+    options.unshift({ key: "scalar", label: "Summary", icon: LuSigma });
   }
   return options;
 });
 
-const chips = computed(() => {
-  const summaries = summarizeResults(mainResults.value);
-  return summaries.map((summary) => {
+const summaries = computed(() => summarizeResults(mainResults.value));
+
+/** The view shown, for the button of the collapsed views. */
+const currentOption = computed(
+  () =>
+    viewOptions.value.find((option) => option.key === view.value) ??
+    viewOptions.value[0],
+);
+
+const viewsOpen = ref(false);
+const viewsToggle = ref<HTMLElement>();
+const viewsMenuEl = ref<HTMLElement>();
+const viewsMenuStyle = useAnchoredPopover(viewsToggle, viewsMenuEl);
+const viewsMenuId = useId();
+// Like the colours panel: focus moves to the view shown when it opens.
+watch(viewsMenuEl, (el) =>
+  el?.querySelector<HTMLElement>("[aria-pressed=true]")?.focus(),
+);
+const closeViews = () => {
+  viewsOpen.value = false;
+  viewsToggle.value?.focus();
+};
+const pickView = (next: ResultView) => {
+  selectView(next);
+  closeViews();
+};
+onClickOutside(viewsMenuEl, () => (viewsOpen.value = false), {
+  ignore: [viewsToggle],
+});
+// Gone with the room for the full views: not left open for when it returns.
+watch(
+  () => props.collapseViews,
+  (collapse) => {
+    if (!collapse) viewsOpen.value = false;
+  },
+);
+
+const chips = computed(() =>
+  summaries.value.map((summary) => {
     const parts = [`result: ${summary.result.toLocaleString()}`];
     if (summary.nodes) parts.push(`${summary.nodes} nodes`);
     if (summary.edges) parts.push(`${summary.edges} edges`);
     if (summary.other) parts.push(`${summary.other} other`);
-    if (summaries.length > 1) parts.unshift(`#${summary.index + 1}`);
+    if (summaries.value.length > 1) parts.unshift(`#${summary.index + 1}`);
     return { index: summary.index, label: parts.join(" · ") };
-  });
-});
+  }),
+);
+
+/** Elements returned by more than one query of the batch counted once. */
+const uniqueElements = computed(() => dedupeResultElements(mainResults.value));
 
 /** Distinct elements, shown when queries of the batch returned some of the same ones. */
 const uniqueCount = computed(() => {
   const total = mainResults.value.reduce((n, r) => n + r.elements.length, 0);
-  const unique = dedupeResultElements(mainResults.value).length;
+  const unique = uniqueElements.value.length;
   return unique < total ? unique : undefined;
 });
 
@@ -173,10 +234,67 @@ const extraCounts = computed(() => {
   };
 });
 
+const lastRunLabel = computed(() =>
+  query.value?.lastRun ? query.value.lastRun.toLocaleTimeString() : "",
+);
+
 const scalar = computed(() => ({
   label: scalarLabel(stepTypes.value, lastTab.value === "exec_mut"),
   value: mainResults.value.reduce((sum, r) => sum + r.result, 0),
 }));
+
+/**
+ * The summary on one line (compact), counting the elements as the graph and
+ * table show them (once); the chips and counts are in its details.
+ */
+const shortSummary = computed(() => {
+  const parts: string[] = [];
+  const queries = summaries.value.length;
+  if (queries > 1) parts.push(`${queries} queries`);
+  // Id 0 rows (not elements) are never merged: each query's are counted.
+  const { nodes, edges, other } = uniqueElements.value.reduce(
+    (counts, { element }) => {
+      if (element.id > 0) counts.nodes++;
+      else if (element.id < 0) counts.edges++;
+      else counts.other++;
+      return counts;
+    },
+    { nodes: 0, edges: 0, other: 0 },
+  );
+  if (nodes) parts.push(`${nodes} nodes`);
+  if (edges) parts.push(`${edges} edges`);
+  if (other) parts.push(`${other} other`);
+  if (!nodes && !edges && !other) {
+    parts.push(`result: ${scalar.value.value.toLocaleString()}`);
+  }
+  return parts.join(" · ");
+});
+
+/** What the compact summary leaves out: the chips and the other counts. */
+const summaryLines = computed(() =>
+  [
+    ...chips.value.map((chip) => chip.label),
+    uniqueCount.value !== undefined
+      ? `unique: ${uniqueCount.value} (elements returned by more than one query are shown once)`
+      : "",
+    extraCounts.value.context ? `context: ${extraCounts.value.context}` : "",
+    extraCounts.value.expanded ? `expanded: ${extraCounts.value.expanded}` : "",
+  ].filter(Boolean),
+);
+
+/** The chip lines only when they add to the one line (e.g. several queries). */
+const extraLines = computed(() =>
+  summaryLines.value.length > 1 ? summaryLines.value : [],
+);
+
+const summaryTooltip = computed(() =>
+  [
+    ...extraLines.value,
+    lastRunLabel.value ? `run at ${lastRunLabel.value}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n"),
+);
 
 /** The chart uses only keys the results have. */
 const chartFits = (chart: ChartConfig): boolean => {
@@ -195,10 +313,6 @@ const setChart = (config: ChartConfig) => {
 /** The queries of the batch, as the chart labels its groups by query. */
 const queryLabels = computed(() =>
   actions.colorQueries.value.map((q) => `#${q.index + 1} ${q.label}`),
-);
-
-const lastRunLabel = computed(() =>
-  query.value?.lastRun ? query.value.lastRun.toLocaleTimeString() : "",
 );
 
 const menuActions = computed(() =>
@@ -272,10 +386,14 @@ const saveValues = async (values: DbKeyValue[], original: DbKeyValue[]) => {
 
 /**
  * Escape closes the top layer only: the context menu (which closes itself),
- * then the colours panel, then adding an edge.
+ * then the views menu, then the colours panel, then adding an edge.
  */
 const onKeydown = (event: KeyboardEvent) => {
   if (event.key !== "Escape" || actions.menu.value) return;
+  if (viewsOpen.value) {
+    closeViews();
+    return;
+  }
   if (colorsOpen.value) {
     closeColors();
     return;
@@ -288,109 +406,193 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
 </script>
 
 <template>
-  <section class="query-results" data-testid="query-results">
-    <div class="results-toolbar">
-      <div class="summary" data-testid="results-summary">
-        <template v-if="lastTab">
+  <section
+    class="query-results"
+    :class="{ 'toolbar-elsewhere': !!toolbarTo }"
+    data-testid="query-results"
+  >
+    <Teleport :to="toolbarTo" :disabled="!toolbarTo">
+      <div class="results-toolbar" :class="{ compact }">
+        <div
+          v-if="!collapseViews"
+          class="summary"
+          data-testid="results-summary"
+        >
           <span
-            v-for="chip in chips"
-            :key="chip.index"
-            class="chip"
-            data-testid="results-chip"
+            v-if="compact && lastTab"
+            class="short-summary"
+            :title="summaryTooltip"
           >
-            {{ chip.label }}
-          </span>
-          <span
-            v-if="uniqueCount !== undefined"
-            class="chip chip-muted"
-            data-testid="results-unique-chip"
-            title="Elements returned by more than one query are shown once in the graph and table"
-          >
-            unique: {{ uniqueCount }}
-          </span>
-          <span v-if="extraCounts.context" class="chip chip-muted">
-            context: {{ extraCounts.context }}
-          </span>
-          <span v-if="extraCounts.expanded" class="chip chip-muted">
-            expanded: {{ extraCounts.expanded }}
-          </span>
-          <span v-if="lastRunLabel" class="last-run">{{ lastRunLabel }}</span>
-        </template>
-        <span v-else class="last-run">Run a query to see results.</span>
-      </div>
-      <div class="toolbar-actions">
-        <div v-if="view !== 'chart'" class="colors-control">
-          <button
-            ref="colorsToggle"
-            type="button"
-            class="button colors-button"
-            :class="{ colored }"
-            :aria-expanded="colorsOpen"
-            :aria-controls="colorsPanelId"
-            data-testid="colors-toggle"
-            title="Colour nodes and edges by query, by property or one by one"
-            @click="colorsOpen = !colorsOpen"
-          >
-            <LuPalette class="colors-icon" />
-            Colours
-            <span
-              v-if="usedColors.length"
-              class="used-colors"
-              aria-hidden="true"
-            >
-              <span
-                v-for="color in usedColors"
-                :key="color"
-                :style="{ background: color }"
-              ></span>
+            {{ shortSummary }}
+            <span v-if="lastRunLabel" class="last-run">{{ lastRunLabel }}</span>
+            <span class="visually-hidden">
+              {{ extraLines.join("; ") }}
             </span>
-          </button>
-          <Teleport to="body">
-            <div
-              v-if="colorsOpen"
-              :id="colorsPanelId"
-              ref="colorsPanelEl"
-              class="colors-popover"
-              tabindex="-1"
-              :style="colorsPanelStyle"
+          </span>
+          <template v-else-if="lastTab">
+            <span
+              v-for="chip in chips"
+              :key="chip.index"
+              class="chip"
+              data-testid="results-chip"
             >
-              <ColorsPanel
-                class="colors-popover-panel"
-                :palette="palette"
-                :ramps="ramps"
-                :queries="actions.colorQueries.value"
-                :rules="actions.colorRules.value"
-                :keys="actions.valueIndex.value"
-                :elements="actions.colorElements.value"
-                :has-search-start="actions.searchStartId.value !== undefined"
-                :element-label="actions.labelOfId"
-                @row-color="actions.setRowColor"
-                @each-query="actions.colorEachQuery()"
-                @update:rules="actions.setColorRules"
-                @distance-start="actions.colorByDistance('start')"
-                @element-color="actions.setElementColorById"
-                @clear-all="actions.clearColors()"
-                @close="closeColors"
-              />
-            </div>
-          </Teleport>
+              {{ chip.label }}
+            </span>
+            <span
+              v-if="uniqueCount !== undefined"
+              class="chip chip-muted"
+              data-testid="results-unique-chip"
+              title="Elements returned by more than one query are shown once in the graph and table"
+            >
+              unique: {{ uniqueCount }}
+            </span>
+            <span v-if="extraCounts.context" class="chip chip-muted">
+              context: {{ extraCounts.context }}
+            </span>
+            <span v-if="extraCounts.expanded" class="chip chip-muted">
+              expanded: {{ extraCounts.expanded }}
+            </span>
+            <span v-if="lastRunLabel" class="last-run">{{ lastRunLabel }}</span>
+          </template>
+          <span v-else class="last-run">Run a query to see results.</span>
         </div>
-        <div class="view-toggle" role="group" aria-label="Result view">
-          <button
-            v-for="option in viewOptions"
-            :key="option.key"
-            type="button"
-            class="button button-tab"
-            :class="{ active: view === option.key }"
-            :aria-pressed="view === option.key"
-            :data-testid="`view-${option.key}`"
-            @click="selectView(option.key)"
-          >
-            {{ option.label }}
-          </button>
+        <div class="toolbar-actions">
+          <div v-if="view !== 'chart'" class="colors-control">
+            <button
+              ref="colorsToggle"
+              type="button"
+              class="button colors-button"
+              :class="{ colored }"
+              :aria-expanded="colorsOpen"
+              :aria-controls="colorsPanelId"
+              data-testid="colors-toggle"
+              :aria-label="compact ? 'Colours' : undefined"
+              title="Colour nodes and edges by query, by property or one by one"
+              @click="colorsOpen = !colorsOpen"
+            >
+              <LuPalette class="colors-icon" />
+              <span v-if="!compact">Colours</span>
+              <span
+                v-if="usedColors.length"
+                class="used-colors"
+                aria-hidden="true"
+              >
+                <span
+                  v-for="color in usedColors"
+                  :key="color"
+                  :style="{ background: color }"
+                ></span>
+              </span>
+            </button>
+            <Teleport to="body">
+              <div
+                v-if="colorsOpen"
+                :id="colorsPanelId"
+                ref="colorsPanelEl"
+                class="colors-popover"
+                tabindex="-1"
+                :style="colorsPanelStyle"
+              >
+                <ColorsPanel
+                  class="colors-popover-panel"
+                  :palette="palette"
+                  :ramps="ramps"
+                  :queries="actions.colorQueries.value"
+                  :rules="actions.colorRules.value"
+                  :keys="actions.valueIndex.value"
+                  :elements="actions.colorElements.value"
+                  :has-search-start="actions.searchStartId.value !== undefined"
+                  :element-label="actions.labelOfId"
+                  @row-color="actions.setRowColor"
+                  @each-query="actions.colorEachQuery()"
+                  @update:rules="actions.setColorRules"
+                  @distance-start="actions.colorByDistance('start')"
+                  @element-color="actions.setElementColorById"
+                  @clear-all="actions.clearColors()"
+                  @close="closeColors"
+                />
+              </div>
+            </Teleport>
+          </div>
+          <div v-if="collapseViews" class="views-control">
+            <button
+              ref="viewsToggle"
+              type="button"
+              class="button views-button"
+              :aria-expanded="viewsOpen"
+              :aria-controls="viewsMenuId"
+              :title="`View: ${currentOption?.label}`"
+              :aria-label="`View: ${currentOption?.label}`"
+              data-testid="views-toggle"
+              @click="viewsOpen = !viewsOpen"
+            >
+              <component :is="currentOption?.icon" class="view-icon" />
+              <AkChevronDownSmall class="views-chevron" />
+            </button>
+            <Teleport to="body">
+              <div
+                v-if="viewsOpen"
+                :id="viewsMenuId"
+                ref="viewsMenuEl"
+                class="views-menu"
+                role="group"
+                aria-label="Result view"
+                :style="viewsMenuStyle"
+                data-testid="views-menu"
+              >
+                <div
+                  v-if="lastTab"
+                  class="views-summary"
+                  data-testid="results-summary"
+                >
+                  <span>{{ shortSummary }}</span>
+                  <span v-if="lastRunLabel" class="last-run">
+                    {{ lastRunLabel }}
+                  </span>
+                  <span
+                    v-for="line in extraLines"
+                    :key="line"
+                    class="views-summary-line"
+                  >
+                    {{ line }}
+                  </span>
+                </div>
+                <button
+                  v-for="option in viewOptions"
+                  :key="option.key"
+                  type="button"
+                  class="views-option"
+                  :class="{ active: view === option.key }"
+                  :aria-pressed="view === option.key"
+                  :data-testid="`view-${option.key}`"
+                  @click="pickView(option.key)"
+                >
+                  <component :is="option.icon" class="view-icon" />
+                  {{ option.label }}
+                </button>
+              </div>
+            </Teleport>
+          </div>
+          <div v-else class="view-toggle" role="group" aria-label="Result view">
+            <button
+              v-for="option in viewOptions"
+              :key="option.key"
+              type="button"
+              class="button button-tab"
+              :class="{ active: view === option.key }"
+              :aria-pressed="view === option.key"
+              :data-testid="`view-${option.key}`"
+              :title="compact ? option.label : undefined"
+              :aria-label="compact ? option.label : undefined"
+              @click="selectView(option.key)"
+            >
+              <component :is="option.icon" class="view-icon" />
+              <span v-if="!compact">{{ option.label }}</span>
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
 
     <div class="results-body">
       <QueryGraph v-if="view === 'graph'" />
@@ -474,12 +676,51 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
   min-width: 0;
   min-height: 0;
 }
+.query-results.toolbar-elsewhere {
+  grid-template-rows: 1fr;
+}
 .results-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.5rem;
+  &.compact {
+    flex-wrap: nowrap;
+    min-width: 0;
+    .summary {
+      min-width: 0;
+      flex-wrap: nowrap;
+      font-size: 0.75rem;
+    }
+    .toolbar-actions {
+      flex: none;
+      gap: 0.4rem;
+    }
+    .view-toggle .button-tab {
+      width: 1.6rem;
+      height: 1.5rem;
+      padding: 0;
+    }
+    .colors-button {
+      height: 1.5rem;
+      padding: 0 0.4rem;
+    }
+  }
+}
+.short-summary,
+.compact .summary > .last-run {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+}
+.short-summary {
+  .last-run {
+    margin-left: 0.35rem;
+    opacity: 0.75;
+  }
 }
 .summary {
   display: flex;
@@ -510,6 +751,11 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
   display: flex;
   align-items: center;
   gap: 0.35rem;
+  height: 1.9rem;
+  padding: 0 0.7rem;
+  font-size: 0.85rem;
+  --backgroundColor: transparent;
+  --borderColor: var(--color-border);
   &.colored {
     border-color: var(--color-text-muted);
   }
@@ -543,9 +789,101 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
   max-width: 100%;
   max-height: none;
 }
+// One switch of joined buttons; the chosen view is marked underneath.
 .view-toggle {
   display: flex;
-  gap: 0.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.3rem;
+  .button-tab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    height: 1.9rem;
+    padding: 0 0.7rem;
+    border: none;
+    border-radius: 0;
+    font-size: 0.85rem;
+    --color: var(--color-text-muted);
+    & + .button-tab {
+      border-left: 1px solid var(--color-border);
+    }
+    // Inside the switch's border, so its fill doesn't show at the corners.
+    &:first-child {
+      border-radius: calc(0.3rem - 1px) 0 0 calc(0.3rem - 1px);
+    }
+    &:last-child {
+      border-radius: 0 calc(0.3rem - 1px) calc(0.3rem - 1px) 0;
+    }
+    &.active {
+      --backgroundColor: var(--color-background-mute);
+      --color: var(--color-text);
+      box-shadow: inset 0 -2px 0 var(--color-text);
+    }
+  }
+}
+.view-icon {
+  flex: none;
+  font-size: 0.95rem;
+}
+.views-button {
+  display: flex;
+  align-items: center;
+  gap: 0.1rem;
+  height: 1.5rem;
+  padding: 0 0.15rem 0 0.4rem;
+  --backgroundColor: transparent;
+  --borderColor: var(--color-border);
+}
+.views-chevron {
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+.views-menu {
+  position: fixed;
+  z-index: var(--z-index-popover);
+  display: flex;
+  flex-direction: column;
+  min-width: 10rem;
+  padding: 0.25rem;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: var(--color-background);
+}
+.views-summary {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.35rem;
+  padding: 0.25rem 0.5rem 0.4rem;
+  margin-bottom: 0.25rem;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+.views-summary-line {
+  flex-basis: 100%;
+}
+.views-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 1.75rem;
+  padding: 0 0.5rem;
+  border: none;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+  &:hover {
+    background: var(--color-background-mute);
+  }
+  &.active {
+    color: var(--color-text);
+    background: var(--color-background-mute);
+  }
 }
 .results-body {
   position: relative;
@@ -565,5 +903,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
   border: 1px solid var(--graph-selected-color);
   background-color: var(--color-background-mute);
   z-index: 2;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 </style>

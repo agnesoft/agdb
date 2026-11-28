@@ -933,7 +933,12 @@ impl<'a> Emitter<'a> {
             ),
             Intrinsic::IsSome => format!("({r} !== null)"),
             Intrinsic::IsNone => format!("({r} === null)"),
-            Intrinsic::MapSome => format!("({r} === null ? null : ({a})({value}))"),
+            // WHY: one evaluation, the impure calls of the client are not
+            // narrowed by a second.
+            Intrinsic::MapSome => {
+                let o = fresh(args, "some");
+                format!("(fn(${o}) => ${o} === null ? null : ({a})(${o}))({r})")
+            }
             Intrinsic::Find => format!("({} ?? null)", first_of(r, a)),
             Intrinsic::Any => format!("count(array_filter({r}, {a})) > 0"),
             Intrinsic::All => format!("count(array_filter({r}, {a})) === count({r})"),
@@ -2257,7 +2262,7 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testChecks(): void {\n        $o = 1;\n        $v = [2, 1];\n        $a = ($o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        $this->assertTrue(($o !== null));\n        $this->assertTrue(!($o === null));\n        $d = ($o === null ? null : (fn($x) => $x + 1)($o));\n        $f = (array_values(array_filter($v, fn($x) => $x === 1))[0] ?? null);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x === 1)) > 0);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x > 0)) === count($v));\n        usort($v, fn($a, $b) => (fn($x) => $x)($a) <=> (fn($x) => $x)($b));\n        $r = array_splice($v, 0, 1)[0];\n        $this->assertNotEquals(2, 1);\n    }\n}\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testChecks(): void {\n        $o = 1;\n        $v = [2, 1];\n        $a = ($o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        $this->assertTrue(($o !== null));\n        $this->assertTrue(!($o === null));\n        $d = (fn($some) => $some === null ? null : (fn($x) => $x + 1)($some))($o);\n        $f = (array_values(array_filter($v, fn($x) => $x === 1))[0] ?? null);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x === 1)) > 0);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x > 0)) === count($v));\n        usort($v, fn($a, $b) => (fn($x) => $x)($a) <=> (fn($x) => $x)($b));\n        $r = array_splice($v, 0, 1)[0];\n        $this->assertNotEquals(2, 1);\n    }\n}\n"
                 );
                 assert_eq!(php.unsupported, Vec::<String>::new());
             }
@@ -3358,7 +3363,7 @@ fn checks() {
                 assert_eq!(php.unsupported, Vec::<String>::new());
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nclass Root {\n    /**\n     * @param array<int> $l\n     */\n    public function __construct(public array $l, public int|null $o) {}\n\n    public function f(int $n): int {\n        if (count($this->l) > 1) {\n            $a = array_pop($this->l);\n            $b = (array_pop($this->l) ?? 0);\n            return $a + $b;\n        }\n        if (count($this->l) > 0) {\n            return ((fn($x) => $x + 1)(array_pop($this->l)) ?? throw new \\RuntimeException('e'));\n        }\n        if (count($this->l) > $n) {\n            return (array_pop($this->l) ?? throw new \\RuntimeException('e'));\n        }\n        if ($n > 1) {\n            return ($this->l[count($this->l) - 1] ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        }\n        $c = (array_values(array_filter($this->l, fn($x) => $x > 1))[0] ?? throw new \\RuntimeException('e'));\n        $d = ((array_values(array_filter($this->l, fn($x) => $x > 2))[0] ?? null) === null ? null : (fn($x) => $x + 1)(array_values(array_filter($this->l, fn($x) => $x > 2))[0]));\n        $e = ($this->o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        return ($c + ($d ?? throw new \\RuntimeException('e'))) + $e;\n    }\n}\n\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nclass Root {\n    /**\n     * @param array<int> $l\n     */\n    public function __construct(public array $l, public int|null $o) {}\n\n    public function f(int $n): int {\n        if (count($this->l) > 1) {\n            $a = array_pop($this->l);\n            $b = (array_pop($this->l) ?? 0);\n            return $a + $b;\n        }\n        if (count($this->l) > 0) {\n            return ((fn($x) => $x + 1)(array_pop($this->l)) ?? throw new \\RuntimeException('e'));\n        }\n        if (count($this->l) > $n) {\n            return (array_pop($this->l) ?? throw new \\RuntimeException('e'));\n        }\n        if ($n > 1) {\n            return ($this->l[count($this->l) - 1] ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        }\n        $c = (array_values(array_filter($this->l, fn($x) => $x > 1))[0] ?? throw new \\RuntimeException('e'));\n        $d = (fn($some) => $some === null ? null : (fn($x) => $x + 1)($some))((array_values(array_filter($this->l, fn($x) => $x > 2))[0] ?? null));\n        $e = ($this->o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        return ($c + ($d ?? throw new \\RuntimeException('e'))) + $e;\n    }\n}\n\n"
                 );
             }
 

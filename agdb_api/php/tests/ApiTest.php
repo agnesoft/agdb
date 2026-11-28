@@ -2265,23 +2265,16 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
             )[0] ??
             throw new \RuntimeException("expected target user in user list");
         $session_id =
-            ((array_values(
-                array_filter(
-                    $target->sessions,
-                    fn($s) => $s->agent === "admin-target-2"
-                )
-            )[0] ??
-                null) ===
-            null
+            (fn($some) => $some === null
                 ? null
-                : (fn($s) => $s->session)(
-                    array_values(
-                        array_filter(
-                            $target->sessions,
-                            fn($s) => $s->agent === "admin-target-2"
-                        )
-                    )[0]
-                )) ??
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $target->sessions,
+                        fn($s) => $s->agent === "admin-target-2"
+                    )
+                )[0] ?? null
+            ) ??
             throw new \RuntimeException("expected session for revoked client");
         $server->api->admin_user_logout_session($user, $session_id);
         $status = $client1->user_status()[1];
@@ -2884,23 +2877,16 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $client1->cluster_user_login($user, $user);
         $client2->cluster_user_login($user, $user);
         $session_id =
-            ((array_values(
-                array_filter(
-                    $client1->user_status()[1]->sessions,
-                    fn($s) => $s->agent === "cluster-session-revoked"
-                )
-            )[0] ??
-                null) ===
-            null
+            (fn($some) => $some === null
                 ? null
-                : (fn($s) => $s->session)(
-                    array_values(
-                        array_filter(
-                            $client1->user_status()[1]->sessions,
-                            fn($s) => $s->agent === "cluster-session-revoked"
-                        )
-                    )[0]
-                )) ??
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $client1->user_status()[1]->sessions,
+                        fn($s) => $s->agent === "cluster-session-revoked"
+                    )
+                )[0] ?? null
+            ) ??
             throw new \RuntimeException("expected session for revoked client");
         $client1->cluster_user_logout_session($session_id);
         $this->assertTrue($client1->user_status()[1]->login);
@@ -2924,23 +2910,16 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $client1->cluster_user_login($user, $user);
         $client2->cluster_user_login($user, $user);
         $session_id =
-            ((array_values(
-                array_filter(
-                    $client2->user_status()[1]->sessions,
-                    fn($s) => $s->agent === "cluster-admin-target-2"
-                )
-            )[0] ??
-                null) ===
-            null
+            (fn($some) => $some === null
                 ? null
-                : (fn($s) => $s->session)(
-                    array_values(
-                        array_filter(
-                            $client2->user_status()[1]->sessions,
-                            fn($s) => $s->agent === "cluster-admin-target-2"
-                        )
-                    )[0]
-                )) ??
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $client2->user_status()[1]->sessions,
+                        fn($s) => $s->agent === "cluster-admin-target-2"
+                    )
+                )[0] ?? null
+            ) ??
             throw new \RuntimeException("expected session for revoked client");
         $admin->cluster_admin_user_logout_session($user, $session_id);
         $this->assertTrue($client1->user_status()[1]->login);
@@ -2978,9 +2957,9 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         );
         $this->assertEquals(
             "sales",
-            $leader->user_home_dashboard()[1] === null
-                ? null
-                : (fn($d) => $d->name)($leader->user_home_dashboard()[1])
+            (fn($some) => $some === null ? null : (fn($d) => $d->name)($some))(
+                $leader->user_home_dashboard()[1]
+            )
         );
         $this->assertEquals(
             2,
@@ -6443,23 +6422,16 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $client2->user_login($user, $user);
         $status = $client1->user_status()[1];
         $session_id =
-            ((array_values(
-                array_filter(
-                    $status->sessions,
-                    fn($s) => $s->agent === "session-revoked"
-                )
-            )[0] ??
-                null) ===
-            null
+            (fn($some) => $some === null
                 ? null
-                : (fn($s) => $s->session)(
-                    array_values(
-                        array_filter(
-                            $status->sessions,
-                            fn($s) => $s->agent === "session-revoked"
-                        )
-                    )[0]
-                )) ??
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $status->sessions,
+                        fn($s) => $s->agent === "session-revoked"
+                    )
+                )[0] ?? null
+            ) ??
             throw new \RuntimeException("expected session for revoked client");
         $code = $client1->user_logout_session($session_id);
         $this->assertEquals(201, $code);

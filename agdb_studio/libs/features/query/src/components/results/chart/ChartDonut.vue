@@ -42,7 +42,7 @@ const percent = new Intl.NumberFormat(undefined, {
 const share = (value: number) => percent.format(value / total.value);
 
 const color = (point: ChartPoint, index: number) =>
-  point.other ? OTHER_COLOR : paletteColor(index);
+  point.color ?? (point.other ? OTHER_COLOR : paletteColor(index));
 
 const slices = computed(() => {
   const r = size.value / 2;

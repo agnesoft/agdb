@@ -3,7 +3,10 @@ import {
   OTHER_COLOR,
   barPath,
   formatCompact,
+  distinctSlots,
   formatValue,
+  itemColor,
+  itemName,
   maxOf,
   minOf,
   paletteColor,
@@ -83,5 +86,46 @@ describe("chartScale", () => {
     expect(barPath(false, 0, 10, 50, 10)).toContain("A4,4 0 0 0 10,4");
     // Short and thin bars get a smaller radius.
     expect(barPath(true, 0, 4, 10, 8)).toContain("A2,2");
+  });
+
+  it("colours an item as picked, else by its fallback", () => {
+    const colors = { book: 4 };
+    expect(itemColor(colors, { itemKey: "book" }, 2)).toBe(paletteColor(4));
+    expect(itemColor(colors, { itemKey: "pen" }, 2)).toBe(paletteColor(2));
+    expect(itemColor(undefined, { itemKey: "pen" }, 1)).toBe(paletteColor(1));
+    // "Other", and anything without a key, stays neutral.
+    expect(itemColor(colors, { itemKey: "book", other: true }, 0)).toBe(
+      OTHER_COLOR,
+    );
+    expect(itemColor(colors, {}, 0)).toBe(OTHER_COLOR);
+    // Keys are data values: inherited members are no picked colour.
+    expect(itemColor(colors, { itemKey: "toString" }, 1)).toBe(paletteColor(1));
+  });
+
+  it("names an item as given, else by its label", () => {
+    const names = { book: "Books" };
+    expect(itemName(names, { itemKey: "book" }, "book")).toBe("Books");
+    expect(itemName(names, { itemKey: "pen" }, "pen")).toBe("pen");
+    expect(itemName(names, {}, "Other")).toBe("Other");
+    expect(itemName(undefined, { itemKey: "book" }, "book")).toBe("book");
+    expect(itemName(names, { itemKey: "constructor" }, "constructor")).toBe(
+      "constructor",
+    );
+  });
+
+  it("keeps default slots apart from the items' own", () => {
+    expect(distinctSlots([undefined, undefined, undefined])).toEqual([0, 1, 2]);
+    // Each keeps the slot of its place unless another has it; only that one
+    // moves, to the first slot left.
+    expect(distinctSlots([1, undefined, 0, undefined])).toEqual([1, 2, 0, 3]);
+    expect(distinctSlots([undefined, undefined, 0])).toEqual([2, 1, 0]);
+    expect(distinctSlots([1, undefined, undefined, undefined])).toEqual([
+      1, 0, 2, 3,
+    ]);
+    // Past the palette the free slots repeat; with none free, by place.
+    expect(distinctSlots([undefined, undefined, undefined], 2)).toEqual([
+      0, 1, 0,
+    ]);
+    expect(distinctSlots([0, 1, undefined], 2)).toEqual([0, 1, 0]);
   });
 });

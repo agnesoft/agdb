@@ -240,6 +240,12 @@ describe("useWidgetQuery", () => {
     await flushPromises();
     expect(data.revision.value).toBe(revision + 3);
     expect(data.query.value!.chart).toEqual(chart);
+    // And sizes.
+    const sizes = { nodes: { kind: "degree", direction: "all" } } as const;
+    widget.value = { ...widget.value, sizes };
+    await flushPromises();
+    expect(data.revision.value).toBe(revision + 4);
+    expect(data.query.value!.sizes).toEqual(sizes);
     expect(data.displayChanged.value).toBe(false);
     expect(executeDbQueries).toHaveBeenCalledTimes(2);
   });

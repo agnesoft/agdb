@@ -535,7 +535,7 @@ describe("QueryResults", () => {
     onlyGraph();
 
     // The legend opens the panel again once closed.
-    await panel(wrapper).get("[aria-label='Close colours']").trigger("click");
+    await panel(wrapper).get("[aria-label='Close style']").trigger("click");
     expect(panel(wrapper).exists()).toBe(false);
     await wrapper.get("[data-testid=color-legend-edit]").trigger("click");
     expect(panel(wrapper).exists()).toBe(true);
@@ -570,8 +570,37 @@ describe("QueryResults", () => {
     await panel(wrapper).get("[data-testid=color-clear-all]").trigger("click");
     expect(store.getQuery("q1")?.value.colors).toBeUndefined();
     expect(wrapper.find("[data-testid=color-legend]").exists()).toBe(false);
-    await panel(wrapper).get("[aria-label='Close colours']").trigger("click");
+    await panel(wrapper).get("[aria-label='Close style']").trigger("click");
     expect(panel(wrapper).exists()).toBe(false);
+    wrapper.unmount();
+  });
+  it("sizes nodes from the panel in the graph view, with a legend", async () => {
+    const wrapper = mountResults();
+    await run([{ result: 3, elements: [el(1), el(2), el(-3, 1, 2)] }]);
+    await wrapper.get("[data-testid=colors-toggle]").trigger("click");
+    await panel(wrapper)
+      .get("[data-testid=size-rule-nodes-by]")
+      .setValue("degree:all");
+    expect(store.getQuery("q1")?.value.sizes).toEqual({
+      nodes: { kind: "degree", direction: "all" },
+    });
+    await nextTick();
+    // Both nodes have one connection.
+    const legend = wrapper.get("[data-testid=size-legend-entry]");
+    expect(legend.get(".legend-label").text()).toBe("nodes: connections");
+    expect(legend.findAll(".scale-end").map((end) => end.text())).toEqual([
+      "1",
+      "1",
+    ]);
+    expect(
+      panel(wrapper).get("[data-testid=size-rule-nodes-range]").text(),
+    ).toBe("1 – 1");
+
+    // Sizes are drawn by the graph only.
+    await panel(wrapper).get("[aria-label='Close style']").trigger("click");
+    await wrapper.get("[data-testid=view-table]").trigger("click");
+    await wrapper.get("[data-testid=colors-toggle]").trigger("click");
+    expect(panel(wrapper).find("[data-testid=sizes]").exists()).toBe(false);
     wrapper.unmount();
   });
   it("colours by distance from the search start and shows gradients on the toggle", async () => {
@@ -709,7 +738,7 @@ describe("QueryResults", () => {
     // Its close button gives the focus back too.
     await toggle.trigger("click");
     (document.activeElement as HTMLElement).blur();
-    await panel(wrapper).get("[aria-label='Close colours']").trigger("click");
+    await panel(wrapper).get("[aria-label='Close style']").trigger("click");
     expect(panel(wrapper).exists()).toBe(false);
     expect(document.activeElement).toBe(toggle.element);
     wrapper.unmount();

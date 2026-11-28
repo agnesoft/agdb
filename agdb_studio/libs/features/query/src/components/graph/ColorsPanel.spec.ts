@@ -89,7 +89,7 @@ describe("ColorsPanel", () => {
     const wrapper = mountPanel();
     await wrapper.get("[data-testid=color-clear-all]").trigger("click");
     expect(wrapper.emitted("clear-all")).toHaveLength(1);
-    await wrapper.get("[aria-label='Close colours']").trigger("click");
+    await wrapper.get("[aria-label='Close style']").trigger("click");
     await wrapper.trigger("keydown", { key: "Escape" });
     expect(wrapper.emitted("close")).toHaveLength(2);
     wrapper.unmount();
@@ -103,6 +103,34 @@ describe("ColorsPanel", () => {
     await wrapper.setProps({ hasSearchStart: true });
     await wrapper.get("[data-testid=colors-distance-start]").trigger("click");
     expect(wrapper.emitted("distance-start")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("sizes nodes and edges where the view draws sizes", async () => {
+    const wrapper = mountPanel({ sizeKeys: { nodes: ["price"], edges: [] } });
+    expect(wrapper.find("[data-testid=sizes]").exists()).toBe(false);
+    await wrapper.setProps({
+      showSizes: true,
+      sizes: { nodes: { kind: "property", key: "price" } },
+      sizeLegend: [{ target: "nodes", label: "price", start: "1", end: "9" }],
+    });
+    expect(wrapper.get("[data-testid=size-rule-nodes-range]").text()).toBe(
+      "1 – 9",
+    );
+    await wrapper.get("[data-testid=size-rule-nodes-remove]").trigger("click");
+    expect(wrapper.emitted("size-rule")).toEqual([["nodes", undefined]]);
+    wrapper.unmount();
+  });
+
+  it("sizes nothing without sizes passed", async () => {
+    const wrapper = mountPanel({ showSizes: true });
+    expect(wrapper.find("[data-testid=size-rule-nodes-remove]").exists()).toBe(
+      false,
+    );
+    expect(wrapper.find("[data-testid=size-rule-nodes-range]").exists()).toBe(
+      false,
+    );
+    expect(wrapper.find("[data-testid=size-rule-no-keys]").exists()).toBe(true);
     wrapper.unmount();
   });
 });

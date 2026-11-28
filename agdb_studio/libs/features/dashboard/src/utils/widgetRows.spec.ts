@@ -81,6 +81,32 @@ describe("widgetRows", () => {
     expect(queryStore.getQuery("q")!.value.view).toBeUndefined();
   });
 
+  it("seeds, reads back and compares sizes", () => {
+    const sizes = { nodes: { kind: "degree", direction: "all" } } as const;
+    const widget = createWidget({ owner: "o", db: "d", sizes });
+    seedQuery("q", widget);
+    const query = queryStore.getQuery("q")!.value;
+    expect(query.sizes).toEqual(sizes);
+    expect(query.sizes).not.toBe(sizes);
+    expect(displayDiffers(widget, query)).toBe(false);
+
+    queryStore.setSizeRule("q", "edges", { kind: "property", key: "w" });
+    expect(displayDiffers(widget, query)).toBe(true);
+    expect(withDisplay(widget, query).sizes).toEqual({
+      ...sizes,
+      edges: { kind: "property", key: "w" },
+    });
+
+    // Nothing sized on either side is no difference, and is not saved.
+    queryStore.setSizeRule("q", "nodes", undefined);
+    queryStore.setSizeRule("q", "edges", undefined);
+    const plain = createWidget({ owner: "o", db: "d", sizes: {} });
+    expect(displayDiffers(plain, query)).toBe(false);
+    expect(withDisplay(plain, query).sizes).toBeUndefined();
+    seedQuery("q", plain);
+    expect(withDisplay(plain, query).sizes).toBeUndefined();
+  });
+
   it("seeds, reads back and compares pinned details", () => {
     const pins = [{ id: 1, offset: { x: 5, y: 6 } }, { id: -3 }];
     const widget = createWidget({ owner: "o", db: "d", pins });

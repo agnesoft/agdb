@@ -26,6 +26,12 @@ import {
   type ColorRule,
   type PaletteSlot,
 } from "../utils/graphColorRules";
+import {
+  copySizeConfig,
+  type NodeSizeRule,
+  type SizeConfig,
+  type SizeTarget,
+} from "../utils/graphSizeRules";
 
 /** Every results bucket that can hold graph elements. */
 const RESULT_KEYS = [
@@ -362,6 +368,31 @@ const clearColors = (queryId: string) => {
   if (query?.value) query.value.colors = undefined;
 };
 
+/**
+ * Sizes nodes or edges by `rule`, replacing the earlier one; `undefined`
+ * stops sizing them. Edges are sized by properties only.
+ */
+const setSizeRule = (
+  queryId: string,
+  target: SizeTarget,
+  rule: NodeSizeRule | undefined,
+) => {
+  const query = getQuery(queryId);
+  if (!query?.value) return;
+  // Plain copies: rules read from the store are reactive proxies.
+  const current = toRaw(query.value.sizes);
+  const sizes: SizeConfig = current ? copySizeConfig(current) : {};
+  if (target === "nodes") {
+    if (rule) sizes.nodes = { ...toRaw(rule) };
+    else delete sizes.nodes;
+  } else if (rule?.kind === "property") {
+    sizes.edges = { ...toRaw(rule) };
+  } else {
+    delete sizes.edges;
+  }
+  query.value.sizes = sizes.nodes || sizes.edges ? sizes : undefined;
+};
+
 const runQuery = async (
   queryId: string,
   runner?: () => Promise<void>,
@@ -588,5 +619,6 @@ export const useQueryStore = () => {
     setElementColor,
     setColorRules,
     clearColors,
+    setSizeRule,
   };
 };

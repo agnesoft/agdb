@@ -202,4 +202,30 @@ describe("ChartSettings", () => {
     const wrapper = mountSettings({ ...countByType, kind: "stat" });
     expect(wrapper.find('[data-testid="chart-group-by"]').exists()).toBe(false);
   });
+
+  it("asks for the title, colours and names", async () => {
+    const wrapper = mountSettings();
+    const toggle = wrapper.find('[data-testid="chart-style-toggle"]');
+    expect(toggle.attributes("aria-haspopup")).toBe("dialog");
+    await toggle.trigger("click");
+    expect(wrapper.emitted("style")).toHaveLength(1);
+  });
+
+  it("drops item colours and names with the groups they were for", async () => {
+    const styled: ChartConfig = {
+      ...countByType,
+      title: "Stock",
+      color: 1,
+      colors: { book: 2 },
+      names: { book: "Books" },
+    };
+    const wrapper = mountSettings(styled);
+    await wrapper.find('[data-testid="chart-group-by"]').setValue("price");
+    expect(lastUpdate(wrapper)).toEqual({
+      ...countByType,
+      title: "Stock",
+      color: 1,
+      groupBy: { by: "property", key: "price" },
+    });
+  });
 });

@@ -32,6 +32,7 @@ import { onClickOutside } from "@vueuse/core";
 import { useAnchoredPopover } from "../../composables/anchoredPopover";
 import { rampGradient } from "../../utils/graphStyle";
 import ColorLegend from "../graph/ColorLegend.vue";
+import { hasSizing } from "../../utils/graphSizeRules";
 import { useGraphPalette, useGraphRamps } from "../../composables/graphPalette";
 import {
   hasColoring,
@@ -58,6 +59,7 @@ import {
   suggestChart,
   type ChartConfig,
 } from "../../utils/chartConfig";
+import type { ChartQuery } from "../../utils/chartData";
 
 const props = defineProps<{
   /**
@@ -310,9 +312,13 @@ const setChart = (config: ChartConfig) => {
   if (queryId?.value) queryStore.setChart(queryId.value, config);
 };
 
-/** The queries of the batch, as the chart labels its groups by query. */
-const queryLabels = computed(() =>
-  actions.colorQueries.value.map((q) => `#${q.index + 1} ${q.label}`),
+/** The queries of the batch, as the chart names and colours them by query. */
+const chartQueries = computed<ChartQuery[]>(() =>
+  actions.colorQueries.value.map((q) => ({
+    label: `#${q.index + 1} ${q.label}`,
+    rowId: q.rowId,
+    ...(q.slot === undefined ? {} : { slot: q.slot }),
+  })),
 );
 
 const menuActions = computed(() =>
@@ -347,7 +353,10 @@ onClickOutside(colorsPanelEl, () => (colorsOpen.value = false), {
   // The graph's context menu (also teleported) changes the colours too.
   ignore: [colorsToggle, ".graph-context-menu"],
 });
-const colored = computed(() => hasColoring(query.value?.colors));
+/** Colours or sizes are set, so the style button shows as in use. */
+const colored = computed(
+  () => hasColoring(query.value?.colors) || hasSizing(query.value?.sizes),
+);
 /** The colours in use, shown on the toolbar button. */
 const usedColors = computed(() => [
   ...new Set(
@@ -466,12 +475,12 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
               :aria-expanded="colorsOpen"
               :aria-controls="colorsPanelId"
               data-testid="colors-toggle"
-              :aria-label="compact ? 'Colours' : undefined"
-              title="Colour nodes and edges by query, by property or one by one"
+              :aria-label="compact ? 'Style' : undefined"
+              title="Colour and size nodes and edges by query, by property or one by one"
               @click="colorsOpen = !colorsOpen"
             >
               <LuPalette class="colors-icon" />
-              <span v-if="!compact">Colours</span>
+              <span v-if="!compact">Style</span>
               <span
                 v-if="usedColors.length"
                 class="used-colors"
@@ -503,12 +512,17 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
                   :elements="actions.colorElements.value"
                   :has-search-start="actions.searchStartId.value !== undefined"
                   :element-label="actions.labelOfId"
+                  :show-sizes="view === 'graph'"
+                  :sizes="actions.sizeRules.value"
+                  :size-keys="actions.sizeKeys.value"
+                  :size-legend="actions.sizeLegend.value"
                   @row-color="actions.setRowColor"
                   @each-query="actions.colorEachQuery()"
                   @update:rules="actions.setColorRules"
                   @distance-start="actions.colorByDistance('start')"
                   @element-color="actions.setElementColorById"
                   @clear-all="actions.clearColors()"
+                  @size-rule="actions.setSizeRule"
                   @close="closeColors"
                 />
               </div>
@@ -606,7 +620,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
         v-else-if="view === 'chart'"
         :results="mainResults"
         :config="query?.chart"
-        :query-labels="queryLabels"
+        :queries="chartQueries"
         :ran="!!lastTab"
         :compact="compact"
         @update:config="setChart"
@@ -615,8 +629,12 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
       <ResultScalar v-else :label="scalar.label" :value="scalar.value" />
       <!-- After the view chain: between its v-if and v-else it would break it. -->
       <ColorLegend
-        v-if="view === 'graph' && actions.colorLegend.value.length"
+        v-if="
+          view === 'graph' &&
+          (actions.colorLegend.value.length || actions.sizeLegend.value.length)
+        "
         :entries="actions.colorLegend.value"
+        :sizes="actions.sizeLegend.value"
         :palette="palette"
         :ramps="ramps"
         @edit="colorsOpen = true"

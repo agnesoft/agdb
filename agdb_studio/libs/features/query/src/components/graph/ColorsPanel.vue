@@ -3,6 +3,13 @@ import type { ColorRule, PaletteSlot } from "../../utils/graphColorRules";
 import ColorSwatchPicker from "./ColorSwatchPicker.vue";
 import ColorRulesEditor, { type ValueIndexEntry } from "./ColorRulesEditor.vue";
 import type { RampName } from "../../utils/graphStyle";
+import SizeRulesEditor from "./SizeRulesEditor.vue";
+import type {
+  NodeSizeRule,
+  SizeConfig,
+  SizeLegendEntry,
+  SizeTarget,
+} from "../../utils/graphSizeRules";
 
 /** One query of the last run, as it can be coloured. */
 export type ColorQuery = {
@@ -16,8 +23,9 @@ export type ColorQuery = {
 export type ColorElement = { id: number; slot: PaletteSlot; label: string };
 
 /**
- * Everything that colours the graph, in the order it applies: by query, by
- * property (overrides queries), by hand on single elements (overrides all).
+ * Everything that styles the graph. Colours in the order they apply: by
+ * query, by property (overrides queries), by hand on single elements
+ * (overrides all). Sizes of nodes and edges, where the view draws them.
  */
 defineProps<{
   palette: readonly string[];
@@ -30,6 +38,12 @@ defineProps<{
   hasSearchStart?: boolean;
   /** The label of a shown element, for distance rules. */
   elementLabel?: (id: number) => string;
+  /** The view draws sizes (the graph), so they can be set. */
+  showSizes?: boolean;
+  sizes?: SizeConfig;
+  /** Numeric keys of the shown nodes and edges, to size them by. */
+  sizeKeys?: Readonly<Record<SizeTarget, readonly string[]>>;
+  sizeLegend?: readonly SizeLegendEntry[];
 }>();
 
 const emit = defineEmits<{
@@ -39,6 +53,7 @@ const emit = defineEmits<{
   "distance-start": [];
   "element-color": [id: number, slot: PaletteSlot | undefined];
   "clear-all": [];
+  "size-rule": [target: SizeTarget, rule: NodeSizeRule | undefined];
   close: [];
 }>();
 </script>
@@ -48,15 +63,15 @@ const emit = defineEmits<{
     class="colors-panel"
     data-testid="colors-panel"
     role="dialog"
-    aria-label="Colours"
+    aria-label="Style"
     @keydown.esc.stop="emit('close')"
   >
     <header class="panel-header">
-      <h4>Colours</h4>
+      <h4>Style</h4>
       <button
         type="button"
         class="button close-button"
-        aria-label="Close colours"
+        aria-label="Close style"
         @click="emit('close')"
       >
         ×
@@ -149,6 +164,17 @@ const emit = defineEmits<{
     >
       Clear all colours
     </button>
+
+    <section v-if="showSizes" class="section" data-testid="sizes">
+      <h5>Sizes</h5>
+      <SizeRulesEditor
+        :sizes="sizes ?? {}"
+        :keys="sizeKeys ?? { nodes: [], edges: [] }"
+        :legend="sizeLegend ?? []"
+        @update="(target, rule) => emit('size-rule', target, rule)"
+      />
+      <p class="hint">Connections count the edges shown in the result.</p>
+    </section>
   </div>
 </template>
 

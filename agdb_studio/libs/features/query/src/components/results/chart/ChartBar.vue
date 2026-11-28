@@ -181,7 +181,7 @@ const tip = computed(() => {
 });
 
 const fill = (point: ChartPoint) =>
-  point.other ? OTHER_COLOR : paletteColor(0);
+  point.color ?? (point.other ? OTHER_COLOR : paletteColor(0));
 </script>
 
 <template>

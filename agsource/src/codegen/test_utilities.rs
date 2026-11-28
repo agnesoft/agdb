@@ -176,13 +176,18 @@ impl<T: Client> Api<T> {
 /// The [client](SourceCrate::lower_client) module of the API crate `api`
 /// of an empty crate `c`, and the errors, with `/` separators.
 pub(crate) fn client(api: &str) -> (Module, Vec<String>) {
+    client_of(api, "")
+}
+
+/// The [`client`] of `api` with the source `c` of its extern crate `c`.
+pub(crate) fn client_of(api: &str, c: &str) -> (Module, Vec<String>) {
     let platform = test_platform();
     platform.fs().create_dir_all("/api/src").unwrap();
     platform.fs().write("/api/src/lib.rs", api).unwrap();
     let mut target = Target::new(TargetKind::Lib, "/api/src/lib.rs");
     target.externs.push("c".into());
     let a = SourceCrate::load(&platform, &target, &Cfg::All);
-    let (m, errors) = a.lower_client(&load(""), "c");
+    let (m, errors) = a.lower_client(&load(c), "c");
     (m, strings(&errors))
 }
 
@@ -325,17 +330,22 @@ fn outside() {}
 /// The client module of `api` after the passes of a TS client, with
 /// neither the lowering nor the functions having errors.
 pub(crate) fn client_passed(api: &str) -> Module {
+    client_passed_of(api, "")
+}
+
+/// The [`client_passed`] of `api` with the source `c` of its extern crate `c`.
+pub(crate) fn client_passed_of(api: &str, c: &str) -> Module {
     use super::pass::EraseOwnership;
     use super::pass::ExplicitReturns;
     use super::pass::Inline;
     use super::pass::Passes;
     use super::pass::Prune;
+    use super::pass::RemoveDeadHelpers;
     use super::pass::Resolve;
     use super::pass::ThrowErrors;
     use super::ts::EraseCasts;
-    use super::ts::RemoveDeadHelpers;
 
-    let (mut m, mut errors) = client(api);
+    let (mut m, mut errors) = client_of(api, c);
     let passes = Passes::new()
         .with(Resolve)
         .with(Prune)

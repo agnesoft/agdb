@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { usePickerPopover } from "../../composables/pickerPopover";
 import { LuPalette } from "@kalimahapps/vue-icons";
 import type { PaletteSlot } from "../../utils/graphColorRules";
@@ -16,8 +16,18 @@ const props = withDefaults(
     inline?: boolean;
     /** Whether "no colour" can be picked. */
     clearable?: boolean;
+    /** What picking "no colour" means, e.g. "Default colour". */
+    clearLabel?: string;
+    /** The colour drawn while none is picked, shown on the trigger. */
+    defaultSlot?: PaletteSlot;
   }>(),
-  { modelValue: undefined, inline: false, clearable: true },
+  {
+    modelValue: undefined,
+    defaultSlot: undefined,
+    inline: false,
+    clearable: true,
+    clearLabel: "No colour",
+  },
 );
 
 const emit = defineEmits<{
@@ -26,6 +36,9 @@ const emit = defineEmits<{
 
 const root = ref<HTMLElement>();
 const { open, onEscape } = usePickerPopover(root);
+
+/** The colour the trigger shows: the picked one, else the default. */
+const shown = computed(() => props.modelValue ?? props.defaultSlot);
 
 const pick = (slot: PaletteSlot | undefined) => {
   emit("update:modelValue", slot);
@@ -40,18 +53,18 @@ const pick = (slot: PaletteSlot | undefined) => {
       type="button"
       class="swatch-trigger"
       data-testid="swatch-trigger"
-      :class="{ empty: props.modelValue === undefined }"
+      :class="{ empty: shown === undefined }"
       :style="
-        props.modelValue === undefined
+        shown === undefined
           ? undefined
-          : { backgroundColor: props.palette[props.modelValue] }
+          : { backgroundColor: props.palette[shown] }
       "
       :title="label"
       :aria-label="label"
       :aria-expanded="open"
       @click.stop="open = !open"
     >
-      <LuPalette v-if="props.modelValue === undefined" class="empty-icon" />
+      <LuPalette v-if="shown === undefined" class="empty-icon" />
     </button>
     <span
       v-if="inline || open"
@@ -66,7 +79,10 @@ const pick = (slot: PaletteSlot | undefined) => {
         type="button"
         class="swatch"
         data-testid="swatch"
-        :class="{ current: slot === props.modelValue }"
+        :class="{
+          current: slot === props.modelValue,
+          default: props.modelValue === undefined && slot === props.defaultSlot,
+        }"
         :style="{ backgroundColor: color }"
         :aria-label="`Colour ${slot + 1}`"
         :aria-pressed="slot === props.modelValue"
@@ -77,8 +93,8 @@ const pick = (slot: PaletteSlot | undefined) => {
         type="button"
         class="swatch swatch-none"
         data-testid="swatch-none"
-        title="No colour"
-        aria-label="No colour"
+        :title="clearLabel"
+        :aria-label="clearLabel"
         :aria-pressed="props.modelValue === undefined"
         @click.stop="pick(undefined)"
       >
@@ -148,6 +164,10 @@ const pick = (slot: PaletteSlot | undefined) => {
   &.current,
   &[aria-pressed="true"] {
     outline-color: var(--color-text);
+  }
+  // The colour drawn by default, while none is picked.
+  &.default {
+    outline: 1px dashed var(--color-text-muted);
   }
 }
 .swatch-none {

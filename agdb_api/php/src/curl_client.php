@@ -34,6 +34,7 @@ class CurlClient extends HttpClient
     }
 
     /**
+     * @param non-empty-string $method
      * @return array{0: int, 1: mixed}
      */
     private function send(
@@ -42,7 +43,15 @@ class CurlClient extends HttpClient
         mixed $json,
         ?string $token
     ): array {
-        $ch = curl_init($uri);
+        // The path segments are the raw values of the caller, cURL takes
+        // neither the spaces nor the control bytes.
+        $url =
+            preg_replace_callback(
+                "/[^\\x21-\\x7E]/",
+                fn($m) => rawurlencode($m[0]),
+                $uri
+            ) ?? $uri;
+        $ch = curl_init($url);
 
         if ($ch === false) {
             throw new AgdbApiError(500, "Failed to initialize cURL");
@@ -76,16 +85,13 @@ class CurlClient extends HttpClient
         /** @var int $status */
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
+        $body = is_string($responseBody) ? $responseBody : "";
 
         if ($status < 200 || $status >= 300) {
-            throw new AgdbApiError(
-                $status,
-                is_string($responseBody) ? $responseBody : ""
-            );
+            throw new AgdbApiError($status, $body);
         }
 
-        $decoded =
-            $responseBody === "" ? null : json_decode($responseBody, true);
+        $decoded = $body === "" ? null : json_decode($body, true);
 
         return [$status, $decoded];
     }

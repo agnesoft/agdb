@@ -79,8 +79,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                     $list,
                     fn($d) => $d->owner === $owner && $d->name === "ops"
                 )
-            )[0] ??
-            (null ?? throw new \RuntimeException("the dashboard is listed"));
+            )[0] ?? throw new \RuntimeException("the dashboard is listed");
         $this->assertEquals(DbUserRole::Admin, $listed->role);
         $this->assertTrue(!$listed->public);
         $this->assertTrue($listed->member);
@@ -1249,14 +1248,14 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(200, $status);
         $db1_entry =
             array_values(array_filter($list, fn($d) => $d->db === $db1))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner1, $db1_entry->owner);
         $this->assertEquals(DbKind::Memory, $db1_entry->db_type);
         $this->assertEquals(DbUserRole::Admin, $db1_entry->role);
         $this->assertNotEquals(0, $db1_entry->created);
         $db2_entry =
             array_values(array_filter($list, fn($d) => $d->db === $db2))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner2, $db2_entry->owner);
         $this->assertEquals(DbKind::Memory, $db2_entry->db_type);
         $this->assertEquals(DbUserRole::Admin, $db2_entry->role);
@@ -1283,10 +1282,9 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                     fn($d) => $d->db === $db && $d->owner === $owner
                 )
             )[0] ??
-            (null ??
-                throw new \RuntimeException(
-                    "called `Option::unwrap()` on a `None` value"
-                ));
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            );
         $this->assertNotEquals(0, $db_2->backup);
     }
 
@@ -1334,10 +1332,9 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                     fn($d) => $d->db === $db && $d->owner === $owner
                 )
             )[0] ??
-            (null ??
-                throw new \RuntimeException(
-                    "called `Option::unwrap()` on a `None` value"
-                ))
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            )
         )->size;
         $tuple1 = $server->api->admin_db_optimize($owner, $db);
         $status = $tuple1[0];
@@ -1565,7 +1562,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(1, count($list));
         $entry =
             array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Write, $entry->role);
@@ -1600,7 +1597,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(1, count($list));
         $entry =
             array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Read, $entry->role);
@@ -2144,8 +2141,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $admin_user =
             array_values(
                 array_filter($list, fn($u) => $u->username === "admin")
-            )[0] ??
-            (null ?? throw new \RuntimeException("the admin is listed"));
+            )[0] ?? throw new \RuntimeException("the admin is listed");
         $this->assertTrue($admin_user->login);
         $this->assertTrue($admin_user->admin);
         $this->assertTrue(!(count($admin_user->sessions) === 0));
@@ -2267,10 +2263,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
             array_values(
                 array_filter($users, fn($u) => $u->username === $user)
             )[0] ??
-            (null ??
-                throw new \RuntimeException(
-                    "expected target user in user list"
-                ));
+            throw new \RuntimeException("expected target user in user list");
         $session_id =
             ((array_values(
                 array_filter(
@@ -2287,7 +2280,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                             $target->sessions,
                             fn($s) => $s->agent === "admin-target-2"
                         )
-                    )[0] ?? null
+                    )[0]
                 )) ??
             throw new \RuntimeException("expected session for revoked client");
         $server->api->admin_user_logout_session($user, $session_id);
@@ -2331,10 +2324,9 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                     fn($d) => $d->db === $db && $d->owner === $owner
                 )
             )[0] ??
-            (null ??
-                throw new \RuntimeException(
-                    "called `Option::unwrap()` on a `None` value"
-                ));
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            );
         $this->assertEquals($db, $server_db->db);
         $this->assertEquals($owner, $server_db->owner);
         $this->assertEquals(DbKind::Memory, $server_db->db_type);
@@ -2444,10 +2436,9 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                     fn($d) => $d->db === $db && $d->owner === $owner
                 )
             )[0] ??
-            (null ??
-                throw new \RuntimeException(
-                    "called `Option::unwrap()` on a `None` value"
-                ))
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            )
         )->size;
         $client->admin_db_optimize($owner, $db);
         $server_db = $client->admin_db_optimize($owner, $db)[1];
@@ -2908,7 +2899,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                             $client1->user_status()[1]->sessions,
                             fn($s) => $s->agent === "cluster-session-revoked"
                         )
-                    )[0] ?? null
+                    )[0]
                 )) ??
             throw new \RuntimeException("expected session for revoked client");
         $client1->cluster_user_logout_session($session_id);
@@ -2948,7 +2939,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                             $client2->user_status()[1]->sessions,
                             fn($s) => $s->agent === "cluster-admin-target-2"
                         )
-                    )[0] ?? null
+                    )[0]
                 )) ??
             throw new \RuntimeException("expected session for revoked client");
         $admin->cluster_admin_user_logout_session($user, $session_id);
@@ -3036,8 +3027,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $first =
             array_values(
                 array_filter($list, fn($d) => $d->owner === $user)
-            )[0] ??
-            (null ?? throw new \RuntimeException("own dashboard listed"));
+            )[0] ?? throw new \RuntimeException("own dashboard listed");
         $this->assertEquals("alpha", $first->name);
         $this->assertTrue(
             count(
@@ -3352,8 +3342,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $listed =
             array_values(
                 array_filter($list, fn($d) => $d->owner === $owner)
-            )[0] ??
-            (null ?? throw new \RuntimeException("dashboard listed"));
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals($owner, $listed->owner);
         $this->assertEquals(DbUserRole::Read, $listed->role);
         $tuple2 = $server->api->dashboard_get($owner, "ops");
@@ -3772,8 +3761,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $listed =
             array_values(
                 array_filter($list, fn($d) => $d->owner === $owner)
-            )[0] ??
-            (null ?? throw new \RuntimeException("dashboard listed"));
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals($owner, $listed->owner);
         $this->assertEquals(DbUserRole::Read, $listed->role);
         $this->assertTrue($listed->public);
@@ -3798,8 +3786,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $listed_2 =
             array_values(
                 array_filter($list_2, fn($d) => $d->owner === $owner)
-            )[0] ??
-            (null ?? throw new \RuntimeException("dashboard listed"));
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertTrue($listed_2->public);
         $this->assertTrue($listed_2->member);
         $tuple4 = $server->api->dashboard_user_list($owner, "ops");
@@ -3811,8 +3798,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $listed_3 =
             array_values(
                 array_filter($list_3, fn($d) => $d->owner === $owner)
-            )[0] ??
-            (null ?? throw new \RuntimeException("dashboard listed"));
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals(DbUserRole::Admin, $listed_3->role);
         $this->assertTrue($listed_3->public);
         $this->assertTrue($listed_3->member);
@@ -3900,8 +3886,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $listed =
             array_values(
                 array_filter($list, fn($d) => $d->owner === $owner)
-            )[0] ??
-            (null ?? throw new \RuntimeException("dashboard listed"));
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals(DbUserRole::Read, $listed->role);
         $this->assertTrue(!$listed->member);
         $tuple2 = $server->api->user_home_dashboard();
@@ -3914,8 +3899,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $listed_2 =
             array_values(
                 array_filter($list_2, fn($d) => $d->owner === $owner)
-            )[0] ??
-            (null ?? throw new \RuntimeException("dashboard listed"));
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals(DbUserRole::Read, $listed_2->role);
         $this->assertTrue(!$listed_2->member);
         $tuple4 = $server->api->user_home_dashboard();
@@ -5522,13 +5506,13 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(2, count($list));
         $db1_entry =
             array_values(array_filter($list, fn($d) => $d->db === $db1))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $db1_entry->owner);
         $this->assertEquals(DbKind::Memory, $db1_entry->db_type);
         $this->assertEquals(DbUserRole::Read, $db1_entry->role);
         $db2_entry =
             array_values(array_filter($list, fn($d) => $d->db === $db2))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($user, $db2_entry->owner);
         $this->assertEquals(DbKind::Memory, $db2_entry->db_type);
         $this->assertEquals(DbUserRole::Admin, $db2_entry->role);
@@ -5555,10 +5539,9 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                     fn($d) => $d->db === $db && $d->owner === $owner
                 )
             )[0] ??
-            (null ??
-                throw new \RuntimeException(
-                    "called `Option::unwrap()` on a `None` value"
-                ));
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            );
         $this->assertNotEquals(0, $db_2->backup);
     }
 
@@ -5607,10 +5590,9 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                     fn($d) => $d->db === $db && $d->owner === $owner
                 )
             )[0] ??
-            (null ??
-                throw new \RuntimeException(
-                    "called `Option::unwrap()` on a `None` value"
-                ))
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            )
         )->size;
         $tuple1 = $server->api->db_optimize($owner, $db);
         $status = $tuple1[0];
@@ -5818,7 +5800,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(1, count($list));
         $entry =
             array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Write, $entry->role);
@@ -5850,7 +5832,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(1, count($list));
         $entry =
             array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Write, $entry->role);
@@ -5886,7 +5868,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(1, count($list));
         $entry =
             array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
-            (null ?? throw new \RuntimeException("the database is listed"));
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Read, $entry->role);
@@ -6476,7 +6458,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                             $status->sessions,
                             fn($s) => $s->agent === "session-revoked"
                         )
-                    )[0] ?? null
+                    )[0]
                 )) ??
             throw new \RuntimeException("expected session for revoked client");
         $code = $client1->user_logout_session($session_id);

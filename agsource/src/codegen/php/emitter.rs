@@ -125,6 +125,11 @@ pub struct Emitter<'a> {
     external: BTreeSet<String>,
     /// The normalizers whose accepted types are being expanded.
     expanding: RefCell<Vec<String>>,
+    /// The lists a length test of the enclosing `if` proves non-empty.
+    nonempty: Vec<String>,
+    /// The next function has effects, `@phpstan-impure`: PHPStan does not
+    /// remember its results.
+    impure: bool,
 }
 
 impl<'a> Emitter<'a> {
@@ -156,6 +161,8 @@ impl<'a> Emitter<'a> {
             accepted,
             external: BTreeSet::new(),
             expanding: RefCell::new(Vec::new()),
+            nonempty: Vec::new(),
+            impure: false,
         }
     }
 
@@ -814,7 +821,28 @@ impl<'a> Emitter<'a> {
             return format!("{dict}::{name}({a})");
         }
 
-        let r = recv.map(|r| self.receiver(r)).unwrap_or_default();
+        let unwraps = matches!(
+            callee,
+            Callee::Intrinsic(
+                Intrinsic::Expect
+                    | Intrinsic::Unwrap
+                    | Intrinsic::UnwrapOrDefault
+                    | Intrinsic::MapSome
+            )
+        );
+        let bare = recv.filter(|_| unwraps).and_then(|r| self.bare(r));
+
+        if let (Some((value, true)), Callee::Intrinsic(i)) = (&bare, callee) {
+            return match i {
+                Intrinsic::MapSome => format!("({a})({value})"),
+                _ => value.clone(),
+            };
+        }
+
+        let r = match &bare {
+            Some((value, _)) => format!("({value} ?? null)"),
+            None => recv.map(|r| self.receiver(r)).unwrap_or_default(),
+        };
 
         match callee {
             Callee::Member { class, name, .. } if !self.is_class(class) => {
@@ -835,13 +863,54 @@ impl<'a> Emitter<'a> {
             Callee::Extern(name) => format!("{name}({a})"),
             Callee::Intrinsic(i) => {
                 let text = recv.is_some_and(|r| r.ty.strip_ref() == &Ty::Str);
-                self.intrinsic(i, &r, &a, args, text)
+                let value = bare.map_or_else(|| r.clone(), |(value, _)| value);
+                self.intrinsic(i, &r, &value, &a, args, text)
             }
             Callee::Path(..) | Callee::Method(..) => self.unsupported(&format!("{callee:?}")),
         }
     }
 
-    fn intrinsic(&mut self, i: &Intrinsic, r: &str, a: &str, args: &[Expr], text: bool) -> String {
+    /// The element of an option of a list without its `?? null`, the
+    /// unwrapping supplies the fallback, and whether it is certain: the
+    /// pop of a list proven non-empty.
+    fn bare(&mut self, e: &Expr) -> Option<(String, bool)> {
+        let K::Call {
+            callee: Callee::Intrinsic(i),
+            recv: Some(list),
+            args,
+        } = &e.k
+        else {
+            return None;
+        };
+
+        match i {
+            Intrinsic::Find => {
+                let (r, a) = (self.receiver(list), self.list(args));
+                Some((first_of(&r, &a), false))
+            }
+            Intrinsic::LastMut => Some((last_of(&self.receiver(list)), false)),
+            Intrinsic::Pop => {
+                let r = self.receiver(list);
+                let at = self.nonempty.iter().position(|n| *n == r)?;
+                // WHY: PHPStan forgets the length of a popped list.
+                self.nonempty.remove(at);
+                Some((format!("array_pop({r})"), true))
+            }
+            _ => None,
+        }
+    }
+
+    /// The intrinsic of the receiver `r`, `value` the option an unwrapping
+    /// replaces the `?? null` of.
+    fn intrinsic(
+        &mut self,
+        i: &Intrinsic,
+        r: &str,
+        value: &str,
+        a: &str,
+        args: &[Expr],
+        text: bool,
+    ) -> String {
         match i {
             // WHY: a guarded receiver is no place to write, the builders
             // always have the element.
@@ -850,22 +919,22 @@ impl<'a> Emitter<'a> {
                 None => format!("{r}[] = {a}"),
             },
             Intrinsic::Pop => format!("array_pop({r})"),
-            Intrinsic::LastMut => format!("{r}[count({r}) - 1]"),
+            Intrinsic::LastMut => format!("({} ?? null)", last_of(r)),
             Intrinsic::Len if text => format!("strlen({r})"),
             Intrinsic::Len => format!("count({r})"),
             Intrinsic::IsEmpty if text => format!("{r} === ''"),
             Intrinsic::IsEmpty => format!("count({r}) === 0"),
             Intrinsic::Extend => format!("array_push({r}, ...{a})"),
             Intrinsic::Reserve => "null".into(),
-            Intrinsic::UnwrapOrDefault => format!("({r} ?? {a})"),
-            Intrinsic::Expect => format!("({r} ?? throw new \\RuntimeException({a}))"),
+            Intrinsic::UnwrapOrDefault => format!("({value} ?? {a})"),
+            Intrinsic::Expect => format!("({value} ?? throw new \\RuntimeException({a}))"),
             Intrinsic::Unwrap => format!(
-                "({r} ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'))"
+                "({value} ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'))"
             ),
             Intrinsic::IsSome => format!("({r} !== null)"),
             Intrinsic::IsNone => format!("({r} === null)"),
-            Intrinsic::MapSome => format!("({r} === null ? null : ({a})({r}))"),
-            Intrinsic::Find => format!("(array_values(array_filter({r}, {a}))[0] ?? null)"),
+            Intrinsic::MapSome => format!("({r} === null ? null : ({a})({value}))"),
+            Intrinsic::Find => format!("({} ?? null)", first_of(r, a)),
             Intrinsic::Any => format!("count(array_filter({r}, {a})) > 0"),
             Intrinsic::All => format!("count(array_filter({r}, {a})) === count({r})"),
             Intrinsic::SortByKey => format!("usort({r}, fn($a, $b) => ({a})($a) <=> ({a})($b))"),
@@ -988,6 +1057,7 @@ impl<'a> Emitter<'a> {
                 self.line(indent, &format!("return{value};"));
             }
             K::If { cond, then, els } => {
+                let cond_expr = cond;
                 let cond = self.expr(cond);
 
                 if cond == "true" && els.is_none() {
@@ -995,7 +1065,15 @@ impl<'a> Emitter<'a> {
                 }
 
                 self.line(indent, &format!("if ({cond}) {{"));
+                let proven = self.nonempty.len();
+
+                if let Some(list) = nonempty(cond_expr) {
+                    let list = self.receiver(list);
+                    self.nonempty.push(list);
+                }
+
                 self.block(then, indent + 1);
+                self.nonempty.truncate(proven);
                 self.els(els.as_deref(), indent);
             }
             K::IfLet {
@@ -1158,6 +1236,31 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The guard of the tuple arm without the tests of its elements the
+    /// arrays of the `accepted` phpdoc type imply.
+    fn tuple_guard(&mut self, items: &[Ty], accepted: &str) -> String {
+        let mut guards = vec![
+            "is_array($v)".to_owned(),
+            "array_is_list($v)".to_owned(),
+            format!("count($v) === {}", items.len()),
+        ];
+
+        for (i, t) in items.iter().enumerate() {
+            let doc = self.doc_ty(t);
+            let covers = alternatives(&doc);
+            let implied = elements(accepted, items.len(), i).is_some_and(|tys| {
+                tys.iter()
+                    .all(|ty| alternatives(ty).iter().all(|a| covers.contains(a)))
+            });
+
+            if !implied {
+                guards.push(self.guard(t, &format!("$v[{i}]")));
+            }
+        }
+
+        guards.join(" && ")
+    }
+
     fn normalizer(&mut self, f: &Func) {
         self.current = f.name.clone();
         self.generics = f.generics.clone();
@@ -1212,8 +1315,24 @@ impl<'a> Emitter<'a> {
         let (param, ret) = (self.param_ty(&into), self.ret_ty(&f.ret));
         self.line(0, &format!("function {}({param} $v): {ret} {{", f.name));
         let last = kept.len().saturating_sub(1);
+        let accepted = self.doc_ty(&into);
+        let mut natives: Vec<String> = alternatives(&param).into_iter().map(Into::into).collect();
 
         for (i, (ty, variant, binds, guard, mut body)) in kept.into_iter().enumerate() {
+            // WHY: PHPStan reports the tests the accepted types imply.
+            let guard = match &ty {
+                Ty::Tuple(items) if !variant => self.tuple_guard(items, &accepted),
+                _ => guard,
+            };
+            let guard = match guard.strip_prefix("is_array($v) && ") {
+                Some(rest) if natives == ["array"] => rest.to_owned(),
+                _ => guard,
+            };
+
+            if let Some(native) = native_of(&guard) {
+                natives.retain(|n| n != native);
+            }
+
             body.rewrite(&mut |e| {
                 if let K::Local(n) = &e.k
                     && let Some((_, place)) = binds.iter().find(|(b, _)| b == n)
@@ -1286,6 +1405,7 @@ impl<'a> Emitter<'a> {
     /// The phpdoc of the parameters and the return type PHP does not type.
     fn docblock(&mut self, indent: usize, params: &[(String, Ty)], ret: Option<&Ty>) {
         let mut tags = Vec::new();
+        let impure = std::mem::take(&mut self.impure);
 
         for (n, t) in params {
             let doc = self.doc_ty(t);
@@ -1301,6 +1421,10 @@ impl<'a> Emitter<'a> {
             if doc != self.ret_ty(ret) {
                 tags.push(format!("@return {doc}"));
             }
+        }
+
+        if impure {
+            tags.push("@phpstan-impure".into());
         }
 
         self.tags(indent, &tags);
@@ -1467,6 +1591,21 @@ impl<'a> Emitter<'a> {
             } else {
                 "public static "
             };
+            // WHY: a call of a bounding trait is a request, its results are
+            // not to be remembered.
+            self.impure = self.bounded
+                && f.recv.is_some()
+                && f.body.iter().any(|s| {
+                    s.any(&|e| {
+                        matches!(
+                            &e.k,
+                            K::Call {
+                                callee: Callee::Trait { .. },
+                                ..
+                            }
+                        )
+                    })
+                });
             self.func(&f, 1, prefix);
             self.out.push('\n');
         }
@@ -1572,6 +1711,11 @@ fn union(types: Vec<String>, native: bool) -> String {
 
 /// The alternatives of a union type.
 fn alternatives(ty: &str) -> Vec<&str> {
+    split_top(ty, '|')
+}
+
+/// The parts of the phpdoc type separated by `sep` outside its brackets.
+fn split_top(ty: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -1580,16 +1724,70 @@ fn alternatives(ty: &str) -> Vec<&str> {
         match c {
             '<' | '{' => depth += 1,
             '>' | '}' => depth -= 1,
-            '|' if depth == 0 => {
-                out.push(&ty[start..i]);
+            c if c == sep && depth == 0 => {
+                out.push(ty[start..i].trim());
                 start = i + 1;
             }
             _ => {}
         }
     }
 
-    out.push(&ty[start..]);
+    out.push(ty[start..].trim());
     out
+}
+
+/// The types of the `i`th element of the arrays of `n` elements among the
+/// alternatives of the phpdoc type, `None` without such arrays.
+fn elements(ty: &str, n: usize, i: usize) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+
+    for a in alternatives(ty) {
+        if let Some(items) = a.strip_prefix("array{").and_then(|a| a.strip_suffix('}')) {
+            let items = split_top(items, ',');
+
+            if items.len() == n {
+                out.push(items[i]);
+            }
+        } else if let Some(inner) = a.strip_prefix("array<").and_then(|a| a.strip_suffix('>')) {
+            out.push(inner);
+        }
+    }
+
+    (!out.is_empty()).then_some(out)
+}
+
+/// The type the guard tests for exactly, `int` of `is_int($v)`.
+fn native_of(guard: &str) -> Option<&str> {
+    guard.strip_prefix("is_")?.strip_suffix("($v)")
+}
+
+/// The first element the filter `a` keeps of the list `r`.
+fn first_of(r: &str, a: &str) -> String {
+    format!("array_values(array_filter({r}, {a}))[0]")
+}
+
+/// The last element of the list `r`.
+fn last_of(r: &str) -> String {
+    format!("{r}[count({r}) - 1]")
+}
+
+/// The list the condition `len() > n` proves non-empty.
+fn nonempty(cond: &Expr) -> Option<&Expr> {
+    let K::Binary { op: ">", l, r } = &cond.k else {
+        return None;
+    };
+
+    match (&l.k, &r.k) {
+        (
+            K::Call {
+                callee: Callee::Intrinsic(Intrinsic::Len),
+                recv: Some(list),
+                ..
+            },
+            K::Lit(Lit::Int(_)),
+        ) => Some(list),
+        _ => None,
+    }
 }
 
 fn php_member(name: &str) -> String {
@@ -2641,7 +2839,7 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\ninterface Refl {\n    public function make(int $n): mixed;\n}\n\nclass Root {\n    /**\n     * @param array<int|null> $l\n     * @param array{int, string} $t\n     * @param object|array<string, mixed>|null $o\n     * @param object|array<string, mixed> $x\n     */\n    public function exprs(bool $b, array $l, E $e, array $t, mixed $s, object|array|null $o, int $r, D $n, Refl $dict, object|array $x, mixed $pp): void {\n        1.5;\n        true;\n        E::A();\n        $t[0];\n        $e[0];\n        $root->_0;\n        $e->value;\n        $l[0];\n        !($b !== true);\n        !(count($l) === 0);\n        !$b;\n        $y = ($b ? 1 : 2);\n        function ($x) {\n            $z = $x;\n            return $x;\n        };\n        fn() => new D(a: 1);\n        unsupported();\n        E_f($e, 1);\n        E_g($e);\n        Root::new(1);\n        ext(1);\n        unsupported();\n        unsupported();\n        array_map(fn($x) => $x, $l);\n        array_pop($l);\n        $l[count($l) - 1];\n        count($l);\n        array_push($l, ...$l);\n        ($l ?? 0);\n        ($l ?? throw new \\RuntimeException('e'));\n        unsupported();\n        unsupported();\n        unsupported();\n        unsupported();\n        $r = 1;\n        $r = 2;\n        $a = [];\n        $u = [];\n        $c = new D(a: 1);\n        $cu = new D(a: 1);\n        $v = E::B(1);\n        $n = null;\n        3;\n        if ($b) {\n            4;\n        }\n        if ($b) {\n            5;\n        } else {\n            6;\n        }\n        if ($b) {\n            7;\n        } elseif ($b !== true) {\n            8;\n        }\n        if ($e instanceof E_A) {\n            9;\n        }\n        if ($e instanceof E_B) {\n            $p = $e->value;\n            return $p;\n        }\n        if (true) {\n            10;\n        }\n        while ($b) {\n        }\n        while ($b) {\n            11;\n        }\n        if ($e instanceof E_A) {\n            12;\n        } elseif ($e === 1) {\n            13;\n        } else {\n            $w = $e;\n            return $w;\n        }\n        if ($e instanceof E_A) {\n            14;\n        } else {\n            15;\n        }\n        return null;\n    }\n\n    public static function new(): Root {\n    }\n}\n\n"
+                    "<?php\n// header\n\nnamespace Test;\n\ninterface Refl {\n    public function make(int $n): mixed;\n}\n\nclass Root {\n    /**\n     * @param array<int|null> $l\n     * @param array{int, string} $t\n     * @param object|array<string, mixed>|null $o\n     * @param object|array<string, mixed> $x\n     */\n    public function exprs(bool $b, array $l, E $e, array $t, mixed $s, object|array|null $o, int $r, D $n, Refl $dict, object|array $x, mixed $pp): void {\n        1.5;\n        true;\n        E::A();\n        $t[0];\n        $e[0];\n        $root->_0;\n        $e->value;\n        $l[0];\n        !($b !== true);\n        !(count($l) === 0);\n        !$b;\n        $y = ($b ? 1 : 2);\n        function ($x) {\n            $z = $x;\n            return $x;\n        };\n        fn() => new D(a: 1);\n        unsupported();\n        E_f($e, 1);\n        E_g($e);\n        Root::new(1);\n        ext(1);\n        unsupported();\n        unsupported();\n        array_map(fn($x) => $x, $l);\n        array_pop($l);\n        ($l[count($l) - 1] ?? null);\n        count($l);\n        array_push($l, ...$l);\n        ($l ?? 0);\n        ($l ?? throw new \\RuntimeException('e'));\n        unsupported();\n        unsupported();\n        unsupported();\n        unsupported();\n        $r = 1;\n        $r = 2;\n        $a = [];\n        $u = [];\n        $c = new D(a: 1);\n        $cu = new D(a: 1);\n        $v = E::B(1);\n        $n = null;\n        3;\n        if ($b) {\n            4;\n        }\n        if ($b) {\n            5;\n        } else {\n            6;\n        }\n        if ($b) {\n            7;\n        } elseif ($b !== true) {\n            8;\n        }\n        if ($e instanceof E_A) {\n            9;\n        }\n        if ($e instanceof E_B) {\n            $p = $e->value;\n            return $p;\n        }\n        if (true) {\n            10;\n        }\n        while ($b) {\n        }\n        while ($b) {\n            11;\n        }\n        if ($e instanceof E_A) {\n            12;\n        } elseif ($e === 1) {\n            13;\n        } else {\n            $w = $e;\n            return $w;\n        }\n        if ($e instanceof E_A) {\n            14;\n        } else {\n            15;\n        }\n        return null;\n    }\n\n    public static function new(): Root {\n    }\n}\n\n"
                 );
                 assert_eq!(php.notes, Vec::<String>::new());
                 assert_eq!(
@@ -3122,6 +3320,87 @@ fn checks() {
                 assert_eq!(
                     php.code,
                     "<?php\n// header\n\nnamespace Test;\n\nclass Root {\n    public function n(): int {\n        return 1;\n    }\n}\n\n"
+                );
+            }
+
+            #[test]
+            fn module_should_unwrap_the_options_of_the_lists_without_their_fallback() {
+                let php = emitted(
+                    r#"
+                    pub struct Root { pub l: Vec<u64>, pub o: Option<u64> }
+                    impl Root {
+                        pub fn f(&mut self, n: u64) -> u64 {
+                            if self.l.len() > 1 {
+                                let a = self.l.pop().unwrap_or_default();
+                                let b = self.l.pop().unwrap_or_default();
+                                return a + b;
+                            }
+                            if self.l.len() > 0 {
+                                return self.l.pop().map(|x| x + 1).expect("e");
+                            }
+                            if self.l.len() > n {
+                                return self.l.pop().expect("e");
+                            }
+                            if n > 1 {
+                                return *self.l.last_mut().unwrap();
+                            }
+                            let c = self.l.iter().find(|x| **x > 1).expect("e");
+                            let d = self.l.iter().find(|x| **x > 2).map(|x| x + 1);
+                            let e = self.o.unwrap();
+                            c + d.expect("e") + e
+                        }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert_eq!(php.unsupported, Vec::<String>::new());
+                assert_eq!(
+                    php.code,
+                    "<?php\n// header\n\nnamespace Test;\n\nclass Root {\n    /**\n     * @param array<int> $l\n     */\n    public function __construct(public array $l, public int|null $o) {}\n\n    public function f(int $n): int {\n        if (count($this->l) > 1) {\n            $a = array_pop($this->l);\n            $b = (array_pop($this->l) ?? 0);\n            return $a + $b;\n        }\n        if (count($this->l) > 0) {\n            return ((fn($x) => $x + 1)(array_pop($this->l)) ?? throw new \\RuntimeException('e'));\n        }\n        if (count($this->l) > $n) {\n            return (array_pop($this->l) ?? throw new \\RuntimeException('e'));\n        }\n        if ($n > 1) {\n            return ($this->l[count($this->l) - 1] ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        }\n        $c = (array_values(array_filter($this->l, fn($x) => $x > 1))[0] ?? throw new \\RuntimeException('e'));\n        $d = ((array_values(array_filter($this->l, fn($x) => $x > 2))[0] ?? null) === null ? null : (fn($x) => $x + 1)(array_values(array_filter($this->l, fn($x) => $x > 2))[0]));\n        $e = ($this->o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        return ($c + ($d ?? throw new \\RuntimeException('e'))) + $e;\n    }\n}\n\n"
+                );
+            }
+
+            #[test]
+            fn module_should_emit_the_normalizer_tests_the_accepted_types_do_not_imply() {
+                let php = emitted(
+                    r#"
+                    pub struct Root;
+                    pub struct V { pub n: u8 }
+                    pub struct A { pub v: V }
+                    pub struct Vs(pub Vec<V>);
+                    impl From<u8> for V {
+                        fn from(n: u8) -> Self { V { n } }
+                    }
+                    impl<T: Into<V>> From<(T, T)> for A {
+                        fn from(v: (T, T)) -> Self { A { v: v.0.into() } }
+                    }
+                    impl From<Vec<u8>> for A {
+                        fn from(v: Vec<u8>) -> Self { A { v: V { n: 1 } } }
+                    }
+                    impl From<(String, u8, u8)> for A {
+                        fn from(v: (String, u8, u8)) -> Self { A { v: V { n: v.1 } } }
+                    }
+                    impl From<u64> for Vs {
+                        fn from(v: u64) -> Self { Vs(vec![V { n: 1 }]) }
+                    }
+                    impl From<Vec<V>> for Vs {
+                        fn from(v: Vec<V>) -> Self { Vs(v) }
+                    }
+                    impl Root {
+                        pub fn a<T: Into<A>>(&self, v: T) -> A { v.into() }
+                        pub fn vs<T: Into<Vs>>(&self, v: T) -> Vs { v.into() }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert_eq!(php.unsupported, Vec::<String>::new());
+                assert_eq!(
+                    php.code,
+                    "<?php\n// header\n\nnamespace Test;\n\n/**\n * @param array<mixed> $values\n * @param callable(mixed): bool $test\n */\nfunction every(array $values, callable $test): bool\n{\n    foreach ($values as $value) {\n        if (!$test($value)) {\n            return false;\n        }\n    }\n\n    return true;\n}\n\n/**\n * @param A|array{V|int, V|int}|array<int>|array{string, int, int} $v\n */\nfunction into_A(A|array $v): A {\n    if (is_array($v) && array_is_list($v) && count($v) === 2) {\n        /** @var array{V|int, V|int} $value */\n        $value = $v;\n        return new A(v: into_V($value[0]));\n    }\n    if (is_array($v) && array_is_list($v) && count($v) === 3 && is_string($v[0])) {\n        /** @var array{string, int, int} $value */\n        $value = $v;\n        return new A(v: new V(n: $value[1]));\n    }\n    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_int($x))) {\n        /** @var array<int> $value */\n        $value = $v;\n        return new A(v: new V(n: 1));\n    }\n    /** @var A $value */\n    $value = $v;\n    return $value;\n}\n\n/**\n * @phpstan-assert-if-true V|int $v\n */\nfunction is_into_V(mixed $v): bool {\n    return (is_int($v)) || ($v instanceof V);\n}\n\nfunction into_V(V|int $v): V {\n    if (is_int($v)) {\n        return new V(n: $v);\n    }\n    /** @var V $value */\n    $value = $v;\n    return $value;\n}\n\n/**\n * @param array<V>|int|array<V|int> $v\n * @return array<V>\n */\nfunction into_Vs(array|int $v): array {\n    if (is_int($v)) {\n        return [new V(n: 1)];\n    }\n    if (array_is_list($v) && every($v, fn(mixed $x): bool => $x instanceof V)) {\n        /** @var array<V> $value */\n        $value = $v;\n        return $value;\n    }\n    /** @var array<V|int> $value */\n    $value = $v;\n    return array_map(fn($x0) => into_V($x0), $value);\n}\n\nclass Root {\n    /**\n     * @param A|array{V|int, V|int}|array<int>|array{string, int, int} $v\n     */\n    public function a(A|array $v): A {\n        return into_A($v);\n    }\n\n    /**\n     * @param array<V>|int|array<V|int> $v\n     * @return array<V>\n     */\n    public function vs(array|int $v): array {\n        return into_Vs($v);\n    }\n}\n\n"
                 );
             }
 

@@ -251,7 +251,6 @@ function into_DbValues(array|int|float|string $v): array
         return [DbValue::String($v)];
     }
     if (
-        is_array($v) &&
         array_is_list($v) &&
         every($v, fn(mixed $x): bool => $x instanceof DbValue)
     ) {
@@ -360,13 +359,7 @@ function is_into_DbKeyValue(mixed $v): bool
 function into_DbKeyValue(
     DbKeyValue|array|DbValue|float|int|string|bool|QueryId $v
 ): DbKeyValue {
-    if (
-        is_array($v) &&
-        array_is_list($v) &&
-        count($v) === 2 &&
-        is_into_DbValue($v[0]) &&
-        is_into_DbValue($v[1])
-    ) {
+    if (is_array($v) && array_is_list($v) && count($v) === 2) {
         /** @var array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>} $value */
         $value = $v;
         return new DbKeyValue(
@@ -1116,13 +1109,13 @@ class Where
     public function collapse_conditions(): bool
     {
         if (count($this->conditions) > 1) {
-            $last_conditions = array_pop($this->conditions) ?? [];
+            $last_conditions = array_pop($this->conditions);
             $current_conditions =
                 $this->conditions[count($this->conditions) - 1] ??
                 throw new \RuntimeException(
                     "Expected conditions of length of at least 2"
                 );
-            $m2 = $current_conditions[count($current_conditions) - 1];
+            $m2 = $current_conditions[count($current_conditions) - 1] ?? null;
             if ($m2 !== null && $m2->data instanceof QueryConditionData_Where) {
                 $m2->data->value = $last_conditions;
                 return true;
@@ -1714,13 +1707,13 @@ class WhereFilter
     public function collapse_conditions(): bool
     {
         if (count($this->conditions) > 1) {
-            $last_conditions = array_pop($this->conditions) ?? [];
+            $last_conditions = array_pop($this->conditions);
             $current_conditions =
                 $this->conditions[count($this->conditions) - 1] ??
                 throw new \RuntimeException(
                     "Expected conditions of length of at least 2"
                 );
-            $m4 = $current_conditions[count($current_conditions) - 1];
+            $m4 = $current_conditions[count($current_conditions) - 1] ?? null;
             if ($m4 !== null && $m4->data instanceof QueryConditionData_Where) {
                 $m4->data->value = $last_conditions;
                 return true;

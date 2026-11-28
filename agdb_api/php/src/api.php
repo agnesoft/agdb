@@ -142,6 +142,9 @@ class AgdbApi
         return $this->base_url;
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_dashboard_add(
         string $owner,
         string $name,
@@ -165,6 +168,7 @@ class AgdbApi
 
     /**
      * @return array{int, Dashboard}
+     * @phpstan-impure
      */
     public function admin_dashboard_get(string $owner, string $name): array
     {
@@ -175,6 +179,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<DashboardSummary>}
+     * @phpstan-impure
      */
     public function admin_dashboard_list(): array
     {
@@ -191,6 +196,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_dashboard_public(
         string $owner,
         string $name,
@@ -209,6 +217,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_dashboard_remove(string $owner, string $name): int
     {
         return $this->client->delete(
@@ -222,6 +233,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_dashboard_rename(
         string $owner,
         string $name,
@@ -244,6 +258,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_dashboard_save(
         string $owner,
         string $name,
@@ -261,6 +278,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_dashboard_user_add(
         string $owner,
         string $name,
@@ -284,6 +304,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<DbUser>}
+     * @phpstan-impure
      */
     public function admin_dashboard_user_list(
         string $owner,
@@ -307,6 +328,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_dashboard_user_remove(
         string $owner,
         string $name,
@@ -325,6 +349,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_add(
         string $owner,
         string $db,
@@ -349,6 +376,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<QueryAudit>}
+     * @phpstan-impure
      */
     public function admin_db_audit(string $owner, string $db): array
     {
@@ -357,6 +385,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . $owner . "/" . $db . "/audit", $this->token)));
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_audit_trim(
         string $owner,
         string $db,
@@ -379,6 +410,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_backup(string $owner, string $db): int
     {
         return (fn(
@@ -388,6 +422,7 @@ class AgdbApi
 
     /**
      * @return array{int, ServerDatabase}
+     * @phpstan-impure
      */
     public function admin_db_clear(
         string $owner,
@@ -414,6 +449,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_convert(
         string $owner,
         string $db,
@@ -436,6 +474,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_copy(
         string $owner,
         string $db,
@@ -461,6 +502,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_delete(string $owner, string $db): int
     {
         return $this->client->delete(
@@ -472,6 +516,7 @@ class AgdbApi
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
+     * @phpstan-impure
      */
     public function admin_db_exec(
         string $owner,
@@ -488,6 +533,7 @@ class AgdbApi
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
+     * @phpstan-impure
      */
     public function admin_db_exec_mut(
         string $owner,
@@ -503,6 +549,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<ServerDatabase>}
+     * @phpstan-impure
      */
     public function admin_db_list(): array
     {
@@ -521,6 +568,7 @@ class AgdbApi
 
     /**
      * @return array{int, ServerDatabase}
+     * @phpstan-impure
      */
     public function admin_db_optimize(string $owner, string $db): array
     {
@@ -529,6 +577,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/optimize", null, $this->token)));
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_remove(string $owner, string $db): int
     {
         return $this->client->delete(
@@ -537,6 +588,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_rename(
         string $owner,
         string $db,
@@ -562,6 +616,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_restore(string $owner, string $db): int
     {
         return (fn(
@@ -569,6 +626,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/restore", null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_rollback(string $owner, string $db): int
     {
         return (fn(
@@ -576,6 +636,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/rollback", null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_user_add(
         string $owner,
         string $db,
@@ -599,6 +662,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<DbUser>}
+     * @phpstan-impure
      */
     public function admin_db_user_list(string $owner, string $db): array
     {
@@ -607,6 +671,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . $owner . "/" . $db . "/user/list", $this->token)));
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_db_user_remove(
         string $owner,
         string $db,
@@ -625,6 +692,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_shutdown(): int
     {
         return (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -638,6 +708,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_set_log_level(LogLevelFilter $level): int
     {
         return (fn(
@@ -647,6 +720,7 @@ class AgdbApi
 
     /**
      * @return array{int, AdminStatus}
+     * @phpstan-impure
      */
     public function admin_status(): array
     {
@@ -663,6 +737,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_user_add(string $username, string $password): int
     {
         return (fn(
@@ -670,6 +747,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . $username . "/add", new UserCredentials(password: $password), $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_user_change_password(
         string $username,
         string $password
@@ -683,6 +763,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<UserStatus>}
+     * @phpstan-impure
      */
     public function admin_user_list(): array
     {
@@ -699,6 +780,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_user_logout(string $username): int
     {
         return (fn(
@@ -706,6 +790,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . $username . "/logout", null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_user_logout_session(
         string $username,
         string $session
@@ -725,6 +812,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_user_logout_all(): int
     {
         return (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -738,6 +828,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function admin_user_delete(string $username): int
     {
         return $this->client->delete(
@@ -746,6 +839,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_admin_user_logout(string $username): int
     {
         return (fn(
@@ -753,6 +849,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/cluster/admin/user/" . $username . "/logout", null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_admin_user_logout_session(
         string $username,
         string $session
@@ -772,6 +871,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_admin_user_logout_all(): int
     {
         return (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -785,6 +887,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_user_login(string $username, string $password): int
     {
         $tuple1 = (fn(array $a) => [
@@ -805,6 +910,9 @@ class AgdbApi
         return $status;
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_user_logout(): int
     {
         $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -820,6 +928,9 @@ class AgdbApi
         return $status;
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_user_logout_others(): int
     {
         return (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -833,6 +944,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_user_logout_all(): int
     {
         $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -848,6 +962,9 @@ class AgdbApi
         return $status;
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function cluster_user_logout_session(string $session): int
     {
         return (fn(
@@ -857,6 +974,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<ClusterStatus>}
+     * @phpstan-impure
      */
     public function cluster_status(): array
     {
@@ -870,6 +988,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function dashboard_add(
         string $owner,
         string $name,
@@ -893,6 +1014,7 @@ class AgdbApi
 
     /**
      * @return array{int, Dashboard}
+     * @phpstan-impure
      */
     public function dashboard_get(string $owner, string $name): array
     {
@@ -903,6 +1025,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<DashboardSummary>}
+     * @phpstan-impure
      */
     public function dashboard_list(): array
     {
@@ -919,6 +1042,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function dashboard_public(
         string $owner,
         string $name,
@@ -937,6 +1063,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function dashboard_remove(string $owner, string $name): int
     {
         return $this->client->delete(
@@ -945,6 +1074,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function dashboard_rename(
         string $owner,
         string $name,
@@ -967,6 +1099,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function dashboard_save(
         string $owner,
         string $name,
@@ -979,6 +1114,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function dashboard_user_add(
         string $owner,
         string $name,
@@ -1002,6 +1140,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<DbUser>}
+     * @phpstan-impure
      */
     public function dashboard_user_list(string $owner, string $name): array
     {
@@ -1010,6 +1149,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/dashboard/" . $owner . "/" . $name . "/user/list", $this->token)));
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function dashboard_user_remove(
         string $owner,
         string $name,
@@ -1028,6 +1170,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_add(string $owner, string $db, DbKind $db_type): int
     {
         return (fn(
@@ -1037,6 +1182,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<QueryAudit>}
+     * @phpstan-impure
      */
     public function db_audit(string $owner, string $db): array
     {
@@ -1045,6 +1191,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . $owner . "/" . $db . "/audit", $this->token)));
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_audit_trim(
         string $owner,
         string $db,
@@ -1067,6 +1216,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_backup(string $owner, string $db): int
     {
         return (fn(
@@ -1076,6 +1228,7 @@ class AgdbApi
 
     /**
      * @return array{int, ServerDatabase}
+     * @phpstan-impure
      */
     public function db_clear(
         string $owner,
@@ -1102,6 +1255,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_convert(string $owner, string $db, DbKind $db_type): int
     {
         return (fn(
@@ -1109,6 +1265,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/convert?db_type=" . DbKind_to_string($db_type), null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_copy(string $owner, string $db, string $new_db): int
     {
         return (fn(
@@ -1116,6 +1275,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/copy?new_db=" . $new_db, null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_delete(string $owner, string $db): int
     {
         return $this->client->delete(
@@ -1127,6 +1289,7 @@ class AgdbApi
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
+     * @phpstan-impure
      */
     public function db_exec(string $owner, string $db, array $queries): array
     {
@@ -1140,6 +1303,7 @@ class AgdbApi
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
+     * @phpstan-impure
      */
     public function db_exec_mut(
         string $owner,
@@ -1155,6 +1319,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<ServerDatabase>}
+     * @phpstan-impure
      */
     public function db_list(): array
     {
@@ -1170,6 +1335,7 @@ class AgdbApi
 
     /**
      * @return array{int, ServerDatabase}
+     * @phpstan-impure
      */
     public function db_optimize(string $owner, string $db): array
     {
@@ -1178,6 +1344,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/optimize", null, $this->token)));
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_remove(string $owner, string $db): int
     {
         return $this->client->delete(
@@ -1186,6 +1355,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_rename(string $owner, string $db, string $new_db): int
     {
         return (fn(
@@ -1193,6 +1365,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/rename?new_db=" . $new_db, null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_restore(string $owner, string $db): int
     {
         return (fn(
@@ -1200,6 +1375,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/restore", null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_rollback(string $owner, string $db): int
     {
         return (fn(
@@ -1207,6 +1385,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/rollback", null, $this->token)))[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_user_add(
         string $owner,
         string $db,
@@ -1230,6 +1411,7 @@ class AgdbApi
 
     /**
      * @return array{int, array<DbUser>}
+     * @phpstan-impure
      */
     public function db_user_list(string $owner, string $db): array
     {
@@ -1238,6 +1420,9 @@ class AgdbApi
         ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . $owner . "/" . $db . "/user/list", $this->token)));
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function db_user_remove(
         string $owner,
         string $db,
@@ -1256,6 +1441,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function status(): int
     {
         return (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -1263,6 +1451,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_login(string $username, string $password): int
     {
         $tuple1 = (fn(array $a) => [
@@ -1283,6 +1474,9 @@ class AgdbApi
         return $status;
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_logout(): int
     {
         $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -1298,6 +1492,9 @@ class AgdbApi
         return $status;
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_logout_others(): int
     {
         return (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -1311,6 +1508,9 @@ class AgdbApi
         )[0];
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_logout_all(): int
     {
         $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
@@ -1326,6 +1526,9 @@ class AgdbApi
         return $status;
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_logout_session(string $session): int
     {
         return (function ($tuple1) {
@@ -1344,6 +1547,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_change_password(
         string $old_password,
         string $new_password
@@ -1360,6 +1566,7 @@ class AgdbApi
 
     /**
      * @return array{int, DashboardName|null}
+     * @phpstan-impure
      */
     public function user_home_dashboard(): array
     {
@@ -1376,6 +1583,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_home_dashboard_clear(): int
     {
         return $this->client->delete(
@@ -1384,6 +1594,9 @@ class AgdbApi
         );
     }
 
+    /**
+     * @phpstan-impure
+     */
     public function user_home_dashboard_set(string $owner, string $name): int
     {
         return $this->client->put(
@@ -1399,6 +1612,7 @@ class AgdbApi
 
     /**
      * @return array{int, UserStatus}
+     * @phpstan-impure
      */
     public function user_status(): array
     {

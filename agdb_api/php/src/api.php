@@ -3,11 +3,11 @@
 
 namespace Agnesoft\AgdbApi;
 
-require_once __DIR__ . '/types.php';
+require_once __DIR__ . "/types.php";
 
-const BINARY_CONTENT_TYPE = 'application/vnd.agdb.api.v1';
+const BINARY_CONTENT_TYPE = "application/vnd.agdb.api.v1";
 
-const DEFAULT_CLUSTER_MAX_APPEND_SIZE = (4 * 1024) * 1024;
+const DEFAULT_CLUSTER_MAX_APPEND_SIZE = 4 * 1024 * 1024;
 
 const DEFAULT_CLUSTER_MAX_CHUNK_SIZE = 65536;
 
@@ -15,7 +15,7 @@ const DEFAULT_CLUSTER_MAX_LOG_ENTRIES = 1000;
 
 const DEFAULT_LOG_BODY_LIMIT = 10 * 1024;
 
-const DEFAULT_REQUEST_BODY_LIMIT = (10 * 1024) * 1024;
+const DEFAULT_REQUEST_BODY_LIMIT = 10 * 1024 * 1024;
 
 const DEFAULT_TOKEN_EXPIRY_SECONDS = 3600;
 
@@ -25,7 +25,8 @@ const MIN_TOKEN_EXPIRY_SECONDS = 60;
 
 const SALT_LEN = 16;
 
-abstract class HttpClient {
+abstract class HttpClient
+{
     abstract public function delete(string $uri, string|null $token): int;
 
     /**
@@ -36,539 +37,1394 @@ abstract class HttpClient {
     /**
      * @return array{int, mixed}
      */
-    abstract public function post(string $uri, mixed $json, string|null $token): array;
+    abstract public function post(
+        string $uri,
+        mixed $json,
+        string|null $token
+    ): array;
 
-    abstract public function put(string $uri, mixed $json, string|null $token): int;
+    abstract public function put(
+        string $uri,
+        mixed $json,
+        string|null $token
+    ): int;
 
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
      */
-    public function exec(string $uri, array $queries, string|null $token): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryResult::fromJson(...))])(json_array($this->post($uri, $queries, $token)));
+    public function exec(string $uri, array $queries, string|null $token): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryResult::fromJson(...))])(json_array($this->post($uri, $queries, $token)));
     }
 }
 
-function DbKind_to_string(DbKind $self): string {
+function DbKind_to_string(DbKind $self): string
+{
     if ($self === DbKind::File) {
-        return 'file';
+        return "file";
     } elseif ($self === DbKind::Mapped) {
-        return 'mapped';
+        return "mapped";
     } else {
-        return 'memory';
+        return "memory";
     }
 }
 
-function DbResource_to_string(DbResource $self): string {
+function DbResource_to_string(DbResource $self): string
+{
     if ($self === DbResource::All) {
-        return 'all';
+        return "all";
     } elseif ($self === DbResource::Db) {
-        return 'db';
+        return "db";
     } elseif ($self === DbResource::Audit) {
-        return 'audit';
+        return "audit";
     } else {
-        return 'backup';
+        return "backup";
     }
 }
 
-function DbUserRole_to_string(DbUserRole $self): string {
+function DbUserRole_to_string(DbUserRole $self): string
+{
     if ($self === DbUserRole::Admin) {
-        return 'admin';
+        return "admin";
     } elseif ($self === DbUserRole::Read) {
-        return 'read';
+        return "read";
     } else {
-        return 'write';
+        return "write";
     }
 }
 
-function LogLevelFilter_to_string(LogLevelFilter $self): string {
+function LogLevelFilter_to_string(LogLevelFilter $self): string
+{
     if ($self === LogLevelFilter::Off) {
-        return 'off';
+        return "off";
     } elseif ($self === LogLevelFilter::Error) {
-        return 'error';
+        return "error";
     } elseif ($self === LogLevelFilter::Warn) {
-        return 'warn';
+        return "warn";
     } elseif ($self === LogLevelFilter::Info) {
-        return 'info';
+        return "info";
     } elseif ($self === LogLevelFilter::Debug) {
-        return 'debug';
+        return "debug";
     } else {
-        return 'trace';
+        return "trace";
     }
 }
 
-class AgdbApi {
-    public function __construct(public HttpClient $client, public string $address, public string $base_url, public string|null $token) {}
+class AgdbApi
+{
+    public function __construct(
+        public HttpClient $client,
+        public string $address,
+        public string $base_url,
+        public string|null $token
+    ) {}
 
-    public static function new(HttpClient $client, string $address): AgdbApi {
-        $base = (str_starts_with($address, 'http') || str_starts_with($address, 'https') ? $address : 'http://' . $address);
-        return new AgdbApi($client, $address, $base . '/api/v1', null);
+    public static function new(HttpClient $client, string $address): AgdbApi
+    {
+        $base =
+            str_starts_with($address, "http") ||
+            str_starts_with($address, "https")
+                ? $address
+                : "http://" . $address;
+        return new AgdbApi($client, $address, $base . "/api/v1", null);
     }
 
-    public function address(): string {
+    public function address(): string
+    {
         return $this->address;
     }
 
-    public function base_url(): string {
+    public function base_url(): string
+    {
         return $this->base_url;
     }
 
-    public function admin_dashboard_add(string $owner, string $name, string $config): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/add', new DashboardConfig(config: $config), $this->token)))[0];
+    public function admin_dashboard_add(
+        string $owner,
+        string $name,
+        string $config
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/dashboard/" .
+                        $owner .
+                        "/" .
+                        $name .
+                        "/add",
+                    new DashboardConfig(config: $config),
+                    $this->token
+                )
+            )
+        )[0];
     }
 
     /**
      * @return array{int, Dashboard}
      */
-    public function admin_dashboard_get(string $owner, string $name): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . '/admin/dashboard/' . $owner . '/' . $name, $this->token)));
+    public function admin_dashboard_get(string $owner, string $name): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . "/admin/dashboard/" . $owner . "/" . $name, $this->token)));
     }
 
     /**
      * @return array{int, array<DashboardSummary>}
      */
-    public function admin_dashboard_list(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DashboardSummary::fromJson(...))])(json_array($this->client->get($this->base_url . '/admin/dashboard/list', $this->token)));
+    public function admin_dashboard_list(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_list($a[1] ?? null, DashboardSummary::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url . "/admin/dashboard/list",
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function admin_dashboard_public(string $owner, string $name, bool $is_public): int {
-        return $this->client->put($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/public?public=' . ($is_public ? 'true' : 'false'), null, $this->token);
+    public function admin_dashboard_public(
+        string $owner,
+        string $name,
+        bool $is_public
+    ): int {
+        return $this->client->put(
+            $this->base_url .
+                "/admin/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/public?public=" .
+                ($is_public ? "true" : "false"),
+            null,
+            $this->token
+        );
     }
 
-    public function admin_dashboard_remove(string $owner, string $name): int {
-        return $this->client->delete($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/remove', $this->token);
+    public function admin_dashboard_remove(string $owner, string $name): int
+    {
+        return $this->client->delete(
+            $this->base_url .
+                "/admin/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/remove",
+            $this->token
+        );
     }
 
-    public function admin_dashboard_rename(string $owner, string $name, string $new_name): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/rename?new_name=' . $new_name, null, $this->token)))[0];
+    public function admin_dashboard_rename(
+        string $owner,
+        string $name,
+        string $new_name
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/dashboard/" .
+                        $owner .
+                        "/" .
+                        $name .
+                        "/rename?new_name=" .
+                        $new_name,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_dashboard_save(string $owner, string $name, string $config): int {
-        return $this->client->put($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/save', new DashboardConfig(config: $config), $this->token);
+    public function admin_dashboard_save(
+        string $owner,
+        string $name,
+        string $config
+    ): int {
+        return $this->client->put(
+            $this->base_url .
+                "/admin/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/save",
+            new DashboardConfig(config: $config),
+            $this->token
+        );
     }
 
-    public function admin_dashboard_user_add(string $owner, string $name, string $username, DbUserRole $db_role): int {
-        return $this->client->put($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/user/' . $username . '/add?db_role=' . DbUserRole_to_string($db_role), null, $this->token);
+    public function admin_dashboard_user_add(
+        string $owner,
+        string $name,
+        string $username,
+        DbUserRole $db_role
+    ): int {
+        return $this->client->put(
+            $this->base_url .
+                "/admin/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/user/" .
+                $username .
+                "/add?db_role=" .
+                DbUserRole_to_string($db_role),
+            null,
+            $this->token
+        );
     }
 
     /**
      * @return array{int, array<DbUser>}
      */
-    public function admin_dashboard_user_list(string $owner, string $name): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/user/list', $this->token)));
+    public function admin_dashboard_user_list(
+        string $owner,
+        string $name
+    ): array {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_list($a[1] ?? null, DbUser::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url .
+                        "/admin/dashboard/" .
+                        $owner .
+                        "/" .
+                        $name .
+                        "/user/list",
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function admin_dashboard_user_remove(string $owner, string $name, string $username): int {
-        return $this->client->delete($this->base_url . '/admin/dashboard/' . $owner . '/' . $name . '/user/' . $username . '/remove', $this->token);
+    public function admin_dashboard_user_remove(
+        string $owner,
+        string $name,
+        string $username
+    ): int {
+        return $this->client->delete(
+            $this->base_url .
+                "/admin/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/user/" .
+                $username .
+                "/remove",
+            $this->token
+        );
     }
 
-    public function admin_db_add(string $owner, string $db, DbKind $db_type): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/add?db_type=' . DbKind_to_string($db_type), null, $this->token)))[0];
+    public function admin_db_add(
+        string $owner,
+        string $db,
+        DbKind $db_type
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/add?db_type=" .
+                        DbKind_to_string($db_type),
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
     /**
      * @return array{int, array<QueryAudit>}
      */
-    public function admin_db_audit(string $owner, string $db): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . '/admin/db/' . $owner . '/' . $db . '/audit', $this->token)));
+    public function admin_db_audit(string $owner, string $db): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . $owner . "/" . $db . "/audit", $this->token)));
     }
 
-    public function admin_db_audit_trim(string $owner, string $db, int $keep_days): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/audit/trim?keep_days=' . $keep_days, null, $this->token)))[0];
+    public function admin_db_audit_trim(
+        string $owner,
+        string $db,
+        int $keep_days
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/audit/trim?keep_days=" .
+                        $keep_days,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_db_backup(string $owner, string $db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/backup', null, $this->token)))[0];
+    public function admin_db_backup(string $owner, string $db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/backup", null, $this->token)))[0];
     }
 
     /**
      * @return array{int, ServerDatabase}
      */
-    public function admin_db_clear(string $owner, string $db, DbResource $resource): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/clear?resource=' . DbResource_to_string($resource), null, $this->token)));
+    public function admin_db_clear(
+        string $owner,
+        string $db,
+        DbResource $resource
+    ): array {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            ServerDatabase::fromJson($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/clear?resource=" .
+                        DbResource_to_string($resource),
+                    null,
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function admin_db_convert(string $owner, string $db, DbKind $db_type): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/convert?db_type=' . DbKind_to_string($db_type), null, $this->token)))[0];
+    public function admin_db_convert(
+        string $owner,
+        string $db,
+        DbKind $db_type
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/convert?db_type=" .
+                        DbKind_to_string($db_type),
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_db_copy(string $owner, string $db, string $new_owner, string $new_db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/copy?new_owner=' . $new_owner . '&new_db=' . $new_db, null, $this->token)))[0];
+    public function admin_db_copy(
+        string $owner,
+        string $db,
+        string $new_owner,
+        string $new_db
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/copy?new_owner=" .
+                        $new_owner .
+                        "&new_db=" .
+                        $new_db,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_db_delete(string $owner, string $db): int {
-        return $this->client->delete($this->base_url . '/admin/db/' . $owner . '/' . $db . '/delete', $this->token);
+    public function admin_db_delete(string $owner, string $db): int
+    {
+        return $this->client->delete(
+            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/delete",
+            $this->token
+        );
     }
 
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
      */
-    public function admin_db_exec(string $owner, string $db, array $queries): array {
-        return $this->client->exec($this->base_url . '/admin/db/' . $owner . '/' . $db . '/exec', $queries, $this->token);
+    public function admin_db_exec(
+        string $owner,
+        string $db,
+        array $queries
+    ): array {
+        return $this->client->exec(
+            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/exec",
+            $queries,
+            $this->token
+        );
     }
 
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
      */
-    public function admin_db_exec_mut(string $owner, string $db, array $queries): array {
-        return $this->client->exec($this->base_url . '/admin/db/' . $owner . '/' . $db . '/exec_mut', $queries, $this->token);
+    public function admin_db_exec_mut(
+        string $owner,
+        string $db,
+        array $queries
+    ): array {
+        return $this->client->exec(
+            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/exec_mut",
+            $queries,
+            $this->token
+        );
     }
 
     /**
      * @return array{int, array<ServerDatabase>}
      */
-    public function admin_db_list(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, ServerDatabase::fromJson(...))])(json_array($this->client->get($this->base_url . '/admin/db/list', $this->token)));
+    public function admin_db_list(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_list($a[1] ?? null, ServerDatabase::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url . "/admin/db/list",
+                    $this->token
+                )
+            )
+        );
     }
 
     /**
      * @return array{int, ServerDatabase}
      */
-    public function admin_db_optimize(string $owner, string $db): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/optimize', null, $this->token)));
+    public function admin_db_optimize(string $owner, string $db): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/optimize", null, $this->token)));
     }
 
-    public function admin_db_remove(string $owner, string $db): int {
-        return $this->client->delete($this->base_url . '/admin/db/' . $owner . '/' . $db . '/remove', $this->token);
+    public function admin_db_remove(string $owner, string $db): int
+    {
+        return $this->client->delete(
+            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/remove",
+            $this->token
+        );
     }
 
-    public function admin_db_rename(string $owner, string $db, string $new_owner, string $new_db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/rename?new_owner=' . $new_owner . '&new_db=' . $new_db, null, $this->token)))[0];
+    public function admin_db_rename(
+        string $owner,
+        string $db,
+        string $new_owner,
+        string $new_db
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/rename?new_owner=" .
+                        $new_owner .
+                        "&new_db=" .
+                        $new_db,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_db_restore(string $owner, string $db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/restore', null, $this->token)))[0];
+    public function admin_db_restore(string $owner, string $db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/restore", null, $this->token)))[0];
     }
 
-    public function admin_db_rollback(string $owner, string $db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/db/' . $owner . '/' . $db . '/rollback', null, $this->token)))[0];
+    public function admin_db_rollback(string $owner, string $db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/rollback", null, $this->token)))[0];
     }
 
-    public function admin_db_user_add(string $owner, string $db, string $username, DbUserRole $db_role): int {
-        return $this->client->put($this->base_url . '/admin/db/' . $owner . '/' . $db . '/user/' . $username . '/add?db_role=' . DbUserRole_to_string($db_role), null, $this->token);
+    public function admin_db_user_add(
+        string $owner,
+        string $db,
+        string $username,
+        DbUserRole $db_role
+    ): int {
+        return $this->client->put(
+            $this->base_url .
+                "/admin/db/" .
+                $owner .
+                "/" .
+                $db .
+                "/user/" .
+                $username .
+                "/add?db_role=" .
+                DbUserRole_to_string($db_role),
+            null,
+            $this->token
+        );
     }
 
     /**
      * @return array{int, array<DbUser>}
      */
-    public function admin_db_user_list(string $owner, string $db): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . '/admin/db/' . $owner . '/' . $db . '/user/list', $this->token)));
+    public function admin_db_user_list(string $owner, string $db): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . $owner . "/" . $db . "/user/list", $this->token)));
     }
 
-    public function admin_db_user_remove(string $owner, string $db, string $username): int {
-        return $this->client->delete($this->base_url . '/admin/db/' . $owner . '/' . $db . '/user/' . $username . '/remove', $this->token);
+    public function admin_db_user_remove(
+        string $owner,
+        string $db,
+        string $username
+    ): int {
+        return $this->client->delete(
+            $this->base_url .
+                "/admin/db/" .
+                $owner .
+                "/" .
+                $db .
+                "/user/" .
+                $username .
+                "/remove",
+            $this->token
+        );
     }
 
-    public function admin_shutdown(): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/shutdown', null, $this->token)))[0];
+    public function admin_shutdown(): int
+    {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/admin/shutdown",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_set_log_level(LogLevelFilter $level): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/set_log_level?new_level=' . LogLevelFilter_to_string($level), null, $this->token)))[0];
+    public function admin_set_log_level(LogLevelFilter $level): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/set_log_level?new_level=" . LogLevelFilter_to_string($level), null, $this->token)))[0];
     }
 
     /**
      * @return array{int, AdminStatus}
      */
-    public function admin_status(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), AdminStatus::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . '/admin/status', $this->token)));
+    public function admin_status(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            AdminStatus::fromJson($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url . "/admin/status",
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function admin_user_add(string $username, string $password): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/user/' . $username . '/add', new UserCredentials(password: $password), $this->token)))[0];
+    public function admin_user_add(string $username, string $password): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . $username . "/add", new UserCredentials(password: $password), $this->token)))[0];
     }
 
-    public function admin_user_change_password(string $username, string $password): int {
-        return $this->client->put($this->base_url . '/admin/user/' . $username . '/change_password', new UserCredentials(password: $password), $this->token);
+    public function admin_user_change_password(
+        string $username,
+        string $password
+    ): int {
+        return $this->client->put(
+            $this->base_url . "/admin/user/" . $username . "/change_password",
+            new UserCredentials(password: $password),
+            $this->token
+        );
     }
 
     /**
      * @return array{int, array<UserStatus>}
      */
-    public function admin_user_list(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, UserStatus::fromJson(...))])(json_array($this->client->get($this->base_url . '/admin/user/list', $this->token)));
+    public function admin_user_list(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_list($a[1] ?? null, UserStatus::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url . "/admin/user/list",
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function admin_user_logout(string $username): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/user/' . $username . '/logout', null, $this->token)))[0];
+    public function admin_user_logout(string $username): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . $username . "/logout", null, $this->token)))[0];
     }
 
-    public function admin_user_logout_session(string $username, string $session): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/user/' . $username . '/logout?session=' . $session, null, $this->token)))[0];
+    public function admin_user_logout_session(
+        string $username,
+        string $session
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/admin/user/" .
+                        $username .
+                        "/logout?session=" .
+                        $session,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_user_logout_all(): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/admin/user/logout_all', null, $this->token)))[0];
+    public function admin_user_logout_all(): int
+    {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/admin/user/logout_all",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function admin_user_delete(string $username): int {
-        return $this->client->delete($this->base_url . '/admin/user/' . $username . '/delete', $this->token);
+    public function admin_user_delete(string $username): int
+    {
+        return $this->client->delete(
+            $this->base_url . "/admin/user/" . $username . "/delete",
+            $this->token
+        );
     }
 
-    public function cluster_admin_user_logout(string $username): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/cluster/admin/user/' . $username . '/logout', null, $this->token)))[0];
+    public function cluster_admin_user_logout(string $username): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/cluster/admin/user/" . $username . "/logout", null, $this->token)))[0];
     }
 
-    public function cluster_admin_user_logout_session(string $username, string $session): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/cluster/admin/user/' . $username . '/logout?session=' . $session, null, $this->token)))[0];
+    public function cluster_admin_user_logout_session(
+        string $username,
+        string $session
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/cluster/admin/user/" .
+                        $username .
+                        "/logout?session=" .
+                        $session,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function cluster_admin_user_logout_all(): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/cluster/admin/user/logout_all', null, $this->token)))[0];
+    public function cluster_admin_user_logout_all(): int
+    {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/cluster/admin/user/logout_all",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function cluster_user_login(string $username, string $password): int {
-        $tuple1 = (fn(array $a) => [json_int($a[0] ?? null), json_string($a[1] ?? null)])(json_array($this->client->post($this->base_url . '/cluster/user/login', new UserLogin(username: $username, password: $password), null)));
+    public function cluster_user_login(string $username, string $password): int
+    {
+        $tuple1 = (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_string($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/cluster/user/login",
+                    new UserLogin(username: $username, password: $password),
+                    null
+                )
+            )
+        );
         $status = $tuple1[0];
         $token = $tuple1[1];
         $this->token = $token;
         return $status;
     }
 
-    public function cluster_user_logout(): int {
-        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/cluster/user/logout', null, $this->token)))[0];
+    public function cluster_user_logout(): int
+    {
+        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/cluster/user/logout",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
         $this->token = null;
         return $status;
     }
 
-    public function cluster_user_logout_others(): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/cluster/user/logout?session=others', null, $this->token)))[0];
+    public function cluster_user_logout_others(): int
+    {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/cluster/user/logout?session=others",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function cluster_user_logout_all(): int {
-        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/cluster/user/logout?session=all', null, $this->token)))[0];
+    public function cluster_user_logout_all(): int
+    {
+        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/cluster/user/logout?session=all",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
         $this->token = null;
         return $status;
     }
 
-    public function cluster_user_logout_session(string $session): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/cluster/user/logout?session=' . $session, null, $this->token)))[0];
+    public function cluster_user_logout_session(string $session): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/cluster/user/logout?session=" . $session, null, $this->token)))[0];
     }
 
     /**
      * @return array{int, array<ClusterStatus>}
      */
-    public function cluster_status(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, ClusterStatus::fromJson(...))])(json_array($this->client->get($this->base_url . '/cluster/status', null)));
+    public function cluster_status(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_list($a[1] ?? null, ClusterStatus::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get($this->base_url . "/cluster/status", null)
+            )
+        );
     }
 
-    public function dashboard_add(string $owner, string $name, string $config): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/dashboard/' . $owner . '/' . $name . '/add', new DashboardConfig(config: $config), $this->token)))[0];
+    public function dashboard_add(
+        string $owner,
+        string $name,
+        string $config
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/dashboard/" .
+                        $owner .
+                        "/" .
+                        $name .
+                        "/add",
+                    new DashboardConfig(config: $config),
+                    $this->token
+                )
+            )
+        )[0];
     }
 
     /**
      * @return array{int, Dashboard}
      */
-    public function dashboard_get(string $owner, string $name): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . '/dashboard/' . $owner . '/' . $name, $this->token)));
+    public function dashboard_get(string $owner, string $name): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . "/dashboard/" . $owner . "/" . $name, $this->token)));
     }
 
     /**
      * @return array{int, array<DashboardSummary>}
      */
-    public function dashboard_list(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DashboardSummary::fromJson(...))])(json_array($this->client->get($this->base_url . '/dashboard/list', $this->token)));
+    public function dashboard_list(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_list($a[1] ?? null, DashboardSummary::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url . "/dashboard/list",
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function dashboard_public(string $owner, string $name, bool $is_public): int {
-        return $this->client->put($this->base_url . '/dashboard/' . $owner . '/' . $name . '/public?public=' . ($is_public ? 'true' : 'false'), null, $this->token);
+    public function dashboard_public(
+        string $owner,
+        string $name,
+        bool $is_public
+    ): int {
+        return $this->client->put(
+            $this->base_url .
+                "/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/public?public=" .
+                ($is_public ? "true" : "false"),
+            null,
+            $this->token
+        );
     }
 
-    public function dashboard_remove(string $owner, string $name): int {
-        return $this->client->delete($this->base_url . '/dashboard/' . $owner . '/' . $name . '/remove', $this->token);
+    public function dashboard_remove(string $owner, string $name): int
+    {
+        return $this->client->delete(
+            $this->base_url . "/dashboard/" . $owner . "/" . $name . "/remove",
+            $this->token
+        );
     }
 
-    public function dashboard_rename(string $owner, string $name, string $new_name): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/dashboard/' . $owner . '/' . $name . '/rename?new_name=' . $new_name, null, $this->token)))[0];
+    public function dashboard_rename(
+        string $owner,
+        string $name,
+        string $new_name
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/dashboard/" .
+                        $owner .
+                        "/" .
+                        $name .
+                        "/rename?new_name=" .
+                        $new_name,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function dashboard_save(string $owner, string $name, string $config): int {
-        return $this->client->put($this->base_url . '/dashboard/' . $owner . '/' . $name . '/save', new DashboardConfig(config: $config), $this->token);
+    public function dashboard_save(
+        string $owner,
+        string $name,
+        string $config
+    ): int {
+        return $this->client->put(
+            $this->base_url . "/dashboard/" . $owner . "/" . $name . "/save",
+            new DashboardConfig(config: $config),
+            $this->token
+        );
     }
 
-    public function dashboard_user_add(string $owner, string $name, string $username, DbUserRole $db_role): int {
-        return $this->client->put($this->base_url . '/dashboard/' . $owner . '/' . $name . '/user/' . $username . '/add?db_role=' . DbUserRole_to_string($db_role), null, $this->token);
+    public function dashboard_user_add(
+        string $owner,
+        string $name,
+        string $username,
+        DbUserRole $db_role
+    ): int {
+        return $this->client->put(
+            $this->base_url .
+                "/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/user/" .
+                $username .
+                "/add?db_role=" .
+                DbUserRole_to_string($db_role),
+            null,
+            $this->token
+        );
     }
 
     /**
      * @return array{int, array<DbUser>}
      */
-    public function dashboard_user_list(string $owner, string $name): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . '/dashboard/' . $owner . '/' . $name . '/user/list', $this->token)));
+    public function dashboard_user_list(string $owner, string $name): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/dashboard/" . $owner . "/" . $name . "/user/list", $this->token)));
     }
 
-    public function dashboard_user_remove(string $owner, string $name, string $username): int {
-        return $this->client->delete($this->base_url . '/dashboard/' . $owner . '/' . $name . '/user/' . $username . '/remove', $this->token);
+    public function dashboard_user_remove(
+        string $owner,
+        string $name,
+        string $username
+    ): int {
+        return $this->client->delete(
+            $this->base_url .
+                "/dashboard/" .
+                $owner .
+                "/" .
+                $name .
+                "/user/" .
+                $username .
+                "/remove",
+            $this->token
+        );
     }
 
-    public function db_add(string $owner, string $db, DbKind $db_type): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/add?db_type=' . DbKind_to_string($db_type), null, $this->token)))[0];
+    public function db_add(string $owner, string $db, DbKind $db_type): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/add?db_type=" . DbKind_to_string($db_type), null, $this->token)))[0];
     }
 
     /**
      * @return array{int, array<QueryAudit>}
      */
-    public function db_audit(string $owner, string $db): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . '/db/' . $owner . '/' . $db . '/audit', $this->token)));
+    public function db_audit(string $owner, string $db): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . $owner . "/" . $db . "/audit", $this->token)));
     }
 
-    public function db_audit_trim(string $owner, string $db, int $keep_days): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/audit/trim?keep_days=' . $keep_days, null, $this->token)))[0];
+    public function db_audit_trim(
+        string $owner,
+        string $db,
+        int $keep_days
+    ): int {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/audit/trim?keep_days=" .
+                        $keep_days,
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function db_backup(string $owner, string $db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/backup', null, $this->token)))[0];
+    public function db_backup(string $owner, string $db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/backup", null, $this->token)))[0];
     }
 
     /**
      * @return array{int, ServerDatabase}
      */
-    public function db_clear(string $owner, string $db, DbResource $resource): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/clear?resource=' . DbResource_to_string($resource), null, $this->token)));
+    public function db_clear(
+        string $owner,
+        string $db,
+        DbResource $resource
+    ): array {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            ServerDatabase::fromJson($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->post(
+                    $this->base_url .
+                        "/db/" .
+                        $owner .
+                        "/" .
+                        $db .
+                        "/clear?resource=" .
+                        DbResource_to_string($resource),
+                    null,
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function db_convert(string $owner, string $db, DbKind $db_type): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/convert?db_type=' . DbKind_to_string($db_type), null, $this->token)))[0];
+    public function db_convert(string $owner, string $db, DbKind $db_type): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/convert?db_type=" . DbKind_to_string($db_type), null, $this->token)))[0];
     }
 
-    public function db_copy(string $owner, string $db, string $new_db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/copy?new_db=' . $new_db, null, $this->token)))[0];
+    public function db_copy(string $owner, string $db, string $new_db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/copy?new_db=" . $new_db, null, $this->token)))[0];
     }
 
-    public function db_delete(string $owner, string $db): int {
-        return $this->client->delete($this->base_url . '/db/' . $owner . '/' . $db . '/delete', $this->token);
+    public function db_delete(string $owner, string $db): int
+    {
+        return $this->client->delete(
+            $this->base_url . "/db/" . $owner . "/" . $db . "/delete",
+            $this->token
+        );
     }
 
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
      */
-    public function db_exec(string $owner, string $db, array $queries): array {
-        return $this->client->exec($this->base_url . '/db/' . $owner . '/' . $db . '/exec', $queries, $this->token);
+    public function db_exec(string $owner, string $db, array $queries): array
+    {
+        return $this->client->exec(
+            $this->base_url . "/db/" . $owner . "/" . $db . "/exec",
+            $queries,
+            $this->token
+        );
     }
 
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
      */
-    public function db_exec_mut(string $owner, string $db, array $queries): array {
-        return $this->client->exec($this->base_url . '/db/' . $owner . '/' . $db . '/exec_mut', $queries, $this->token);
+    public function db_exec_mut(
+        string $owner,
+        string $db,
+        array $queries
+    ): array {
+        return $this->client->exec(
+            $this->base_url . "/db/" . $owner . "/" . $db . "/exec_mut",
+            $queries,
+            $this->token
+        );
     }
 
     /**
      * @return array{int, array<ServerDatabase>}
      */
-    public function db_list(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, ServerDatabase::fromJson(...))])(json_array($this->client->get($this->base_url . '/db/list', $this->token)));
+    public function db_list(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_list($a[1] ?? null, ServerDatabase::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get($this->base_url . "/db/list", $this->token)
+            )
+        );
     }
 
     /**
      * @return array{int, ServerDatabase}
      */
-    public function db_optimize(string $owner, string $db): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/optimize', null, $this->token)));
+    public function db_optimize(string $owner, string $db): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/optimize", null, $this->token)));
     }
 
-    public function db_remove(string $owner, string $db): int {
-        return $this->client->delete($this->base_url . '/db/' . $owner . '/' . $db . '/remove', $this->token);
+    public function db_remove(string $owner, string $db): int
+    {
+        return $this->client->delete(
+            $this->base_url . "/db/" . $owner . "/" . $db . "/remove",
+            $this->token
+        );
     }
 
-    public function db_rename(string $owner, string $db, string $new_db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/rename?new_db=' . $new_db, null, $this->token)))[0];
+    public function db_rename(string $owner, string $db, string $new_db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/rename?new_db=" . $new_db, null, $this->token)))[0];
     }
 
-    public function db_restore(string $owner, string $db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/restore', null, $this->token)))[0];
+    public function db_restore(string $owner, string $db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/restore", null, $this->token)))[0];
     }
 
-    public function db_rollback(string $owner, string $db): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/db/' . $owner . '/' . $db . '/rollback', null, $this->token)))[0];
+    public function db_rollback(string $owner, string $db): int
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/rollback", null, $this->token)))[0];
     }
 
-    public function db_user_add(string $owner, string $db, string $username, DbUserRole $db_role): int {
-        return $this->client->put($this->base_url . '/db/' . $owner . '/' . $db . '/user/' . $username . '/add?db_role=' . DbUserRole_to_string($db_role), null, $this->token);
+    public function db_user_add(
+        string $owner,
+        string $db,
+        string $username,
+        DbUserRole $db_role
+    ): int {
+        return $this->client->put(
+            $this->base_url .
+                "/db/" .
+                $owner .
+                "/" .
+                $db .
+                "/user/" .
+                $username .
+                "/add?db_role=" .
+                DbUserRole_to_string($db_role),
+            null,
+            $this->token
+        );
     }
 
     /**
      * @return array{int, array<DbUser>}
      */
-    public function db_user_list(string $owner, string $db): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . '/db/' . $owner . '/' . $db . '/user/list', $this->token)));
+    public function db_user_list(string $owner, string $db): array
+    {
+        return (fn(
+            array $a
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . $owner . "/" . $db . "/user/list", $this->token)));
     }
 
-    public function db_user_remove(string $owner, string $db, string $username): int {
-        return $this->client->delete($this->base_url . '/db/' . $owner . '/' . $db . '/user/' . $username . '/remove', $this->token);
+    public function db_user_remove(
+        string $owner,
+        string $db,
+        string $username
+    ): int {
+        return $this->client->delete(
+            $this->base_url .
+                "/db/" .
+                $owner .
+                "/" .
+                $db .
+                "/user/" .
+                $username .
+                "/remove",
+            $this->token
+        );
     }
 
-    public function status(): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->get($this->base_url . '/status', null)))[0];
+    public function status(): int
+    {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array($this->client->get($this->base_url . "/status", null))
+        )[0];
     }
 
-    public function user_login(string $username, string $password): int {
-        $tuple1 = (fn(array $a) => [json_int($a[0] ?? null), json_string($a[1] ?? null)])(json_array($this->client->post($this->base_url . '/user/login', new UserLogin(username: $username, password: $password), null)));
+    public function user_login(string $username, string $password): int
+    {
+        $tuple1 = (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_string($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/user/login",
+                    new UserLogin(username: $username, password: $password),
+                    null
+                )
+            )
+        );
         $status = $tuple1[0];
         $token = $tuple1[1];
         $this->token = $token;
         return $status;
     }
 
-    public function user_logout(): int {
-        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/user/logout', null, $this->token)))[0];
+    public function user_logout(): int
+    {
+        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/user/logout",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
         $this->token = null;
         return $status;
     }
 
-    public function user_logout_others(): int {
-        return (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/user/logout?session=others', null, $this->token)))[0];
+    public function user_logout_others(): int
+    {
+        return (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/user/logout?session=others",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
     }
 
-    public function user_logout_all(): int {
-        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/user/logout?session=all', null, $this->token)))[0];
+    public function user_logout_all(): int
+    {
+        $status = (fn(array $a) => [json_int($a[0] ?? null), null])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/user/logout?session=all",
+                    null,
+                    $this->token
+                )
+            )
+        )[0];
         $this->token = null;
         return $status;
     }
 
-    public function user_logout_session(string $session): int {
+    public function user_logout_session(string $session): int
+    {
         return (function ($tuple1) {
             $status = $tuple1[0];
             return $status;
-        })((fn(array $a) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . '/user/logout?session=' . $session, null, $this->token))));
+        })(
+            (fn(array $a) => [json_int($a[0] ?? null), null])(
+                json_array(
+                    $this->client->post(
+                        $this->base_url . "/user/logout?session=" . $session,
+                        null,
+                        $this->token
+                    )
+                )
+            )
+        );
     }
 
-    public function user_change_password(string $old_password, string $new_password): int {
-        return $this->client->put($this->base_url . '/user/change_password', new ChangePassword(password: $old_password, new_password: $new_password), $this->token);
+    public function user_change_password(
+        string $old_password,
+        string $new_password
+    ): int {
+        return $this->client->put(
+            $this->base_url . "/user/change_password",
+            new ChangePassword(
+                password: $old_password,
+                new_password: $new_password
+            ),
+            $this->token
+        );
     }
 
     /**
      * @return array{int, DashboardName|null}
      */
-    public function user_home_dashboard(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), json_option($a[1] ?? null, DashboardName::fromJson(...))])(json_array($this->client->get($this->base_url . '/user/home_dashboard', $this->token)));
+    public function user_home_dashboard(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            json_option($a[1] ?? null, DashboardName::fromJson(...)),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url . "/user/home_dashboard",
+                    $this->token
+                )
+            )
+        );
     }
 
-    public function user_home_dashboard_clear(): int {
-        return $this->client->delete($this->base_url . '/user/home_dashboard', $this->token);
+    public function user_home_dashboard_clear(): int
+    {
+        return $this->client->delete(
+            $this->base_url . "/user/home_dashboard",
+            $this->token
+        );
     }
 
-    public function user_home_dashboard_set(string $owner, string $name): int {
-        return $this->client->put($this->base_url . '/user/home_dashboard?owner=' . $owner . '&name=' . $name, null, $this->token);
+    public function user_home_dashboard_set(string $owner, string $name): int
+    {
+        return $this->client->put(
+            $this->base_url .
+                "/user/home_dashboard?owner=" .
+                $owner .
+                "&name=" .
+                $name,
+            null,
+            $this->token
+        );
     }
 
     /**
      * @return array{int, UserStatus}
      */
-    public function user_status(): array {
-        return (fn(array $a) => [json_int($a[0] ?? null), UserStatus::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . '/user/status', $this->token)));
+    public function user_status(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            UserStatus::fromJson($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->get(
+                    $this->base_url . "/user/status",
+                    $this->token
+                )
+            )
+        );
     }
 }
 
-class AgdbApiError extends \Exception {
-    public function __construct(public int $status, public string $description) { parent::__construct($this->to_string()); }
+class AgdbApiError extends \Exception
+{
+    public function __construct(public int $status, public string $description)
+    {
+        parent::__construct($this->to_string());
+    }
 
-    public function to_string(): string {
-        return $this->status . ': ' . $this->description;
+    public function to_string(): string
+    {
+        return $this->status . ": " . $this->description;
     }
 }
-

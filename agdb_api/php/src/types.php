@@ -7,7 +7,9 @@ namespace Agnesoft\AgdbApi;
 function json_array(mixed $json): array
 {
     if (!is_array($json)) {
-        throw new \UnexpectedValueException('expected an array or an object, got ' . get_debug_type($json));
+        throw new \UnexpectedValueException(
+            "expected an array or an object, got " . get_debug_type($json)
+        );
     }
 
     return $json;
@@ -16,7 +18,9 @@ function json_array(mixed $json): array
 function json_bool(mixed $json): bool
 {
     if (!is_bool($json)) {
-        throw new \UnexpectedValueException('expected a bool, got ' . get_debug_type($json));
+        throw new \UnexpectedValueException(
+            "expected a bool, got " . get_debug_type($json)
+        );
     }
 
     return $json;
@@ -25,7 +29,9 @@ function json_bool(mixed $json): bool
 function json_int(mixed $json): int
 {
     if (!is_int($json)) {
-        throw new \UnexpectedValueException('expected an int, got ' . get_debug_type($json));
+        throw new \UnexpectedValueException(
+            "expected an int, got " . get_debug_type($json)
+        );
     }
 
     return $json;
@@ -38,7 +44,9 @@ function json_float(mixed $json): float
     }
 
     if (!is_float($json)) {
-        throw new \UnexpectedValueException('expected a float, got ' . get_debug_type($json));
+        throw new \UnexpectedValueException(
+            "expected a float, got " . get_debug_type($json)
+        );
     }
 
     return $json;
@@ -47,7 +55,9 @@ function json_float(mixed $json): float
 function json_string(mixed $json): string
 {
     if (!is_string($json)) {
-        throw new \UnexpectedValueException('expected a string, got ' . get_debug_type($json));
+        throw new \UnexpectedValueException(
+            "expected a string, got " . get_debug_type($json)
+        );
     }
 
     return $json;
@@ -92,11 +102,14 @@ function json_variant(mixed $json): array
         }
     }
 
-    throw new \UnexpectedValueException('expected a variant, got ' . get_debug_type($json));
+    throw new \UnexpectedValueException(
+        "expected a variant, got " . get_debug_type($json)
+    );
 }
 
 /** Server-wide status information returned by the admin status endpoint. */
-class AdminStatus implements \JsonSerializable {
+class AdminStatus implements \JsonSerializable
+{
     public function __construct(
         public int $uptime,
         public int $dbs,
@@ -104,31 +117,33 @@ class AdminStatus implements \JsonSerializable {
         public int $logged_in_users,
         public int $size,
         public int $memory,
-        public LogLevelFilter $log_level,
+        public LogLevelFilter $log_level
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'uptime' => $this->uptime,
-            'dbs' => $this->dbs,
-            'users' => $this->users,
-            'logged_in_users' => $this->logged_in_users,
-            'size' => $this->size,
-            'memory' => $this->memory,
-            'log_level' => $this->log_level,
+            "uptime" => $this->uptime,
+            "dbs" => $this->dbs,
+            "users" => $this->users,
+            "logged_in_users" => $this->logged_in_users,
+            "size" => $this->size,
+            "memory" => $this->memory,
+            "log_level" => $this->log_level,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            uptime: json_int($a['uptime'] ?? null),
-            dbs: json_int($a['dbs'] ?? null),
-            users: json_int($a['users'] ?? null),
-            logged_in_users: json_int($a['logged_in_users'] ?? null),
-            size: json_int($a['size'] ?? null),
-            memory: json_int($a['memory'] ?? null),
-            log_level: LogLevelFilter::fromJson($a['log_level'] ?? null),
+            uptime: json_int($a["uptime"] ?? null),
+            dbs: json_int($a["dbs"] ?? null),
+            users: json_int($a["users"] ?? null),
+            logged_in_users: json_int($a["logged_in_users"] ?? null),
+            size: json_int($a["size"] ?? null),
+            memory: json_int($a["memory"] ?? null),
+            log_level: LogLevelFilter::fromJson($a["log_level"] ?? null)
         );
     }
 }
@@ -139,9 +154,11 @@ class AdminStatus implements \JsonSerializable {
  *
  * @phpstan-sealed Amend_None|Amend_Add|Amend_Remove|Amend_AddBitwise|Amend_RemoveBitwise
  */
-abstract class Amend implements \JsonSerializable {
+abstract class Amend implements \JsonSerializable
+{
     /** Default behavior: overwrite the existing value. */
-    public static function None(): Amend_None {
+    public static function None(): Amend_None
+    {
         return new Amend_None();
     }
 
@@ -154,7 +171,8 @@ abstract class Amend implements \JsonSerializable {
      * A scalar value can also be pushed onto the matching vec type.
      * If the key does not exist, falls back to a regular insert.
      */
-    public static function Add(): Amend_Add {
+    public static function Add(): Amend_Add
+    {
         return new Amend_Add();
     }
 
@@ -167,7 +185,8 @@ abstract class Amend implements \JsonSerializable {
      * A scalar value can also be removed from the matching vec type.
      * If the key does not exist, this is a no-op.
      */
-    public static function Remove(): Amend_Remove {
+    public static function Remove(): Amend_Remove
+    {
         return new Amend_Remove();
     }
 
@@ -180,7 +199,8 @@ abstract class Amend implements \JsonSerializable {
      * (concatenate, extend, etc.).
      * If the key does not exist, falls back to a regular insert.
      */
-    public static function AddBitwise(BitwiseOp $value): Amend_AddBitwise {
+    public static function AddBitwise(BitwiseOp $value): Amend_AddBitwise
+    {
         return new Amend_AddBitwise($value);
     }
 
@@ -193,55 +213,71 @@ abstract class Amend implements \JsonSerializable {
      * (subtract, remove occurrences, etc.).
      * If the key does not exist, this is a no-op (same as `Remove`).
      */
-    public static function RemoveBitwise(BitwiseOp $value): Amend_RemoveBitwise {
+    public static function RemoveBitwise(BitwiseOp $value): Amend_RemoveBitwise
+    {
         return new Amend_RemoveBitwise($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'None' => new Amend_None(),
-            'Add' => new Amend_Add(),
-            'Remove' => new Amend_Remove(),
-            'AddBitwise' => new Amend_AddBitwise(BitwiseOp::fromJson($value)),
-            'RemoveBitwise' => new Amend_RemoveBitwise(BitwiseOp::fromJson($value)),
-            default => throw new \UnexpectedValueException('unknown variant of Amend: ' . $tag),
+            "None" => new Amend_None(),
+            "Add" => new Amend_Add(),
+            "Remove" => new Amend_Remove(),
+            "AddBitwise" => new Amend_AddBitwise(BitwiseOp::fromJson($value)),
+            "RemoveBitwise" => new Amend_RemoveBitwise(
+                BitwiseOp::fromJson($value)
+            ),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of Amend: " . $tag
+            ),
         };
     }
 }
 
-final class Amend_None extends Amend {
-    public function jsonSerialize(): mixed {
-        return 'None';
+final class Amend_None extends Amend
+{
+    public function jsonSerialize(): mixed
+    {
+        return "None";
     }
 }
 
-final class Amend_Add extends Amend {
-    public function jsonSerialize(): mixed {
-        return 'Add';
+final class Amend_Add extends Amend
+{
+    public function jsonSerialize(): mixed
+    {
+        return "Add";
     }
 }
 
-final class Amend_Remove extends Amend {
-    public function jsonSerialize(): mixed {
-        return 'Remove';
+final class Amend_Remove extends Amend
+{
+    public function jsonSerialize(): mixed
+    {
+        return "Remove";
     }
 }
 
-final class Amend_AddBitwise extends Amend {
+final class Amend_AddBitwise extends Amend
+{
     public function __construct(public BitwiseOp $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['AddBitwise' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["AddBitwise" => $this->value];
     }
 }
 
-final class Amend_RemoveBitwise extends Amend {
+final class Amend_RemoveBitwise extends Amend
+{
     public function __construct(public BitwiseOp $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['RemoveBitwise' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["RemoveBitwise" => $this->value];
     }
 }
 
@@ -250,70 +286,78 @@ final class Amend_RemoveBitwise extends Amend {
  * For integers (`i64`, `u64`) and bytes the bitwise op is applied directly.
  * Other types fall back to `Add` or `Remove` semantics respectively.
  */
-enum BitwiseOp: string {
+enum BitwiseOp: string
+{
     /** Bitwise AND (`existing & value`). */
-    case And = 'And';
+    case And = "And";
     /** Bitwise OR (`existing | value`). */
-    case Or = 'Or';
+    case Or = "Or";
     /** Bitwise XOR (`existing ^ value`). */
-    case Xor = 'Xor';
+    case Xor = "Xor";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
 
 /** Request body for changing a user's password. */
-class ChangePassword implements \JsonSerializable {
+class ChangePassword implements \JsonSerializable
+{
     public function __construct(
         public string $password,
-        public string $new_password,
+        public string $new_password
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'password' => $this->password,
-            'new_password' => $this->new_password,
+            "password" => $this->password,
+            "new_password" => $this->new_password,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            password: json_string($a['password'] ?? null),
-            new_password: json_string($a['new_password'] ?? null),
+            password: json_string($a["password"] ?? null),
+            new_password: json_string($a["new_password"] ?? null)
         );
     }
 }
 
 /** Status of a single node in the server cluster. */
-class ClusterStatus implements \JsonSerializable {
+class ClusterStatus implements \JsonSerializable
+{
     public function __construct(
         public string $address,
         public bool $status,
         public bool $leader,
         public int $executed_index,
-        public bool $resync,
+        public bool $resync
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'address' => $this->address,
-            'status' => $this->status,
-            'leader' => $this->leader,
-            'executed_index' => $this->executed_index,
-            'resync' => $this->resync,
+            "address" => $this->address,
+            "status" => $this->status,
+            "leader" => $this->leader,
+            "executed_index" => $this->executed_index,
+            "resync" => $this->resync,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            address: json_string($a['address'] ?? null),
-            status: json_bool($a['status'] ?? null),
-            leader: json_bool($a['leader'] ?? null),
-            executed_index: json_int($a['executed_index'] ?? null),
-            resync: json_bool($a['resync'] ?? null),
+            address: json_string($a["address"] ?? null),
+            status: json_bool($a["status"] ?? null),
+            leader: json_bool($a["leader"] ?? null),
+            executed_index: json_int($a["executed_index"] ?? null),
+            resync: json_bool($a["resync"] ?? null)
         );
     }
 }
@@ -330,49 +374,61 @@ class ClusterStatus implements \JsonSerializable {
  *
  * @phpstan-sealed Comparison_Equal|Comparison_GreaterThan|Comparison_GreaterThanOrEqual|Comparison_LessThan|Comparison_LessThanOrEqual|Comparison_NotEqual|Comparison_Contains|Comparison_StartsWith|Comparison_EndsWith|Comparison_Any|Comparison_Regex
  */
-abstract class Comparison implements \JsonSerializable {
+abstract class Comparison implements \JsonSerializable
+{
     /** property == this */
-    public static function Equal(DbValue $value): Comparison_Equal {
+    public static function Equal(DbValue $value): Comparison_Equal
+    {
         return new Comparison_Equal($value);
     }
 
     /** property > this */
-    public static function GreaterThan(DbValue $value): Comparison_GreaterThan {
+    public static function GreaterThan(DbValue $value): Comparison_GreaterThan
+    {
         return new Comparison_GreaterThan($value);
     }
 
     /** property >= this */
-    public static function GreaterThanOrEqual(DbValue $value): Comparison_GreaterThanOrEqual {
+    public static function GreaterThanOrEqual(
+        DbValue $value
+    ): Comparison_GreaterThanOrEqual {
         return new Comparison_GreaterThanOrEqual($value);
     }
 
     /** property < this */
-    public static function LessThan(DbValue $value): Comparison_LessThan {
+    public static function LessThan(DbValue $value): Comparison_LessThan
+    {
         return new Comparison_LessThan($value);
     }
 
     /** property <= this */
-    public static function LessThanOrEqual(DbValue $value): Comparison_LessThanOrEqual {
+    public static function LessThanOrEqual(
+        DbValue $value
+    ): Comparison_LessThanOrEqual {
         return new Comparison_LessThanOrEqual($value);
     }
 
     /** property != this */
-    public static function NotEqual(DbValue $value): Comparison_NotEqual {
+    public static function NotEqual(DbValue $value): Comparison_NotEqual
+    {
         return new Comparison_NotEqual($value);
     }
 
     /** property.contains(this) */
-    public static function Contains(DbValue $value): Comparison_Contains {
+    public static function Contains(DbValue $value): Comparison_Contains
+    {
         return new Comparison_Contains($value);
     }
 
     /** property.starts_with(this) */
-    public static function StartsWith(DbValue $value): Comparison_StartsWith {
+    public static function StartsWith(DbValue $value): Comparison_StartsWith
+    {
         return new Comparison_StartsWith($value);
     }
 
     /** property.ends_with(this) */
-    public static function EndsWith(DbValue $value): Comparison_EndsWith {
+    public static function EndsWith(DbValue $value): Comparison_EndsWith
+    {
         return new Comparison_EndsWith($value);
     }
 
@@ -383,7 +439,8 @@ abstract class Comparison implements \JsonSerializable {
      * side, uses existential (OR) semantics rather than universal
      * (AND) semantics. Empty right-hand vector yields `false`.
      */
-    public static function Any(DbValue $value): Comparison_Any {
+    public static function Any(DbValue $value): Comparison_Any
+    {
         return new Comparison_Any($value);
     }
 
@@ -394,115 +451,149 @@ abstract class Comparison implements \JsonSerializable {
      * feature to be enabled; without it the comparison always
      * yields `false`.
      */
-    public static function Regex(DbValue $value): Comparison_Regex {
+    public static function Regex(DbValue $value): Comparison_Regex
+    {
         return new Comparison_Regex($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Equal' => new Comparison_Equal(DbValue::fromJson($value)),
-            'GreaterThan' => new Comparison_GreaterThan(DbValue::fromJson($value)),
-            'GreaterThanOrEqual' => new Comparison_GreaterThanOrEqual(DbValue::fromJson($value)),
-            'LessThan' => new Comparison_LessThan(DbValue::fromJson($value)),
-            'LessThanOrEqual' => new Comparison_LessThanOrEqual(DbValue::fromJson($value)),
-            'NotEqual' => new Comparison_NotEqual(DbValue::fromJson($value)),
-            'Contains' => new Comparison_Contains(DbValue::fromJson($value)),
-            'StartsWith' => new Comparison_StartsWith(DbValue::fromJson($value)),
-            'EndsWith' => new Comparison_EndsWith(DbValue::fromJson($value)),
-            'Any' => new Comparison_Any(DbValue::fromJson($value)),
-            'Regex' => new Comparison_Regex(DbValue::fromJson($value)),
-            default => throw new \UnexpectedValueException('unknown variant of Comparison: ' . $tag),
+            "Equal" => new Comparison_Equal(DbValue::fromJson($value)),
+            "GreaterThan" => new Comparison_GreaterThan(
+                DbValue::fromJson($value)
+            ),
+            "GreaterThanOrEqual" => new Comparison_GreaterThanOrEqual(
+                DbValue::fromJson($value)
+            ),
+            "LessThan" => new Comparison_LessThan(DbValue::fromJson($value)),
+            "LessThanOrEqual" => new Comparison_LessThanOrEqual(
+                DbValue::fromJson($value)
+            ),
+            "NotEqual" => new Comparison_NotEqual(DbValue::fromJson($value)),
+            "Contains" => new Comparison_Contains(DbValue::fromJson($value)),
+            "StartsWith" => new Comparison_StartsWith(
+                DbValue::fromJson($value)
+            ),
+            "EndsWith" => new Comparison_EndsWith(DbValue::fromJson($value)),
+            "Any" => new Comparison_Any(DbValue::fromJson($value)),
+            "Regex" => new Comparison_Regex(DbValue::fromJson($value)),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of Comparison: " . $tag
+            ),
         };
     }
 }
 
-final class Comparison_Equal extends Comparison {
+final class Comparison_Equal extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Equal' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Equal" => $this->value];
     }
 }
 
-final class Comparison_GreaterThan extends Comparison {
+final class Comparison_GreaterThan extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['GreaterThan' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["GreaterThan" => $this->value];
     }
 }
 
-final class Comparison_GreaterThanOrEqual extends Comparison {
+final class Comparison_GreaterThanOrEqual extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['GreaterThanOrEqual' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["GreaterThanOrEqual" => $this->value];
     }
 }
 
-final class Comparison_LessThan extends Comparison {
+final class Comparison_LessThan extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['LessThan' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["LessThan" => $this->value];
     }
 }
 
-final class Comparison_LessThanOrEqual extends Comparison {
+final class Comparison_LessThanOrEqual extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['LessThanOrEqual' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["LessThanOrEqual" => $this->value];
     }
 }
 
-final class Comparison_NotEqual extends Comparison {
+final class Comparison_NotEqual extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['NotEqual' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["NotEqual" => $this->value];
     }
 }
 
-final class Comparison_Contains extends Comparison {
+final class Comparison_Contains extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Contains' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Contains" => $this->value];
     }
 }
 
-final class Comparison_StartsWith extends Comparison {
+final class Comparison_StartsWith extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['StartsWith' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["StartsWith" => $this->value];
     }
 }
 
-final class Comparison_EndsWith extends Comparison {
+final class Comparison_EndsWith extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['EndsWith' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["EndsWith" => $this->value];
     }
 }
 
-final class Comparison_Any extends Comparison {
+final class Comparison_Any extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Any' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Any" => $this->value];
     }
 }
 
-final class Comparison_Regex extends Comparison {
+final class Comparison_Regex extends Comparison
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Regex' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Regex" => $this->value];
     }
 }
 
@@ -513,97 +604,125 @@ final class Comparison_Regex extends Comparison {
  *
  * @phpstan-sealed CountComparison_Equal|CountComparison_GreaterThan|CountComparison_GreaterThanOrEqual|CountComparison_LessThan|CountComparison_LessThanOrEqual|CountComparison_NotEqual
  */
-abstract class CountComparison implements \JsonSerializable {
+abstract class CountComparison implements \JsonSerializable
+{
     /** property == this */
-    public static function Equal(int $value): CountComparison_Equal {
+    public static function Equal(int $value): CountComparison_Equal
+    {
         return new CountComparison_Equal($value);
     }
 
     /** property > this */
-    public static function GreaterThan(int $value): CountComparison_GreaterThan {
+    public static function GreaterThan(int $value): CountComparison_GreaterThan
+    {
         return new CountComparison_GreaterThan($value);
     }
 
     /** property >= this */
-    public static function GreaterThanOrEqual(int $value): CountComparison_GreaterThanOrEqual {
+    public static function GreaterThanOrEqual(
+        int $value
+    ): CountComparison_GreaterThanOrEqual {
         return new CountComparison_GreaterThanOrEqual($value);
     }
 
     /** property < this */
-    public static function LessThan(int $value): CountComparison_LessThan {
+    public static function LessThan(int $value): CountComparison_LessThan
+    {
         return new CountComparison_LessThan($value);
     }
 
     /** property <= this */
-    public static function LessThanOrEqual(int $value): CountComparison_LessThanOrEqual {
+    public static function LessThanOrEqual(
+        int $value
+    ): CountComparison_LessThanOrEqual {
         return new CountComparison_LessThanOrEqual($value);
     }
 
     /** property != this */
-    public static function NotEqual(int $value): CountComparison_NotEqual {
+    public static function NotEqual(int $value): CountComparison_NotEqual
+    {
         return new CountComparison_NotEqual($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Equal' => new CountComparison_Equal(json_int($value)),
-            'GreaterThan' => new CountComparison_GreaterThan(json_int($value)),
-            'GreaterThanOrEqual' => new CountComparison_GreaterThanOrEqual(json_int($value)),
-            'LessThan' => new CountComparison_LessThan(json_int($value)),
-            'LessThanOrEqual' => new CountComparison_LessThanOrEqual(json_int($value)),
-            'NotEqual' => new CountComparison_NotEqual(json_int($value)),
-            default => throw new \UnexpectedValueException('unknown variant of CountComparison: ' . $tag),
+            "Equal" => new CountComparison_Equal(json_int($value)),
+            "GreaterThan" => new CountComparison_GreaterThan(json_int($value)),
+            "GreaterThanOrEqual" => new CountComparison_GreaterThanOrEqual(
+                json_int($value)
+            ),
+            "LessThan" => new CountComparison_LessThan(json_int($value)),
+            "LessThanOrEqual" => new CountComparison_LessThanOrEqual(
+                json_int($value)
+            ),
+            "NotEqual" => new CountComparison_NotEqual(json_int($value)),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of CountComparison: " . $tag
+            ),
         };
     }
 }
 
-final class CountComparison_Equal extends CountComparison {
+final class CountComparison_Equal extends CountComparison
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Equal' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Equal" => $this->value];
     }
 }
 
-final class CountComparison_GreaterThan extends CountComparison {
+final class CountComparison_GreaterThan extends CountComparison
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['GreaterThan' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["GreaterThan" => $this->value];
     }
 }
 
-final class CountComparison_GreaterThanOrEqual extends CountComparison {
+final class CountComparison_GreaterThanOrEqual extends CountComparison
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['GreaterThanOrEqual' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["GreaterThanOrEqual" => $this->value];
     }
 }
 
-final class CountComparison_LessThan extends CountComparison {
+final class CountComparison_LessThan extends CountComparison
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['LessThan' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["LessThan" => $this->value];
     }
 }
 
-final class CountComparison_LessThanOrEqual extends CountComparison {
+final class CountComparison_LessThanOrEqual extends CountComparison
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['LessThanOrEqual' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["LessThanOrEqual" => $this->value];
     }
 }
 
-final class CountComparison_NotEqual extends CountComparison {
+final class CountComparison_NotEqual extends CountComparison
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['NotEqual' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["NotEqual" => $this->value];
     }
 }
 
@@ -614,79 +733,81 @@ final class CountComparison_NotEqual extends CountComparison {
  * dashboard the user has no role on). A `public` dashboard can be viewed by
  * every user.
  */
-class Dashboard implements \JsonSerializable {
+class Dashboard implements \JsonSerializable
+{
     public function __construct(
         public string $owner,
         public string $name,
         public string $config,
         public int $updated,
         public DbUserRole $role,
-        public bool $public,
+        public bool $public
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'owner' => $this->owner,
-            'name' => $this->name,
-            'config' => $this->config,
-            'updated' => $this->updated,
-            'role' => $this->role,
-            'public' => $this->public,
+            "owner" => $this->owner,
+            "name" => $this->name,
+            "config" => $this->config,
+            "updated" => $this->updated,
+            "role" => $this->role,
+            "public" => $this->public,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            owner: json_string($a['owner'] ?? null),
-            name: json_string($a['name'] ?? null),
-            config: json_string($a['config'] ?? null),
-            updated: json_int($a['updated'] ?? null),
-            role: DbUserRole::fromJson($a['role'] ?? null),
-            public: json_bool($a['public'] ?? null),
+            owner: json_string($a["owner"] ?? null),
+            name: json_string($a["name"] ?? null),
+            config: json_string($a["config"] ?? null),
+            updated: json_int($a["updated"] ?? null),
+            role: DbUserRole::fromJson($a["role"] ?? null),
+            public: json_bool($a["public"] ?? null)
         );
     }
 }
 
 /** Request body for adding or saving a dashboard. */
-class DashboardConfig implements \JsonSerializable {
-    public function __construct(
-        public string $config,
-    ) {}
+class DashboardConfig implements \JsonSerializable
+{
+    public function __construct(public string $config) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'config' => $this->config,
+            "config" => $this->config,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
-        return new self(
-            config: json_string($a['config'] ?? null),
-        );
+        return new self(config: json_string($a["config"] ?? null));
     }
 }
 
 /** Identifies a dashboard, e.g. the user's home dashboard. */
-class DashboardName implements \JsonSerializable {
-    public function __construct(
-        public string $owner,
-        public string $name,
-    ) {}
+class DashboardName implements \JsonSerializable
+{
+    public function __construct(public string $owner, public string $name) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'owner' => $this->owner,
-            'name' => $this->name,
+            "owner" => $this->owner,
+            "name" => $this->name,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            owner: json_string($a['owner'] ?? null),
-            name: json_string($a['name'] ?? null),
+            owner: json_string($a["owner"] ?? null),
+            name: json_string($a["name"] ?? null)
         );
     }
 }
@@ -696,36 +817,39 @@ class DashboardName implements \JsonSerializable {
  * `member` is false for a public dashboard listed only because it is public
  * (the user has no role on it and `role` is read).
  */
-class DashboardSummary implements \JsonSerializable {
+class DashboardSummary implements \JsonSerializable
+{
     public function __construct(
         public string $owner,
         public string $name,
         public int $updated,
         public DbUserRole $role,
         public bool $public,
-        public bool $member,
+        public bool $member
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'owner' => $this->owner,
-            'name' => $this->name,
-            'updated' => $this->updated,
-            'role' => $this->role,
-            'public' => $this->public,
-            'member' => $this->member,
+            "owner" => $this->owner,
+            "name" => $this->name,
+            "updated" => $this->updated,
+            "role" => $this->role,
+            "public" => $this->public,
+            "member" => $this->member,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            owner: json_string($a['owner'] ?? null),
-            name: json_string($a['name'] ?? null),
-            updated: json_int($a['updated'] ?? null),
-            role: DbUserRole::fromJson($a['role'] ?? null),
-            public: json_bool($a['public'] ?? null),
-            member: json_bool($a['member'] ?? null),
+            owner: json_string($a["owner"] ?? null),
+            name: json_string($a["name"] ?? null),
+            updated: json_int($a["updated"] ?? null),
+            role: DbUserRole::fromJson($a["role"] ?? null),
+            public: json_bool($a["public"] ?? null),
+            member: json_bool($a["member"] ?? null)
         );
     }
 }
@@ -734,7 +858,8 @@ class DashboardSummary implements \JsonSerializable {
  * Database element used in [`QueryResult`]
  * that represents a node or an edge.
  */
-class DbElement implements \JsonSerializable {
+class DbElement implements \JsonSerializable
+{
     /**
      * @param array<DbKeyValue> $values
      */
@@ -746,25 +871,27 @@ class DbElement implements \JsonSerializable {
         /** If edge: destination node id. If node: first incoming edge id. Id == 0 if no incoming edge. */
         public int $to,
         /** List of key-value pairs associated with the element. */
-        public array $values,
+        public array $values
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'id' => $this->id,
-            'from' => $this->from,
-            'to' => $this->to,
-            'values' => $this->values,
+            "id" => $this->id,
+            "from" => $this->from,
+            "to" => $this->to,
+            "values" => $this->values,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            id: json_int($a['id'] ?? null),
-            from: json_int($a['from'] ?? null),
-            to: json_int($a['to'] ?? null),
-            values: json_list($a['values'] ?? null, DbKeyValue::fromJson(...)),
+            id: json_int($a["id"] ?? null),
+            from: json_int($a["from"] ?? null),
+            to: json_int($a["to"] ?? null),
+            values: json_list($a["values"] ?? null, DbKeyValue::fromJson(...))
         );
     }
 }
@@ -774,41 +901,51 @@ class DbElement implements \JsonSerializable {
  *
  * @phpstan-sealed DbKeyOrder_Asc|DbKeyOrder_Desc
  */
-abstract class DbKeyOrder implements \JsonSerializable {
+abstract class DbKeyOrder implements \JsonSerializable
+{
     /** Ascending order (from smallest) */
-    public static function Asc(DbValue $value): DbKeyOrder_Asc {
+    public static function Asc(DbValue $value): DbKeyOrder_Asc
+    {
         return new DbKeyOrder_Asc($value);
     }
 
     /** Descending order (from largest) */
-    public static function Desc(DbValue $value): DbKeyOrder_Desc {
+    public static function Desc(DbValue $value): DbKeyOrder_Desc
+    {
         return new DbKeyOrder_Desc($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Asc' => new DbKeyOrder_Asc(DbValue::fromJson($value)),
-            'Desc' => new DbKeyOrder_Desc(DbValue::fromJson($value)),
-            default => throw new \UnexpectedValueException('unknown variant of DbKeyOrder: ' . $tag),
+            "Asc" => new DbKeyOrder_Asc(DbValue::fromJson($value)),
+            "Desc" => new DbKeyOrder_Desc(DbValue::fromJson($value)),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of DbKeyOrder: " . $tag
+            ),
         };
     }
 }
 
-final class DbKeyOrder_Asc extends DbKeyOrder {
+final class DbKeyOrder_Asc extends DbKeyOrder
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Asc' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Asc" => $this->value];
     }
 }
 
-final class DbKeyOrder_Desc extends DbKeyOrder {
+final class DbKeyOrder_Desc extends DbKeyOrder
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Desc' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Desc" => $this->value];
     }
 }
 
@@ -819,83 +956,95 @@ final class DbKeyOrder_Desc extends DbKeyOrder {
  * or from a bare key which makes it a label
  * (value `DbValue::None`).
  */
-class DbKeyValue implements \JsonSerializable {
+class DbKeyValue implements \JsonSerializable
+{
     public function __construct(
         /** Key of the property */
         public DbValue $key,
         /** Value of the property */
-        public DbValue $value,
+        public DbValue $value
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'key' => $this->key,
-            'value' => $this->value,
+            "key" => $this->key,
+            "value" => $this->value,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            key: DbValue::fromJson($a['key'] ?? null),
-            value: DbValue::fromJson($a['value'] ?? null),
+            key: DbValue::fromJson($a["key"] ?? null),
+            value: DbValue::fromJson($a["value"] ?? null)
         );
     }
 }
 
 /** Database storage backend kind. */
-enum DbKind: string {
-    case Memory = 'memory';
-    case Mapped = 'mapped';
-    case File = 'file';
+enum DbKind: string
+{
+    case Memory = "memory";
+    case Mapped = "mapped";
+    case File = "file";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
 
 /** Selects which database resource to operate on (e.g. clear or restore). */
-enum DbResource: string {
-    case All = 'all';
-    case Db = 'db';
-    case Audit = 'audit';
-    case Backup = 'backup';
+enum DbResource: string
+{
+    case All = "all";
+    case Db = "db";
+    case Audit = "audit";
+    case Backup = "backup";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
 
 /** A user's access entry for a database. */
-class DbUser implements \JsonSerializable {
+class DbUser implements \JsonSerializable
+{
     public function __construct(
         public string $username,
-        public DbUserRole $role,
+        public DbUserRole $role
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'username' => $this->username,
-            'role' => $this->role,
+            "username" => $this->username,
+            "role" => $this->role,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            username: json_string($a['username'] ?? null),
-            role: DbUserRole::fromJson($a['role'] ?? null),
+            username: json_string($a["username"] ?? null),
+            role: DbUserRole::fromJson($a["role"] ?? null)
         );
     }
 }
 
 /** Role a user may hold on a database or a dashboard. */
-enum DbUserRole: string {
-    case Admin = 'admin';
-    case Write = 'write';
-    case Read = 'read';
+enum DbUserRole: string
+{
+    case Admin = "admin";
+    case Write = "write";
+    case Read = "read";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
@@ -914,32 +1063,38 @@ enum DbUserRole: string {
  *
  * @phpstan-sealed DbValue_Bytes|DbValue_I64|DbValue_U64|DbValue_F64|DbValue_String|DbValue_VecI64|DbValue_VecU64|DbValue_VecF64|DbValue_VecString|DbValue_VecDbValue|DbValue_None
  */
-abstract class DbValue implements \JsonSerializable {
+abstract class DbValue implements \JsonSerializable
+{
     /** Byte array, sometimes referred to as blob */
     /**
      * @param array<int> $value
      */
-    public static function Bytes(array $value): DbValue_Bytes {
+    public static function Bytes(array $value): DbValue_Bytes
+    {
         return new DbValue_Bytes($value);
     }
 
     /** 64-bit wide signed integer */
-    public static function I64(int $value): DbValue_I64 {
+    public static function I64(int $value): DbValue_I64
+    {
         return new DbValue_I64($value);
     }
 
     /** 64-bit wide unsigned integer */
-    public static function U64(int $value): DbValue_U64 {
+    public static function U64(int $value): DbValue_U64
+    {
         return new DbValue_U64($value);
     }
 
     /** 64-bit floating point number */
-    public static function F64(float $value): DbValue_F64 {
+    public static function F64(float $value): DbValue_F64
+    {
         return new DbValue_F64($value);
     }
 
     /** UTF-8 string */
-    public static function String(string $value): DbValue_String {
+    public static function String(string $value): DbValue_String
+    {
         return new DbValue_String($value);
     }
 
@@ -947,7 +1102,8 @@ abstract class DbValue implements \JsonSerializable {
     /**
      * @param array<int> $value
      */
-    public static function VecI64(array $value): DbValue_VecI64 {
+    public static function VecI64(array $value): DbValue_VecI64
+    {
         return new DbValue_VecI64($value);
     }
 
@@ -955,7 +1111,8 @@ abstract class DbValue implements \JsonSerializable {
     /**
      * @param array<int> $value
      */
-    public static function VecU64(array $value): DbValue_VecU64 {
+    public static function VecU64(array $value): DbValue_VecU64
+    {
         return new DbValue_VecU64($value);
     }
 
@@ -963,7 +1120,8 @@ abstract class DbValue implements \JsonSerializable {
     /**
      * @param array<float> $value
      */
-    public static function VecF64(array $value): DbValue_VecF64 {
+    public static function VecF64(array $value): DbValue_VecF64
+    {
         return new DbValue_VecF64($value);
     }
 
@@ -971,7 +1129,8 @@ abstract class DbValue implements \JsonSerializable {
     /**
      * @param array<string> $value
      */
-    public static function VecString(array $value): DbValue_VecString {
+    public static function VecString(array $value): DbValue_VecString
+    {
         return new DbValue_VecString($value);
     }
 
@@ -979,136 +1138,167 @@ abstract class DbValue implements \JsonSerializable {
     /**
      * @param array<DbValue> $value
      */
-    public static function VecDbValue(array $value): DbValue_VecDbValue {
+    public static function VecDbValue(array $value): DbValue_VecDbValue
+    {
         return new DbValue_VecDbValue($value);
     }
 
     /** No value, the value of a key that is a label */
-    public static function None(): DbValue_None {
+    public static function None(): DbValue_None
+    {
         return new DbValue_None();
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Bytes' => new DbValue_Bytes(json_list($value, json_int(...))),
-            'I64' => new DbValue_I64(json_int($value)),
-            'U64' => new DbValue_U64(json_int($value)),
-            'F64' => new DbValue_F64(json_float($value)),
-            'String' => new DbValue_String(json_string($value)),
-            'VecI64' => new DbValue_VecI64(json_list($value, json_int(...))),
-            'VecU64' => new DbValue_VecU64(json_list($value, json_int(...))),
-            'VecF64' => new DbValue_VecF64(json_list($value, json_float(...))),
-            'VecString' => new DbValue_VecString(json_list($value, json_string(...))),
-            'VecDbValue' => new DbValue_VecDbValue(json_list($value, DbValue::fromJson(...))),
-            'None' => new DbValue_None(),
-            default => throw new \UnexpectedValueException('unknown variant of DbValue: ' . $tag),
+            "Bytes" => new DbValue_Bytes(json_list($value, json_int(...))),
+            "I64" => new DbValue_I64(json_int($value)),
+            "U64" => new DbValue_U64(json_int($value)),
+            "F64" => new DbValue_F64(json_float($value)),
+            "String" => new DbValue_String(json_string($value)),
+            "VecI64" => new DbValue_VecI64(json_list($value, json_int(...))),
+            "VecU64" => new DbValue_VecU64(json_list($value, json_int(...))),
+            "VecF64" => new DbValue_VecF64(json_list($value, json_float(...))),
+            "VecString" => new DbValue_VecString(
+                json_list($value, json_string(...))
+            ),
+            "VecDbValue" => new DbValue_VecDbValue(
+                json_list($value, DbValue::fromJson(...))
+            ),
+            "None" => new DbValue_None(),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of DbValue: " . $tag
+            ),
         };
     }
 }
 
-final class DbValue_Bytes extends DbValue {
+final class DbValue_Bytes extends DbValue
+{
     /**
      * @param array<int> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Bytes' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Bytes" => $this->value];
     }
 }
 
-final class DbValue_I64 extends DbValue {
+final class DbValue_I64 extends DbValue
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['I64' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["I64" => $this->value];
     }
 }
 
-final class DbValue_U64 extends DbValue {
+final class DbValue_U64 extends DbValue
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['U64' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["U64" => $this->value];
     }
 }
 
-final class DbValue_F64 extends DbValue {
+final class DbValue_F64 extends DbValue
+{
     public function __construct(public float $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['F64' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["F64" => $this->value];
     }
 }
 
-final class DbValue_String extends DbValue {
+final class DbValue_String extends DbValue
+{
     public function __construct(public string $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['String' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["String" => $this->value];
     }
 }
 
-final class DbValue_VecI64 extends DbValue {
+final class DbValue_VecI64 extends DbValue
+{
     /**
      * @param array<int> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['VecI64' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["VecI64" => $this->value];
     }
 }
 
-final class DbValue_VecU64 extends DbValue {
+final class DbValue_VecU64 extends DbValue
+{
     /**
      * @param array<int> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['VecU64' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["VecU64" => $this->value];
     }
 }
 
-final class DbValue_VecF64 extends DbValue {
+final class DbValue_VecF64 extends DbValue
+{
     /**
      * @param array<float> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['VecF64' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["VecF64" => $this->value];
     }
 }
 
-final class DbValue_VecString extends DbValue {
+final class DbValue_VecString extends DbValue
+{
     /**
      * @param array<string> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['VecString' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["VecString" => $this->value];
     }
 }
 
-final class DbValue_VecDbValue extends DbValue {
+final class DbValue_VecDbValue extends DbValue
+{
     /**
      * @param array<DbValue> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['VecDbValue' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["VecDbValue" => $this->value];
     }
 }
 
-final class DbValue_None extends DbValue {
-    public function jsonSerialize(): mixed {
-        return 'None';
+final class DbValue_None extends DbValue
+{
+    public function jsonSerialize(): mixed
+    {
+        return "None";
     }
 }
 
@@ -1120,7 +1310,8 @@ final class DbValue_None extends DbValue {
  *
  * The result will contain number of aliases inserted/updated but no elements.
  */
-class InsertAliasesQuery implements \JsonSerializable {
+class InsertAliasesQuery implements \JsonSerializable
+{
     /**
      * @param array<string> $aliases
      */
@@ -1128,21 +1319,23 @@ class InsertAliasesQuery implements \JsonSerializable {
         /** Ids to be aliased */
         public QueryIds $ids,
         /** Aliases to be inserted */
-        public array $aliases,
+        public array $aliases
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'ids' => $this->ids,
-            'aliases' => $this->aliases,
+            "ids" => $this->ids,
+            "aliases" => $this->aliases,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            ids: QueryIds::fromJson($a['ids'] ?? null),
-            aliases: json_list($a['aliases'] ?? null, json_string(...)),
+            ids: QueryIds::fromJson($a["ids"] ?? null),
+            aliases: json_list($a["aliases"] ?? null, json_string(...))
         );
     }
 }
@@ -1166,7 +1359,8 @@ class InsertAliasesQuery implements \JsonSerializable {
  * The result will contain number of edges inserted or updated and elements
  * with their ids, origin and destination, but no properties.
  */
-class InsertEdgesQuery implements \JsonSerializable {
+class InsertEdgesQuery implements \JsonSerializable
+{
     public function __construct(
         /** Origins */
         public QueryIds $from,
@@ -1186,27 +1380,29 @@ class InsertEdgesQuery implements \JsonSerializable {
          * If `true` create an edge between each origin
          * and destination.
          */
-        public bool $each,
+        public bool $each
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'from' => $this->from,
-            'to' => $this->to,
-            'ids' => $this->ids,
-            'values' => $this->values,
-            'each' => $this->each,
+            "from" => $this->from,
+            "to" => $this->to,
+            "ids" => $this->ids,
+            "values" => $this->values,
+            "each" => $this->each,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            from: QueryIds::fromJson($a['from'] ?? null),
-            to: QueryIds::fromJson($a['to'] ?? null),
-            ids: QueryIds::fromJson($a['ids'] ?? null),
-            values: QueryValues::fromJson($a['values'] ?? null),
-            each: json_bool($a['each'] ?? null),
+            from: QueryIds::fromJson($a["from"] ?? null),
+            to: QueryIds::fromJson($a["to"] ?? null),
+            ids: QueryIds::fromJson($a["ids"] ?? null),
+            values: QueryValues::fromJson($a["values"] ?? null),
+            each: json_bool($a["each"] ?? null)
         );
     }
 }
@@ -1229,7 +1425,8 @@ class InsertEdgesQuery implements \JsonSerializable {
  * The result will contain number of nodes inserted or updated and elements
  * with their ids but no properties.
  */
-class InsertNodesQuery implements \JsonSerializable {
+class InsertNodesQuery implements \JsonSerializable
+{
     /**
      * @param array<string> $aliases
      */
@@ -1247,25 +1444,27 @@ class InsertNodesQuery implements \JsonSerializable {
          * Optional ids of nodes (optionally a search sub-query).
          * This can be empty.
          */
-        public QueryIds $ids,
+        public QueryIds $ids
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'count' => $this->count,
-            'values' => $this->values,
-            'aliases' => $this->aliases,
-            'ids' => $this->ids,
+            "count" => $this->count,
+            "values" => $this->values,
+            "aliases" => $this->aliases,
+            "ids" => $this->ids,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            count: json_int($a['count'] ?? null),
-            values: QueryValues::fromJson($a['values'] ?? null),
-            aliases: json_list($a['aliases'] ?? null, json_string(...)),
-            ids: QueryIds::fromJson($a['ids'] ?? null),
+            count: json_int($a["count"] ?? null),
+            values: QueryValues::fromJson($a["values"] ?? null),
+            aliases: json_list($a["aliases"] ?? null, json_string(...)),
+            ids: QueryIds::fromJson($a["ids"] ?? null)
         );
     }
 }
@@ -1282,7 +1481,8 @@ class InsertNodesQuery implements \JsonSerializable {
  *
  * NOTE: The result is NOT number of affected elements but individual properties.
  */
-class InsertValuesQuery implements \JsonSerializable {
+class InsertValuesQuery implements \JsonSerializable
+{
     public function __construct(
         /** Ids whose properties should be updated */
         public QueryIds $ids,
@@ -1292,27 +1492,31 @@ class InsertValuesQuery implements \JsonSerializable {
          * Amend operation. `None` (default) overwrites existing values,
          * `Add` increments/appends, `Remove` decrements/removes-from.
          */
-        public Amend $amend = new Amend_None(),
+        public Amend $amend = new Amend_None()
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         $json = [
-            'ids' => $this->ids,
-            'values' => $this->values,
-            'amend' => $this->amend,
+            "ids" => $this->ids,
+            "values" => $this->values,
+            "amend" => $this->amend,
         ];
         if ($this->amend == new Amend_None()) {
-            unset($json['amend']);
+            unset($json["amend"]);
         }
         return $json;
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            ids: QueryIds::fromJson($a['ids'] ?? null),
-            values: QueryValues::fromJson($a['values'] ?? null),
-            amend: array_key_exists('amend', $a) ? Amend::fromJson($a['amend']) : new Amend_None(),
+            ids: QueryIds::fromJson($a["ids"] ?? null),
+            values: QueryValues::fromJson($a["values"] ?? null),
+            amend: array_key_exists("amend", $a)
+                ? Amend::fromJson($a["amend"])
+                : new Amend_None()
         );
     }
 }
@@ -1321,66 +1525,74 @@ class InsertValuesQuery implements \JsonSerializable {
  * Comparison of a value stored under specific `key` to
  * a value using the comparison operator.
  */
-class KeyValueComparison implements \JsonSerializable {
+class KeyValueComparison implements \JsonSerializable
+{
     public function __construct(
         /** Property key */
         public DbValue $key,
         /** Comparison operator (e.g. Equal, GreaterThan etc.) */
-        public Comparison $value,
+        public Comparison $value
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'key' => $this->key,
-            'value' => $this->value,
+            "key" => $this->key,
+            "value" => $this->value,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            key: DbValue::fromJson($a['key'] ?? null),
-            value: Comparison::fromJson($a['value'] ?? null),
+            key: DbValue::fromJson($a["key"] ?? null),
+            value: Comparison::fromJson($a["value"] ?? null)
         );
     }
 }
 
 /** Server-side log level filter. */
-enum LogLevelFilter: string {
-    case Off = 'off';
-    case Error = 'error';
-    case Warn = 'warn';
-    case Info = 'info';
-    case Debug = 'debug';
-    case Trace = 'trace';
+enum LogLevelFilter: string
+{
+    case Off = "off";
+    case Error = "error";
+    case Warn = "warn";
+    case Info = "info";
+    case Debug = "debug";
+    case Trace = "trace";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
 
 /** A single entry in the database audit log. */
-class QueryAudit implements \JsonSerializable {
+class QueryAudit implements \JsonSerializable
+{
     public function __construct(
         public int $timestamp,
         public string $username,
-        public QueryType $query,
+        public QueryType $query
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'timestamp' => $this->timestamp,
-            'username' => $this->username,
-            'query' => $this->query,
+            "timestamp" => $this->timestamp,
+            "username" => $this->username,
+            "query" => $this->query,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            timestamp: json_int($a['timestamp'] ?? null),
-            username: json_string($a['username'] ?? null),
-            query: QueryType::fromJson($a['query'] ?? null),
+            timestamp: json_int($a["timestamp"] ?? null),
+            username: json_string($a["username"] ?? null),
+            query: QueryType::fromJson($a["query"] ?? null)
         );
     }
 }
@@ -1389,7 +1601,8 @@ class QueryAudit implements \JsonSerializable {
  * Query condition. The condition consists of
  * `data`, logic operator and a modifier.
  */
-class QueryCondition implements \JsonSerializable {
+class QueryCondition implements \JsonSerializable
+{
     public function __construct(
         /** Logic operator (e.g. And, Or) */
         public QueryConditionLogic $logic,
@@ -1399,23 +1612,25 @@ class QueryCondition implements \JsonSerializable {
          * Condition data (or type) defining what type
          * of validation is to be performed.
          */
-        public QueryConditionData $data,
+        public QueryConditionData $data
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'logic' => $this->logic,
-            'modifier' => $this->modifier,
-            'data' => $this->data,
+            "logic" => $this->logic,
+            "modifier" => $this->modifier,
+            "data" => $this->data,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            logic: QueryConditionLogic::fromJson($a['logic'] ?? null),
-            modifier: QueryConditionModifier::fromJson($a['modifier'] ?? null),
-            data: QueryConditionData::fromJson($a['data'] ?? null),
+            logic: QueryConditionLogic::fromJson($a["logic"] ?? null),
+            modifier: QueryConditionModifier::fromJson($a["modifier"] ?? null),
+            data: QueryConditionData::fromJson($a["data"] ?? null)
         );
     }
 }
@@ -1425,17 +1640,21 @@ class QueryCondition implements \JsonSerializable {
  *
  * @phpstan-sealed QueryConditionData_Distance|QueryConditionData_Edge|QueryConditionData_EdgeCount|QueryConditionData_EdgeCountFrom|QueryConditionData_EdgeCountTo|QueryConditionData_Ids|QueryConditionData_KeyValue|QueryConditionData_Keys|QueryConditionData_Node|QueryConditionData_Where
  */
-abstract class QueryConditionData implements \JsonSerializable {
+abstract class QueryConditionData implements \JsonSerializable
+{
     /**
      * Distance from the search origin. Takes count comparison
      * (e.g. Equal, GreaterThan).
      */
-    public static function Distance(CountComparison $value): QueryConditionData_Distance {
+    public static function Distance(
+        CountComparison $value
+    ): QueryConditionData_Distance {
         return new QueryConditionData_Distance($value);
     }
 
     /** Is the current element an edge? I.e. `id < 0`. */
-    public static function Edge(): QueryConditionData_Edge {
+    public static function Edge(): QueryConditionData_Edge
+    {
         return new QueryConditionData_Edge();
     }
 
@@ -1445,7 +1664,9 @@ abstract class QueryConditionData implements \JsonSerializable {
      * counted twice. Takes count comparison
      * (e.g. Equal, GreaterThan).
      */
-    public static function EdgeCount(CountComparison $value): QueryConditionData_EdgeCount {
+    public static function EdgeCount(
+        CountComparison $value
+    ): QueryConditionData_EdgeCount {
         return new QueryConditionData_EdgeCount($value);
     }
 
@@ -1454,7 +1675,9 @@ abstract class QueryConditionData implements \JsonSerializable {
      * current element. Takes count comparison
      * (e.g. Equal, GreaterThan).
      */
-    public static function EdgeCountFrom(CountComparison $value): QueryConditionData_EdgeCountFrom {
+    public static function EdgeCountFrom(
+        CountComparison $value
+    ): QueryConditionData_EdgeCountFrom {
         return new QueryConditionData_EdgeCountFrom($value);
     }
 
@@ -1463,7 +1686,9 @@ abstract class QueryConditionData implements \JsonSerializable {
      * current element. Takes count comparison
      * (e.g. Equal, GreaterThan).
      */
-    public static function EdgeCountTo(CountComparison $value): QueryConditionData_EdgeCountTo {
+    public static function EdgeCountTo(
+        CountComparison $value
+    ): QueryConditionData_EdgeCountTo {
         return new QueryConditionData_EdgeCountTo($value);
     }
 
@@ -1471,7 +1696,8 @@ abstract class QueryConditionData implements \JsonSerializable {
     /**
      * @param array<QueryId> $value
      */
-    public static function Ids(array $value): QueryConditionData_Ids {
+    public static function Ids(array $value): QueryConditionData_Ids
+    {
         return new QueryConditionData_Ids($value);
     }
 
@@ -1479,7 +1705,9 @@ abstract class QueryConditionData implements \JsonSerializable {
      * Tests if the current element has a property `key`
      * with a value that evaluates true against `comparison`.
      */
-    public static function KeyValue(KeyValueComparison $value): QueryConditionData_KeyValue {
+    public static function KeyValue(
+        KeyValueComparison $value
+    ): QueryConditionData_KeyValue {
         return new QueryConditionData_KeyValue($value);
     }
 
@@ -1487,12 +1715,14 @@ abstract class QueryConditionData implements \JsonSerializable {
     /**
      * @param array<DbValue> $value
      */
-    public static function Keys(array $value): QueryConditionData_Keys {
+    public static function Keys(array $value): QueryConditionData_Keys
+    {
         return new QueryConditionData_Keys($value);
     }
 
     /** Is the current element a node? I.e. `0 < id`. */
-    public static function Node(): QueryConditionData_Node {
+    public static function Node(): QueryConditionData_Node
+    {
         return new QueryConditionData_Node();
     }
 
@@ -1500,146 +1730,190 @@ abstract class QueryConditionData implements \JsonSerializable {
     /**
      * @param array<QueryCondition> $value
      */
-    public static function Where(array $value): QueryConditionData_Where {
+    public static function Where(array $value): QueryConditionData_Where
+    {
         return new QueryConditionData_Where($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Distance' => new QueryConditionData_Distance(CountComparison::fromJson($value)),
-            'Edge' => new QueryConditionData_Edge(),
-            'EdgeCount' => new QueryConditionData_EdgeCount(CountComparison::fromJson($value)),
-            'EdgeCountFrom' => new QueryConditionData_EdgeCountFrom(CountComparison::fromJson($value)),
-            'EdgeCountTo' => new QueryConditionData_EdgeCountTo(CountComparison::fromJson($value)),
-            'Ids' => new QueryConditionData_Ids(json_list($value, QueryId::fromJson(...))),
-            'KeyValue' => new QueryConditionData_KeyValue(KeyValueComparison::fromJson($value)),
-            'Keys' => new QueryConditionData_Keys(json_list($value, DbValue::fromJson(...))),
-            'Node' => new QueryConditionData_Node(),
-            'Where' => new QueryConditionData_Where(json_list($value, QueryCondition::fromJson(...))),
-            default => throw new \UnexpectedValueException('unknown variant of QueryConditionData: ' . $tag),
+            "Distance" => new QueryConditionData_Distance(
+                CountComparison::fromJson($value)
+            ),
+            "Edge" => new QueryConditionData_Edge(),
+            "EdgeCount" => new QueryConditionData_EdgeCount(
+                CountComparison::fromJson($value)
+            ),
+            "EdgeCountFrom" => new QueryConditionData_EdgeCountFrom(
+                CountComparison::fromJson($value)
+            ),
+            "EdgeCountTo" => new QueryConditionData_EdgeCountTo(
+                CountComparison::fromJson($value)
+            ),
+            "Ids" => new QueryConditionData_Ids(
+                json_list($value, QueryId::fromJson(...))
+            ),
+            "KeyValue" => new QueryConditionData_KeyValue(
+                KeyValueComparison::fromJson($value)
+            ),
+            "Keys" => new QueryConditionData_Keys(
+                json_list($value, DbValue::fromJson(...))
+            ),
+            "Node" => new QueryConditionData_Node(),
+            "Where" => new QueryConditionData_Where(
+                json_list($value, QueryCondition::fromJson(...))
+            ),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of QueryConditionData: " . $tag
+            ),
         };
     }
 }
 
-final class QueryConditionData_Distance extends QueryConditionData {
+final class QueryConditionData_Distance extends QueryConditionData
+{
     public function __construct(public CountComparison $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Distance' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Distance" => $this->value];
     }
 }
 
-final class QueryConditionData_Edge extends QueryConditionData {
-    public function jsonSerialize(): mixed {
-        return 'Edge';
+final class QueryConditionData_Edge extends QueryConditionData
+{
+    public function jsonSerialize(): mixed
+    {
+        return "Edge";
     }
 }
 
-final class QueryConditionData_EdgeCount extends QueryConditionData {
+final class QueryConditionData_EdgeCount extends QueryConditionData
+{
     public function __construct(public CountComparison $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['EdgeCount' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["EdgeCount" => $this->value];
     }
 }
 
-final class QueryConditionData_EdgeCountFrom extends QueryConditionData {
+final class QueryConditionData_EdgeCountFrom extends QueryConditionData
+{
     public function __construct(public CountComparison $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['EdgeCountFrom' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["EdgeCountFrom" => $this->value];
     }
 }
 
-final class QueryConditionData_EdgeCountTo extends QueryConditionData {
+final class QueryConditionData_EdgeCountTo extends QueryConditionData
+{
     public function __construct(public CountComparison $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['EdgeCountTo' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["EdgeCountTo" => $this->value];
     }
 }
 
-final class QueryConditionData_Ids extends QueryConditionData {
+final class QueryConditionData_Ids extends QueryConditionData
+{
     /**
      * @param array<QueryId> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Ids' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Ids" => $this->value];
     }
 }
 
-final class QueryConditionData_KeyValue extends QueryConditionData {
+final class QueryConditionData_KeyValue extends QueryConditionData
+{
     public function __construct(public KeyValueComparison $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['KeyValue' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["KeyValue" => $this->value];
     }
 }
 
-final class QueryConditionData_Keys extends QueryConditionData {
+final class QueryConditionData_Keys extends QueryConditionData
+{
     /**
      * @param array<DbValue> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Keys' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Keys" => $this->value];
     }
 }
 
-final class QueryConditionData_Node extends QueryConditionData {
-    public function jsonSerialize(): mixed {
-        return 'Node';
+final class QueryConditionData_Node extends QueryConditionData
+{
+    public function jsonSerialize(): mixed
+    {
+        return "Node";
     }
 }
 
-final class QueryConditionData_Where extends QueryConditionData {
+final class QueryConditionData_Where extends QueryConditionData
+{
     /**
      * @param array<QueryCondition> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Where' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Where" => $this->value];
     }
 }
 
 /** Logical operator for query conditions */
-enum QueryConditionLogic: string {
+enum QueryConditionLogic: string
+{
     /** Logical AND (&&) */
-    case And = 'And';
+    case And = "And";
     /** Logical Or (||) */
-    case Or = 'Or';
+    case Or = "Or";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
 
 /** Query condition modifier */
-enum QueryConditionModifier: string {
+enum QueryConditionModifier: string
+{
     /** No modifier */
-    case None = 'None';
+    case None = "None";
     /**
      * Continues the search beyond the current element
      * if the condition being modified passes. Only controls
      * traversal, does not affect element selection.
      */
-    case Beyond = 'Beyond';
+    case Beyond = "Beyond";
     /** Reversal of the result (equivalent to `!`). */
-    case Not = 'Not';
+    case Not = "Not";
     /**
      * Stops the search beyond the current element
      * if the condition being modified passes. Only controls
      * traversal, does not affect element selection.
      */
-    case NotBeyond = 'NotBeyond';
+    case NotBeyond = "NotBeyond";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
@@ -1651,41 +1925,51 @@ enum QueryConditionModifier: string {
  *
  * @phpstan-sealed QueryId_Id|QueryId_Alias
  */
-abstract class QueryId implements \JsonSerializable {
+abstract class QueryId implements \JsonSerializable
+{
     /** Numerical id as [`DbId`] */
-    public static function Id(int $value): QueryId_Id {
+    public static function Id(int $value): QueryId_Id
+    {
         return new QueryId_Id($value);
     }
 
     /** String alias */
-    public static function Alias(string $value): QueryId_Alias {
+    public static function Alias(string $value): QueryId_Alias
+    {
         return new QueryId_Alias($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Id' => new QueryId_Id(json_int($value)),
-            'Alias' => new QueryId_Alias(json_string($value)),
-            default => throw new \UnexpectedValueException('unknown variant of QueryId: ' . $tag),
+            "Id" => new QueryId_Id(json_int($value)),
+            "Alias" => new QueryId_Alias(json_string($value)),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of QueryId: " . $tag
+            ),
         };
     }
 }
 
-final class QueryId_Id extends QueryId {
+final class QueryId_Id extends QueryId
+{
     public function __construct(public int $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Id' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Id" => $this->value];
     }
 }
 
-final class QueryId_Alias extends QueryId {
+final class QueryId_Alias extends QueryId
+{
     public function __construct(public string $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Alias' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Alias" => $this->value];
     }
 }
 
@@ -1699,47 +1983,59 @@ final class QueryId_Alias extends QueryId {
  *
  * @phpstan-sealed QueryIds_Ids|QueryIds_Search
  */
-abstract class QueryIds implements \JsonSerializable {
+abstract class QueryIds implements \JsonSerializable
+{
     /** List of [`QueryId`]s */
     /**
      * @param array<QueryId> $value
      */
-    public static function Ids(array $value): QueryIds_Ids {
+    public static function Ids(array $value): QueryIds_Ids
+    {
         return new QueryIds_Ids($value);
     }
 
     /** Search query */
-    public static function Search(SearchQuery $value): QueryIds_Search {
+    public static function Search(SearchQuery $value): QueryIds_Search
+    {
         return new QueryIds_Search($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Ids' => new QueryIds_Ids(json_list($value, QueryId::fromJson(...))),
-            'Search' => new QueryIds_Search(SearchQuery::fromJson($value)),
-            default => throw new \UnexpectedValueException('unknown variant of QueryIds: ' . $tag),
+            "Ids" => new QueryIds_Ids(
+                json_list($value, QueryId::fromJson(...))
+            ),
+            "Search" => new QueryIds_Search(SearchQuery::fromJson($value)),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of QueryIds: " . $tag
+            ),
         };
     }
 }
 
-final class QueryIds_Ids extends QueryIds {
+final class QueryIds_Ids extends QueryIds
+{
     /**
      * @param array<QueryId> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Ids' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Ids" => $this->value];
     }
 }
 
-final class QueryIds_Search extends QueryIds {
+final class QueryIds_Search extends QueryIds
+{
     public function __construct(public SearchQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Search' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Search" => $this->value];
     }
 }
 
@@ -1751,7 +2047,8 @@ final class QueryIds_Search extends QueryIds {
  * `elements` are the list of `DbElement`s
  * with database ids and properties (key-value pairs).
  */
-class QueryResult implements \JsonSerializable {
+class QueryResult implements \JsonSerializable
+{
     /**
      * @param array<DbElement> $elements
      */
@@ -1762,21 +2059,26 @@ class QueryResult implements \JsonSerializable {
          * List of elements yielded by the query
          * possibly with a list of properties.
          */
-        public array $elements,
+        public array $elements
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'result' => $this->result,
-            'elements' => $this->elements,
+            "result" => $this->result,
+            "elements" => $this->elements,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            result: json_int($a['result'] ?? null),
-            elements: json_list($a['elements'] ?? null, DbElement::fromJson(...)),
+            result: json_int($a["result"] ?? null),
+            elements: json_list(
+                $a["elements"] ?? null,
+                DbElement::fromJson(...)
+            )
         );
     }
 }
@@ -1786,266 +2088,374 @@ class QueryResult implements \JsonSerializable {
  *
  * @phpstan-sealed QueryType_InsertAlias|QueryType_InsertEdges|QueryType_InsertIndex|QueryType_InsertNodes|QueryType_InsertValues|QueryType_Remove|QueryType_RemoveAliases|QueryType_RemoveIndex|QueryType_RemoveValues|QueryType_Search|QueryType_SelectAliases|QueryType_SelectAllAliases|QueryType_SelectEdgeCount|QueryType_SelectIndexes|QueryType_SelectKeys|QueryType_SelectKeyCount|QueryType_SelectNodeCount|QueryType_SelectValues|QueryType_SelectAllEdgeCount
  */
-abstract class QueryType implements \JsonSerializable {
-    public static function InsertAlias(InsertAliasesQuery $value): QueryType_InsertAlias {
+abstract class QueryType implements \JsonSerializable
+{
+    public static function InsertAlias(
+        InsertAliasesQuery $value
+    ): QueryType_InsertAlias {
         return new QueryType_InsertAlias($value);
     }
 
-    public static function InsertEdges(InsertEdgesQuery $value): QueryType_InsertEdges {
+    public static function InsertEdges(
+        InsertEdgesQuery $value
+    ): QueryType_InsertEdges {
         return new QueryType_InsertEdges($value);
     }
 
-    public static function InsertIndex(DbValue $value): QueryType_InsertIndex {
+    public static function InsertIndex(DbValue $value): QueryType_InsertIndex
+    {
         return new QueryType_InsertIndex($value);
     }
 
-    public static function InsertNodes(InsertNodesQuery $value): QueryType_InsertNodes {
+    public static function InsertNodes(
+        InsertNodesQuery $value
+    ): QueryType_InsertNodes {
         return new QueryType_InsertNodes($value);
     }
 
-    public static function InsertValues(InsertValuesQuery $value): QueryType_InsertValues {
+    public static function InsertValues(
+        InsertValuesQuery $value
+    ): QueryType_InsertValues {
         return new QueryType_InsertValues($value);
     }
 
-    public static function Remove(QueryIds $value): QueryType_Remove {
+    public static function Remove(QueryIds $value): QueryType_Remove
+    {
         return new QueryType_Remove($value);
     }
 
     /**
      * @param array<string> $value
      */
-    public static function RemoveAliases(array $value): QueryType_RemoveAliases {
+    public static function RemoveAliases(array $value): QueryType_RemoveAliases
+    {
         return new QueryType_RemoveAliases($value);
     }
 
-    public static function RemoveIndex(DbValue $value): QueryType_RemoveIndex {
+    public static function RemoveIndex(DbValue $value): QueryType_RemoveIndex
+    {
         return new QueryType_RemoveIndex($value);
     }
 
-    public static function RemoveValues(SelectValuesQuery $value): QueryType_RemoveValues {
+    public static function RemoveValues(
+        SelectValuesQuery $value
+    ): QueryType_RemoveValues {
         return new QueryType_RemoveValues($value);
     }
 
-    public static function Search(SearchQuery $value): QueryType_Search {
+    public static function Search(SearchQuery $value): QueryType_Search
+    {
         return new QueryType_Search($value);
     }
 
-    public static function SelectAliases(QueryIds $value): QueryType_SelectAliases {
+    public static function SelectAliases(
+        QueryIds $value
+    ): QueryType_SelectAliases {
         return new QueryType_SelectAliases($value);
     }
 
-    public static function SelectAllAliases(SelectAllAliasesQuery $value): QueryType_SelectAllAliases {
+    public static function SelectAllAliases(
+        SelectAllAliasesQuery $value
+    ): QueryType_SelectAllAliases {
         return new QueryType_SelectAllAliases($value);
     }
 
-    public static function SelectEdgeCount(SelectEdgeCountQuery $value): QueryType_SelectEdgeCount {
+    public static function SelectEdgeCount(
+        SelectEdgeCountQuery $value
+    ): QueryType_SelectEdgeCount {
         return new QueryType_SelectEdgeCount($value);
     }
 
-    public static function SelectIndexes(SelectIndexesQuery $value): QueryType_SelectIndexes {
+    public static function SelectIndexes(
+        SelectIndexesQuery $value
+    ): QueryType_SelectIndexes {
         return new QueryType_SelectIndexes($value);
     }
 
-    public static function SelectKeys(QueryIds $value): QueryType_SelectKeys {
+    public static function SelectKeys(QueryIds $value): QueryType_SelectKeys
+    {
         return new QueryType_SelectKeys($value);
     }
 
-    public static function SelectKeyCount(QueryIds $value): QueryType_SelectKeyCount {
+    public static function SelectKeyCount(
+        QueryIds $value
+    ): QueryType_SelectKeyCount {
         return new QueryType_SelectKeyCount($value);
     }
 
-    public static function SelectNodeCount(SelectNodeCountQuery $value): QueryType_SelectNodeCount {
+    public static function SelectNodeCount(
+        SelectNodeCountQuery $value
+    ): QueryType_SelectNodeCount {
         return new QueryType_SelectNodeCount($value);
     }
 
-    public static function SelectValues(SelectValuesQuery $value): QueryType_SelectValues {
+    public static function SelectValues(
+        SelectValuesQuery $value
+    ): QueryType_SelectValues {
         return new QueryType_SelectValues($value);
     }
 
-    public static function SelectAllEdgeCount(SelectAllEdgeCountQuery $value): QueryType_SelectAllEdgeCount {
+    public static function SelectAllEdgeCount(
+        SelectAllEdgeCountQuery $value
+    ): QueryType_SelectAllEdgeCount {
         return new QueryType_SelectAllEdgeCount($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'InsertAlias' => new QueryType_InsertAlias(InsertAliasesQuery::fromJson($value)),
-            'InsertEdges' => new QueryType_InsertEdges(InsertEdgesQuery::fromJson($value)),
-            'InsertIndex' => new QueryType_InsertIndex(DbValue::fromJson($value)),
-            'InsertNodes' => new QueryType_InsertNodes(InsertNodesQuery::fromJson($value)),
-            'InsertValues' => new QueryType_InsertValues(InsertValuesQuery::fromJson($value)),
-            'Remove' => new QueryType_Remove(QueryIds::fromJson($value)),
-            'RemoveAliases' => new QueryType_RemoveAliases(json_list($value, json_string(...))),
-            'RemoveIndex' => new QueryType_RemoveIndex(DbValue::fromJson($value)),
-            'RemoveValues' => new QueryType_RemoveValues(SelectValuesQuery::fromJson($value)),
-            'Search' => new QueryType_Search(SearchQuery::fromJson($value)),
-            'SelectAliases' => new QueryType_SelectAliases(QueryIds::fromJson($value)),
-            'SelectAllAliases' => new QueryType_SelectAllAliases(SelectAllAliasesQuery::fromJson($value)),
-            'SelectEdgeCount' => new QueryType_SelectEdgeCount(SelectEdgeCountQuery::fromJson($value)),
-            'SelectIndexes' => new QueryType_SelectIndexes(SelectIndexesQuery::fromJson($value)),
-            'SelectKeys' => new QueryType_SelectKeys(QueryIds::fromJson($value)),
-            'SelectKeyCount' => new QueryType_SelectKeyCount(QueryIds::fromJson($value)),
-            'SelectNodeCount' => new QueryType_SelectNodeCount(SelectNodeCountQuery::fromJson($value)),
-            'SelectValues' => new QueryType_SelectValues(SelectValuesQuery::fromJson($value)),
-            'SelectAllEdgeCount' => new QueryType_SelectAllEdgeCount(SelectAllEdgeCountQuery::fromJson($value)),
-            default => throw new \UnexpectedValueException('unknown variant of QueryType: ' . $tag),
+            "InsertAlias" => new QueryType_InsertAlias(
+                InsertAliasesQuery::fromJson($value)
+            ),
+            "InsertEdges" => new QueryType_InsertEdges(
+                InsertEdgesQuery::fromJson($value)
+            ),
+            "InsertIndex" => new QueryType_InsertIndex(
+                DbValue::fromJson($value)
+            ),
+            "InsertNodes" => new QueryType_InsertNodes(
+                InsertNodesQuery::fromJson($value)
+            ),
+            "InsertValues" => new QueryType_InsertValues(
+                InsertValuesQuery::fromJson($value)
+            ),
+            "Remove" => new QueryType_Remove(QueryIds::fromJson($value)),
+            "RemoveAliases" => new QueryType_RemoveAliases(
+                json_list($value, json_string(...))
+            ),
+            "RemoveIndex" => new QueryType_RemoveIndex(
+                DbValue::fromJson($value)
+            ),
+            "RemoveValues" => new QueryType_RemoveValues(
+                SelectValuesQuery::fromJson($value)
+            ),
+            "Search" => new QueryType_Search(SearchQuery::fromJson($value)),
+            "SelectAliases" => new QueryType_SelectAliases(
+                QueryIds::fromJson($value)
+            ),
+            "SelectAllAliases" => new QueryType_SelectAllAliases(
+                SelectAllAliasesQuery::fromJson($value)
+            ),
+            "SelectEdgeCount" => new QueryType_SelectEdgeCount(
+                SelectEdgeCountQuery::fromJson($value)
+            ),
+            "SelectIndexes" => new QueryType_SelectIndexes(
+                SelectIndexesQuery::fromJson($value)
+            ),
+            "SelectKeys" => new QueryType_SelectKeys(
+                QueryIds::fromJson($value)
+            ),
+            "SelectKeyCount" => new QueryType_SelectKeyCount(
+                QueryIds::fromJson($value)
+            ),
+            "SelectNodeCount" => new QueryType_SelectNodeCount(
+                SelectNodeCountQuery::fromJson($value)
+            ),
+            "SelectValues" => new QueryType_SelectValues(
+                SelectValuesQuery::fromJson($value)
+            ),
+            "SelectAllEdgeCount" => new QueryType_SelectAllEdgeCount(
+                SelectAllEdgeCountQuery::fromJson($value)
+            ),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of QueryType: " . $tag
+            ),
         };
     }
 }
 
-final class QueryType_InsertAlias extends QueryType {
+final class QueryType_InsertAlias extends QueryType
+{
     public function __construct(public InsertAliasesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['InsertAlias' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["InsertAlias" => $this->value];
     }
 }
 
-final class QueryType_InsertEdges extends QueryType {
+final class QueryType_InsertEdges extends QueryType
+{
     public function __construct(public InsertEdgesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['InsertEdges' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["InsertEdges" => $this->value];
     }
 }
 
-final class QueryType_InsertIndex extends QueryType {
+final class QueryType_InsertIndex extends QueryType
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['InsertIndex' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["InsertIndex" => $this->value];
     }
 }
 
-final class QueryType_InsertNodes extends QueryType {
+final class QueryType_InsertNodes extends QueryType
+{
     public function __construct(public InsertNodesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['InsertNodes' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["InsertNodes" => $this->value];
     }
 }
 
-final class QueryType_InsertValues extends QueryType {
+final class QueryType_InsertValues extends QueryType
+{
     public function __construct(public InsertValuesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['InsertValues' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["InsertValues" => $this->value];
     }
 }
 
-final class QueryType_Remove extends QueryType {
+final class QueryType_Remove extends QueryType
+{
     public function __construct(public QueryIds $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Remove' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Remove" => $this->value];
     }
 }
 
-final class QueryType_RemoveAliases extends QueryType {
+final class QueryType_RemoveAliases extends QueryType
+{
     /**
      * @param array<string> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['RemoveAliases' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["RemoveAliases" => $this->value];
     }
 }
 
-final class QueryType_RemoveIndex extends QueryType {
+final class QueryType_RemoveIndex extends QueryType
+{
     public function __construct(public DbValue $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['RemoveIndex' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["RemoveIndex" => $this->value];
     }
 }
 
-final class QueryType_RemoveValues extends QueryType {
+final class QueryType_RemoveValues extends QueryType
+{
     public function __construct(public SelectValuesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['RemoveValues' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["RemoveValues" => $this->value];
     }
 }
 
-final class QueryType_Search extends QueryType {
+final class QueryType_Search extends QueryType
+{
     public function __construct(public SearchQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Search' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Search" => $this->value];
     }
 }
 
-final class QueryType_SelectAliases extends QueryType {
+final class QueryType_SelectAliases extends QueryType
+{
     public function __construct(public QueryIds $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectAliases' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectAliases" => $this->value];
     }
 }
 
-final class QueryType_SelectAllAliases extends QueryType {
+final class QueryType_SelectAllAliases extends QueryType
+{
     public function __construct(public SelectAllAliasesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectAllAliases' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectAllAliases" => $this->value];
     }
 }
 
-final class QueryType_SelectEdgeCount extends QueryType {
+final class QueryType_SelectEdgeCount extends QueryType
+{
     public function __construct(public SelectEdgeCountQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectEdgeCount' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectEdgeCount" => $this->value];
     }
 }
 
-final class QueryType_SelectIndexes extends QueryType {
+final class QueryType_SelectIndexes extends QueryType
+{
     public function __construct(public SelectIndexesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectIndexes' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectIndexes" => $this->value];
     }
 }
 
-final class QueryType_SelectKeys extends QueryType {
+final class QueryType_SelectKeys extends QueryType
+{
     public function __construct(public QueryIds $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectKeys' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectKeys" => $this->value];
     }
 }
 
-final class QueryType_SelectKeyCount extends QueryType {
+final class QueryType_SelectKeyCount extends QueryType
+{
     public function __construct(public QueryIds $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectKeyCount' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectKeyCount" => $this->value];
     }
 }
 
-final class QueryType_SelectNodeCount extends QueryType {
+final class QueryType_SelectNodeCount extends QueryType
+{
     public function __construct(public SelectNodeCountQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectNodeCount' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectNodeCount" => $this->value];
     }
 }
 
-final class QueryType_SelectValues extends QueryType {
+final class QueryType_SelectValues extends QueryType
+{
     public function __construct(public SelectValuesQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectValues' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectValues" => $this->value];
     }
 }
 
-final class QueryType_SelectAllEdgeCount extends QueryType {
+final class QueryType_SelectAllEdgeCount extends QueryType
+{
     public function __construct(public SelectAllEdgeCountQuery $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['SelectAllEdgeCount' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["SelectAllEdgeCount" => $this->value];
     }
 }
 
@@ -2055,7 +2465,8 @@ final class QueryType_SelectAllEdgeCount extends QueryType {
  *
  * @phpstan-sealed QueryValues_Single|QueryValues_Multi
  */
-abstract class QueryValues implements \JsonSerializable {
+abstract class QueryValues implements \JsonSerializable
+{
     /**
      * Single list of properties (key-value pairs)
      * to be applied to all elements in a query.
@@ -2063,7 +2474,8 @@ abstract class QueryValues implements \JsonSerializable {
     /**
      * @param array<DbKeyValue> $value
      */
-    public static function Single(array $value): QueryValues_Single {
+    public static function Single(array $value): QueryValues_Single
+    {
         return new QueryValues_Single($value);
     }
 
@@ -2076,45 +2488,61 @@ abstract class QueryValues implements \JsonSerializable {
     /**
      * @param array<array<DbKeyValue>> $value
      */
-    public static function Multi(array $value): QueryValues_Multi {
+    public static function Multi(array $value): QueryValues_Multi
+    {
         return new QueryValues_Multi($value);
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         [$tag, $value] = json_variant($json);
 
         return match ($tag) {
-            'Single' => new QueryValues_Single(json_list($value, DbKeyValue::fromJson(...))),
-            'Multi' => new QueryValues_Multi(json_list($value, fn(mixed $x) => json_list($x, DbKeyValue::fromJson(...)))),
-            default => throw new \UnexpectedValueException('unknown variant of QueryValues: ' . $tag),
+            "Single" => new QueryValues_Single(
+                json_list($value, DbKeyValue::fromJson(...))
+            ),
+            "Multi" => new QueryValues_Multi(
+                json_list(
+                    $value,
+                    fn(mixed $x) => json_list($x, DbKeyValue::fromJson(...))
+                )
+            ),
+            default => throw new \UnexpectedValueException(
+                "unknown variant of QueryValues: " . $tag
+            ),
         };
     }
 }
 
-final class QueryValues_Single extends QueryValues {
+final class QueryValues_Single extends QueryValues
+{
     /**
      * @param array<DbKeyValue> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Single' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Single" => $this->value];
     }
 }
 
-final class QueryValues_Multi extends QueryValues {
+final class QueryValues_Multi extends QueryValues
+{
     /**
      * @param array<array<DbKeyValue>> $value
      */
     public function __construct(public array $value) {}
 
-    public function jsonSerialize(): mixed {
-        return ['Multi' => $this->value];
+    public function jsonSerialize(): mixed
+    {
+        return ["Multi" => $this->value];
     }
 }
 
 /** Query to search for ids in the database following the graph. */
-class SearchQuery implements \JsonSerializable {
+class SearchQuery implements \JsonSerializable
+{
     /**
      * @param array<DbKeyOrder> $order_by
      * @param array<QueryCondition> $conditions
@@ -2154,64 +2582,74 @@ class SearchQuery implements \JsonSerializable {
          * the path search follows edges in reverse (incoming edges).
          * Set by the `to().from()` builder order.
          */
-        public bool $reverse,
+        public bool $reverse
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'algorithm' => $this->algorithm,
-            'origin' => $this->origin,
-            'destination' => $this->destination,
-            'limit' => $this->limit,
-            'offset' => $this->offset,
-            'order_by' => $this->order_by,
-            'conditions' => $this->conditions,
-            'reverse' => $this->reverse,
+            "algorithm" => $this->algorithm,
+            "origin" => $this->origin,
+            "destination" => $this->destination,
+            "limit" => $this->limit,
+            "offset" => $this->offset,
+            "order_by" => $this->order_by,
+            "conditions" => $this->conditions,
+            "reverse" => $this->reverse,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            algorithm: SearchQueryAlgorithm::fromJson($a['algorithm'] ?? null),
-            origin: QueryId::fromJson($a['origin'] ?? null),
-            destination: QueryId::fromJson($a['destination'] ?? null),
-            limit: json_int($a['limit'] ?? null),
-            offset: json_int($a['offset'] ?? null),
-            order_by: json_list($a['order_by'] ?? null, DbKeyOrder::fromJson(...)),
-            conditions: json_list($a['conditions'] ?? null, QueryCondition::fromJson(...)),
-            reverse: json_bool($a['reverse'] ?? null),
+            algorithm: SearchQueryAlgorithm::fromJson($a["algorithm"] ?? null),
+            origin: QueryId::fromJson($a["origin"] ?? null),
+            destination: QueryId::fromJson($a["destination"] ?? null),
+            limit: json_int($a["limit"] ?? null),
+            offset: json_int($a["offset"] ?? null),
+            order_by: json_list(
+                $a["order_by"] ?? null,
+                DbKeyOrder::fromJson(...)
+            ),
+            conditions: json_list(
+                $a["conditions"] ?? null,
+                QueryCondition::fromJson(...)
+            ),
+            reverse: json_bool($a["reverse"] ?? null)
         );
     }
 }
 
 /** Search algorithm to be used */
-enum SearchQueryAlgorithm: string {
+enum SearchQueryAlgorithm: string
+{
     /**
      * Examines each distance level from the search origin in full
      * before continuing with the next level. E.g. when starting at
      * a node it first examines all the edges and then nodes they lead
      * to.
      */
-    case BreadthFirst = 'BreadthFirst';
+    case BreadthFirst = "BreadthFirst";
     /**
      * Examines maximum distance it can reach following every element.
      * E.g. when starting at a node it will go `edge -> node -> edge -> node`
      * until it reaches dead end or encounters already visited element.
      */
-    case DepthFirst = 'DepthFirst';
+    case DepthFirst = "DepthFirst";
     /**
      * Bypasses the graph traversal and inspects only the index specified
      * as the first condition (key).
      */
-    case Index = 'Index';
+    case Index = "Index";
     /**
      * Examines all elements in the database disregarding the graph structure
      * or any relationship between the elements.
      */
-    case Elements = 'Elements';
+    case Elements = "Elements";
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return self::from(json_string($json));
     }
 }
@@ -2223,12 +2661,15 @@ enum SearchQueryAlgorithm: string {
  * of elements with a single property `String("alias")` holding
  * the value `String`.
  */
-class SelectAllAliasesQuery implements \JsonSerializable {
-    public function jsonSerialize(): mixed {
+class SelectAllAliasesQuery implements \JsonSerializable
+{
+    public function jsonSerialize(): mixed
+    {
         return new \stdClass();
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return new self();
     }
 }
@@ -2238,12 +2679,15 @@ class SelectAllAliasesQuery implements \JsonSerializable {
  *
  * The edge count is returned in `QueryResult::result`.
  */
-class SelectAllEdgeCountQuery implements \JsonSerializable {
-    public function jsonSerialize(): mixed {
+class SelectAllEdgeCountQuery implements \JsonSerializable
+{
+    public function jsonSerialize(): mixed
+    {
         return new \stdClass();
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return new self();
     }
 }
@@ -2261,7 +2705,8 @@ class SelectAllEdgeCountQuery implements \JsonSerializable {
  * outgoing and once as incoming). Therefore the edge count
  * might be greater than number of unique db elements.
  */
-class SelectEdgeCountQuery implements \JsonSerializable {
+class SelectEdgeCountQuery implements \JsonSerializable
+{
     public function __construct(
         /** Ids of the nodes to select edge count for. */
         public QueryIds $ids,
@@ -2274,23 +2719,25 @@ class SelectEdgeCountQuery implements \JsonSerializable {
          * If set to `true` the query will count incoming edges
          * to the nodes.
          */
-        public bool $to,
+        public bool $to
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'ids' => $this->ids,
-            'from' => $this->from,
-            'to' => $this->to,
+            "ids" => $this->ids,
+            "from" => $this->from,
+            "to" => $this->to,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            ids: QueryIds::fromJson($a['ids'] ?? null),
-            from: json_bool($a['from'] ?? null),
-            to: json_bool($a['to'] ?? null),
+            ids: QueryIds::fromJson($a["ids"] ?? null),
+            from: json_bool($a["from"] ?? null),
+            to: json_bool($a["to"] ?? null)
         );
     }
 }
@@ -2303,12 +2750,15 @@ class SelectEdgeCountQuery implements \JsonSerializable {
  * (keys) with `u64` values representing number of indexed values in each
  * index.
  */
-class SelectIndexesQuery implements \JsonSerializable {
-    public function jsonSerialize(): mixed {
+class SelectIndexesQuery implements \JsonSerializable
+{
+    public function jsonSerialize(): mixed
+    {
         return new \stdClass();
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return new self();
     }
 }
@@ -2318,12 +2768,15 @@ class SelectIndexesQuery implements \JsonSerializable {
  *
  * The node count is returned in `QueryResult::result`.
  */
-class SelectNodeCountQuery implements \JsonSerializable {
-    public function jsonSerialize(): mixed {
+class SelectNodeCountQuery implements \JsonSerializable
+{
+    public function jsonSerialize(): mixed
+    {
         return new \stdClass();
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         return new self();
     }
 }
@@ -2336,33 +2789,34 @@ class SelectNodeCountQuery implements \JsonSerializable {
  * The result will be number of elements and the
  * list of elements with the requested properties.
  */
-class SelectValuesQuery implements \JsonSerializable {
+class SelectValuesQuery implements \JsonSerializable
+{
     /**
      * @param array<DbValue> $keys
      */
-    public function __construct(
-        public array $keys,
-        public QueryIds $ids,
-    ) {}
+    public function __construct(public array $keys, public QueryIds $ids) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'keys' => $this->keys,
-            'ids' => $this->ids,
+            "keys" => $this->keys,
+            "ids" => $this->ids,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            keys: json_list($a['keys'] ?? null, DbValue::fromJson(...)),
-            ids: QueryIds::fromJson($a['ids'] ?? null),
+            keys: json_list($a["keys"] ?? null, DbValue::fromJson(...)),
+            ids: QueryIds::fromJson($a["ids"] ?? null)
         );
     }
 }
 
 /** Metadata for a database as seen by the current user. */
-class ServerDatabase implements \JsonSerializable {
+class ServerDatabase implements \JsonSerializable
+{
     public function __construct(
         public string $db,
         public string $owner,
@@ -2370,109 +2824,117 @@ class ServerDatabase implements \JsonSerializable {
         public DbUserRole $role,
         public int $size,
         public int $backup,
-        public int $created,
+        public int $created
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'db' => $this->db,
-            'owner' => $this->owner,
-            'db_type' => $this->db_type,
-            'role' => $this->role,
-            'size' => $this->size,
-            'backup' => $this->backup,
-            'created' => $this->created,
+            "db" => $this->db,
+            "owner" => $this->owner,
+            "db_type" => $this->db_type,
+            "role" => $this->role,
+            "size" => $this->size,
+            "backup" => $this->backup,
+            "created" => $this->created,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            db: json_string($a['db'] ?? null),
-            owner: json_string($a['owner'] ?? null),
-            db_type: DbKind::fromJson($a['db_type'] ?? null),
-            role: DbUserRole::fromJson($a['role'] ?? null),
-            size: json_int($a['size'] ?? null),
-            backup: json_int($a['backup'] ?? null),
-            created: json_int($a['created'] ?? null),
+            db: json_string($a["db"] ?? null),
+            owner: json_string($a["owner"] ?? null),
+            db_type: DbKind::fromJson($a["db_type"] ?? null),
+            role: DbUserRole::fromJson($a["role"] ?? null),
+            size: json_int($a["size"] ?? null),
+            backup: json_int($a["backup"] ?? null),
+            created: json_int($a["created"] ?? null)
         );
     }
 }
 
 /** Payload carrying only a password (e.g. for user creation). */
-class UserCredentials implements \JsonSerializable {
-    public function __construct(
-        public string $password,
-    ) {}
+class UserCredentials implements \JsonSerializable
+{
+    public function __construct(public string $password) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'password' => $this->password,
+            "password" => $this->password,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
-        return new self(
-            password: json_string($a['password'] ?? null),
-        );
+        return new self(password: json_string($a["password"] ?? null));
     }
 }
 
 /** Credentials for logging in a user. */
-class UserLogin implements \JsonSerializable {
+class UserLogin implements \JsonSerializable
+{
     public function __construct(
         public string $username,
-        public string $password,
+        public string $password
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'username' => $this->username,
-            'password' => $this->password,
+            "username" => $this->username,
+            "password" => $this->password,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            username: json_string($a['username'] ?? null),
-            password: json_string($a['password'] ?? null),
+            username: json_string($a["username"] ?? null),
+            password: json_string($a["password"] ?? null)
         );
     }
 }
 
 /** An active login session for a user. */
-class UserSession implements \JsonSerializable {
+class UserSession implements \JsonSerializable
+{
     public function __construct(
         public string $session,
         public string $agent,
         public int $created,
-        public int $expires_at,
+        public int $expires_at
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'session' => $this->session,
-            'agent' => $this->agent,
-            'created' => $this->created,
-            'expires_at' => $this->expires_at,
+            "session" => $this->session,
+            "agent" => $this->agent,
+            "created" => $this->created,
+            "expires_at" => $this->expires_at,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            session: json_string($a['session'] ?? null),
-            agent: json_string($a['agent'] ?? null),
-            created: json_int($a['created'] ?? null),
-            expires_at: json_int($a['expires_at'] ?? null),
+            session: json_string($a["session"] ?? null),
+            agent: json_string($a["agent"] ?? null),
+            created: json_int($a["created"] ?? null),
+            expires_at: json_int($a["expires_at"] ?? null)
         );
     }
 }
 
 /** Current status of a user account including active sessions. */
-class UserStatus implements \JsonSerializable {
+class UserStatus implements \JsonSerializable
+{
     /**
      * @param array<UserSession> $sessions
      */
@@ -2480,26 +2942,30 @@ class UserStatus implements \JsonSerializable {
         public string $username,
         public bool $login,
         public bool $admin,
-        public array $sessions,
+        public array $sessions
     ) {}
 
-    public function jsonSerialize(): mixed {
+    public function jsonSerialize(): mixed
+    {
         return [
-            'username' => $this->username,
-            'login' => $this->login,
-            'admin' => $this->admin,
-            'sessions' => $this->sessions,
+            "username" => $this->username,
+            "login" => $this->login,
+            "admin" => $this->admin,
+            "sessions" => $this->sessions,
         ];
     }
 
-    public static function fromJson(mixed $json): self {
+    public static function fromJson(mixed $json): self
+    {
         $a = json_array($json);
         return new self(
-            username: json_string($a['username'] ?? null),
-            login: json_bool($a['login'] ?? null),
-            admin: json_bool($a['admin'] ?? null),
-            sessions: json_list($a['sessions'] ?? null, UserSession::fromJson(...)),
+            username: json_string($a["username"] ?? null),
+            login: json_bool($a["login"] ?? null),
+            admin: json_bool($a["admin"] ?? null),
+            sessions: json_list(
+                $a["sessions"] ?? null,
+                UserSession::fromJson(...)
+            )
         );
     }
 }
-

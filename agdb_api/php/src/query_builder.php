@@ -3,942 +3,722 @@
 
 namespace Agnesoft\AgdbApi;
 
-require_once __DIR__ . "/types.php";
+require_once __DIR__ . '/types.php';
 
-interface DbType
+/**
+ * @param array<mixed> $values
+ * @param callable(mixed): bool $test
+ */
+function every(array $values, callable $test): bool
 {
+    foreach ($values as $value) {
+        if (!$test($value)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * @param object|array<mixed> $value
+ * @return array<array{string, mixed}>
+ */
+function entries(object|array $value): array
+{
+    $entries = [];
+
+    foreach (is_object($value) ? get_object_vars($value) : $value as $k => $v) {
+        $entries[] = [(string) $k, $v];
+    }
+
+    return $entries;
+}
+
+interface DbType {
+    /**
+     * @return array<DbValue>
+     */
     public function db_keys(): array;
     public function db_element_id(): DbValue|null;
 }
 
-class SearchQueryBuilder
-{
-    public SearchQuery $search_mut;
-    public QueryType $into_query_type;
+class SearchQueryBuilder {
+    public function __construct(public SearchQuery $search_mut, public QueryType $into_query_type) {}
 }
 
-$DbFields_DbType = [
-    "db_id" => function (array $self): QueryId|null {
+final class DbFields_DbType {
+    /**
+     * @param array<array{DbValue, DbValue|null}> $self
+     */
+    public static function db_id(array $self): QueryId|null {
         $id = null;
-        array_map(function ($field) {
+        foreach ($self as $field) {
             if ($field[1] !== null) {
                 $value = $field[1];
                 if (DbFields_is_db_id($field[0])) {
                     $id = DbFields_query_id($value);
                 }
             }
-        }, $self);
+        }
         return $id;
-    },
-    "to_db_values" => function (array $self): array {
+    }
+
+    /**
+     * @param array<array{DbValue, DbValue|null}> $self
+     * @return array<DbKeyValue>
+     */
+    public static function to_db_values(array $self): array {
         $values = [];
-        array_map(function ($field) {
+        foreach ($self as $field) {
             if ($field[1] !== null) {
                 $value = $field[1];
                 if (!DbFields_is_db_id($field[0])) {
                     $values[] = new DbKeyValue(key: $field[0], value: $value);
                 }
             }
-        }, $self);
+        }
         return $values;
-    },
-];
-
-class Comparison
-{
-    private function __construct(private string $tag, private mixed $value) {}
-    public static function Equal($v): self
-    {
-        return new self("Equal", into_DbValue($v));
-    }
-    public static function GreaterThan($v): self
-    {
-        return new self("GreaterThan", into_DbValue($v));
-    }
-    public static function GreaterThanOrEqual($v): self
-    {
-        return new self("GreaterThanOrEqual", into_DbValue($v));
-    }
-    public static function LessThan($v): self
-    {
-        return new self("LessThan", into_DbValue($v));
-    }
-    public static function LessThanOrEqual($v): self
-    {
-        return new self("LessThanOrEqual", into_DbValue($v));
-    }
-    public static function NotEqual($v): self
-    {
-        return new self("NotEqual", into_DbValue($v));
-    }
-    public static function Contains($v): self
-    {
-        return new self("Contains", into_DbValue($v));
-    }
-    public static function StartsWith($v): self
-    {
-        return new self("StartsWith", into_DbValue($v));
-    }
-    public static function EndsWith($v): self
-    {
-        return new self("EndsWith", into_DbValue($v));
-    }
-    public static function Any($v): self
-    {
-        return new self("Any", into_DbValue($v));
-    }
-    public static function Regex($v): self
-    {
-        return new self("Regex", into_DbValue($v));
-    }
-    public function jsonSerialize(): mixed
-    {
-        return [$this->tag => $this->value];
     }
 }
 
-class CountComparison
-{
-    private function __construct(private string $tag, private mixed $value) {}
-    public static function Equal(int $v): self
-    {
-        return new self("Equal", $v);
-    }
-    public static function GreaterThan(int $v): self
-    {
-        return new self("GreaterThan", $v);
-    }
-    public static function GreaterThanOrEqual(int $v): self
-    {
-        return new self("GreaterThanOrEqual", $v);
-    }
-    public static function LessThan(int $v): self
-    {
-        return new self("LessThan", $v);
-    }
-    public static function LessThanOrEqual(int $v): self
-    {
-        return new self("LessThanOrEqual", $v);
-    }
-    public static function NotEqual(int $v): self
-    {
-        return new self("NotEqual", $v);
-    }
-    public function jsonSerialize(): mixed
-    {
-        return [$this->tag => $this->value];
-    }
-}
-
-class DbKeyOrder
-{
-    private function __construct(private string $tag, private mixed $value) {}
-    public static function Asc($v): self
-    {
-        return new self("Asc", into_DbValue($v));
-    }
-    public static function Desc($v): self
-    {
-        return new self("Desc", into_DbValue($v));
-    }
-    public function jsonSerialize(): mixed
-    {
-        return [$this->tag => $this->value];
-    }
-}
-
-class DbValue
-{
-    private function __construct(private string $tag, private mixed $value) {}
-    public static function Bytes(array $v): self
-    {
-        return new self("Bytes", $v);
-    }
-    public static function I64(int $v): self
-    {
-        return new self("I64", $v);
-    }
-    public static function U64(int $v): self
-    {
-        return new self("U64", $v);
-    }
-    public static function F64(float $v): self
-    {
-        return new self("F64", $v);
-    }
-    public static function String(string $v): self
-    {
-        return new self("String", $v);
-    }
-    public static function VecI64(array $v): self
-    {
-        return new self("VecI64", $v);
-    }
-    public static function VecU64(array $v): self
-    {
-        return new self("VecU64", $v);
-    }
-    public static function VecF64(array $v): self
-    {
-        return new self("VecF64", $v);
-    }
-    public static function VecString(array $v): self
-    {
-        return new self("VecString", $v);
-    }
-    public static function VecDbValue(array $v): self
-    {
-        return new self("VecDbValue", $v);
-    }
-    public static function None(): self
-    {
-        return new self("None", null);
-    }
-    public function jsonSerialize(): mixed
-    {
-        return [$this->tag => $this->value];
-    }
-}
-
-class QueryId
-{
-    private function __construct(private string $tag, private mixed $value) {}
-    public static function Id(int $v): self
-    {
-        return new self("Id", $v);
-    }
-    public static function Alias(string $v): self
-    {
-        return new self("Alias", $v);
-    }
-    public function jsonSerialize(): mixed
-    {
-        return [$this->tag => $this->value];
-    }
-}
-
-class QueryIds
-{
-    private function __construct(private string $tag, private mixed $value) {}
-    public static function Ids(array $v): self
-    {
-        return new self("Ids", $v);
-    }
-    public static function Search(SearchQuery $v): self
-    {
-        return new self("Search", $v);
-    }
-    public function jsonSerialize(): mixed
-    {
-        return [$this->tag => $this->value];
-    }
-}
-
-function into_Comparison($v): Comparison
-{
-    if (is_array($v)) {
+/**
+ * @param Comparison|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+ */
+function into_Comparison(Comparison|DbValue|float|int|string|bool|QueryId|array $v): Comparison {
+    if ($v instanceof Comparison) {
         return $v;
     }
-    return ["Equal" => into_DbValue($v)];
+    /** @var DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $value */
+    $value = $v;
+    return Comparison::Equal(into_DbValue($value));
 }
 
-function into_CountComparison($v): CountComparison
-{
+function into_CountComparison(CountComparison|int $v): CountComparison {
     if (is_int($v)) {
-        return ["Equal" => $v];
+        return CountComparison::Equal($v);
     }
-    return $v;
+    /** @var CountComparison $value */
+    $value = $v;
+    return $value;
 }
 
-function into_DbKeyOrders($v): array
-{
-    return $v;
+/**
+ * @param array<DbKeyOrder>|DbKeyOrder $v
+ * @return array<DbKeyOrder>
+ */
+function into_DbKeyOrders(array|DbKeyOrder $v): array {
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => $x instanceof DbKeyOrder)) {
+        /** @var array<DbKeyOrder> $value */
+        $value = $v;
+        return $value;
+    }
+    /** @var DbKeyOrder $value */
+    $value = $v;
+    return [$value];
 }
 
-function into_DbValue($v): DbValue
-{
+/**
+ * @phpstan-assert-if-true DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+ */
+function is_into_DbValue(mixed $v): bool {
+    return (is_int($v)) || (is_bool($v)) || (is_float($v)) || (is_string($v)) || (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_int($x))) || (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_float($x))) || (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_string($x))) || (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_bool($x))) || ($v instanceof DbValue) || ($v instanceof QueryId);
+}
+
+/**
+ * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+ */
+function into_DbValue(DbValue|float|int|string|bool|QueryId|array $v): DbValue {
     if (is_int($v)) {
-        return ["I64" => $v];
+        return DbValue::I64($v);
     }
     if (is_bool($v)) {
-        return ["U64" => $v ? 1 : 0];
+        return DbValue::U64(($v ? 1 : 0));
     }
     if (is_float($v)) {
-        return ["F64" => $v];
+        return DbValue::F64($v);
     }
     if (is_string($v)) {
-        return ["String" => $v];
+        return DbValue::String($v);
     }
-    return ["VecI64" => $v];
-}
-
-function into_DbValues($v): array
-{
-    if (is_int($v)) {
-        return [["I64" => $v]];
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_int($x))) {
+        /** @var array<int> $value */
+        $value = $v;
+        return DbValue::VecI64($value);
     }
-    if (is_float($v)) {
-        return [["F64" => $v]];
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_float($x))) {
+        /** @var array<float> $value */
+        $value = $v;
+        return DbValue::VecF64($value);
     }
-    if (is_string($v)) {
-        return [["String" => $v]];
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_string($x))) {
+        /** @var array<string> $value */
+        $value = $v;
+        return DbValue::VecString($value);
     }
-    return $v;
-}
-
-function into_MultiValues($v): array
-{
-    if (is_array($v)) {
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_bool($x))) {
+        /** @var array<bool> $value */
+        $value = $v;
+        return DbValue::VecU64(array_map(fn($b) => ($b ? 1 : 0), $value));
+    }
+    if ($v instanceof DbValue) {
         return $v;
     }
-    return [
-        DbFields_DbType->to_db_values(
-            array_map(
-                fn($k, $v) => [$k, $v],
-                array_keys((array) $v),
-                array_values((array) $v)
-            )
-        ),
-    ];
+    /** @var QueryId $value */
+    $value = $v;
+    if ($value instanceof QueryId_Id) {
+        $db_id = $value->value;
+        return DbValue::I64($db_id);
+    } else {
+        $alias = $value->value;
+        return DbValue::String($alias);
+    }
 }
 
-function into_DbKeyValue($v): DbKeyValue
-{
-    if (is_array($v)) {
-        return new DbKeyValue(
-            key: into_DbValue($v[0]),
-            value: into_DbValue($v[1])
-        );
+function try_into_DbValue(mixed $v): DbValue {
+    if (is_into_DbValue($v)) {
+        return into_DbValue($v);
+    }
+
+    throw new \InvalidArgumentException('no DbValue of ' . get_debug_type($v));
+}
+
+/**
+ * @param array<DbValue>|array<DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|int|float|string $v
+ * @return array<DbValue>
+ */
+function into_DbValues(array|int|float|string $v): array {
+    if (is_int($v)) {
+        return [DbValue::I64($v)];
+    }
+    if (is_float($v)) {
+        return [DbValue::F64($v)];
+    }
+    if (is_string($v)) {
+        return [DbValue::String($v)];
+    }
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => $x instanceof DbValue)) {
+        /** @var array<DbValue> $value */
+        $value = $v;
+        return $value;
+    }
+    /** @var array<DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>> $value */
+    $value = $v;
+    return array_map(fn($x) => into_DbValue($x), $value);
+}
+
+/**
+ * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $v
+ * @return array<array<DbKeyValue>>
+ */
+function into_MultiValues(array|object $v): array {
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_array($x) && array_is_list($x) && every($x, fn(mixed $x): bool => $x instanceof DbKeyValue))) {
+        /** @var array<array<DbKeyValue>> $value */
+        $value = $v;
+        return $value;
+    }
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_array($x) && array_is_list($x) && every($x, fn(mixed $x): bool => is_into_DbKeyValue($x)))) {
+        /** @var array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>> $value */
+        $value = $v;
+        return array_map(fn($x0) => array_map(fn($x1) => into_DbKeyValue($x1), $x0), $value);
+    }
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => (is_object($x) || (is_array($x) && !array_is_list($x))))) {
+        /** @var array<object|array<string, mixed>> $value */
+        $value = $v;
+        return array_map(fn($x) => DbFields_DbType::to_db_values(array_map(fn($e) => [try_into_DbValue($e[0]), $e[1] === null ? null : try_into_DbValue($e[1])], entries($x))), $value);
+    }
+    /** @var object|array<string, mixed> $value */
+    $value = $v;
+    return [DbFields_DbType::to_db_values(array_map(fn($e) => [try_into_DbValue($e[0]), $e[1] === null ? null : try_into_DbValue($e[1])], entries($value)))];
+}
+
+/**
+ * @phpstan-assert-if-true DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+ */
+function is_into_DbKeyValue(mixed $v): bool {
+    return (is_array($v) && array_is_list($v) && count($v) === 2 && is_into_DbValue($v[0]) && is_into_DbValue($v[1])) || ($v instanceof DbKeyValue) || (is_into_DbValue($v));
+}
+
+/**
+ * @param DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+ */
+function into_DbKeyValue(DbKeyValue|array|DbValue|float|int|string|bool|QueryId $v): DbKeyValue {
+    if (is_array($v) && array_is_list($v) && count($v) === 2 && is_into_DbValue($v[0]) && is_into_DbValue($v[1])) {
+        /** @var array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>} $value */
+        $value = $v;
+        return new DbKeyValue(key: into_DbValue($value[0]), value: into_DbValue($value[1]));
     }
     if ($v instanceof DbKeyValue) {
         return $v;
     }
-    return new DbKeyValue(key: into_DbValue($v), value: "None");
+    /** @var DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $value */
+    $value = $v;
+    return new DbKeyValue(key: into_DbValue($value), value: DbValue::None());
 }
 
-function into_QueryAliases($v): array
-{
+/**
+ * @param array<string>|string $v
+ * @return array<string>
+ */
+function into_QueryAliases(array|string $v): array {
     if (is_string($v)) {
         return [$v];
     }
-    return $v;
+    /** @var array<string> $value */
+    $value = $v;
+    return $value;
 }
 
-function into_QueryId($v): QueryId
-{
+/**
+ * @phpstan-assert-if-true QueryId|string|int $v
+ */
+function is_into_QueryId(mixed $v): bool {
+    return (is_int($v)) || (is_string($v)) || ($v instanceof QueryId);
+}
+
+function into_QueryId(QueryId|string|int $v): QueryId {
     if (is_int($v)) {
-        return ["Id" => $v];
+        return QueryId::Id($v);
     }
     if (is_string($v)) {
-        return ["Alias" => $v];
+        return QueryId::Alias($v);
     }
-    return $v;
+    /** @var QueryId $value */
+    $value = $v;
+    return $value;
 }
 
-function into_QueryIds($v): QueryIds
-{
-    if (is_array($v)) {
-        return ["Ids" => array_map(fn($x) => into_QueryId($x), $v)];
+/**
+ * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $v
+ */
+function into_QueryIds(QueryIds|array|QueryId|string|int|QueryResult|QueryType $v): QueryIds {
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_into_QueryId($x))) {
+        /** @var array<QueryId|string|int> $value */
+        $value = $v;
+        return QueryIds::Ids(array_map(fn($x) => into_QueryId($x), $value));
     }
-    if ($v instanceof QueryResult) {
-        return ["Ids" => array_map(fn($e) => ["Id" => $e->id], $v->elements)];
-    }
-    return ["Ids" => [into_QueryId($v)]];
-}
-
-function into_SingleValues($v): array
-{
-    if (is_array($v)) {
+    if ($v instanceof QueryIds) {
         return $v;
     }
-    return DbFields_DbType->to_db_values(
-        array_map(
-            fn($k, $v) => [$k, $v],
-            array_keys((array) $v),
-            array_values((array) $v)
-        )
-    );
+    if ($v instanceof QueryResult) {
+        return QueryIds::Ids(array_map(fn($e) => QueryId::Id($e->id), $v->elements));
+    }
+    if ($v instanceof QueryType_Search) {
+        return QueryIds::Search($v->value);
+    }
+    /** @var QueryId|string|int $value */
+    $value = $v;
+    return QueryIds::Ids([into_QueryId($value)]);
 }
 
-function QueryIds_get_ids(QueryIds $self): array
-{
-    if (is_array($self) && array_key_exists("Ids", $self)) {
-        $ids = $self["Ids"];
+/**
+ * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $v
+ * @return array<DbKeyValue>
+ */
+function into_SingleValues(array|object $v): array {
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => $x instanceof DbKeyValue)) {
+        /** @var array<DbKeyValue> $value */
+        $value = $v;
+        return $value;
+    }
+    if (is_array($v) && array_is_list($v) && every($v, fn(mixed $x): bool => is_into_DbKeyValue($x))) {
+        /** @var array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>> $value */
+        $value = $v;
+        return array_map(fn($x0) => into_DbKeyValue($x0), $value);
+    }
+    /** @var object|array<string, mixed> $value */
+    $value = $v;
+    return DbFields_DbType::to_db_values(array_map(fn($e) => [try_into_DbValue($e[0]), $e[1] === null ? null : try_into_DbValue($e[1])], entries($value)));
+}
+
+/**
+ * @return array<QueryId>
+ */
+function QueryIds_get_ids(QueryIds $self): array {
+    if ($self instanceof QueryIds_Ids) {
+        $ids = $self->value;
         return $ids;
     } else {
         return [];
     }
 }
 
-function DbFields_is_db_id(DbValue $key): bool
-{
-    if (is_array($key) && array_key_exists("String", $key)) {
-        $name = $key["String"];
-        return $name === "db_id";
+function DbFields_is_db_id(DbValue $key): bool {
+    if ($key instanceof DbValue_String) {
+        $name = $key->value;
+        return $name === 'db_id';
     }
     return false;
 }
 
-function DbFields_query_id(DbValue $value): QueryId|null
-{
-    if (is_array($value) && array_key_exists("I64", $value)) {
-        $id = $value["I64"];
-        return ["Id" => $id];
-    } elseif (is_array($value) && array_key_exists("String", $value)) {
-        $alias = $value["String"];
-        return ["Alias" => $alias];
+function DbFields_query_id(DbValue $value): QueryId|null {
+    if ($value instanceof DbValue_I64) {
+        $id = $value->value;
+        return QueryId::Id($id);
+    } elseif ($value instanceof DbValue_String) {
+        $alias = $value->value;
+        return QueryId::Alias($alias);
     } else {
         return null;
     }
 }
 
-class QueryBuilder
-{
-    public static function insert(): Insert
-    {
+class QueryBuilder {
+    public static function insert(): Insert {
         return new Insert();
     }
 
-    public static function remove(): Remove
-    {
+    public static function remove(): Remove {
         return new Remove();
     }
 
-    public static function search(): Search
-    {
-        $search_query = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search_query,
-                into_query_type: ["Search" => $search_query]
-            )
-        );
+    public static function search(): Search {
+        $search_query = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        return new Search(new SearchQueryBuilder(search_mut: $search_query, into_query_type: QueryType::Search($search_query)));
     }
 
-    public static function select(): Select
-    {
+    public static function select(): Select {
         return new Select();
     }
 }
 
-class Select
-{
-    public function aliases(): SelectAliases
-    {
-        return new SelectAliases(["Ids" => []]);
+class Select {
+    public function aliases(): SelectAliases {
+        return new SelectAliases(QueryIds::Ids([]));
     }
 
-    public function edge_count(): SelectEdgeCount
-    {
-        return new SelectEdgeCount(
-            new SelectEdgeCountQuery(ids: ["Ids" => []], from: true, to: true)
-        );
+    public function edge_count(): SelectEdgeCount {
+        return new SelectEdgeCount(new SelectEdgeCountQuery(ids: QueryIds::Ids([]), from: true, to: true));
     }
 
-    public function edge_count_from(): SelectDirectedEdgeCount
-    {
-        return new SelectDirectedEdgeCount(
-            new SelectEdgeCountQuery(ids: ["Ids" => []], from: true, to: false)
-        );
+    public function edge_count_from(): SelectDirectedEdgeCount {
+        return new SelectDirectedEdgeCount(new SelectEdgeCountQuery(ids: QueryIds::Ids([]), from: true, to: false));
     }
 
-    public function edge_count_to(): SelectDirectedEdgeCount
-    {
-        return new SelectDirectedEdgeCount(
-            new SelectEdgeCountQuery(ids: ["Ids" => []], from: false, to: true)
-        );
+    public function edge_count_to(): SelectDirectedEdgeCount {
+        return new SelectDirectedEdgeCount(new SelectEdgeCountQuery(ids: QueryIds::Ids([]), from: false, to: true));
     }
 
-    public function element($T_DbType): SelectValues
-    {
-        return new SelectValues(
-            new SelectValuesQuery(
-                keys: $T_DbType->db_keys(),
-                ids: ["Ids" => []]
-            ),
-            $T_DbType->db_element_id(),
-            1
-        );
+    public function element(DbType $T_DbType): SelectValues {
+        return new SelectValues(new SelectValuesQuery(keys: $T_DbType->db_keys(), ids: QueryIds::Ids([])), $T_DbType->db_element_id(), 1);
     }
 
-    public function elements($T_DbType): SelectValues
-    {
-        return new SelectValues(
-            new SelectValuesQuery(
-                keys: $T_DbType->db_keys(),
-                ids: ["Ids" => []]
-            ),
-            $T_DbType->db_element_id(),
-            0
-        );
+    public function elements(DbType $T_DbType): SelectValues {
+        return new SelectValues(new SelectValuesQuery(keys: $T_DbType->db_keys(), ids: QueryIds::Ids([])), $T_DbType->db_element_id(), 0);
     }
 
-    public function ids(IntoQueryIds $ids): SelectIds
-    {
-        return new SelectIds(
-            new SelectValuesQuery(keys: [], ids: into_QueryIds($ids))
-        );
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): SelectIds {
+        return new SelectIds(new SelectValuesQuery(keys: [], ids: into_QueryIds($ids)));
     }
 
-    public function indexes(): SelectIndexes
-    {
+    public function indexes(): SelectIndexes {
         return new SelectIndexes();
     }
 
-    public function keys(): SelectKeys
-    {
-        return new SelectKeys(["Ids" => []]);
+    public function keys(): SelectKeys {
+        return new SelectKeys(QueryIds::Ids([]));
     }
 
-    public function key_count(): SelectKeyCount
-    {
-        return new SelectKeyCount(["Ids" => []]);
+    public function key_count(): SelectKeyCount {
+        return new SelectKeyCount(QueryIds::Ids([]));
     }
 
-    public function node_count(): SelectNodeCount
-    {
+    public function node_count(): SelectNodeCount {
         return new SelectNodeCount();
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: [
-                    "SelectValues" => new SelectValuesQuery(
-                        keys: [],
-                        ids: ["Search" => $search]
-                    ),
-                ]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::SelectValues(new SelectValuesQuery(keys: [], ids: QueryIds::Search($search)))));
     }
 
-    public function values(IntoDbValues $keys): SelectValues
-    {
-        return new SelectValues(
-            new SelectValuesQuery(
-                keys: into_DbValues($keys),
-                ids: ["Ids" => []]
-            ),
-            null,
-            0
-        );
+    /**
+     * @param array<DbValue>|array<DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|int|float|string $keys
+     */
+    public function values(array|int|float|string $keys): SelectValues {
+        return new SelectValues(new SelectValuesQuery(keys: into_DbValues($keys), ids: QueryIds::Ids([])), null, 0);
     }
 }
 
-class SelectValues
-{
-    public function __construct(
-        public SelectValuesQuery $query,
-        public DbValue|null $element_id,
-        public int $limit
-    ) {}
+class SelectValues {
+    public function __construct(public SelectValuesQuery $query, public DbValue|null $element_id, public int $limit) {}
 
-    public function ids(IntoQueryIds $ids): SelectValuesIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): SelectValuesIds {
         $this->query->ids = into_QueryIds($ids);
         return new SelectValuesIds($this->query);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
         $search->limit = $this->limit;
         if ($this->element_id !== null) {
             $element_id = $this->element_id;
-            $search->conditions[] = new QueryCondition(
-                logic: "And",
-                modifier: "None",
-                data: [
-                    "KeyValue" => new KeyValueComparison(
-                        key: ["String" => "db_element_id"],
-                        value: ["Equal" => $element_id]
-                    ),
-                ]
-            );
+            $search->conditions[] = new QueryCondition(logic: QueryConditionLogic::And, modifier: QueryConditionModifier::None, data: QueryConditionData::KeyValue(new KeyValueComparison(key: DbValue::String('db_element_id'), value: Comparison::Equal($element_id))));
         }
-        $this->query->ids = ["Search" => $search];
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["SelectValues" => $this->query]
-            )
-        );
+        $this->query->ids = QueryIds::Search($search);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::SelectValues($this->query)));
     }
 }
 
-class Search
-{
+class Search {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function breadth_first(): SearchAlgorithm
-    {
-        $this->_0->search_mut->algorithm = "BreadthFirst";
+    public function breadth_first(): SearchAlgorithm {
+        $this->_0->search_mut->algorithm = SearchQueryAlgorithm::BreadthFirst;
         return new SearchAlgorithm($this->_0);
     }
 
-    public function depth_first(): SearchAlgorithm
-    {
-        $this->_0->search_mut->algorithm = "DepthFirst";
+    public function depth_first(): SearchAlgorithm {
+        $this->_0->search_mut->algorithm = SearchQueryAlgorithm::DepthFirst;
         return new SearchAlgorithm($this->_0);
     }
 
-    public function elements(): SearchTo
-    {
-        $this->_0->search_mut->algorithm = "Elements";
+    public function elements(): SearchTo {
+        $this->_0->search_mut->algorithm = SearchQueryAlgorithm::Elements;
         return new SearchTo($this->_0);
     }
 
-    public function index(IntoDbValue $key): SearchIndex
-    {
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $key
+     */
+    public function index(DbValue|float|int|string|bool|QueryId|array $key): SearchIndex {
         return new SearchIndex(into_DbValue($key), $this->_0);
     }
 
-    public function from(IntoQueryId $id): SearchFrom
-    {
+    public function from(QueryId|string|int $id): SearchFrom {
         $this->_0->search_mut->origin = into_QueryId($id);
         return new SearchFrom($this->_0);
     }
 
-    public function to(IntoQueryId $id): SearchTo
-    {
+    public function to(QueryId|string|int $id): SearchTo {
         $this->_0->search_mut->destination = into_QueryId($id);
         return new SearchTo($this->_0);
     }
 }
 
-class SearchTo
-{
+class SearchTo {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function from(IntoQueryId $id): SearchFrom
-    {
+    public function from(QueryId|string|int $id): SearchFrom {
         $this->_0->search_mut->origin = into_QueryId($id);
         $this->_0->search_mut->reverse = true;
         return new SearchFrom($this->_0);
     }
 
-    public function limit(int $value): SelectLimit
-    {
+    public function limit(int $value): SelectLimit {
         $this->_0->search_mut->limit = $value;
         return new SelectLimit($this->_0);
     }
 
-    public function offset(int $value): SelectOffset
-    {
+    public function offset(int $value): SelectOffset {
         $this->_0->search_mut->offset = $value;
         return new SelectOffset($this->_0);
     }
 
-    public function order_by(IntoDbKeyOrders $keys): SearchOrderBy
-    {
+    /**
+     * @param array<DbKeyOrder>|DbKeyOrder $keys
+     */
+    public function order_by(array|DbKeyOrder $keys): SearchOrderBy {
         $this->_0->search_mut->order_by = into_DbKeyOrders($keys);
         return new SearchOrderBy($this->_0);
     }
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): Where
-    {
-        return new Where("And", "None", [[]], $this->_0);
+    public function where(): Where {
+        return new Where(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class Where
-{
-    public function __construct(
-        public QueryConditionLogic $logic,
-        public QueryConditionModifier $modifier,
-        public array $conditions,
-        public SearchQueryBuilder $query
-    ) {}
+class Where {
+    /**
+     * @param array<array<QueryCondition>> $conditions
+     */
+    public function __construct(public QueryConditionLogic $logic, public QueryConditionModifier $modifier, public array $conditions, public SearchQueryBuilder $query) {}
 
-    public function beyond(): Where
-    {
-        $this->modifier = "Beyond";
+    public function beyond(): Where {
+        $this->modifier = QueryConditionModifier::Beyond;
         return $this;
     }
 
-    public function distance(
-        IntoCountComparison $comparison
-    ): WhereLogicOperator {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["Distance" => into_CountComparison($comparison)]
-        );
+    public function distance(CountComparison|int $comparison): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Distance(into_CountComparison($comparison)));
         return new WhereLogicOperator($this);
     }
 
-    public function edge(): WhereLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: "Edge"
-        );
+    public function edge(): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Edge());
         return new WhereLogicOperator($this);
     }
 
-    public function edge_count(
-        IntoCountComparison $comparison
-    ): WhereLogicOperator {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["EdgeCount" => into_CountComparison($comparison)]
-        );
+    public function edge_count(CountComparison|int $comparison): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::EdgeCount(into_CountComparison($comparison)));
         return new WhereLogicOperator($this);
     }
 
-    public function edge_count_from(
-        IntoCountComparison $comparison
-    ): WhereLogicOperator {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["EdgeCountFrom" => into_CountComparison($comparison)]
-        );
+    public function edge_count_from(CountComparison|int $comparison): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::EdgeCountFrom(into_CountComparison($comparison)));
         return new WhereLogicOperator($this);
     }
 
-    public function edge_count_to(
-        IntoCountComparison $comparison
-    ): WhereLogicOperator {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["EdgeCountTo" => into_CountComparison($comparison)]
-        );
+    public function edge_count_to(CountComparison|int $comparison): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::EdgeCountTo(into_CountComparison($comparison)));
         return new WhereLogicOperator($this);
     }
 
-    public function element($E_DbType): WhereLogicOperator
-    {
+    public function element(DbType $E_DbType): WhereLogicOperator {
         $m1 = $E_DbType->db_element_id();
         if ($m1 !== null) {
             $element_id = $m1;
-            return $this->key("db_element_id")->value($element_id);
+            return $this->key('db_element_id')->value($element_id);
         } else {
             return $this->keys($E_DbType->db_keys());
         }
     }
 
-    public function ids(IntoQueryIds $ids): WhereLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["Ids" => QueryIds_get_ids(into_QueryIds($ids))]
-        );
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Ids(QueryIds_get_ids(into_QueryIds($ids))));
         return new WhereLogicOperator($this);
     }
 
-    public function key(IntoDbValue $key): WhereKey
-    {
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $key
+     */
+    public function key(DbValue|float|int|string|bool|QueryId|array $key): WhereKey {
         return new WhereKey(into_DbValue($key), $this);
     }
 
-    public function keys(IntoDbValues $keys): WhereLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["Keys" => into_DbValues($keys)]
-        );
+    /**
+     * @param array<DbValue>|array<DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|int|float|string $keys
+     */
+    public function keys(array|int|float|string $keys): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Keys(into_DbValues($keys)));
         return new WhereLogicOperator($this);
     }
 
-    public function neighbor(): WhereLogicOperator
-    {
-        return $this->distance(["Equal" => 2]);
+    public function neighbor(): WhereLogicOperator {
+        return $this->distance(CountComparison::Equal(2));
     }
 
-    public function distance_greater_than(int $v): WhereLogicOperator
-    {
-        return $this->distance(["GreaterThan" => $v]);
+    public function distance_greater_than(int $v): WhereLogicOperator {
+        return $this->distance(CountComparison::GreaterThan($v));
     }
 
-    public function distance_greater_than_or_equal(int $v): WhereLogicOperator
-    {
-        return $this->distance(["GreaterThanOrEqual" => $v]);
+    public function distance_greater_than_or_equal(int $v): WhereLogicOperator {
+        return $this->distance(CountComparison::GreaterThanOrEqual($v));
     }
 
-    public function distance_less_than(int $v): WhereLogicOperator
-    {
-        return $this->distance(["LessThan" => $v]);
+    public function distance_less_than(int $v): WhereLogicOperator {
+        return $this->distance(CountComparison::LessThan($v));
     }
 
-    public function distance_less_than_or_equal(int $v): WhereLogicOperator
-    {
-        return $this->distance(["LessThanOrEqual" => $v]);
+    public function distance_less_than_or_equal(int $v): WhereLogicOperator {
+        return $this->distance(CountComparison::LessThanOrEqual($v));
     }
 
-    public function distance_not_equal(int $v): WhereLogicOperator
-    {
-        return $this->distance(["NotEqual" => $v]);
+    public function distance_not_equal(int $v): WhereLogicOperator {
+        return $this->distance(CountComparison::NotEqual($v));
     }
 
-    public function edge_count_greater_than(int $v): WhereLogicOperator
-    {
-        return $this->edge_count(["GreaterThan" => $v]);
+    public function edge_count_greater_than(int $v): WhereLogicOperator {
+        return $this->edge_count(CountComparison::GreaterThan($v));
     }
 
-    public function edge_count_greater_than_or_equal(int $v): WhereLogicOperator
-    {
-        return $this->edge_count(["GreaterThanOrEqual" => $v]);
+    public function edge_count_greater_than_or_equal(int $v): WhereLogicOperator {
+        return $this->edge_count(CountComparison::GreaterThanOrEqual($v));
     }
 
-    public function edge_count_less_than(int $v): WhereLogicOperator
-    {
-        return $this->edge_count(["LessThan" => $v]);
+    public function edge_count_less_than(int $v): WhereLogicOperator {
+        return $this->edge_count(CountComparison::LessThan($v));
     }
 
-    public function edge_count_less_than_or_equal(int $v): WhereLogicOperator
-    {
-        return $this->edge_count(["LessThanOrEqual" => $v]);
+    public function edge_count_less_than_or_equal(int $v): WhereLogicOperator {
+        return $this->edge_count(CountComparison::LessThanOrEqual($v));
     }
 
-    public function edge_count_not_equal(int $v): WhereLogicOperator
-    {
-        return $this->edge_count(["NotEqual" => $v]);
+    public function edge_count_not_equal(int $v): WhereLogicOperator {
+        return $this->edge_count(CountComparison::NotEqual($v));
     }
 
-    public function edge_count_from_greater_than(int $v): WhereLogicOperator
-    {
-        return $this->edge_count_from(["GreaterThan" => $v]);
+    public function edge_count_from_greater_than(int $v): WhereLogicOperator {
+        return $this->edge_count_from(CountComparison::GreaterThan($v));
     }
 
-    public function edge_count_from_greater_than_or_equal(
-        int $v
-    ): WhereLogicOperator {
-        return $this->edge_count_from(["GreaterThanOrEqual" => $v]);
+    public function edge_count_from_greater_than_or_equal(int $v): WhereLogicOperator {
+        return $this->edge_count_from(CountComparison::GreaterThanOrEqual($v));
     }
 
-    public function edge_count_from_less_than(int $v): WhereLogicOperator
-    {
-        return $this->edge_count_from(["LessThan" => $v]);
+    public function edge_count_from_less_than(int $v): WhereLogicOperator {
+        return $this->edge_count_from(CountComparison::LessThan($v));
     }
 
-    public function edge_count_from_less_than_or_equal(
-        int $v
-    ): WhereLogicOperator {
-        return $this->edge_count_from(["LessThanOrEqual" => $v]);
+    public function edge_count_from_less_than_or_equal(int $v): WhereLogicOperator {
+        return $this->edge_count_from(CountComparison::LessThanOrEqual($v));
     }
 
-    public function edge_count_from_not_equal(int $v): WhereLogicOperator
-    {
-        return $this->edge_count_from(["NotEqual" => $v]);
+    public function edge_count_from_not_equal(int $v): WhereLogicOperator {
+        return $this->edge_count_from(CountComparison::NotEqual($v));
     }
 
-    public function edge_count_to_greater_than(int $v): WhereLogicOperator
-    {
-        return $this->edge_count_to(["GreaterThan" => $v]);
+    public function edge_count_to_greater_than(int $v): WhereLogicOperator {
+        return $this->edge_count_to(CountComparison::GreaterThan($v));
     }
 
-    public function edge_count_to_greater_than_or_equal(
-        int $v
-    ): WhereLogicOperator {
-        return $this->edge_count_to(["GreaterThanOrEqual" => $v]);
+    public function edge_count_to_greater_than_or_equal(int $v): WhereLogicOperator {
+        return $this->edge_count_to(CountComparison::GreaterThanOrEqual($v));
     }
 
-    public function edge_count_to_less_than(int $v): WhereLogicOperator
-    {
-        return $this->edge_count_to(["LessThan" => $v]);
+    public function edge_count_to_less_than(int $v): WhereLogicOperator {
+        return $this->edge_count_to(CountComparison::LessThan($v));
     }
 
-    public function edge_count_to_less_than_or_equal(int $v): WhereLogicOperator
-    {
-        return $this->edge_count_to(["LessThanOrEqual" => $v]);
+    public function edge_count_to_less_than_or_equal(int $v): WhereLogicOperator {
+        return $this->edge_count_to(CountComparison::LessThanOrEqual($v));
     }
 
-    public function edge_count_to_not_equal(int $v): WhereLogicOperator
-    {
-        return $this->edge_count_to(["NotEqual" => $v]);
+    public function edge_count_to_not_equal(int $v): WhereLogicOperator {
+        return $this->edge_count_to(CountComparison::NotEqual($v));
     }
 
-    public function node(): WhereLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: "Node"
-        );
+    public function node(): WhereLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Node());
         return new WhereLogicOperator($this);
     }
 
-    public function not(): Where
-    {
-        $this->modifier = "Not";
+    public function not(): Where {
+        $this->modifier = QueryConditionModifier::Not;
         return $this;
     }
 
-    public function not_beyond(): Where
-    {
-        $this->modifier = "NotBeyond";
+    public function not_beyond(): Where {
+        $this->modifier = QueryConditionModifier::NotBeyond;
         return $this;
     }
 
-    public function where(): Where
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["Where" => []]
-        );
+    public function where(): Where {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Where([]));
         $this->conditions[] = [];
-        return new Where("And", "None", $this->conditions, $this->query);
+        return new Where(QueryConditionLogic::And, QueryConditionModifier::None, $this->conditions, $this->query);
     }
 
-    public function collapse_conditions(): bool
-    {
+    public function collapse_conditions(): bool {
         if (count($this->conditions) > 1) {
-            $last_conditions = array_pop($this->conditions) ?? [];
-            $current_conditions =
-                $this->conditions[count($this->conditions) - 1] ??
-                throw new \RuntimeException(
-                    "Expected conditions of length of at least 2"
-                );
+            $last_conditions = (array_pop($this->conditions) ?? []);
+            $current_conditions = ($this->conditions[count($this->conditions) - 1] ?? throw new \RuntimeException('Expected conditions of length of at least 2'));
             $m2 = $current_conditions[count($current_conditions) - 1];
-            if (
-                $m2 !== null &&
-                is_array($m2->data) &&
-                array_key_exists("Where", $m2->data)
-            ) {
-                $m2->data["Where"] = $last_conditions;
+            if ($m2 !== null && $m2->data instanceof QueryConditionData_Where) {
+                $m2->data->value = $last_conditions;
                 return true;
             }
         }
@@ -946,34 +726,25 @@ class Where
     }
 }
 
-class WhereLogicOperator
-{
+class WhereLogicOperator {
     public function __construct(public Where $_0) {}
 
-    public function and(): Where
-    {
-        return new Where(
-            "And",
-            "None",
-            $this->_0->conditions,
-            $this->_0->query
-        );
+    public function and(): Where {
+        return new Where(QueryConditionLogic::And, QueryConditionModifier::None, $this->_0->conditions, $this->_0->query);
     }
 
-    public function end_where(): WhereLogicOperator
-    {
+    public function end_where(): WhereLogicOperator {
         $this->_0->collapse_conditions();
         return new WhereLogicOperator($this->_0);
     }
 
-    public function or(): Where
-    {
-        return new Where("Or", "None", $this->_0->conditions, $this->_0->query);
+    public function or(): Where {
+        return new Where(QueryConditionLogic::Or, QueryConditionModifier::None, $this->_0->conditions, $this->_0->query);
     }
 
-    public function query(): QueryType
-    {
-        while ($this->_0->collapse_conditions());
+    public function query(): QueryType {
+        while ($this->_0->collapse_conditions()) {
+        }
         if (!(count($this->_0->query->search_mut->conditions) === 0)) {
             $existing_conditions = $this->_0->query->search_mut->conditions;
             $this->_0->query->search_mut->conditions = [];
@@ -986,451 +757,360 @@ class WhereLogicOperator
     }
 }
 
-class WhereKey
-{
+class WhereKey {
     public function __construct(public DbValue $key, public Where $where_) {}
 
-    public function value(IntoComparison $comparison): WhereLogicOperator
-    {
-        $condition = new QueryCondition(
-            logic: $this->where_->logic,
-            modifier: $this->where_->modifier,
-            data: [
-                "KeyValue" => new KeyValueComparison(
-                    key: $this->key,
-                    value: into_Comparison($comparison)
-                ),
-            ]
-        );
-        $this->where_->conditions[
-            count($this->where_->conditions) - 1
-        ][] = $condition;
+    /**
+     * @param Comparison|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $comparison
+     */
+    public function value(Comparison|DbValue|float|int|string|bool|QueryId|array $comparison): WhereLogicOperator {
+        $condition = new QueryCondition(logic: $this->where_->logic, modifier: $this->where_->modifier, data: QueryConditionData::KeyValue(new KeyValueComparison(key: $this->key, value: into_Comparison($comparison))));
+        $this->where_->conditions[count($this->where_->conditions) - 1][] = $condition;
         return new WhereLogicOperator($this->where_);
     }
 
-    public function greater_than(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["GreaterThan" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function greater_than(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::GreaterThan(into_DbValue($v)));
     }
 
-    public function greater_than_or_equal(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["GreaterThanOrEqual" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function greater_than_or_equal(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::GreaterThanOrEqual(into_DbValue($v)));
     }
 
-    public function less_than(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["LessThan" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function less_than(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::LessThan(into_DbValue($v)));
     }
 
-    public function less_than_or_equal(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["LessThanOrEqual" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function less_than_or_equal(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::LessThanOrEqual(into_DbValue($v)));
     }
 
-    public function not_equal(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["NotEqual" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function not_equal(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::NotEqual(into_DbValue($v)));
     }
 
-    public function contains(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["Contains" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function contains(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::Contains(into_DbValue($v)));
     }
 
-    public function starts_with(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["StartsWith" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function starts_with(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::StartsWith(into_DbValue($v)));
     }
 
-    public function ends_with(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["EndsWith" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function ends_with(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::EndsWith(into_DbValue($v)));
     }
 
-    public function any(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["Any" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function any(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::Any(into_DbValue($v)));
     }
 
-    public function regex(IntoDbValue $v): WhereLogicOperator
-    {
-        return $this->value(["Regex" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function regex(DbValue|float|int|string|bool|QueryId|array $v): WhereLogicOperator {
+        return $this->value(Comparison::Regex(into_DbValue($v)));
     }
 }
 
-class SearchOrderBy
-{
+class SearchOrderBy {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function limit(int $value): SelectLimit
-    {
+    public function limit(int $value): SelectLimit {
         $this->_0->search_mut->limit = $value;
         return new SelectLimit($this->_0);
     }
 
-    public function offset(int $value): SelectOffset
-    {
+    public function offset(int $value): SelectOffset {
         $this->_0->search_mut->offset = $value;
         return new SelectOffset($this->_0);
     }
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): Where
-    {
-        return new Where("And", "None", [[]], $this->_0);
+    public function where(): Where {
+        return new Where(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class SelectOffset
-{
+class SelectOffset {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function limit(int $value): SelectLimit
-    {
+    public function limit(int $value): SelectLimit {
         $this->_0->search_mut->limit = $value;
         return new SelectLimit($this->_0);
     }
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): Where
-    {
-        return new Where("And", "None", [[]], $this->_0);
+    public function where(): Where {
+        return new Where(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class SelectLimit
-{
+class SelectLimit {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): Where
-    {
-        return new Where("And", "None", [[]], $this->_0);
+    public function where(): Where {
+        return new Where(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class SearchFrom
-{
+class SearchFrom {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function limit(int $value): SelectLimit
-    {
+    public function limit(int $value): SelectLimit {
         $this->_0->search_mut->limit = $value;
         return new SelectLimit($this->_0);
     }
 
-    public function offset(int $value): SelectOffset
-    {
+    public function offset(int $value): SelectOffset {
         $this->_0->search_mut->offset = $value;
         return new SelectOffset($this->_0);
     }
 
-    public function order_by(IntoDbKeyOrders $keys): SearchOrderBy
-    {
+    /**
+     * @param array<DbKeyOrder>|DbKeyOrder $keys
+     */
+    public function order_by(array|DbKeyOrder $keys): SearchOrderBy {
         $this->_0->search_mut->order_by = into_DbKeyOrders($keys);
         return new SearchOrderBy($this->_0);
     }
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function to(IntoQueryId $id): SearchTo
-    {
+    public function to(QueryId|string|int $id): SearchTo {
         $this->_0->search_mut->destination = into_QueryId($id);
         return new SearchTo($this->_0);
     }
 
-    public function where(): Where
-    {
-        return new Where("And", "None", [[]], $this->_0);
+    public function where(): Where {
+        return new Where(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class SearchIndex
-{
-    public function __construct(
-        public DbValue $index,
-        public SearchQueryBuilder $query
-    ) {}
+class SearchIndex {
+    public function __construct(public DbValue $index, public SearchQueryBuilder $query) {}
 
-    public function value(IntoDbValue $value): SearchIndexValue
-    {
-        $this->query->search_mut->algorithm = "Index";
-        $this->query->search_mut->conditions[] = new QueryCondition(
-            data: [
-                "KeyValue" => new KeyValueComparison(
-                    key: $this->index,
-                    value: ["Equal" => into_DbValue($value)]
-                ),
-            ],
-            logic: "And",
-            modifier: "None"
-        );
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $value
+     */
+    public function value(DbValue|float|int|string|bool|QueryId|array $value): SearchIndexValue {
+        $this->query->search_mut->algorithm = SearchQueryAlgorithm::Index;
+        $this->query->search_mut->conditions[] = new QueryCondition(data: QueryConditionData::KeyValue(new KeyValueComparison(key: $this->index, value: Comparison::Equal(into_DbValue($value)))), logic: QueryConditionLogic::And, modifier: QueryConditionModifier::None);
         return new SearchIndexValue($this->query);
     }
 }
 
-class SearchIndexValue
-{
+class SearchIndexValue {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function limit(int $value): SelectIndexLimit
-    {
+    public function limit(int $value): SelectIndexLimit {
         $this->_0->search_mut->limit = $value;
         return new SelectIndexLimit($this->_0);
     }
 
-    public function offset(int $value): SelectIndexOffset
-    {
+    public function offset(int $value): SelectIndexOffset {
         $this->_0->search_mut->offset = $value;
         return new SelectIndexOffset($this->_0);
     }
 
-    public function order_by(IntoDbKeyOrders $keys): SearchIndexOrderBy
-    {
+    /**
+     * @param array<DbKeyOrder>|DbKeyOrder $keys
+     */
+    public function order_by(array|DbKeyOrder $keys): SearchIndexOrderBy {
         $this->_0->search_mut->order_by = into_DbKeyOrders($keys);
         return new SearchIndexOrderBy($this->_0);
     }
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): WhereFilter
-    {
-        return new WhereFilter("And", "None", [[]], $this->_0);
+    public function where(): WhereFilter {
+        return new WhereFilter(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class WhereFilter
-{
-    public function __construct(
-        public QueryConditionLogic $logic,
-        public QueryConditionModifier $modifier,
-        public array $conditions,
-        public SearchQueryBuilder $query
-    ) {}
+class WhereFilter {
+    /**
+     * @param array<array<QueryCondition>> $conditions
+     */
+    public function __construct(public QueryConditionLogic $logic, public QueryConditionModifier $modifier, public array $conditions, public SearchQueryBuilder $query) {}
 
-    public function edge(): WhereFilterLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: "Edge"
-        );
+    public function edge(): WhereFilterLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Edge());
         return new WhereFilterLogicOperator($this);
     }
 
-    public function edge_count(
-        IntoCountComparison $comparison
-    ): WhereFilterLogicOperator {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["EdgeCount" => into_CountComparison($comparison)]
-        );
+    public function edge_count(CountComparison|int $comparison): WhereFilterLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::EdgeCount(into_CountComparison($comparison)));
         return new WhereFilterLogicOperator($this);
     }
 
-    public function edge_count_from(
-        IntoCountComparison $comparison
-    ): WhereFilterLogicOperator {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["EdgeCountFrom" => into_CountComparison($comparison)]
-        );
+    public function edge_count_from(CountComparison|int $comparison): WhereFilterLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::EdgeCountFrom(into_CountComparison($comparison)));
         return new WhereFilterLogicOperator($this);
     }
 
-    public function edge_count_to(
-        IntoCountComparison $comparison
-    ): WhereFilterLogicOperator {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["EdgeCountTo" => into_CountComparison($comparison)]
-        );
+    public function edge_count_to(CountComparison|int $comparison): WhereFilterLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::EdgeCountTo(into_CountComparison($comparison)));
         return new WhereFilterLogicOperator($this);
     }
 
-    public function element($E_DbType): WhereFilterLogicOperator
-    {
+    public function element(DbType $E_DbType): WhereFilterLogicOperator {
         $m3 = $E_DbType->db_element_id();
         if ($m3 !== null) {
             $element_id = $m3;
-            return $this->key("db_element_id")->value($element_id);
+            return $this->key('db_element_id')->value($element_id);
         } else {
             return $this->keys($E_DbType->db_keys());
         }
     }
 
-    public function ids(IntoQueryIds $ids): WhereFilterLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["Ids" => QueryIds_get_ids(into_QueryIds($ids))]
-        );
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): WhereFilterLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Ids(QueryIds_get_ids(into_QueryIds($ids))));
         return new WhereFilterLogicOperator($this);
     }
 
-    public function key(IntoDbValue $key): WhereFilterKey
-    {
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $key
+     */
+    public function key(DbValue|float|int|string|bool|QueryId|array $key): WhereFilterKey {
         return new WhereFilterKey(into_DbValue($key), $this);
     }
 
-    public function keys(IntoDbValues $keys): WhereFilterLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["Keys" => into_DbValues($keys)]
-        );
+    /**
+     * @param array<DbValue>|array<DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|int|float|string $keys
+     */
+    public function keys(array|int|float|string $keys): WhereFilterLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Keys(into_DbValues($keys)));
         return new WhereFilterLogicOperator($this);
     }
 
-    public function node(): WhereFilterLogicOperator
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: "Node"
-        );
+    public function node(): WhereFilterLogicOperator {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Node());
         return new WhereFilterLogicOperator($this);
     }
 
-    public function not(): WhereFilter
-    {
-        $this->modifier = "Not";
+    public function not(): WhereFilter {
+        $this->modifier = QueryConditionModifier::Not;
         return $this;
     }
 
-    public function where(): WhereFilter
-    {
-        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(
-            logic: $this->logic,
-            modifier: $this->modifier,
-            data: ["Where" => []]
-        );
+    public function where(): WhereFilter {
+        $this->conditions[count($this->conditions) - 1][] = new QueryCondition(logic: $this->logic, modifier: $this->modifier, data: QueryConditionData::Where([]));
         $this->conditions[] = [];
-        return new WhereFilter("And", "None", $this->conditions, $this->query);
+        return new WhereFilter(QueryConditionLogic::And, QueryConditionModifier::None, $this->conditions, $this->query);
     }
 
-    public function edge_count_greater_than(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count(["GreaterThan" => $v]);
+    public function edge_count_greater_than(int $v): WhereFilterLogicOperator {
+        return $this->edge_count(CountComparison::GreaterThan($v));
     }
 
-    public function edge_count_greater_than_or_equal(
-        int $v
-    ): WhereFilterLogicOperator {
-        return $this->edge_count(["GreaterThanOrEqual" => $v]);
+    public function edge_count_greater_than_or_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count(CountComparison::GreaterThanOrEqual($v));
     }
 
-    public function edge_count_less_than(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count(["LessThan" => $v]);
+    public function edge_count_less_than(int $v): WhereFilterLogicOperator {
+        return $this->edge_count(CountComparison::LessThan($v));
     }
 
-    public function edge_count_less_than_or_equal(
-        int $v
-    ): WhereFilterLogicOperator {
-        return $this->edge_count(["LessThanOrEqual" => $v]);
+    public function edge_count_less_than_or_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count(CountComparison::LessThanOrEqual($v));
     }
 
-    public function edge_count_not_equal(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count(["NotEqual" => $v]);
+    public function edge_count_not_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count(CountComparison::NotEqual($v));
     }
 
-    public function edge_count_from_greater_than(
-        int $v
-    ): WhereFilterLogicOperator {
-        return $this->edge_count_from(["GreaterThan" => $v]);
+    public function edge_count_from_greater_than(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_from(CountComparison::GreaterThan($v));
     }
 
-    public function edge_count_from_greater_than_or_equal(
-        int $v
-    ): WhereFilterLogicOperator {
-        return $this->edge_count_from(["GreaterThanOrEqual" => $v]);
+    public function edge_count_from_greater_than_or_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_from(CountComparison::GreaterThanOrEqual($v));
     }
 
-    public function edge_count_from_less_than(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count_from(["LessThan" => $v]);
+    public function edge_count_from_less_than(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_from(CountComparison::LessThan($v));
     }
 
-    public function edge_count_from_less_than_or_equal(
-        int $v
-    ): WhereFilterLogicOperator {
-        return $this->edge_count_from(["LessThanOrEqual" => $v]);
+    public function edge_count_from_less_than_or_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_from(CountComparison::LessThanOrEqual($v));
     }
 
-    public function edge_count_from_not_equal(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count_from(["NotEqual" => $v]);
+    public function edge_count_from_not_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_from(CountComparison::NotEqual($v));
     }
 
-    public function edge_count_to_greater_than(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count_to(["GreaterThan" => $v]);
+    public function edge_count_to_greater_than(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_to(CountComparison::GreaterThan($v));
     }
 
-    public function edge_count_to_greater_than_or_equal(
-        int $v
-    ): WhereFilterLogicOperator {
-        return $this->edge_count_to(["GreaterThanOrEqual" => $v]);
+    public function edge_count_to_greater_than_or_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_to(CountComparison::GreaterThanOrEqual($v));
     }
 
-    public function edge_count_to_less_than(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count_to(["LessThan" => $v]);
+    public function edge_count_to_less_than(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_to(CountComparison::LessThan($v));
     }
 
-    public function edge_count_to_less_than_or_equal(
-        int $v
-    ): WhereFilterLogicOperator {
-        return $this->edge_count_to(["LessThanOrEqual" => $v]);
+    public function edge_count_to_less_than_or_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_to(CountComparison::LessThanOrEqual($v));
     }
 
-    public function edge_count_to_not_equal(int $v): WhereFilterLogicOperator
-    {
-        return $this->edge_count_to(["NotEqual" => $v]);
+    public function edge_count_to_not_equal(int $v): WhereFilterLogicOperator {
+        return $this->edge_count_to(CountComparison::NotEqual($v));
     }
 
-    public function collapse_conditions(): bool
-    {
+    public function collapse_conditions(): bool {
         if (count($this->conditions) > 1) {
-            $last_conditions = array_pop($this->conditions) ?? [];
-            $current_conditions =
-                $this->conditions[count($this->conditions) - 1] ??
-                throw new \RuntimeException(
-                    "Expected conditions of length of at least 2"
-                );
+            $last_conditions = (array_pop($this->conditions) ?? []);
+            $current_conditions = ($this->conditions[count($this->conditions) - 1] ?? throw new \RuntimeException('Expected conditions of length of at least 2'));
             $m4 = $current_conditions[count($current_conditions) - 1];
-            if (
-                $m4 !== null &&
-                is_array($m4->data) &&
-                array_key_exists("Where", $m4->data)
-            ) {
-                $m4->data["Where"] = $last_conditions;
+            if ($m4 !== null && $m4->data instanceof QueryConditionData_Where) {
+                $m4->data->value = $last_conditions;
                 return true;
             }
         }
@@ -1438,1169 +1118,868 @@ class WhereFilter
     }
 }
 
-class WhereFilterLogicOperator
-{
+class WhereFilterLogicOperator {
     public function __construct(public WhereFilter $_0) {}
 
-    public function and(): WhereFilter
-    {
-        return new WhereFilter(
-            "And",
-            "None",
-            $this->_0->conditions,
-            $this->_0->query
-        );
+    public function and(): WhereFilter {
+        return new WhereFilter(QueryConditionLogic::And, QueryConditionModifier::None, $this->_0->conditions, $this->_0->query);
     }
 
-    public function end_where(): WhereFilterLogicOperator
-    {
+    public function end_where(): WhereFilterLogicOperator {
         $this->_0->collapse_conditions();
         return new WhereFilterLogicOperator($this->_0);
     }
 
-    public function or(): WhereFilter
-    {
-        return new WhereFilter(
-            "Or",
-            "None",
-            $this->_0->conditions,
-            $this->_0->query
-        );
+    public function or(): WhereFilter {
+        return new WhereFilter(QueryConditionLogic::Or, QueryConditionModifier::None, $this->_0->conditions, $this->_0->query);
     }
 
-    public function query(): QueryType
-    {
-        while ($this->_0->collapse_conditions());
-        array_push(
-            $this->_0->query->search_mut->conditions,
-            ...$this->_0->conditions[0]
-        );
+    public function query(): QueryType {
+        while ($this->_0->collapse_conditions()) {
+        }
+        array_push($this->_0->query->search_mut->conditions, ...$this->_0->conditions[0]);
         return $this->_0->query->into_query_type;
     }
 }
 
-class WhereFilterKey
-{
-    public function __construct(
-        public DbValue $key,
-        public WhereFilter $where_
-    ) {}
+class WhereFilterKey {
+    public function __construct(public DbValue $key, public WhereFilter $where_) {}
 
-    public function value(IntoComparison $comparison): WhereFilterLogicOperator
-    {
-        $condition = new QueryCondition(
-            logic: $this->where_->logic,
-            modifier: $this->where_->modifier,
-            data: [
-                "KeyValue" => new KeyValueComparison(
-                    key: $this->key,
-                    value: into_Comparison($comparison)
-                ),
-            ]
-        );
-        $this->where_->conditions[
-            count($this->where_->conditions) - 1
-        ][] = $condition;
+    /**
+     * @param Comparison|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $comparison
+     */
+    public function value(Comparison|DbValue|float|int|string|bool|QueryId|array $comparison): WhereFilterLogicOperator {
+        $condition = new QueryCondition(logic: $this->where_->logic, modifier: $this->where_->modifier, data: QueryConditionData::KeyValue(new KeyValueComparison(key: $this->key, value: into_Comparison($comparison))));
+        $this->where_->conditions[count($this->where_->conditions) - 1][] = $condition;
         return new WhereFilterLogicOperator($this->where_);
     }
 
-    public function greater_than(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["GreaterThan" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function greater_than(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::GreaterThan(into_DbValue($v)));
     }
 
-    public function greater_than_or_equal(
-        IntoDbValue $v
-    ): WhereFilterLogicOperator {
-        return $this->value(["GreaterThanOrEqual" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function greater_than_or_equal(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::GreaterThanOrEqual(into_DbValue($v)));
     }
 
-    public function less_than(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["LessThan" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function less_than(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::LessThan(into_DbValue($v)));
     }
 
-    public function less_than_or_equal(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["LessThanOrEqual" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function less_than_or_equal(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::LessThanOrEqual(into_DbValue($v)));
     }
 
-    public function not_equal(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["NotEqual" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function not_equal(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::NotEqual(into_DbValue($v)));
     }
 
-    public function contains(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["Contains" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function contains(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::Contains(into_DbValue($v)));
     }
 
-    public function starts_with(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["StartsWith" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function starts_with(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::StartsWith(into_DbValue($v)));
     }
 
-    public function ends_with(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["EndsWith" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function ends_with(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::EndsWith(into_DbValue($v)));
     }
 
-    public function any(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["Any" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function any(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::Any(into_DbValue($v)));
     }
 
-    public function regex(IntoDbValue $v): WhereFilterLogicOperator
-    {
-        return $this->value(["Regex" => into_DbValue($v)]);
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $v
+     */
+    public function regex(DbValue|float|int|string|bool|QueryId|array $v): WhereFilterLogicOperator {
+        return $this->value(Comparison::Regex(into_DbValue($v)));
     }
 }
 
-class SearchIndexOrderBy
-{
+class SearchIndexOrderBy {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function limit(int $value): SelectIndexLimit
-    {
+    public function limit(int $value): SelectIndexLimit {
         $this->_0->search_mut->limit = $value;
         return new SelectIndexLimit($this->_0);
     }
 
-    public function offset(int $value): SelectIndexOffset
-    {
+    public function offset(int $value): SelectIndexOffset {
         $this->_0->search_mut->offset = $value;
         return new SelectIndexOffset($this->_0);
     }
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): WhereFilter
-    {
-        return new WhereFilter("And", "None", [[]], $this->_0);
+    public function where(): WhereFilter {
+        return new WhereFilter(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class SelectIndexOffset
-{
+class SelectIndexOffset {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function limit(int $value): SelectIndexLimit
-    {
+    public function limit(int $value): SelectIndexLimit {
         $this->_0->search_mut->limit = $value;
         return new SelectIndexLimit($this->_0);
     }
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): WhereFilter
-    {
-        return new WhereFilter("And", "None", [[]], $this->_0);
+    public function where(): WhereFilter {
+        return new WhereFilter(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class SelectIndexLimit
-{
+class SelectIndexLimit {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function query(): QueryType
-    {
+    public function query(): QueryType {
         return $this->_0->into_query_type;
     }
 
-    public function where(): WhereFilter
-    {
-        return new WhereFilter("And", "None", [[]], $this->_0);
+    public function where(): WhereFilter {
+        return new WhereFilter(QueryConditionLogic::And, QueryConditionModifier::None, [[]], $this->_0);
     }
 }
 
-class SearchAlgorithm
-{
+class SearchAlgorithm {
     public function __construct(public SearchQueryBuilder $_0) {}
 
-    public function from(IntoQueryId $id): SearchFrom
-    {
+    public function from(QueryId|string|int $id): SearchFrom {
         $this->_0->search_mut->origin = into_QueryId($id);
         return new SearchFrom($this->_0);
     }
 
-    public function to(IntoQueryId $id): SearchTo
-    {
+    public function to(QueryId|string|int $id): SearchTo {
         $this->_0->search_mut->destination = into_QueryId($id);
         return new SearchTo($this->_0);
     }
 }
 
-class SelectValuesIds
-{
+class SelectValuesIds {
     public function __construct(public SelectValuesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["SelectValues" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::SelectValues($this->_0);
     }
 }
 
-class SelectNodeCount
-{
-    public function query(): QueryType
-    {
-        return ["SelectNodeCount" => new SelectNodeCountQuery()];
+class SelectNodeCount {
+    public function query(): QueryType {
+        return QueryType::SelectNodeCount(new SelectNodeCountQuery());
     }
 }
 
-class SelectKeyCount
-{
+class SelectKeyCount {
     public function __construct(public QueryIds $_0) {}
 
-    public function ids(IntoQueryIds $ids): SelectKeyCountIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): SelectKeyCountIds {
         $this->_0 = into_QueryIds($ids);
         return new SelectKeyCountIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["SelectKeyCount" => ["Search" => $search]]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::SelectKeyCount(QueryIds::Search($search))));
     }
 }
 
-class SelectKeyCountIds
-{
+class SelectKeyCountIds {
     public function __construct(public QueryIds $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["SelectKeyCount" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::SelectKeyCount($this->_0);
     }
 }
 
-class SelectKeys
-{
+class SelectKeys {
     public function __construct(public QueryIds $_0) {}
 
-    public function ids(IntoQueryIds $ids): SelectKeysIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): SelectKeysIds {
         $this->_0 = into_QueryIds($ids);
         return new SelectKeysIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["SelectKeys" => ["Search" => $search]]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::SelectKeys(QueryIds::Search($search))));
     }
 }
 
-class SelectKeysIds
-{
+class SelectKeysIds {
     public function __construct(public QueryIds $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["SelectKeys" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::SelectKeys($this->_0);
     }
 }
 
-class SelectIndexes
-{
-    public function query(): QueryType
-    {
-        return ["SelectIndexes" => new SelectIndexesQuery()];
+class SelectIndexes {
+    public function query(): QueryType {
+        return QueryType::SelectIndexes(new SelectIndexesQuery());
     }
 }
 
-class SelectIds
-{
+class SelectIds {
     public function __construct(public SelectValuesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["SelectValues" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::SelectValues($this->_0);
     }
 }
 
-class SelectDirectedEdgeCount
-{
+class SelectDirectedEdgeCount {
     public function __construct(public SelectEdgeCountQuery $_0) {}
 
-    public function ids(IntoQueryIds $ids): SelectEdgeCountIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): SelectEdgeCountIds {
         $this->_0->ids = into_QueryIds($ids);
         return new SelectEdgeCountIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        $this->_0->ids = ["Search" => $search];
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["SelectEdgeCount" => $this->_0]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        $this->_0->ids = QueryIds::Search($search);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::SelectEdgeCount($this->_0)));
     }
 }
 
-class SelectEdgeCountIds
-{
+class SelectEdgeCountIds {
     public function __construct(public SelectEdgeCountQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["SelectEdgeCount" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::SelectEdgeCount($this->_0);
     }
 }
 
-class SelectEdgeCount
-{
+class SelectEdgeCount {
     public function __construct(public SelectEdgeCountQuery $_0) {}
 
-    public function ids(IntoQueryIds $ids): SelectEdgeCountIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): SelectEdgeCountIds {
         $this->_0->ids = into_QueryIds($ids);
         return new SelectEdgeCountIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        $this->_0->ids = ["Search" => $search];
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["SelectEdgeCount" => $this->_0]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        $this->_0->ids = QueryIds::Search($search);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::SelectEdgeCount($this->_0)));
     }
 
-    public function query(): QueryType
-    {
-        return ["SelectAllEdgeCount" => new SelectAllEdgeCountQuery()];
+    public function query(): QueryType {
+        return QueryType::SelectAllEdgeCount(new SelectAllEdgeCountQuery());
     }
 }
 
-class SelectAliases
-{
+class SelectAliases {
     public function __construct(public QueryIds $_0) {}
 
-    public function ids(IntoQueryIds $ids): SelectAliasesIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): SelectAliasesIds {
         $this->_0 = into_QueryIds($ids);
         return new SelectAliasesIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        $this->_0 = ["Search" => $search];
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["SelectAliases" => $this->_0]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        $this->_0 = QueryIds::Search($search);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::SelectAliases($this->_0)));
     }
 
-    public function query(): QueryType
-    {
-        return ["SelectAllAliases" => new SelectAllAliasesQuery()];
+    public function query(): QueryType {
+        return QueryType::SelectAllAliases(new SelectAllAliasesQuery());
     }
 }
 
-class SelectAliasesIds
-{
+class SelectAliasesIds {
     public function __construct(public QueryIds $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["SelectAliases" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::SelectAliases($this->_0);
     }
 }
 
-class Remove
-{
-    public function aliases(IntoQueryAliases $names): RemoveAliases
-    {
+class Remove {
+    /**
+     * @param array<string>|string $names
+     */
+    public function aliases(array|string $names): RemoveAliases {
         return new RemoveAliases(into_QueryAliases($names));
     }
 
-    public function ids(IntoQueryIds $ids): RemoveIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): RemoveIds {
         return new RemoveIds(into_QueryIds($ids));
     }
 
-    public function index(IntoDbValue $key): RemoveIndex
-    {
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $key
+     */
+    public function index(DbValue|float|int|string|bool|QueryId|array $key): RemoveIndex {
         return new RemoveIndex(into_DbValue($key));
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["Remove" => ["Search" => $search]]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::Remove(QueryIds::Search($search))));
     }
 
-    public function values(IntoDbValues $keys): RemoveValues
-    {
-        return new RemoveValues(
-            new SelectValuesQuery(
-                keys: into_DbValues($keys),
-                ids: ["Ids" => []]
-            )
-        );
+    /**
+     * @param array<DbValue>|array<DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|int|float|string $keys
+     */
+    public function values(array|int|float|string $keys): RemoveValues {
+        return new RemoveValues(new SelectValuesQuery(keys: into_DbValues($keys), ids: QueryIds::Ids([])));
     }
 
-    public function amend(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: "Remove"
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::Remove()));
     }
 
-    public function amend_uniform(IntoSingleValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: "Remove"
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::Remove()));
     }
 
-    public function amend_or(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: ["RemoveBitwise" => "Or"]
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend_or(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::RemoveBitwise(BitwiseOp::Or)));
     }
 
-    public function amend_or_uniform(IntoSingleValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: ["RemoveBitwise" => "Or"]
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_or_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::RemoveBitwise(BitwiseOp::Or)));
     }
 
-    public function amend_and(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: ["RemoveBitwise" => "And"]
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend_and(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::RemoveBitwise(BitwiseOp::And)));
     }
 
-    public function amend_and_uniform(
-        IntoSingleValues $key_values
-    ): InsertValues {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: ["RemoveBitwise" => "And"]
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_and_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::RemoveBitwise(BitwiseOp::And)));
     }
 
-    public function amend_xor(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: ["RemoveBitwise" => "Xor"]
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend_xor(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::RemoveBitwise(BitwiseOp::Xor)));
     }
 
-    public function amend_xor_uniform(
-        IntoSingleValues $key_values
-    ): InsertValues {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: ["RemoveBitwise" => "Xor"]
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_xor_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::RemoveBitwise(BitwiseOp::Xor)));
     }
 }
 
-class InsertValues
-{
+class InsertValues {
     public function __construct(public InsertValuesQuery $_0) {}
 
-    public function ids(IntoQueryIds $ids): InsertValuesIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): InsertValuesIds {
         $this->_0->ids = into_QueryIds($ids);
         return new InsertValuesIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        $this->_0->ids = ["Search" => $search];
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["InsertValues" => $this->_0]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        $this->_0->ids = QueryIds::Search($search);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::InsertValues($this->_0)));
     }
 }
 
-class InsertValuesIds
-{
+class InsertValuesIds {
     public function __construct(public InsertValuesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertValues" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertValues($this->_0);
     }
 }
 
-class RemoveValues
-{
+class RemoveValues {
     public function __construct(public SelectValuesQuery $_0) {}
 
-    public function ids(IntoQueryIds $ids): RemoveValuesIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): RemoveValuesIds {
         $this->_0->ids = into_QueryIds($ids);
         return new RemoveValuesIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        $this->_0->ids = ["Search" => $search];
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["RemoveValues" => $this->_0]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        $this->_0->ids = QueryIds::Search($search);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::RemoveValues($this->_0)));
     }
 }
 
-class RemoveValuesIds
-{
+class RemoveValuesIds {
     public function __construct(public SelectValuesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["RemoveValues" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::RemoveValues($this->_0);
     }
 }
 
-class RemoveIndex
-{
+class RemoveIndex {
     public function __construct(public DbValue $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["RemoveIndex" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::RemoveIndex($this->_0);
     }
 }
 
-class RemoveIds
-{
+class RemoveIds {
     public function __construct(public QueryIds $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["Remove" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::Remove($this->_0);
     }
 }
 
-class RemoveAliases
-{
+class RemoveAliases {
+    /**
+     * @param array<string> $_0
+     */
     public function __construct(public array $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["RemoveAliases" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::RemoveAliases($this->_0);
     }
 }
 
-class Insert
-{
-    public function aliases(IntoQueryAliases $names): InsertAliases
-    {
-        return new InsertAliases(
-            new InsertAliasesQuery(
-                ids: ["Ids" => []],
-                aliases: into_QueryAliases($names)
-            )
-        );
+class Insert {
+    /**
+     * @param array<string>|string $names
+     */
+    public function aliases(array|string $names): InsertAliases {
+        return new InsertAliases(new InsertAliasesQuery(ids: QueryIds::Ids([]), aliases: into_QueryAliases($names)));
     }
 
-    public function edges(): InsertEdges
-    {
-        return new InsertEdges(
-            new InsertEdgesQuery(
-                from: ["Ids" => []],
-                to: ["Ids" => []],
-                ids: ["Ids" => []],
-                values: ["Single" => []],
-                each: false
-            )
-        );
+    public function edges(): InsertEdges {
+        return new InsertEdges(new InsertEdgesQuery(from: QueryIds::Ids([]), to: QueryIds::Ids([]), ids: QueryIds::Ids([]), values: QueryValues::Single([]), each: false));
     }
 
-    public function element($elem): InsertValuesIds
-    {
-        return new InsertValuesIds(
-            new InsertValuesQuery(
-                ids: [
-                    "Ids" => [
-                        DbFields_DbType->db_id(
-                            array_map(
-                                fn($k, $v) => [$k, $v],
-                                array_keys((array) $elem),
-                                array_values((array) $elem)
-                            )
-                        ) ?? ["Id" => 0],
-                    ],
-                ],
-                values: [
-                    "Multi" => [
-                        DbFields_DbType->to_db_values(
-                            array_map(
-                                fn($k, $v) => [$k, $v],
-                                array_keys((array) $elem),
-                                array_values((array) $elem)
-                            )
-                        ),
-                    ],
-                ]
-            )
-        );
+    /**
+     * @param object|array<string, mixed> $elem
+     */
+    public function element(object|array $elem): InsertValuesIds {
+        return new InsertValuesIds(new InsertValuesQuery(ids: QueryIds::Ids([(DbFields_DbType::db_id(array_map(fn($e) => [try_into_DbValue($e[0]), $e[1] === null ? null : try_into_DbValue($e[1])], entries($elem))) ?? QueryId::Id(0))]), values: QueryValues::Multi([DbFields_DbType::to_db_values(array_map(fn($e) => [try_into_DbValue($e[0]), $e[1] === null ? null : try_into_DbValue($e[1])], entries($elem)))])));
     }
 
-    public function elements($elems): InsertValuesIds
-    {
+    /**
+     * @param array<object|array<string, mixed>> $elems
+     */
+    public function elements(array $elems): InsertValuesIds {
         $ids = [];
         $values = [];
-        array_map(function ($v) {
-            $ids[] = DbFields_DbType->db_id(
-                array_map(
-                    fn($k, $v) => [$k, $v],
-                    array_keys((array) $v),
-                    array_values((array) $v)
-                )
-            ) ?? ["Id" => 0];
-            $values[] = DbFields_DbType->to_db_values(
-                array_map(
-                    fn($k, $v) => [$k, $v],
-                    array_keys((array) $v),
-                    array_values((array) $v)
-                )
-            );
-        }, $elems);
-        return new InsertValuesIds(
-            new InsertValuesQuery(
-                ids: ["Ids" => $ids],
-                values: ["Multi" => $values]
-            )
-        );
+        foreach ($elems as $v) {
+            $ids[] = (DbFields_DbType::db_id(array_map(fn($e) => [try_into_DbValue($e[0]), $e[1] === null ? null : try_into_DbValue($e[1])], entries($v))) ?? QueryId::Id(0));
+            $values[] = DbFields_DbType::to_db_values(array_map(fn($e) => [try_into_DbValue($e[0]), $e[1] === null ? null : try_into_DbValue($e[1])], entries($v)));
+        }
+        return new InsertValuesIds(new InsertValuesQuery(ids: QueryIds::Ids($ids), values: QueryValues::Multi($values)));
     }
 
-    public function index(IntoDbValue $key): InsertIndex
-    {
+    /**
+     * @param DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool> $key
+     */
+    public function index(DbValue|float|int|string|bool|QueryId|array $key): InsertIndex {
         return new InsertIndex(into_DbValue($key));
     }
 
-    public function nodes(): InsertNodes
-    {
-        return new InsertNodes(
-            new InsertNodesQuery(
-                count: 0,
-                values: ["Single" => []],
-                aliases: [],
-                ids: ["Ids" => []]
-            )
-        );
+    public function nodes(): InsertNodes {
+        return new InsertNodes(new InsertNodesQuery(count: 0, values: QueryValues::Single([]), aliases: [], ids: QueryIds::Ids([])));
     }
 
-    public function values(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)]
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function values(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values))));
     }
 
-    public function values_uniform(IntoSingleValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)]
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function values_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values))));
     }
 
-    public function amend(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: "Add"
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::Add()));
     }
 
-    public function amend_uniform(IntoSingleValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: "Add"
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::Add()));
     }
 
-    public function amend_and(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: ["AddBitwise" => "And"]
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend_and(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::AddBitwise(BitwiseOp::And)));
     }
 
-    public function amend_and_uniform(
-        IntoSingleValues $key_values
-    ): InsertValues {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: ["AddBitwise" => "And"]
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_and_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::AddBitwise(BitwiseOp::And)));
     }
 
-    public function amend_or(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: ["AddBitwise" => "Or"]
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend_or(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::AddBitwise(BitwiseOp::Or)));
     }
 
-    public function amend_or_uniform(IntoSingleValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: ["AddBitwise" => "Or"]
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_or_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::AddBitwise(BitwiseOp::Or)));
     }
 
-    public function amend_xor(IntoMultiValues $key_values): InsertValues
-    {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Multi" => into_MultiValues($key_values)],
-                amend: ["AddBitwise" => "Xor"]
-            )
-        );
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function amend_xor(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Multi(into_MultiValues($key_values)), amend: Amend::AddBitwise(BitwiseOp::Xor)));
     }
 
-    public function amend_xor_uniform(
-        IntoSingleValues $key_values
-    ): InsertValues {
-        return new InsertValues(
-            new InsertValuesQuery(
-                ids: ["Ids" => []],
-                values: ["Single" => into_SingleValues($key_values)],
-                amend: ["AddBitwise" => "Xor"]
-            )
-        );
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function amend_xor_uniform(array|object $key_values): InsertValues {
+        return new InsertValues(new InsertValuesQuery(ids: QueryIds::Ids([]), values: QueryValues::Single(into_SingleValues($key_values)), amend: Amend::AddBitwise(BitwiseOp::Xor)));
     }
 }
 
-class InsertNodes
-{
+class InsertNodes {
     public function __construct(public InsertNodesQuery $_0) {}
 
-    public function aliases(IntoQueryAliases $names): InsertNodesAliases
-    {
+    /**
+     * @param array<string>|string $names
+     */
+    public function aliases(array|string $names): InsertNodesAliases {
         $this->_0->aliases = into_QueryAliases($names);
         return new InsertNodesAliases($this->_0);
     }
 
-    public function count(int $num): InsertNodesCount
-    {
+    public function count(int $num): InsertNodesCount {
         $this->_0->count = $num;
         return new InsertNodesCount($this->_0);
     }
 
-    public function ids(IntoQueryIds $ids): InsertNodesIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): InsertNodesIds {
         $this->_0->ids = into_QueryIds($ids);
         return new InsertNodesIds($this->_0);
     }
 
-    public function values(IntoMultiValues $key_values): InsertNodesValues
-    {
-        $this->_0->values = ["Multi" => into_MultiValues($key_values)];
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function values(array|object $key_values): InsertNodesValues {
+        $this->_0->values = QueryValues::Multi(into_MultiValues($key_values));
         return new InsertNodesValues($this->_0);
     }
 }
 
-class InsertNodesValues
-{
+class InsertNodesValues {
     public function __construct(public InsertNodesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertNodes" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertNodes($this->_0);
     }
 }
 
-class InsertNodesIds
-{
+class InsertNodesIds {
     public function __construct(public InsertNodesQuery $_0) {}
 
-    public function aliases(IntoQueryAliases $names): InsertNodesAliases
-    {
+    /**
+     * @param array<string>|string $names
+     */
+    public function aliases(array|string $names): InsertNodesAliases {
         $this->_0->aliases = into_QueryAliases($names);
         return new InsertNodesAliases($this->_0);
     }
 
-    public function count(int $num): InsertNodesCount
-    {
+    public function count(int $num): InsertNodesCount {
         $this->_0->count = $num;
         return new InsertNodesCount($this->_0);
     }
 
-    public function values(IntoMultiValues $key_values): InsertNodesValues
-    {
-        $this->_0->values = ["Multi" => into_MultiValues($key_values)];
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function values(array|object $key_values): InsertNodesValues {
+        $this->_0->values = QueryValues::Multi(into_MultiValues($key_values));
         return new InsertNodesValues($this->_0);
     }
 
-    public function values_uniform(
-        IntoSingleValues $key_values
-    ): InsertNodesValues {
-        $this->_0->values = ["Single" => into_SingleValues($key_values)];
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function values_uniform(array|object $key_values): InsertNodesValues {
+        $this->_0->values = QueryValues::Single(into_SingleValues($key_values));
         return new InsertNodesValues($this->_0);
     }
 }
 
-class InsertNodesCount
-{
+class InsertNodesCount {
     public function __construct(public InsertNodesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertNodes" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertNodes($this->_0);
     }
 
-    public function values_uniform(
-        IntoSingleValues $key_values
-    ): InsertNodesValues {
-        $this->_0->values = ["Single" => into_SingleValues($key_values)];
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function values_uniform(array|object $key_values): InsertNodesValues {
+        $this->_0->values = QueryValues::Single(into_SingleValues($key_values));
         return new InsertNodesValues($this->_0);
     }
 }
 
-class InsertNodesAliases
-{
+class InsertNodesAliases {
     public function __construct(public InsertNodesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertNodes" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertNodes($this->_0);
     }
 
-    public function values(IntoMultiValues $key_values): InsertNodesValues
-    {
-        $this->_0->values = ["Multi" => into_MultiValues($key_values)];
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function values(array|object $key_values): InsertNodesValues {
+        $this->_0->values = QueryValues::Multi(into_MultiValues($key_values));
         return new InsertNodesValues($this->_0);
     }
 
-    public function values_uniform(
-        IntoSingleValues $key_values
-    ): InsertNodesValues {
-        $this->_0->values = ["Single" => into_SingleValues($key_values)];
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function values_uniform(array|object $key_values): InsertNodesValues {
+        $this->_0->values = QueryValues::Single(into_SingleValues($key_values));
         return new InsertNodesValues($this->_0);
     }
 }
 
-class InsertIndex
-{
+class InsertIndex {
     public function __construct(public DbValue $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertIndex" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertIndex($this->_0);
     }
 }
 
-class InsertEdges
-{
+class InsertEdges {
     public function __construct(public InsertEdgesQuery $_0) {}
 
-    public function from(IntoQueryIds $ids): InsertEdgesFrom
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function from(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): InsertEdgesFrom {
         $this->_0->from = into_QueryIds($ids);
         return new InsertEdgesFrom($this->_0);
     }
 
-    public function ids(IntoQueryIds $ids): InsertEdgesIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): InsertEdgesIds {
         $this->_0->ids = into_QueryIds($ids);
         return new InsertEdgesIds($this->_0);
     }
 }
 
-class InsertEdgesIds
-{
+class InsertEdgesIds {
     public function __construct(public InsertEdgesQuery $_0) {}
 
-    public function from(IntoQueryIds $ids): InsertEdgesFrom
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function from(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): InsertEdgesFrom {
         $this->_0->from = into_QueryIds($ids);
         return new InsertEdgesFrom($this->_0);
     }
 }
 
-class InsertEdgesFrom
-{
+class InsertEdgesFrom {
     public function __construct(public InsertEdgesQuery $_0) {}
 
-    public function to(IntoQueryIds $ids): InsertEdgesFromTo
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function to(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): InsertEdgesFromTo {
         $this->_0->to = into_QueryIds($ids);
         return new InsertEdgesFromTo($this->_0);
     }
 }
 
-class InsertEdgesFromTo
-{
+class InsertEdgesFromTo {
     public function __construct(public InsertEdgesQuery $_0) {}
 
-    public function each(): InsertEdgesEach
-    {
+    public function each(): InsertEdgesEach {
         $this->_0->each = true;
         return new InsertEdgesEach($this->_0);
     }
 
-    public function query(): QueryType
-    {
-        return ["InsertEdges" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertEdges($this->_0);
     }
 
-    public function values(IntoMultiValues $key_values): InsertEdgesValues
-    {
-        $this->_0->values = ["Multi" => into_MultiValues($key_values)];
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function values(array|object $key_values): InsertEdgesValues {
+        $this->_0->values = QueryValues::Multi(into_MultiValues($key_values));
         return new InsertEdgesValues($this->_0);
     }
 
-    public function values_uniform(
-        IntoSingleValues $key_values
-    ): InsertEdgesValues {
-        $this->_0->values = ["Single" => into_SingleValues($key_values)];
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function values_uniform(array|object $key_values): InsertEdgesValues {
+        $this->_0->values = QueryValues::Single(into_SingleValues($key_values));
         return new InsertEdgesValues($this->_0);
     }
 }
 
-class InsertEdgesValues
-{
+class InsertEdgesValues {
     public function __construct(public InsertEdgesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertEdges" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertEdges($this->_0);
     }
 }
 
-class InsertEdgesEach
-{
+class InsertEdgesEach {
     public function __construct(public InsertEdgesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertEdges" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertEdges($this->_0);
     }
 
-    public function values(IntoMultiValues $key_values): InsertEdgesValues
-    {
-        $this->_0->values = ["Multi" => into_MultiValues($key_values)];
+    /**
+     * @param array<array<DbKeyValue>>|array<array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>>|array<object|array<string, mixed>>|object|array<string, mixed> $key_values
+     */
+    public function values(array|object $key_values): InsertEdgesValues {
+        $this->_0->values = QueryValues::Multi(into_MultiValues($key_values));
         return new InsertEdgesValues($this->_0);
     }
 
-    public function values_uniform(
-        IntoSingleValues $key_values
-    ): InsertEdgesValues {
-        $this->_0->values = ["Single" => into_SingleValues($key_values)];
+    /**
+     * @param array<DbKeyValue>|array<DbKeyValue|array{DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>, DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>}|DbValue|float|int|string|bool|QueryId|array<int>|array<float>|array<string>|array<bool>>|object|array<string, mixed> $key_values
+     */
+    public function values_uniform(array|object $key_values): InsertEdgesValues {
+        $this->_0->values = QueryValues::Single(into_SingleValues($key_values));
         return new InsertEdgesValues($this->_0);
     }
 }
 
-class InsertAliases
-{
+class InsertAliases {
     public function __construct(public InsertAliasesQuery $_0) {}
 
-    public function ids(IntoQueryIds $ids): InsertAliasesIds
-    {
+    /**
+     * @param QueryIds|array<QueryId|string|int>|QueryId|string|int|QueryResult|QueryType $ids
+     */
+    public function ids(QueryIds|array|QueryId|string|int|QueryResult|QueryType $ids): InsertAliasesIds {
         $this->_0->ids = into_QueryIds($ids);
         return new InsertAliasesIds($this->_0);
     }
 
-    public function search(): Search
-    {
-        $search = new SearchQuery(
-            algorithm: "BreadthFirst",
-            origin: ["Id" => 0],
-            destination: ["Id" => 0],
-            limit: 0,
-            offset: 0,
-            order_by: [],
-            conditions: [],
-            reverse: false
-        );
-        $this->_0->ids = ["Search" => $search];
-        return new Search(
-            new SearchQueryBuilder(
-                search_mut: $search,
-                into_query_type: ["InsertAlias" => $this->_0]
-            )
-        );
+    public function search(): Search {
+        $search = new SearchQuery(algorithm: SearchQueryAlgorithm::BreadthFirst, origin: QueryId::Id(0), destination: QueryId::Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false);
+        $this->_0->ids = QueryIds::Search($search);
+        return new Search(new SearchQueryBuilder(search_mut: $search, into_query_type: QueryType::InsertAlias($this->_0)));
     }
 }
 
-class InsertAliasesIds
-{
+class InsertAliasesIds {
     public function __construct(public InsertAliasesQuery $_0) {}
 
-    public function query(): QueryType
-    {
-        return ["InsertAlias" => $this->_0];
+    public function query(): QueryType {
+        return QueryType::InsertAlias($this->_0);
     }
 }
+

@@ -973,21 +973,21 @@ describe("QueryResults", () => {
       collapseViews: true,
     });
     await run([{ result: 42, elements: [] }], ["select", "select.node_count"]);
-    await wrapper.get("[data-testid=view-toggle]").trigger("click");
-    document.querySelector<HTMLElement>("[data-testid=views-scalar]")?.click();
+    await wrapper.get("[data-testid=views-toggle]").trigger("click");
+    document.querySelector<HTMLElement>("[data-testid=view-scalar]")?.click();
     await nextTick();
 
     await run([{ result: 1, elements: [el(1)] }]);
     expect(wrapper.find("[data-testid=result-scalar]").exists()).toBe(true);
-    const toggle = wrapper.get("[data-testid=view-toggle]");
+    const toggle = wrapper.get("[data-testid=views-toggle]");
     expect(toggle.attributes("aria-label")).toBe("View: Summary");
 
     await toggle.trigger("click");
-    document.querySelector<HTMLElement>("[data-testid=views-table]")?.click();
+    document.querySelector<HTMLElement>("[data-testid=view-table]")?.click();
     await nextTick();
     await toggle.trigger("click");
     expect(
-      document.querySelector<HTMLElement>("[data-testid=views-scalar]"),
+      document.querySelector<HTMLElement>("[data-testid=view-scalar]"),
     ).toBe(null);
     wrapper.unmount();
   });

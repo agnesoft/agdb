@@ -559,22 +559,29 @@ impl Load<'_> {
     }
 
     fn param(&mut self, param: &syn::PatType) -> Option<Param> {
-        if let syn::Pat::Ident(p) = &*param.pat
-            && param.attrs.is_empty()
-            && p.attrs.is_empty()
-            && p.by_ref.is_none()
-            && p.subpat.is_none()
-        {
-            self.scope.push(Scoped::Binding(p.ident.to_string()));
-            Some(Param {
-                mutable: p.mutability.is_some(),
-                name: p.ident.to_string(),
-                ty: self.ty(&param.ty),
-            })
-        } else {
+        if !param.attrs.is_empty() {
             self.unsupported(param, "parameter");
-            None
+            return None;
         }
+
+        // WHY: a parameter is a binding, never a constant of the same name.
+        let pat = match &*param.pat {
+            syn::Pat::Ident(p) if p.attrs.is_empty() && p.subpat.is_none() => {
+                self.scope.push(Scoped::Binding(p.ident.to_string()));
+                Pat::Binding {
+                    by_ref: p.by_ref.is_some(),
+                    mutable: p.mutability.is_some(),
+                    name: p.ident.to_string(),
+                    subpat: None,
+                }
+            }
+            pat => self.pat(pat),
+        };
+
+        Some(Param {
+            pat,
+            ty: self.ty(&param.ty),
+        })
     }
 
     fn ty(&mut self, ty: &syn::Type) -> Type {
@@ -985,10 +992,15 @@ impl Load<'_> {
                 len: self.boxed(&r.len),
             },
             syn::Expr::Return(r) => Expr::Return(r.expr.as_ref().map(|e| self.boxed(e))),
-            syn::Expr::Struct(s) if s.qself.is_none() && s.dot2_token.is_none() => Expr::Struct {
-                path: self.expr_path(&s.path, Namespace::Type),
-                fields: s.fields.iter().map(|f| self.field_value(f)).collect(),
-            },
+            syn::Expr::Struct(s)
+                if s.qself.is_none() && (s.dot2_token.is_none() || s.rest.is_some()) =>
+            {
+                Expr::Struct {
+                    path: self.expr_path(&s.path, Namespace::Type),
+                    fields: s.fields.iter().map(|f| self.field_value(f)).collect(),
+                    rest: s.rest.as_ref().map(|e| self.boxed(e)),
+                }
+            }
             syn::Expr::Try(t) => Expr::Try(self.boxed(&t.expr)),
             syn::Expr::Tuple(t) => Expr::Tuple(self.exprs(&t.elems)),
             syn::Expr::Unary(u) => Expr::Unary {
@@ -1119,7 +1131,16 @@ impl Load<'_> {
                     .collect(),
             ),
             Ok(crate::MacroCall::NoArgs) => MacroCall::NoArgs,
-            Ok(crate::MacroCall::Expanded(_)) | Err(_) => {
+            Ok(crate::MacroCall::Expanded(_)) => {
+                let text = self.text(mac);
+                // WHY: a macro path has no `!`, the delimiters follow the first one.
+                let delimited = text[text.find('!').map_or(0, |i| i + 1)..].trim();
+                MacroCall::Tokens {
+                    braces: matches!(mac.delimiter, syn::MacroDelimiter::Brace(_)),
+                    tokens: delimited[1..delimited.len() - 1].trim().to_string(),
+                }
+            }
+            Err(_) => {
                 self.unsupported(mac, "macro call");
                 MacroCall::Vec(Vec::new())
             }
@@ -1429,8 +1450,12 @@ mod tests {
                     params: params
                         .into_iter()
                         .map(|(name, ty)| Param {
-                            mutable: false,
-                            name: name.to_string(),
+                            pat: Pat::Binding {
+                                by_ref: false,
+                                mutable: false,
+                                name: name.to_string(),
+                                subpat: None,
+                            },
                             ty,
                         })
                         .collect(),
@@ -1868,7 +1893,8 @@ pub struct S<T> {
                     ),
                     ("unsafe fn f() {}", "signature `unsafe fn f()`"),
                     ("impl S { fn f(#[x] self) {} }", "receiver `#[x] self`"),
-                    ("fn f((a, b): (u8, u8)) {}", "parameter `(a, b): (u8, u8)`"),
+                    ("fn f(#[x] a: u8) {}", "parameter `#[x] a: u8`"),
+                    ("fn f([a]: [u8; 1]) {}", "pattern `[a]`"),
                     ("type F = fn(x: u8);", "parameter `x: u8`"),
                     ("type P = *const u8;", "type `*const u8`"),
                     ("type V = Vec::<u8>;", "path arguments `::<u8>`"),
@@ -1882,7 +1908,7 @@ pub struct S<T> {
                     ),
                     ("fn f() { 'a: loop {} }", "expression `'a: loop {}`"),
                     ("fn f() { async || 1; }", "expression `async || 1`"),
-                    ("fn f() { S { ..s }; }", "expression `S { ..s }`"),
+                    ("fn f() { S { .. }; }", "expression `S { .. }`"),
                     ("fn f() { b\"x\"; }", "literal `b\"x\"`"),
                     ("fn f() { let [a] = x; }", "pattern `[a]`"),
                     ("fn f() { |#[x] a| a; }", "attribute `#[x] a`"),

@@ -263,6 +263,25 @@ fn f<A, B,>(a: u8, b: u8,) where A: Copy, {
         }
 
         #[test]
+        fn compare_should_accept_struct_updates_patterns_as_parameters_and_macros_of_the_crate() {
+            let (c, items) = ir("macro_rules! run {
+    ($q:expr, $exec:expr) => { match $q { Q::A(q) => $exec(q) } };
+}
+fn f(_: u8, (a, b): (u8, u8)) -> S {
+    run! { q, |q| t.exec(q) }
+    let r = run!(q.clone(), |q| t.exec(q));
+    S { a, ..S::default() }
+}");
+
+            let results: Vec<_> = items
+                .iter()
+                .map(|(id, item)| compare(&c, *id, item).map_err(message))
+                .collect();
+
+            assert_eq!(results, vec![Ok(())]);
+        }
+
+        #[test]
         fn compare_should_show_the_lines_around_the_first_difference() {
             let (c, items) = ir("fn a() {}\nfn b() {}");
 

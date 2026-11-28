@@ -1199,7 +1199,11 @@ impl<'a> Lower<'a> {
             .impl_fns(impl_)
             .into_iter()
             .find(|(_, f, _)| f.sig.name == "from")?;
-        let param = f.sig.params.first()?.name.clone();
+        let param = f.sig.params.first()?;
+        let param = match &param.pat {
+            ir::Pat::Wild => "v".to_string(),
+            _ => param.name()?.to_string(),
+        };
         let mut body = self.block(&f.body);
         let mut body = match body.len() {
             1 => body.pop().expect("one statement"),
@@ -1421,7 +1425,19 @@ impl<'a> Lower<'a> {
         let params = sig
             .params
             .iter()
-            .map(|p| (p.name.clone(), self.ty(&p.ty, follow)))
+            .enumerate()
+            .map(|(i, p)| {
+                let name = match (&p.pat, p.name()) {
+                    (_, Some(name)) => name.to_string(),
+                    (ir::Pat::Wild, None) => format!("_{i}"),
+                    _ => {
+                        self.fn_errors
+                            .push("unsupported a destructuring parameter".into());
+                        format!("_{i}")
+                    }
+                };
+                (name, self.ty(&p.ty, follow))
+            })
             .collect();
         let ret = sig
             .output
@@ -1847,7 +1863,8 @@ impl<'a> Lower<'a> {
             ir::Expr::Struct { path, .. } if is_variant(path) => {
                 self.unsupported("a struct variant")
             }
-            ir::Expr::Struct { path, fields } => K::Construct {
+            ir::Expr::Struct { rest: Some(_), .. } => self.unsupported("a struct update `..`"),
+            ir::Expr::Struct { path, fields, .. } => K::Construct {
                 class: self.class_name(path),
                 fields: fields
                     .iter()
@@ -2776,6 +2793,8 @@ impl From<Option<u8>> for V { fn from(value: Option<u8>) -> Self { if let Some(v
 impl From<Option<u16>> for V { fn from(value: Option<u16>) -> Self { match value { Some(v) => V(v), _ => V(0) } } }
 impl From<Odd> for V { fn from(o: Odd) -> Self { match o { Odd { s: v, r: 1 } => V(v) } } }
 impl From<Option<u32>> for V { fn from(x: Option<u32>) -> Self { if let Some(x) = x { V(1) } else { V(0) } } }
+impl From<i16> for V { fn from(_: i16) -> Self { V(4) } }
+impl From<(u8, u16)> for V { fn from((a, b): (u8, u16)) -> Self { V(5) } }
 "#,
                     &[],
                     &[],
@@ -2824,7 +2843,8 @@ impl From<Option<u32>> for V { fn from(x: Option<u32>) -> Self { if let Some(x) 
                         "V from Option<u8>: if let Some(x) = v {\n    V(x)/*unresolved*/;\n} else {\n    V(0)/*unresolved*/;\n} []",
                         "V from Option<u16>: match v {\n    Some(x) => {\n        V(x)/*unresolved*/;\n    },\n    _ => {\n        V(0)/*unresolved*/;\n    },\n} []",
                         "V from Odd: match v {\n    Odd { s: x, r: 1 } => {\n        V(x)/*unresolved*/;\n    },\n} []",
-                        "V from Option<u32>: /* unsupported: a binding shadowing the parameter */ [\"unsupported a binding shadowing the parameter\"]"
+                        "V from Option<u32>: /* unsupported: a binding shadowing the parameter */ [\"unsupported a binding shadowing the parameter\"]",
+                        "V from i16: V(4)/*unresolved*/ []"
                     ]
                 );
                 assert_eq!(
@@ -2922,6 +2942,35 @@ pub struct Dup(a::Q);
                 assert_eq!(
                     dump(&m),
                     "// ===== after lower\n// Root\nfn f(self) -> Self {\n    self;\n}\n\nclass Dup<> { 0: Q }\nclass Q<> {  }\nclass Root<T> { a: bool, b: i8, c: u128, d: f64, e: f64, f: str, g: &str, h: str, i: Vec<u8>, j: Option<u8>, k: Vec<u8>, l: ?, m: (), n: (u8, bool), o: Vec<u8>, p: &Vec<u8>, q: u8, r: ?, s: ?, t: ?, u: ?, v: U, w: , x: Option<?>, y: E, z: ?, aa: ?, ab: T, ac: Q, ad: Q, ae: ? }\n  f\nenum E [Unit(\"A\")] []\n"
+                );
+            }
+
+            #[test]
+            fn lower_should_name_the_parameters_that_are_not_bindings() {
+                let (m, errors) = lower(
+                    r#"pub struct Root;
+pub struct S { pub a: u8 }
+impl Root {
+    pub fn f(self, _: u8, (p, q): (u8, u8), s: S) -> S {
+        S { a: 1, ..s }
+    }
+}
+"#,
+                    &[],
+                    &[],
+                );
+
+                assert_eq!(errors, Vec::<String>::new());
+                assert_eq!(
+                    func(&m, "Root", "f").errors,
+                    vec![
+                        "unsupported a destructuring parameter",
+                        "unsupported a struct update `..`"
+                    ]
+                );
+                assert_eq!(
+                    print::func(func(&m, "Root", "f")),
+                    "fn f(self, _0: u8, _1: (u8, u8), s: S) -> S {\n    /* unsupported: a struct update `..` */;\n}"
                 );
             }
 

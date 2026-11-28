@@ -306,9 +306,23 @@ pub enum Receiver {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
-    pub mutable: bool,
-    pub name: String,
+    pub pat: Pat,
     pub ty: Type,
+}
+
+impl Param {
+    /// The name of a parameter that is a plain binding, `a` or `mut a`.
+    pub fn name(&self) -> Option<&str> {
+        match &self.pat {
+            Pat::Binding {
+                by_ref: false,
+                name,
+                subpat: None,
+                ..
+            } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -453,6 +467,8 @@ pub enum Expr {
     Struct {
         path: Path,
         fields: Vec<FieldValue>,
+        /// `..rest`.
+        rest: Option<Box<Expr>>,
     },
     /// `expr?`.
     Try(Box<Expr>),
@@ -578,6 +594,12 @@ pub enum MacroCall {
     ThreadLocal(Vec<Item>),
     /// `file!()`, `line!()`, `column!()`, `module_path!()`.
     NoArgs,
+    /// A call of a `macro_rules!` of the crate: its tokens as written, in
+    /// braces or in parentheses.
+    Tokens {
+        braces: bool,
+        tokens: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

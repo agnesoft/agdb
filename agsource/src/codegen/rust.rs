@@ -306,7 +306,7 @@ fn signature(sig: &Signature) -> String {
         .chain(
             sig.params
                 .iter()
-                .map(|p| format!("{}{}: {}", mutability(p.mutable), p.name, ty(&p.ty))),
+                .map(|p| format!("{}: {}", pat(&p.pat), ty(&p.ty))),
         )
         .collect();
     let output = sig
@@ -586,9 +586,21 @@ fn expr(e: &Expr) -> String {
             Some(e) => format!("return {}", expr(e)),
             None => "return".to_string(),
         },
-        Expr::Struct { path: p, fields } if fields.is_empty() => format!("{} {{}}", expr_path(p)),
-        Expr::Struct { path: p, fields } => {
-            let fields: Vec<String> = fields.iter().map(field_value).collect();
+        Expr::Struct {
+            path: p,
+            fields,
+            rest: None,
+        } if fields.is_empty() => format!("{} {{}}", expr_path(p)),
+        Expr::Struct {
+            path: p,
+            fields,
+            rest,
+        } => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(field_value)
+                .chain(rest.iter().map(|e| format!("..{}", expr(e))))
+                .collect();
             format!("{} {{ {} }}", expr_path(p), fields.join(", "))
         }
         Expr::Try(e) => format!("{}?", expr(e)),
@@ -673,6 +685,14 @@ fn mac(m: &Macro) -> String {
                 .map_or(String::new(), |g| format!(" if {}", expr(g)))
         ),
         MacroCall::ThreadLocal(statics) => format!(" {}", members(statics, decl)),
+        MacroCall::Tokens {
+            braces: true,
+            tokens,
+        } => format!(" {{ {tokens} }}"),
+        MacroCall::Tokens {
+            braces: false,
+            tokens,
+        } => format!("({tokens})"),
     };
     format!("{}!{args}", path(&m.path))
 }
@@ -951,6 +971,8 @@ type Output<T> = <T>::Output<u8>;
     let S { a, b: _, .. } = n;
     let S {} = o;
     let S { 0: x } = o;
+    let ae = S { a, b: 1, ..o };
+    let af = S { ..Default::default() };
     let q = Vec::<u8>::new();
     let r = b.iter().map(|x| *x).collect::<Vec<_>>();
     let s = <T as Default>::default();
@@ -996,6 +1018,7 @@ pub extern crate self as c;
 impl S {
     fn f(self: Box<Self>) {}
     fn g(mut self: Rc<Self>) {}
+    fn i(_: u8, (a, mut b): (u8, u8), ref c: u8, S { d, .. }: S) {}
 }
 async fn h(a: Option<u8>) -> u8 {
     let Some(b) = a else {
@@ -1025,6 +1048,30 @@ async fn h(a: Option<u8>) -> u8 {
 "#;
 
             assert_eq!(print(source), source);
+        }
+
+        #[test]
+        fn item_should_print_calls_of_macros_of_the_crate_as_written() {
+            let c = load(
+                "macro_rules! m {
+    ($a:expr, $b:expr) => { $a + $b };
+}
+fn f() {
+    m! { 1, 2 }
+    m!(a.b(), |x| x.y( 1 ))
+}",
+            );
+
+            let printed: Vec<String> = ir(&c, &[1]).iter().map(|(_, i)| item(i)).collect();
+
+            assert_eq!(
+                printed,
+                ["fn f() {
+    m! { 1, 2 }
+    m!(a.b(), |x| x.y( 1 ))
+}
+"]
+            );
         }
 
         #[test]

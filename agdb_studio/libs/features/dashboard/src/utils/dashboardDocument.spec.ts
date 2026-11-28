@@ -141,6 +141,15 @@ describe("dashboardDocument", () => {
     ]) {
       expect(chart(broken).chart).toBeUndefined();
     }
+    // A chart's title, colours and names are kept with it.
+    const styled = {
+      ...bar,
+      title: "Prices",
+      color: 2,
+      colors: { book: 4 },
+      names: { book: "Books" },
+    };
+    expect(chart(styled).chart).toEqual(styled);
   });
 
   it("refuses a document from a newer Studio", () => {

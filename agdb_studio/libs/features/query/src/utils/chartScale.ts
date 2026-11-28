@@ -1,3 +1,5 @@
+import { CHART_PALETTE_SIZE, ownEntry } from "./chartConfig";
+
 /** The smallest number; no spread, so any number of values is safe. */
 export const minOf = (values: readonly number[]): number =>
   values.reduce((a, b) => (b < a ? b : a), Infinity);
@@ -82,6 +84,58 @@ export const paletteColor = (slot: number): string =>
 
 /** The colour of "Other" and anything no series colour applies to. */
 export const OTHER_COLOR = "var(--graph-uncolored-color)";
+
+/** What a chart's colours and names apply to: a group, slice or series. */
+export type ChartItem = {
+  itemKey?: string;
+  other?: boolean;
+};
+
+/**
+ * An item's colour: the one picked for it, else the `fallback` slot (its
+ * default). "Other" stays neutral.
+ */
+export const itemColor = (
+  colors: Record<string, number> | undefined,
+  item: ChartItem,
+  fallback: number,
+): string => {
+  if (item.other || item.itemKey === undefined) return OTHER_COLOR;
+  return paletteColor(ownEntry(colors, item.itemKey) ?? fallback);
+};
+
+/**
+ * The slot of each item: its own (picked, or its query's row colour), else
+ * the one of its place while no other item has it, else the next one none
+ * has. So picking one item's colour moves only the item it now matches.
+ */
+export const distinctSlots = (
+  own: readonly (number | undefined)[],
+  size: number = CHART_PALETTE_SIZE,
+): number[] => {
+  const used = new Set(own.filter((slot) => slot !== undefined));
+  const atPlace = own.map(
+    (slot, i) => slot ?? (i < size && !used.has(i) ? i : undefined),
+  );
+  for (const slot of atPlace) if (slot !== undefined) used.add(slot);
+  const free = Array.from({ length: size }, (_, i) => i).filter(
+    (slot) => !used.has(slot),
+  );
+  let next = 0;
+  return atPlace.map((slot, i) => {
+    if (slot !== undefined) return slot;
+    const pick = free.length ? free[next % free.length]! : i % size;
+    next++;
+    return pick;
+  });
+};
+
+/** An item's name: the one given to it, else its label. */
+export const itemName = (
+  names: Record<string, string> | undefined,
+  item: ChartItem,
+  label: string,
+): string => ownEntry(names, item.itemKey) ?? label;
 
 /**
  * An SVG path of a bar from `base` to `end` along its value axis, with only

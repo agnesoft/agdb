@@ -59,6 +59,7 @@ import {
   suggestChart,
   type ChartConfig,
 } from "../../utils/chartConfig";
+import type { ChartQuery } from "../../utils/chartData";
 
 const props = defineProps<{
   /**
@@ -311,9 +312,13 @@ const setChart = (config: ChartConfig) => {
   if (queryId?.value) queryStore.setChart(queryId.value, config);
 };
 
-/** The queries of the batch, as the chart labels its groups by query. */
-const queryLabels = computed(() =>
-  actions.colorQueries.value.map((q) => `#${q.index + 1} ${q.label}`),
+/** The queries of the batch, as the chart names and colours them by query. */
+const chartQueries = computed<ChartQuery[]>(() =>
+  actions.colorQueries.value.map((q) => ({
+    label: `#${q.index + 1} ${q.label}`,
+    rowId: q.rowId,
+    ...(q.slot === undefined ? {} : { slot: q.slot }),
+  })),
 );
 
 const menuActions = computed(() =>
@@ -615,7 +620,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
         v-else-if="view === 'chart'"
         :results="mainResults"
         :config="query?.chart"
-        :query-labels="queryLabels"
+        :queries="chartQueries"
         :ran="!!lastTab"
         :compact="compact"
         @update:config="setChart"

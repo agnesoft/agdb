@@ -37,6 +37,26 @@ The first time you open Chart, it suggests a chart that fits the results:
 Charts read values from the results themselves. Use `select().search()…`
 rather than a bare `search()`, which returns ids only.
 
+## Style
+
+The **Style** button in the chart settings opens a dialog with the chart's
+title, colours and names. Edits show on the chart at once and are saved with
+the chart.
+
+- **Title:** replaces the generated one ("Count by category"). Empty goes back
+  to the generated title.
+- **Colour:** one colour for every bar, or for a single line. Bars of queries
+  that have a colour in the query builder keep that colour.
+- **Bars / Slices / Lines:** a colour and a new name for each one drawn. With
+  no colour picked, an item keeps its default colour (its query's colour when
+  grouped by query), shown with a dashed outline in the swatches. A rename
+  left empty, or set to the data's own name, shows the data's name.
+- **Reset:** back to the generated title, default colours and data names.
+
+"Other" is always grey and named "Other". Colours and names belong to the
+values they were picked for, so changing **by** drops them; changing the chart
+type or the lines keeps them.
+
 ## Pasting the examples
 
 Copy a block and paste it into a query row (or press Ctrl+V in the step
@@ -86,6 +106,12 @@ QueryBuilder::select().search().from("shop").where_().key("kind").value("product
 
 Bars, the donut's total and the axes show rounded numbers (1.9K); hover over a
 mark, or focus the chart and use the arrow keys, for the exact value.
+
+To check the style, on Bar, Count by category open **Style**: set the title
+"Products", rename "electronics" to "Tech" and give the furniture bar another
+colour. The chart, its tooltip and the data table follow each edit. Switch to
+**Donut** and back: the name and the colour stay. Pin the chart to a dashboard
+and reload the page: the title, name and colour are still there.
 
 ## Example 2: comparing queries
 
@@ -153,7 +179,9 @@ should see three lines along a date axis, 2026-05 to 2026-11:
 - **#3, disk:** 6 to 26, slow growth.
 
 Each line keeps the colour its query gets in the graph's **Style →
-Each query**. The legend names the queries, and up to four lines are also
+Each query** (the graph's own Style, not the chart's), unless a colour is
+picked for it in the chart's **Style**. A query without a colour takes one no
+other line has. The legend names the queries, and up to four lines are also
 named at their right end. Hover over the chart, or focus it and use the arrow
 keys, to see every query's value for one month. A query without a value at
 some X shows `–` there, and its line passes over that X. From six queries on,

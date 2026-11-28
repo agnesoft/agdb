@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@agnesoft/agdb_api", async (importOriginal) => {
   return await importOriginal<typeof import("@agnesoft/agdb_api")>();
 });
@@ -19,6 +19,7 @@ vi.mock("@vueuse/core", async (importOriginal) => {
 import { mount } from "@vue/test-utils";
 import ResultsChart from "./ResultsChart.vue";
 import type { ChartConfig } from "../../../utils/chartConfig";
+import type { ChartQuery } from "../../../utils/chartData";
 import {
   chartElement as el,
   chartResult as result,
@@ -46,6 +47,8 @@ const mountChart = (
   mount(ResultsChart, {
     props: { results: shop, ran: true, ...props },
     attachTo: document.body,
+    // The style dialog renders in place, where the wrapper finds it.
+    global: { stubs: { teleport: true } },
   });
 
 const text = (wrapper: ReturnType<typeof mountChart>, testId: string) =>
@@ -189,7 +192,7 @@ describe("ResultsChart", () => {
     ];
     const wrapper = mountChart({
       results: batch,
-      queryLabels: ["#1 books", "#2 pens"],
+      queries: [{ label: "#1 books" }, { label: "#2 pens" }],
       config: config({ kind: "line", split: { by: "query" } }),
     });
     expect(text(wrapper, "chart-title")).toBe("Count by type, per query");
@@ -271,5 +274,363 @@ describe("ResultsChart", () => {
     await wrapper.vm.$nextTick();
     expect(settings().exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  describe("style", () => {
+    afterEach(() => vi.useRealTimers());
+
+    const fills = (wrapper: ReturnType<typeof mountChart>) =>
+      wrapper
+        .findAll('[data-testid="chart-bar"] path')
+        .map((p) => p.attributes("style"));
+
+    it("shows a custom title and given names", () => {
+      const wrapper = mountChart({
+        config: config({ title: "Stock", names: { book: "Books" } }),
+      });
+      expect(text(wrapper, "chart-title")).toBe("Stock");
+      expect(text(wrapper, "chart-bar")).toContain("Books");
+      const table = wrapper.find('[data-testid="chart-data-table"]');
+      expect(table.find("caption").text()).toBe("Stock");
+      expect(table.findAll("tbody th").map((th) => th.text())).toEqual([
+        "Books",
+        "pen",
+      ]);
+    });
+
+    it("colours bars with the chart colour and picked colours", () => {
+      const wrapper = mountChart({
+        config: config({ color: 2, colors: { pen: 5 } }),
+      });
+      const [book, pen] = fills(wrapper);
+      expect(book).toContain("--graph-palette-3");
+      expect(pen).toContain("--graph-palette-6");
+    });
+
+    it("colours bars by query as their rows, unless picked", () => {
+      const wrapper = mountChart({
+        results: [result([], 3), result([], 1)],
+        queries: [
+          { label: "#1 a", rowId: "a", slot: 4 },
+          { label: "#2 b", rowId: "b" },
+        ],
+        config: config({ groupBy: { by: "query" } }),
+      });
+      const [a, b] = fills(wrapper);
+      expect(a).toContain("--graph-palette-5");
+      expect(b).toContain("--graph-palette-1");
+    });
+
+    it("keeps row colours of bars by query over the chart colour", () => {
+      const wrapper = mountChart({
+        results: [result([], 3), result([], 1)],
+        queries: [
+          { label: "#1 a", rowId: "a", slot: 4 },
+          { label: "#2 b", rowId: "b" },
+        ],
+        config: config({ groupBy: { by: "query" }, color: 2 }),
+      });
+      const [a, b] = fills(wrapper);
+      expect(a).toContain("--graph-palette-5");
+      expect(b).toContain("--graph-palette-3");
+    });
+
+    it("keeps donut slices and lines by query apart from row colours", () => {
+      const queries = [
+        { label: "#1 a", rowId: "a", slot: 1 },
+        { label: "#2 b", rowId: "b" },
+      ];
+      const donut = mountChart({
+        results: [result([], 3), result([], 1)],
+        queries,
+        config: config({ kind: "donut", groupBy: { by: "query" } }),
+      });
+      const slices = donut
+        .findAll('[data-testid="chart-donut"] path')
+        .map((p) => p.attributes("style"));
+      expect(slices[0]).toContain("--graph-palette-2");
+      expect(slices[1]).toContain("--graph-palette-1");
+
+      const lines = mountChart({
+        results: [
+          result([el(1, { type: "book" })]),
+          result([el(2, { type: "pen" })]),
+        ],
+        queries,
+        config: config({ kind: "line", split: { by: "query" } }),
+      }).findAll(".line");
+      expect(lines[0]!.attributes("style")).toContain("--graph-palette-2");
+      expect(lines[1]!.attributes("style")).toContain("--graph-palette-1");
+    });
+
+    it("keeps default colours apart from picked ones", () => {
+      const three = [
+        result([
+          el(1, { type: "a" }),
+          el(2, { type: "a" }),
+          el(3, { type: "a" }),
+          el(4, { type: "b" }),
+          el(5, { type: "b" }),
+          el(6, { type: "c" }),
+        ]),
+      ];
+      // "a" takes the colour "c" had by default: only "c" moves, to the
+      // one "a" left; "b" keeps its own.
+      const slices = mountChart({
+        results: three,
+        config: config({ kind: "donut", colors: { a: 2 } }),
+      })
+        .findAll('[data-testid="chart-donut"] path')
+        .map((p) => p.attributes("style"));
+      expect(slices[0]).toContain("--graph-palette-3");
+      expect(slices[1]).toContain("--graph-palette-2");
+      expect(slices[2]).toContain("--graph-palette-1");
+
+      const lines = mountChart({
+        results: [
+          result([el(1, { type: "book" })]),
+          result([el(2, { type: "pen" })]),
+        ],
+        queries: [
+          { label: "#1 a", rowId: "a" },
+          { label: "#2 b", rowId: "b" },
+        ],
+        config: config({
+          kind: "line",
+          split: { by: "query" },
+          colors: { b: 0 },
+        }),
+      }).findAll(".line");
+      expect(lines[0]!.attributes("style")).toContain("--graph-palette-2");
+      expect(lines[1]!.attributes("style")).toContain("--graph-palette-1");
+    });
+
+    it("offers the chart colour while some bar takes it", async () => {
+      const chartColor = async (queries: ChartQuery[]) => {
+        const wrapper = mountChart({
+          results: [result([], 3), result([], 1)],
+          queries,
+          config: config({ groupBy: { by: "query" } }),
+        });
+        await wrapper
+          .find('[data-testid="chart-style-toggle"]')
+          .trigger("click");
+        return wrapper.find('[data-testid="chart-style-color"]').exists();
+      };
+      expect(
+        await chartColor([
+          { label: "#1 a", rowId: "a", slot: 1 },
+          { label: "#2 b", rowId: "b" },
+        ]),
+      ).toBe(true);
+      expect(
+        await chartColor([
+          { label: "#1 a", rowId: "a", slot: 1 },
+          { label: "#2 b", rowId: "b", slot: 2 },
+        ]),
+      ).toBe(false);
+    });
+
+    it("opens the style in a dialog, closing the compact settings", async () => {
+      const wrapper = mountChart({ compact: true, config: config() });
+      const dialog = () => wrapper.find('[data-testid="chart-style-dialog"]');
+      const openStyle = async () => {
+        await wrapper
+          .find('[data-testid="chart-settings-toggle"]')
+          .trigger("click");
+        await wrapper
+          .find('[data-testid="chart-style-toggle"]')
+          .trigger("click");
+      };
+      await openStyle();
+      expect(dialog().exists()).toBe(true);
+      expect(wrapper.find('[data-testid="chart-settings"]').exists()).toBe(
+        false,
+      );
+      // Edits made in it apply to the chart.
+      await wrapper.find('[data-testid="chart-style-title"]').setValue("Stock");
+      expect(
+        wrapper.emitted<[ChartConfig]>("update:config")?.at(-1)?.[0],
+      ).toEqual(config({ title: "Stock" }));
+      await wrapper.find('[data-testid="chart-style-done"]').trigger("click");
+      expect(dialog().exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it("offers the lines per query, not Other, for colours and names", async () => {
+      const batch = Array.from({ length: 6 }, (_, i) =>
+        result([el(i + 1, { type: "book" })]),
+      );
+      const wrapper = mountChart({
+        results: batch,
+        queries: batch.map((_, i) => ({
+          label: `#${i + 1} q`,
+          rowId: `r${i}`,
+        })),
+        config: config({ kind: "line", split: { by: "query" } }),
+      });
+      await wrapper.find('[data-testid="chart-style-toggle"]').trigger("click");
+      expect(wrapper.findAll(".data-label").map((l) => l.text())).toEqual([
+        "#1 q",
+        "#2 q",
+        "#3 q",
+        "#4 q",
+      ]);
+      wrapper.unmount();
+    });
+
+    it("applies a title typed just before the dialog closes", async () => {
+      vi.useFakeTimers();
+      const wrapper = mountChart({ config: config() });
+      await wrapper.find('[data-testid="chart-style-toggle"]').trigger("click");
+      const title = wrapper.find('[data-testid="chart-style-title"]');
+      (title.element as HTMLInputElement).value = "Stock";
+      await title.trigger("input");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="chart-style-dialog"]').exists()).toBe(
+        false,
+      );
+      expect(
+        wrapper.emitted<[ChartConfig]>("update:config")?.at(-1)?.[0],
+      ).toEqual(config({ title: "Stock" }));
+      wrapper.unmount();
+    });
+
+    it.each([
+      { compact: false, back: "chart-style-toggle" },
+      { compact: true, back: "chart-settings-toggle" },
+    ])(
+      "gives the focus back to where the dialog was opened (compact: $compact)",
+      async ({ compact, back }) => {
+        const wrapper = mountChart({ compact, config: config() });
+        if (compact) {
+          await wrapper
+            .find('[data-testid="chart-settings-toggle"]')
+            .trigger("click");
+        }
+        await wrapper
+          .find('[data-testid="chart-style-toggle"]')
+          .trigger("click");
+        await wrapper.find('[data-testid="chart-style-done"]').trigger("click");
+        await wrapper.vm.$nextTick();
+        expect(
+          (document.activeElement as HTMLElement).getAttribute("data-testid"),
+        ).toBe(back);
+        wrapper.unmount();
+      },
+    );
+
+    it("reads a single line's X labels as they are, not renamed", () => {
+      const wrapper = mountChart({
+        config: config({ kind: "line", names: { book: "Books" } }),
+      });
+      const table = wrapper.find('[data-testid="chart-data-table"]');
+      expect(table.findAll("tbody th").map((th) => th.text())).toEqual([
+        "book",
+        "pen",
+      ]);
+    });
+
+    it("offers no style for groups whose value cannot key one", async () => {
+      const wrapper = mountChart({
+        results: [result([el(1, { type: "" }), el(2, { type: "pen" })])],
+        config: config(),
+      });
+      await wrapper.find('[data-testid="chart-style-toggle"]').trigger("click");
+      expect(wrapper.findAll(".data-label").map((l) => l.text())).toEqual([
+        "pen",
+      ]);
+    });
+
+    it("ignores inherited members as names and colours", () => {
+      const wrapper = mountChart({
+        results: [
+          result([el(1, { type: "constructor" }), el(2, { type: "toString" })]),
+        ],
+        config: config({ names: { book: "Books" }, colors: { book: 1 } }),
+      });
+      expect(text(wrapper, "chart-bar")).toContain("constructor");
+      expect(text(wrapper, "chart-bar")).not.toContain("native code");
+      for (const fill of fills(wrapper)) {
+        expect(fill).toContain("--graph-palette-1)");
+      }
+    });
+
+    it("colours donut slices as picked, else by place", () => {
+      const wrapper = mountChart({
+        config: config({ kind: "donut", colors: { pen: 6 } }),
+      });
+      const slices = wrapper
+        .findAll('[data-testid="chart-donut"] path')
+        .map((p) => p.attributes("style"));
+      expect(slices[0]).toContain("--graph-palette-1");
+      expect(slices[1]).toContain("--graph-palette-7");
+    });
+
+    it("names and colours lines per query; one line takes the chart colour", () => {
+      const batch = [
+        result([el(1, { type: "book" })]),
+        result([el(2, { type: "pen" })]),
+      ];
+      const split = mountChart({
+        results: batch,
+        queries: [
+          { label: "#1 a", rowId: "a" },
+          { label: "#2 b", rowId: "b", slot: 3 },
+        ],
+        config: config({
+          kind: "line",
+          split: { by: "query" },
+          names: { a: "Books" },
+          colors: { a: 5 },
+        }),
+      });
+      const lines = split.findAll(".line");
+      expect(lines[0]!.attributes("style")).toContain("--graph-palette-6");
+      expect(lines[1]!.attributes("style")).toContain("--graph-palette-4");
+      expect(text(split, "chart-line-legend")).toContain("Books");
+      const table = split.find('[data-testid="chart-data-table"]');
+      expect(table.findAll("thead th").map((th) => th.text())).toEqual([
+        "Books",
+        "#2 b",
+      ]);
+
+      const one = mountChart({ config: config({ kind: "line", color: 1 }) });
+      expect(one.find(".line").attributes("style")).toContain(
+        "--graph-palette-2",
+      );
+    });
+
+    it("offers the drawn items for colours and names", async () => {
+      const wrapper = mountChart({ config: config() });
+      await wrapper.find('[data-testid="chart-style-toggle"]').trigger("click");
+      const names = wrapper.findAll('[data-testid="chart-style-name"]');
+      expect(wrapper.findAll(".data-label").map((l) => l.text())).toEqual([
+        "book",
+        "pen",
+      ]);
+      expect(
+        wrapper
+          .find('[data-testid="chart-style-title"]')
+          .attributes("placeholder"),
+      ).toBe("Count by type");
+      await names[0]!.setValue("Books");
+      expect(
+        wrapper.emitted<[ChartConfig]>("update:config")?.at(-1)?.[0],
+      ).toEqual(config({ names: { book: "Books" } }));
+    });
+
+    it("offers no items for a stat or a single line", async () => {
+      for (const kind of ["stat", "line"] as const) {
+        const wrapper = mountChart({ config: config({ kind }) });
+        await wrapper
+          .find('[data-testid="chart-style-toggle"]')
+          .trigger("click");
+        expect(wrapper.find('[data-testid="chart-style-items"]').exists()).toBe(
+          false,
+        );
+      }
+    });
   });
 });

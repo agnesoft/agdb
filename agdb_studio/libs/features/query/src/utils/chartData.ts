@@ -1,12 +1,22 @@
 import type { DbElement, QueryResult } from "@agnesoft/agdb_api";
 import { dbValueToString, dedupeResultElements } from "./graphDataUtils";
-import { maxOf, minOf } from "./chartScale";
+import { distinctSlots, maxOf, minOf } from "./chartScale";
 import {
   dbValueNumber,
   numericValue,
   type ChartAggregate,
   type ChartConfig,
 } from "./chartConfig";
+import type { PaletteSlot } from "./graphColorRules";
+
+/** A query of the batch, as charts by query name and colour it. */
+export type ChartQuery = {
+  label: string;
+  /** Its builder row, which keys its chart colour and name across reruns. */
+  rowId?: string;
+  /** Its row's colour, if set. */
+  slot?: PaletteSlot;
+};
 
 export type ChartPoint = {
   key: string;
@@ -14,6 +24,15 @@ export type ChartPoint = {
   value: number;
   /** The folded groups past the limit, shown in a neutral colour. */
   other?: boolean;
+  /**
+   * What the chart's colours and names are stored under: a group's value,
+   * or a query's row. "Other" has none.
+   */
+  itemKey?: string;
+  /** The colour it has unless one is picked (a query's row colour). */
+  defaultSlot?: PaletteSlot;
+  /** The colour drawn, set by the caller; else the chart's default. */
+  color?: string;
 };
 
 /** How the groups of a line chart are ordered along X. */
@@ -41,6 +60,8 @@ export const OTHER_LABEL = "Other";
 type Group = {
   key: string;
   label: string;
+  itemKey?: string;
+  defaultSlot?: PaletteSlot;
   /** Elements (or, by query, the query's result number). */
   count: number;
   /** The numeric measured values. */
@@ -119,6 +140,7 @@ const groupByProperty = (
     const group = byLabel.get(label) ?? {
       key: label,
       label,
+      itemKey: label,
       count: 0,
       nums: [],
     };
@@ -131,16 +153,23 @@ const groupByProperty = (
   return { groups: [...byLabel.values()], skipped };
 };
 
+/** How query `index` of the batch is labelled, keyed and coloured. */
+const queryItem = (query: ChartQuery | undefined, index: number) => ({
+  label: query?.label ?? `#${index + 1}`,
+  itemKey: query?.rowId ?? `query-${index}`,
+  ...(query?.slot === undefined ? {} : { defaultSlot: query.slot }),
+});
+
 /**
  * The points of a chart of query results. Grouped by query, group `i` is
- * result `i` (labelled `queryLabels[i]`) and its count is the query's result
+ * result `i` (labelled by `queries[i]`) and its count is the query's result
  * number, so counting queries (e.g. `node_count`) chart too. Grouped by a
  * property, elements returned by several queries count once.
  */
 export const computeChart = (
   results: QueryResult[],
   config: ChartConfig,
-  queryLabels: readonly string[] = [],
+  queries: readonly ChartQuery[] = [],
 ): ChartData => {
   const { measure } = config;
   let skipped = 0;
@@ -178,7 +207,7 @@ export const computeChart = (
   } else if (config.groupBy.by === "query") {
     groups = results.map((r, i) => ({
       key: `query-${i}`,
-      label: queryLabels[i] ?? `#${i + 1}`,
+      ...queryItem(queries[i], i),
       count: r.result,
       nums: numsOf(r.elements),
     }));
@@ -217,6 +246,10 @@ export const computeChart = (
     key: group.key,
     label: group.label,
     value,
+    ...(group.itemKey === undefined ? {} : { itemKey: group.itemKey }),
+    ...(group.defaultSlot === undefined
+      ? {}
+      : { defaultSlot: group.defaultSlot }),
   });
   if (valued.length <= max) {
     return { points: valued.map(toPoint), axis, skipped, folded: 0 };
@@ -247,6 +280,8 @@ export type ChartSeries = {
   short: string;
   /** The palette slot; "Other" has none and is drawn neutral. */
   slot?: number;
+  /** As `ChartPoint.itemKey`: the query's row (none for "Other"). */
+  itemKey?: string;
   values: (number | undefined)[];
 };
 
@@ -275,7 +310,7 @@ export const computeSeries = (
   results: QueryResult[],
   key: string,
   measure: ChartConfig["measure"],
-  queryLabels: readonly string[] = [],
+  queries: readonly ChartQuery[] = [],
 ): ChartSeriesData => {
   let skipped = 0;
   type Line = {
@@ -283,21 +318,29 @@ export const computeSeries = (
     label: string;
     short: string;
     slot?: number;
+    itemKey?: string;
     groups: Group[];
   };
+  const shown = results.length <= MAX_SERIES ? results.length : MAX_SERIES - 1;
+  // Only the lines drawn take colours: a query folded into "Other" keeps none.
+  const slots = distinctSlots(
+    results.slice(0, shown).map((_, i) => queries[i]?.slot),
+  );
   const grouped = results.map((r, i): Line => {
     const g = groupByProperty([r], key, measure);
     skipped += g.skipped;
+    const item = queryItem(queries[i], i);
     return {
       key: `query-${i}`,
-      label: queryLabels[i] ?? `#${i + 1}`,
+      label: item.label,
       short: `#${i + 1}`,
-      slot: i,
+      // The query's row colour, else one the other lines do not have.
+      slot: slots[i],
+      itemKey: item.itemKey,
       groups: g.groups,
     };
   });
-  const lines =
-    grouped.length <= MAX_SERIES ? grouped : grouped.slice(0, MAX_SERIES - 1);
+  const lines = grouped.slice(0, shown);
   const rest = grouped.slice(lines.length);
   if (rest.length) {
     const merged = new Map<string, Group>();
@@ -343,6 +386,7 @@ export const computeSeries = (
       label: line.label,
       short: line.short,
       ...(line.slot === undefined ? {} : { slot: line.slot }),
+      ...(line.itemKey === undefined ? {} : { itemKey: line.itemKey }),
       values: xs.map((x) => values.get(x.label)),
     })),
     axis,

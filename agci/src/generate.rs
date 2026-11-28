@@ -1,8 +1,10 @@
 use crate::CIError;
+use crate::project_type::pnpm::PNPM;
 use crate::roundtrip::host_cfg;
 use agplatform::Fs;
 use agplatform::Platform;
 
+use agplatform::Process;
 use agsource::Cfg;
 use agsource::CfgSet;
 use agsource::Namespace;
@@ -38,6 +40,7 @@ use agsource::codegen::ts::RenameShadowed;
 use agsource::codegen::ts::TsConfig;
 use agsource::codegen::ts::UnescapeIdentifiers;
 use std::path::Path;
+use std::process::Command;
 
 /// Where `agci generate` dumps the module after each pass.
 pub(crate) const DUMP_DIR: &str = "target/agci/generate";
@@ -425,6 +428,14 @@ fn emit_php(
     fs.write(Path::new(root).join(PHP_API), php_client.code)?;
     fs.write(Path::new(root).join(PHP_TESTS), php_tests.code)?;
     fs.write(Path::new(root).join(PHP_ROUTES), php_route_tests.code)?;
+
+    platform.process().run_blocking(
+        Command::new(PNPM)
+            .arg("run")
+            .arg("format")
+            .arg("--filter")
+            .arg("agdb_api_php"),
+    )?;
 
     let unsupported: Vec<String> = php_types
         .unsupported

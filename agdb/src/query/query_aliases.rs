@@ -49,14 +49,47 @@ impl From<&String> for QueryAliases {
 mod tests {
     use super::*;
 
-    #[test]
-    fn query_aliases() {
-        let _aliases = QueryAliases::from(vec!["a".to_string()]);
-        let _aliases = QueryAliases::from(&vec!["a".to_string()]);
-        let _aliases = QueryAliases::from(["a", "b"]);
-        let _aliases = QueryAliases::from(["a", "b"].as_slice());
-        let _aliases = QueryAliases::from("a");
-        let _aliases = QueryAliases::from("a".to_string());
-        let _aliases = QueryAliases::from(&"a".to_string());
+    mod query_aliases {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod from {
+                use super::*;
+
+                #[test]
+                fn from_collections_should_convert_each_alias() {
+                    let expected = vec!["a".to_string(), "b".to_string()];
+
+                    assert_eq!(
+                        QueryAliases::from(vec!["a".to_string(), "b".to_string()]).0,
+                        expected
+                    );
+                    assert_eq!(QueryAliases::from(&vec!["a", "b"]).0, expected);
+                    assert_eq!(QueryAliases::from(["a", "b"]).0, expected);
+                    assert_eq!(QueryAliases::from(["a", "b"].as_slice()).0, expected);
+                }
+
+                #[test]
+                fn from_empty_collections_should_be_empty() {
+                    let empty: [&str; 0] = [];
+
+                    assert!(QueryAliases::from(empty).0.is_empty());
+                    assert!(QueryAliases::from(Vec::<String>::new()).0.is_empty());
+                    assert!(QueryAliases::from(empty.as_slice()).0.is_empty());
+                }
+
+                #[test]
+                fn from_single_should_make_one_alias() {
+                    let expected = vec!["a".to_string()];
+
+                    assert_eq!(QueryAliases::from("a").0, expected);
+                    assert_eq!(QueryAliases::from("a".to_string()).0, expected);
+                    assert_eq!(QueryAliases::from(&"a".to_string()).0, expected);
+                }
+            }
+        }
     }
 }

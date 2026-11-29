@@ -99,79 +99,305 @@ impl SearchQueryBuilder for InsertAliasesQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Db;
-    use crate::DbId;
-    use crate::SearchQueryAlgorithm;
-    use crate::query::query_id::QueryId;
-    use crate::query::search_query::SearchQuery;
-    use crate::test_utilities::test_file::TestFile;
+    use crate::QueryBuilder;
+    use crate::query::test_helpers::*;
 
-    #[test]
-    fn search_query_aliases() {
-        let test_file = TestFile::new();
-        let db = Db::new(test_file.file_name()).unwrap();
-
-        db.exec_mut(&crate::InsertNodesQuery {
-            count: 2,
-            values: crate::QueryValues::Single(vec![]),
-            aliases: vec![],
-            ids: QueryIds::Ids(vec![]),
-        })
-        .unwrap();
-
-        let query = InsertAliasesQuery {
-            ids: QueryIds::Search(SearchQuery {
-                algorithm: SearchQueryAlgorithm::Elements,
-                origin: QueryId::Id(DbId(0)),
-                destination: QueryId::Id(DbId(0)),
-                limit: 0,
-                offset: 0,
-                order_by: vec![],
-                conditions: vec![],
-                reverse: false,
-            }),
-            aliases: vec!["alias1".to_string(), "alias2".to_string()],
-        };
-        let result = db.exec_mut(&query).unwrap();
-        assert_eq!(result.result, 2);
-    }
-
-    #[test]
-    fn search_query_aliases_length_mismatch() {
-        let test_file = TestFile::new();
-        let db = Db::new(test_file.file_name()).unwrap();
-
-        db.exec_mut(&crate::InsertNodesQuery {
-            count: 2,
-            values: crate::QueryValues::Single(vec![]),
-            aliases: vec![],
-            ids: QueryIds::Ids(vec![]),
-        })
-        .unwrap();
-
-        let query = InsertAliasesQuery {
-            ids: QueryIds::Search(SearchQuery {
-                algorithm: SearchQueryAlgorithm::Elements,
-                origin: QueryId::Id(DbId(0)),
-                destination: QueryId::Id(DbId(0)),
-                limit: 0,
-                offset: 0,
-                order_by: vec![],
-                conditions: vec![],
-                reverse: false,
-            }),
-            aliases: vec!["only_one".to_string()],
-        };
-        assert!(db.exec_mut(&query).is_err());
-    }
-
-    #[test]
-    #[should_panic]
-    fn missing_search() {
+    fn query(ids: impl Into<QueryIds>, aliases: &[&str]) -> InsertAliasesQuery {
         InsertAliasesQuery {
-            ids: QueryIds::Ids(vec![]),
-            aliases: vec![],
+            ids: ids.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
         }
-        .search_mut();
+    }
+
+    fn search() -> SearchQuery {
+        QueryBuilder::search().elements().where_().node().query()
+    }
+
+    fn aliases(db: &TestDb) -> Vec<(i64, String)> {
+        db.exec(QueryBuilder::select().aliases().query())
+            .unwrap()
+            .elements
+            .iter()
+            .map(|e| (e.id.0, e.values[0].value.to_string()))
+            .collect()
+    }
+
+    mod insert_aliases_query {
+        use super::*;
+
+        #[test]
+        fn insert_aliases_query_should_clone_compare_and_debug_print() {
+            derives(query(1, &["a"]), query(1, &["b"]));
+            derives(query(search(), &["a"]), query(1, &["a"]));
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn insert_aliases_query_should_round_trip_through_agdb_serialize() {
+            agdb_round_trip(&query(1, &["a"]));
+            agdb_round_trip(&query(search(), &["a", "b"]));
+            agdb_round_trip(&query(Vec::<i64>::new(), &[]));
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn insert_aliases_query_should_round_trip_through_serde() {
+            serde_round_trip(&query(1, &["a"]));
+            serde_round_trip(&query(search(), &["a", "b"]));
+        }
+
+        mod query_mut {
+            use super::*;
+
+            mod process {
+                use super::*;
+
+                #[test]
+                fn process_should_survive_read_faults() {
+                    let found = QueryBuilder::search().from("a").limit(1).query();
+
+                    for q in [
+                        query(vec![1, 2], &["x", "y"]),
+                        query("a", &["z"]),
+                        query(found, &["w"]),
+                    ] {
+                        assert_exec_mut_survives_read_faults(q);
+                    }
+                }
+
+                #[test]
+                fn process_ids_should_insert_aliases() {
+                    let db = graph();
+
+                    let result = db.exec_mut(query(vec![1, 3], &["x", "y"])).unwrap();
+
+                    assert_eq!(result.result, 2);
+                    assert!(result.elements.is_empty());
+                    assert_eq!(
+                        aliases(&db),
+                        vec![(2, "b".into()), (1, "x".into()), (3, "y".into())]
+                    );
+                }
+
+                #[test]
+                fn process_by_reference_should_insert_aliases() {
+                    let db = graph();
+                    let query = query(1, &["x"]);
+
+                    let result = db.exec_mut(&query).unwrap();
+
+                    assert_eq!(result.result, 1);
+                    assert!(aliases(&db).contains(&(1, "x".into())));
+                }
+
+                #[test]
+                fn process_aliases_of_ids_should_resolve_to_the_nodes() {
+                    let db = graph();
+
+                    db.exec_mut(query(vec!["a", "c"], &["x", "y"])).unwrap();
+
+                    assert!(aliases(&db).contains(&(1, "x".into())));
+                    assert!(aliases(&db).contains(&(3, "y".into())));
+                }
+
+                #[test]
+                fn process_empty_should_insert_nothing() {
+                    let db = graph();
+                    let before = snapshot(&db);
+
+                    let result = db.exec_mut(query(Vec::<i64>::new(), &[])).unwrap();
+
+                    assert_eq!(result.result, 0);
+                    assert_eq!(snapshot(&db), before);
+                }
+
+                #[test]
+                fn process_existing_alias_should_replace_it() {
+                    let db = graph();
+
+                    db.exec_mut(query(1, &["x"])).unwrap();
+
+                    let all = aliases(&db);
+                    assert!(all.contains(&(1, "x".into())));
+                    assert!(!all.iter().any(|(_, a)| a == "a"));
+                    assert!(db.exec(QueryBuilder::select().ids("a").query()).is_err());
+                    assert_eq!(
+                        db.exec(QueryBuilder::select().ids("x").query())
+                            .unwrap()
+                            .ids(),
+                        vec![crate::DbId(1)]
+                    );
+                }
+
+                #[test]
+                fn process_alias_of_another_node_should_move_it() {
+                    let db = graph();
+
+                    db.exec_mut(query(2, &["a"])).unwrap();
+
+                    assert_eq!(
+                        db.exec(QueryBuilder::select().ids("a").query())
+                            .unwrap()
+                            .ids(),
+                        vec![crate::DbId(2)]
+                    );
+                    assert_eq!(aliases(&db).len(), 2);
+                }
+
+                #[test]
+                fn process_same_node_twice_should_keep_the_last_alias() {
+                    let db = graph();
+
+                    let result = db.exec_mut(query(vec![1, 1], &["x", "y"])).unwrap();
+
+                    assert_eq!(result.result, 2);
+                    assert!(aliases(&db).contains(&(1, "y".into())));
+                    assert!(!aliases(&db).iter().any(|(_, a)| a == "x"));
+                }
+
+                #[test]
+                fn process_search_should_insert_aliases_in_search_order() {
+                    let db = graph();
+                    let mut search = search();
+                    search.limit = 2;
+
+                    let result = db.exec_mut(query(search, &["x", "y"])).unwrap();
+
+                    assert_eq!(result.result, 2);
+                    assert!(aliases(&db).contains(&(1, "x".into())));
+                    assert!(aliases(&db).contains(&(2, "y".into())));
+                }
+
+                #[test]
+                fn process_search_with_wrong_number_of_aliases_should_fail() {
+                    let db = graph();
+
+                    let error = assert_fails_cleanly(
+                        &db,
+                        query(search(), &["x"]),
+                        DbErrorType::NotEnoughData,
+                    );
+
+                    assert_eq!(
+                        error.description,
+                        "Search results (3) must match aliases (1)"
+                    );
+                }
+
+                #[test]
+                fn process_ids_with_wrong_number_of_aliases_should_fail() {
+                    let db = graph();
+
+                    let error = assert_fails_cleanly(
+                        &db,
+                        query(vec![1, 2], &["x"]),
+                        DbErrorType::NotEnoughData,
+                    );
+
+                    assert_eq!(error.description, "Ids (2) must match aliases (1)");
+                    assert_fails_cleanly(&db, query(1, &[]), DbErrorType::NotEnoughData);
+                    assert_fails_cleanly(
+                        &db,
+                        query(Vec::<i64>::new(), &["x"]),
+                        DbErrorType::NotEnoughData,
+                    );
+                }
+
+                #[test]
+                fn process_missing_id_should_fail_without_partial_insert() {
+                    let db = graph();
+
+                    assert_fails_cleanly(
+                        &db,
+                        query(vec![1, 99], &["x", "y"]),
+                        DbErrorType::NotFound,
+                    );
+                    assert_fails_cleanly(
+                        &db,
+                        query(vec![1, 0], &["x", "y"]),
+                        DbErrorType::NotFound,
+                    );
+                    assert_fails_cleanly(
+                        &db,
+                        query(vec!["a", "missing"], &["x", "y"]),
+                        DbErrorType::NotFound,
+                    );
+                }
+
+                #[test]
+                fn process_empty_alias_should_fail_without_partial_insert() {
+                    let db = graph();
+
+                    let error = assert_fails_cleanly(
+                        &db,
+                        query(vec![1, 2], &["x", ""]),
+                        DbErrorType::NotAllowed,
+                    );
+
+                    assert_eq!(error.description, "Empty alias is not allowed");
+                }
+
+                #[test]
+                fn process_edge_id_should_fail() {
+                    let db = graph();
+
+                    let error =
+                        assert_fails_cleanly(&db, query(-1, &["x"]), DbErrorType::NotAllowed);
+
+                    assert_eq!(error.description, "Edges cannot have aliases: 'x' on '-1'");
+                }
+
+                #[test]
+                fn process_failed_in_transaction_should_roll_back_earlier_queries() {
+                    let db = graph();
+                    let before = snapshot(&db);
+
+                    let result = db.transaction_mut(|t| {
+                        t.exec_mut(query(1, &["x"])).unwrap();
+                        t.exec_mut(query(99, &["y"])).map(|_| ())
+                    });
+
+                    assert!(result.is_err());
+                    assert_eq!(snapshot(&db), before);
+                }
+
+                #[test]
+                fn process_should_roll_back() {
+                    let db = graph();
+
+                    assert_rolls_back(&db, query(vec![1, 2], &["x", "y"]));
+                    assert_rolls_back(&db, query(search(), &["x", "y", "z"]));
+                }
+            }
+        }
+
+        mod search_query_builder {
+            use super::*;
+
+            mod search_mut {
+                use super::*;
+
+                #[test]
+                fn search_mut_should_give_access_to_the_search() {
+                    let mut query = query(search(), &[]);
+
+                    query.search_mut().limit = 3;
+
+                    assert_eq!(
+                        query.ids,
+                        QueryIds::Search(SearchQuery {
+                            limit: 3,
+                            ..search()
+                        })
+                    );
+                }
+
+                #[test]
+                #[should_panic(expected = "Expected search query")]
+                fn search_mut_without_search_should_panic() {
+                    query(1, &[]).search_mut();
+                }
+            }
+        }
     }
 }

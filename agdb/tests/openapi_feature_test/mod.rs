@@ -45,10 +45,14 @@ use utoipa::OpenApi;
 )))]
 pub(crate) struct Api;
 
-#[test]
-fn generate_openapi_schema() {
-    let _test_file = TestFile::from("test_schema.json");
-    let schema = Api::openapi().to_pretty_json().unwrap();
-    let mut file = File::create("test_schema.json").unwrap();
-    file.write_all(schema.as_bytes()).unwrap();
+mod query_type {
+    use super::*;
+
+    #[test]
+    fn query_type_openapi_should_generate_openapi_schema() {
+        let _test_file = TestFile::from("test_schema.json");
+        let schema = Api::openapi().to_pretty_json().unwrap();
+        let mut file = File::create("test_schema.json").unwrap();
+        file.write_all(schema.as_bytes()).unwrap();
+    }
 }

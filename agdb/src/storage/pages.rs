@@ -451,12 +451,13 @@ impl<S: StorageData> Drop for Writer<'_, S> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::DbErrorType;
     use crate::storage::DEFAULT_OVERLAY_LIMIT;
     use crate::storage::SyncMode;
     use crate::storage::file_storage::FileStorageImpl;
     use crate::storage::file_storage_memory_mapped::FileStorageMemoryMappedImpl;
     use crate::storage::memory_storage::MemoryStorageImpl;
-    use crate::storage::storage_simulator::tests::TestSimulator;
+    use crate::storage::storage_simulator::TestSimulator;
     use agplatform::Platform;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_fs::FsOp;
@@ -467,7 +468,100 @@ pub(crate) mod tests {
     const NAME: &str = "/db";
     const WAL: &str = "/.db";
 
-    type TestFileStorage = FileStorageImpl<TestPlatform>;
+    /// A file storage that cannot grow past `limit` like a bounded memory
+    /// storage, so that one `Writer` instance reaches every failure.
+    struct Limited {
+        inner: FileStorageImpl<TestPlatform>,
+        limit: u64,
+    }
+
+    type TestFileStorage = Limited;
+
+    impl Limited {
+        fn read_all(&mut self) -> Result<Vec<u8>, DbError> {
+            self.inner.read_all()
+        }
+    }
+
+    impl StorageData for Limited {
+        fn backup(&self, name: &str) -> Result<(), DbError> {
+            self.inner.backup(name)
+        }
+
+        fn copy(&self, name: &str) -> Result<Self, DbError> {
+            self.inner.copy(name).map(|inner| Self {
+                inner,
+                limit: self.limit,
+            })
+        }
+
+        fn check_len(&self, len: u64) -> Result<(), DbError> {
+            if len > self.limit {
+                return Err(DbError::storage(DbErrorType::NotAllowed, "limit"));
+            }
+
+            Ok(())
+        }
+
+        fn flush(&mut self) -> Result<(), DbError> {
+            self.inner.flush()
+        }
+
+        fn len(&self) -> u64 {
+            self.inner.len()
+        }
+
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+
+        fn new(name: &str) -> Result<Self, DbError> {
+            FileStorageImpl::new(name).map(|inner| Self {
+                inner,
+                limit: u64::MAX,
+            })
+        }
+
+        fn overlay_limit(&self) -> u64 {
+            self.inner.overlay_limit()
+        }
+
+        fn read(&self, pos: u64, value_len: u64) -> Result<StorageSlice<'_>, DbError> {
+            self.inner.read(pos, value_len)
+        }
+
+        fn recover_from_wal(&mut self) -> Result<(), DbError> {
+            self.inner.recover_from_wal()
+        }
+
+        fn rename(&mut self, new_name: &str) -> Result<(), DbError> {
+            self.inner.rename(new_name)
+        }
+
+        fn resize(&mut self, new_len: u64) -> Result<(), DbError> {
+            self.inner.resize(new_len)
+        }
+
+        fn set_overlay_limit(&mut self, limit: u64) {
+            self.inner.set_overlay_limit(limit);
+        }
+
+        fn set_sync_mode(&mut self, mode: SyncMode) {
+            self.inner.set_sync_mode(mode);
+        }
+
+        fn sync(&mut self) -> Result<(), DbError> {
+            self.inner.sync()
+        }
+
+        fn sync_mode(&self) -> SyncMode {
+            self.inner.sync_mode()
+        }
+
+        fn write(&mut self, pos: u64, bytes: &[u8]) -> Result<(), DbError> {
+            self.inner.write(pos, bytes)
+        }
+    }
 
     fn platform() -> Arc<TestPlatform> {
         Arc::new(test_platform())
@@ -487,7 +581,10 @@ pub(crate) mod tests {
         len: usize,
         limit: u64,
     ) -> TestFileStorage {
-        let mut storage = FileStorageImpl::with_platform(platform.clone(), name).unwrap();
+        let mut storage = Limited {
+            inner: FileStorageImpl::with_platform(platform.clone(), name).unwrap(),
+            limit: u64::MAX,
+        };
         storage.write(0, &bytes(len)).unwrap();
         storage.flush().unwrap();
         storage.set_overlay_limit(limit);
@@ -688,6 +785,30 @@ pub(crate) mod tests {
             use super::*;
 
             #[test]
+            fn new_with_limited_storage_should_delegate_to_file_storage_and_bound_growth() {
+                let platform = platform();
+                let mut storage = file(&platform, 10, DEFAULT_OVERLAY_LIMIT);
+                storage.limit = 20;
+                storage.set_sync_mode(SyncMode::Commit);
+
+                let mut copy = storage.copy("/copy").unwrap();
+                copy.rename("/renamed").unwrap();
+                copy.resize(5).unwrap();
+                storage.sync().unwrap();
+                storage.backup("/backup").unwrap();
+                let created = Limited::new("/created").unwrap();
+
+                assert_eq!(copy.name(), "/renamed");
+                assert_eq!(copy.len(), 5);
+                assert_eq!(copy.limit, 20);
+                assert_eq!(created.limit, u64::MAX);
+                assert_eq!(storage.sync_mode(), SyncMode::Commit);
+                assert_eq!(storage.overlay_limit(), DEFAULT_OVERLAY_LIMIT);
+                assert!(storage.check_len(20).is_ok());
+                assert!(storage.check_len(21).is_err());
+            }
+
+            #[test]
             fn new_should_view_storage_bytes() {
                 let platform = platform();
                 let mut storage = file(&platform, 3000, DEFAULT_OVERLAY_LIMIT);
@@ -731,6 +852,20 @@ pub(crate) mod tests {
 
         mod commit {
             use super::*;
+
+            #[test]
+            fn commit_past_storage_limit_should_fail_and_keep_storage() {
+                let platform = platform();
+                let mut storage = file(&platform, 3000, DEFAULT_OVERLAY_LIMIT);
+                storage.limit = 3000;
+                let mut overlay = Overlay::new(DEFAULT_PAGE_SHIFT);
+                let mut writer = Writer::new(&mut storage, &mut overlay).unwrap();
+                writer.set_len(4000);
+
+                assert!(writer.commit().is_err());
+
+                assert_eq!(committed(&storage), bytes(3000));
+            }
 
             #[test]
             fn commit_should_write_pages_to_storage() {
@@ -1023,6 +1158,19 @@ pub(crate) mod tests {
 
             mod write {
                 use super::*;
+
+                #[test]
+                fn write_past_storage_limit_should_fail_and_keep_storage() {
+                    let platform = platform();
+                    let mut storage = file(&platform, 3000, DEFAULT_OVERLAY_LIMIT);
+                    storage.limit = 3000;
+                    let mut overlay = Overlay::new(DEFAULT_PAGE_SHIFT);
+                    let mut writer = Writer::new(&mut storage, &mut overlay).unwrap();
+                    writer.set_len(4000);
+
+                    assert!(writer.write(3500, &[1]).is_err());
+                    assert!(writer.write(2999, &[1]).is_ok());
+                }
 
                 #[test]
                 fn write_should_span_pages() {

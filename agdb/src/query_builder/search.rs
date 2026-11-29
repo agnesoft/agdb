@@ -789,3 +789,778 @@ impl<T: SearchQueryBuilder> SearchIndexOrderBy<T> {
         WhereFilter::new(self.0)
     }
 }
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+    use crate::DbKeyOrder;
+    use crate::QueryBuilder;
+    use crate::QueryIds;
+    use crate::SelectValuesQuery;
+    use crate::query_builder::test_helpers::*;
+
+    fn base() -> SearchQuery {
+        SearchQuery::new()
+    }
+
+    fn orders() -> Vec<DbKeyOrder> {
+        vec![DbKeyOrder::Desc("k".into()), DbKeyOrder::Asc("l".into())]
+    }
+
+    fn index_condition(key: &str, value: i64) -> QueryCondition {
+        QueryCondition {
+            data: QueryConditionData::KeyValue(KeyValueComparison {
+                key: key.into(),
+                value: Comparison::Equal(value.into()),
+            }),
+            logic: QueryConditionLogic::And,
+            modifier: QueryConditionModifier::None,
+        }
+    }
+
+    fn select_values() -> Search<SelectValuesQuery> {
+        QueryBuilder::select().search()
+    }
+
+    mod search_query_builder {
+        use super::*;
+
+        mod search_mut {
+            use super::*;
+
+            #[test]
+            fn search_mut_should_give_access_to_the_search_query() {
+                let mut query = SearchQuery::new();
+
+                query.search_mut().limit = 4;
+
+                assert_eq!(query.limit, 4);
+            }
+        }
+    }
+
+    mod search {
+        use super::*;
+
+        mod breadth_first {
+            use super::*;
+
+            #[test]
+            fn breadth_first_should_set_the_algorithm() {
+                let query = QueryBuilder::search().breadth_first().from(1).query();
+
+                assert_eq!(query.algorithm, SearchQueryAlgorithm::BreadthFirst);
+            }
+        }
+
+        mod depth_first {
+            use super::*;
+
+            #[test]
+            fn depth_first_should_set_the_algorithm() {
+                let query = QueryBuilder::search().depth_first().from(1).query();
+
+                assert_eq!(
+                    query,
+                    SearchQuery {
+                        algorithm: SearchQueryAlgorithm::DepthFirst,
+                        origin: 1.into(),
+                        ..base()
+                    }
+                );
+            }
+
+            #[test]
+            fn depth_first_should_search_the_same_on_every_storage() {
+                let query = QueryBuilder::search().depth_first().from("a").query();
+
+                assert_eq!(exec_on_every_storage(&query).unwrap().result, 6);
+            }
+        }
+
+        mod elements {
+            use super::*;
+
+            #[test]
+            fn elements_should_set_the_algorithm() {
+                let query = QueryBuilder::search().elements().query();
+
+                assert_eq!(
+                    query,
+                    SearchQuery {
+                        algorithm: SearchQueryAlgorithm::Elements,
+                        ..base()
+                    }
+                );
+            }
+
+            #[test]
+            fn elements_should_return_all_elements_on_every_storage() {
+                let query = QueryBuilder::search().elements().query();
+
+                assert_eq!(exec_on_every_storage(&query).unwrap().ids().len(), 6);
+            }
+        }
+
+        mod index {
+            use super::*;
+
+            #[test]
+            fn index_should_defer_the_algorithm_until_value() {
+                let index = QueryBuilder::search().index("k");
+
+                assert_eq!(index.index, "k".into());
+                assert_eq!(index.query, base());
+            }
+        }
+
+        mod from {
+            use super::*;
+
+            #[test]
+            fn from_should_set_origin() {
+                let query = QueryBuilder::search().from("a").query();
+
+                assert_eq!(
+                    query,
+                    SearchQuery {
+                        origin: "a".into(),
+                        ..base()
+                    }
+                );
+            }
+        }
+
+        mod to {
+            use super::*;
+
+            #[test]
+            fn to_should_set_destination() {
+                let query = QueryBuilder::search().to(3).query();
+
+                assert_eq!(
+                    query,
+                    SearchQuery {
+                        destination: 3.into(),
+                        ..base()
+                    }
+                );
+            }
+        }
+    }
+
+    mod search_algorithm {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[test]
+            fn from_should_set_origin_without_reverse() {
+                let query = QueryBuilder::search().depth_first().from(2).query();
+
+                assert_eq!(query.origin, 2.into());
+                assert!(!query.reverse);
+            }
+        }
+
+        mod to {
+            use super::*;
+
+            #[test]
+            fn to_should_set_destination() {
+                let query = QueryBuilder::search().depth_first().to(3).query();
+
+                assert_eq!(query.destination, 3.into());
+                assert_eq!(query.algorithm, SearchQueryAlgorithm::DepthFirst);
+            }
+        }
+    }
+
+    mod search_from {
+        use super::*;
+
+        mod limit {
+            use super::*;
+
+            #[test]
+            fn limit_should_set_limit() {
+                assert_eq!(QueryBuilder::search().from(1).limit(5).query().limit, 5);
+            }
+        }
+
+        mod offset {
+            use super::*;
+
+            #[test]
+            fn offset_should_set_offset() {
+                assert_eq!(QueryBuilder::search().from(1).offset(5).query().offset, 5);
+            }
+        }
+
+        mod order_by {
+            use super::*;
+
+            #[test]
+            fn order_by_should_set_order_by_from_any_conversion() {
+                assert_eq!(
+                    QueryBuilder::search()
+                        .from(1)
+                        .order_by(orders())
+                        .query()
+                        .order_by,
+                    orders()
+                );
+                assert_eq!(
+                    QueryBuilder::search()
+                        .from(1)
+                        .order_by(DbKeyOrder::Asc("k".into()))
+                        .query()
+                        .order_by,
+                    vec![DbKeyOrder::Asc("k".into())]
+                );
+            }
+        }
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SearchFrom(base()).query(), base());
+            }
+        }
+
+        mod to {
+            use super::*;
+
+            #[test]
+            fn to_should_set_destination_without_reverse() {
+                let query = QueryBuilder::search().from(1).to(3).query();
+
+                assert_eq!(query.origin, 1.into());
+                assert_eq!(query.destination, 3.into());
+                assert!(!query.reverse);
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_start_conditions() {
+                let query = QueryBuilder::search().from(1).where_().node().query();
+
+                assert_eq!(query.conditions.len(), 1);
+            }
+        }
+    }
+
+    mod search_order_by {
+        use super::*;
+
+        mod limit {
+            use super::*;
+
+            #[test]
+            fn limit_should_set_limit_after_order_by() {
+                let query = QueryBuilder::search()
+                    .from(1)
+                    .order_by(orders())
+                    .limit(3)
+                    .query();
+
+                assert_eq!(query.limit, 3);
+                assert_eq!(query.order_by, orders());
+            }
+        }
+
+        mod offset {
+            use super::*;
+
+            #[test]
+            fn offset_should_set_offset_after_order_by() {
+                let query = QueryBuilder::search()
+                    .from(1)
+                    .order_by(orders())
+                    .offset(3)
+                    .query();
+
+                assert_eq!(query.offset, 3);
+            }
+        }
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SearchOrderBy(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_start_conditions_after_order_by() {
+                let query = QueryBuilder::search()
+                    .from(1)
+                    .order_by(orders())
+                    .where_()
+                    .edge()
+                    .query();
+
+                assert_eq!(query.conditions.len(), 1);
+                assert_eq!(query.order_by, orders());
+            }
+        }
+    }
+
+    mod search_to {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[test]
+            fn from_should_set_origin_and_reverse() {
+                let query = QueryBuilder::search().to(3).from(1).query();
+
+                assert_eq!(query.origin, 1.into());
+                assert_eq!(query.destination, 3.into());
+                assert!(query.reverse);
+            }
+        }
+
+        mod limit {
+            use super::*;
+
+            #[test]
+            fn limit_should_set_limit() {
+                assert_eq!(QueryBuilder::search().to(1).limit(2).query().limit, 2);
+            }
+        }
+
+        mod offset {
+            use super::*;
+
+            #[test]
+            fn offset_should_set_offset() {
+                assert_eq!(QueryBuilder::search().to(1).offset(2).query().offset, 2);
+            }
+        }
+
+        mod order_by {
+            use super::*;
+
+            #[test]
+            fn order_by_should_set_order_by() {
+                assert_eq!(
+                    QueryBuilder::search()
+                        .to(1)
+                        .order_by(orders())
+                        .query()
+                        .order_by,
+                    orders()
+                );
+            }
+        }
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SearchTo(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_start_conditions() {
+                assert_eq!(
+                    QueryBuilder::search()
+                        .to(1)
+                        .where_()
+                        .node()
+                        .query()
+                        .conditions
+                        .len(),
+                    1
+                );
+            }
+        }
+    }
+
+    mod select_limit {
+        use super::*;
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SelectLimit(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_keep_the_limit_and_add_conditions() {
+                let query = QueryBuilder::search()
+                    .from(1)
+                    .limit(2)
+                    .where_()
+                    .node()
+                    .query();
+
+                assert_eq!(query.limit, 2);
+                assert_eq!(query.conditions.len(), 1);
+            }
+        }
+    }
+
+    mod select_offset {
+        use super::*;
+
+        mod limit {
+            use super::*;
+
+            #[test]
+            fn limit_should_set_limit_after_offset() {
+                let query = QueryBuilder::search().from(1).offset(4).limit(2).query();
+
+                assert_eq!((query.offset, query.limit), (4, 2));
+            }
+        }
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SelectOffset(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_keep_the_offset_and_add_conditions() {
+                let query = QueryBuilder::search()
+                    .from(1)
+                    .offset(2)
+                    .where_()
+                    .node()
+                    .query();
+
+                assert_eq!(query.offset, 2);
+                assert_eq!(query.conditions.len(), 1);
+            }
+        }
+    }
+
+    mod search_index {
+        use super::*;
+
+        mod value {
+            use super::*;
+
+            #[test]
+            fn value_should_set_index_algorithm_and_condition() {
+                let query = QueryBuilder::search().index("k").value(1).query();
+
+                assert_eq!(
+                    query,
+                    SearchQuery {
+                        algorithm: SearchQueryAlgorithm::Index,
+                        conditions: vec![index_condition("k", 1)],
+                        ..base()
+                    }
+                );
+            }
+
+            #[test]
+            fn value_without_the_index_should_fail_on_every_storage() {
+                let query = QueryBuilder::search().index("k").value(2).query();
+
+                assert_eq!(
+                    exec_on_every_storage(&query).unwrap_err().2,
+                    "Index 'k' not found"
+                );
+            }
+
+            #[test]
+            fn value_should_find_indexed_elements() {
+                let db = crate::DbMemory::new("search_index_value").unwrap();
+                db.exec_mut(
+                    QueryBuilder::insert()
+                        .nodes()
+                        .values([[("k", 1).into()], [("k", 2).into()], [("k", 2).into()]])
+                        .query(),
+                )
+                .unwrap();
+                db.exec_mut(QueryBuilder::insert().index("k").query())
+                    .unwrap();
+
+                let found = db
+                    .exec(QueryBuilder::search().index("k").value(2).query())
+                    .unwrap();
+                let limited = db
+                    .exec(QueryBuilder::search().index("k").value(2).limit(1).query())
+                    .unwrap();
+                let missing = db
+                    .exec(QueryBuilder::search().index("k").value(3).query())
+                    .unwrap();
+
+                assert_eq!(found.ids(), vec![crate::DbId(2), crate::DbId(3)]);
+                assert_eq!(limited.ids(), vec![crate::DbId(2)]);
+                assert!(missing.elements.is_empty());
+            }
+
+            #[test]
+            fn value_should_work_with_other_query_types() {
+                let query = select_values().index("k").value(1).query();
+
+                assert_eq!(
+                    query.ids,
+                    QueryIds::Search(SearchQuery {
+                        algorithm: SearchQueryAlgorithm::Index,
+                        conditions: vec![index_condition("k", 1)],
+                        ..base()
+                    })
+                );
+            }
+        }
+    }
+
+    mod search_index_value {
+        use super::*;
+
+        mod limit {
+            use super::*;
+
+            #[test]
+            fn limit_should_set_limit() {
+                assert_eq!(
+                    QueryBuilder::search()
+                        .index("k")
+                        .value(1)
+                        .limit(2)
+                        .query()
+                        .limit,
+                    2
+                );
+            }
+        }
+
+        mod offset {
+            use super::*;
+
+            #[test]
+            fn offset_should_set_offset() {
+                assert_eq!(
+                    QueryBuilder::search()
+                        .index("k")
+                        .value(1)
+                        .offset(2)
+                        .query()
+                        .offset,
+                    2
+                );
+            }
+        }
+
+        mod order_by {
+            use super::*;
+
+            #[test]
+            fn order_by_should_set_order_by() {
+                assert_eq!(
+                    QueryBuilder::search()
+                        .index("k")
+                        .value(1)
+                        .order_by(orders())
+                        .query()
+                        .order_by,
+                    orders()
+                );
+            }
+        }
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SearchIndexValue(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_append_filter_after_the_index_condition() {
+                let query = QueryBuilder::search()
+                    .index("k")
+                    .value(1)
+                    .where_()
+                    .node()
+                    .query();
+
+                assert_eq!(query.conditions.len(), 2);
+                assert_eq!(query.conditions[0], index_condition("k", 1));
+            }
+        }
+    }
+
+    mod select_index_limit {
+        use super::*;
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SelectIndexLimit(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_append_filter_after_the_index_condition() {
+                let query = QueryBuilder::search()
+                    .index("k")
+                    .value(1)
+                    .limit(3)
+                    .where_()
+                    .node()
+                    .query();
+
+                assert_eq!(query.limit, 3);
+                assert_eq!(query.conditions.len(), 2);
+            }
+        }
+    }
+
+    mod select_index_offset {
+        use super::*;
+
+        mod limit {
+            use super::*;
+
+            #[test]
+            fn limit_should_set_limit_after_offset() {
+                let query = QueryBuilder::search()
+                    .index("k")
+                    .value(1)
+                    .offset(1)
+                    .limit(2)
+                    .query();
+
+                assert_eq!((query.offset, query.limit), (1, 2));
+            }
+        }
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SelectIndexOffset(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_append_filter_after_the_index_condition() {
+                let query = QueryBuilder::search()
+                    .index("k")
+                    .value(1)
+                    .offset(3)
+                    .where_()
+                    .node()
+                    .query();
+
+                assert_eq!(query.offset, 3);
+                assert_eq!(query.conditions.len(), 2);
+            }
+        }
+    }
+
+    mod search_index_order_by {
+        use super::*;
+
+        mod limit {
+            use super::*;
+
+            #[test]
+            fn limit_should_set_limit_after_order_by() {
+                let query = QueryBuilder::search()
+                    .index("k")
+                    .value(1)
+                    .order_by(orders())
+                    .limit(2)
+                    .query();
+
+                assert_eq!(query.limit, 2);
+                assert_eq!(query.order_by, orders());
+            }
+        }
+
+        mod offset {
+            use super::*;
+
+            #[test]
+            fn offset_should_set_offset_after_order_by() {
+                let query = QueryBuilder::search()
+                    .index("k")
+                    .value(1)
+                    .order_by(orders())
+                    .offset(2)
+                    .query();
+
+                assert_eq!(query.offset, 2);
+            }
+        }
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                assert_eq!(SearchIndexOrderBy(base()).query(), base());
+            }
+        }
+
+        mod where_ {
+            use super::*;
+
+            #[test]
+            fn where__should_append_filter_after_the_index_condition() {
+                let query = QueryBuilder::search()
+                    .index("k")
+                    .value(1)
+                    .order_by(orders())
+                    .where_()
+                    .node()
+                    .query();
+
+                assert_eq!(query.conditions.len(), 2);
+                assert_eq!(query.order_by, orders());
+            }
+        }
+    }
+}

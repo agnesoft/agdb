@@ -427,9 +427,9 @@ mod tests {
     use crate::storage::pages::DEFAULT_PAGE_SHIFT;
     use crate::storage::pages::Reader;
     use crate::storage::pages::tests::XorShift;
-    use crate::storage::storage_simulator::tests::SCALE;
-    use crate::storage::storage_simulator::tests::Scale;
-    use crate::storage::storage_simulator::tests::Simulation;
+    use crate::storage::storage_simulator::SCALE;
+    use crate::storage::storage_simulator::Scale;
+    use crate::storage::storage_simulator::Simulation;
     use std::collections::BTreeMap;
     use std::collections::BTreeSet;
 

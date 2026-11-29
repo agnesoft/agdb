@@ -639,9 +639,9 @@ pub(crate) mod tests {
     use crate::storage::pages::Reader;
     use crate::storage::pages::Writer;
     use crate::storage::pages::tests::XorShift;
-    use crate::storage::storage_simulator::tests::SCALE;
-    use crate::storage::storage_simulator::tests::Scale;
-    use crate::storage::storage_simulator::tests::Simulation;
+    use crate::storage::storage_simulator::SCALE;
+    use crate::storage::storage_simulator::Scale;
+    use crate::storage::storage_simulator::Simulation;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_platform;
     use std::cell::Cell;

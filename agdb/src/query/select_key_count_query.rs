@@ -24,18 +24,7 @@ impl Query for SelectKeyCountQuery {
         let mut result = QueryResult::default();
         let mut total_count = 0_u64;
 
-        let db_ids = match &self.0 {
-            QueryIds::Ids(ids) => {
-                let mut db_ids = Vec::with_capacity(ids.len());
-
-                for query_id in ids {
-                    db_ids.push(db.db_id(query_id)?);
-                }
-
-                db_ids
-            }
-            QueryIds::Search(search_query) => search_query.search(db)?,
-        };
+        let db_ids = self.0.db_ids(db)?;
 
         result.elements.reserve(db_ids.len());
 
@@ -72,10 +61,196 @@ impl SearchQueryBuilder for SelectKeyCountQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DbErrorType;
+    use crate::QueryBuilder;
+    use crate::query::test_helpers::*;
 
-    #[test]
-    #[should_panic]
-    fn missing_search() {
-        SelectKeyCountQuery(QueryIds::Ids(vec![])).search_mut();
+    fn select(ids: impl Into<QueryIds>) -> SelectKeyCountQuery {
+        SelectKeyCountQuery(ids.into())
+    }
+
+    fn nodes() -> SearchQuery {
+        QueryBuilder::search().elements().where_().node().query()
+    }
+
+    fn counts(result: &QueryResult) -> Vec<u64> {
+        result
+            .elements
+            .iter()
+            .map(|e| e.values[0].value.to_u64().unwrap())
+            .collect()
+    }
+
+    mod select_key_count_query {
+        use super::*;
+
+        #[test]
+        fn select_key_count_query_should_clone_compare_and_debug_print() {
+            derives(select(1), select(2));
+            derives(select(nodes()), select(1));
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn select_key_count_query_should_round_trip_through_agdb_serialize() {
+            agdb_round_trip(&select(vec![1, 2]));
+            agdb_round_trip(&select(nodes()));
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn select_key_count_query_should_round_trip_through_serde() {
+            serde_round_trip(&select(vec![1, 2]));
+            serde_round_trip(&select(nodes()));
+        }
+
+        mod query {
+            use super::*;
+
+            mod process {
+                use super::*;
+
+                #[test]
+                fn process_should_survive_read_faults() {
+                    for q in [select(vec![1, 2, -1]), select(nodes())] {
+                        assert_exec_survives_read_faults(q);
+                    }
+                }
+
+                #[test]
+                fn process_should_count_keys_per_element_and_in_total() {
+                    let db = graph();
+
+                    let result = db.exec(select(vec![1, 2, 3, -1, -3])).unwrap();
+
+                    assert_eq!(counts(&result), vec![1, 2, 0, 1, 0]);
+                    assert_eq!(result.result, 4);
+                    assert_eq!(ids(&result), vec![1, 2, 3, -1, -3]);
+                    assert_eq!(result.elements[0].values[0].key, "key_count".into());
+                }
+
+                #[test]
+                fn process_by_reference_should_count_keys() {
+                    let db = graph();
+                    let query = select("b");
+
+                    let result = db.exec(&query).unwrap();
+
+                    assert_eq!(result.result, 2);
+                    assert_eq!(db.exec(query).unwrap(), result);
+                }
+
+                #[test]
+                fn process_should_not_count_the_alias() {
+                    let db = graph();
+
+                    let result = db.exec(select("c")).unwrap();
+
+                    assert_eq!(result.result, 0);
+                }
+
+                #[test]
+                fn process_empty_ids_should_return_nothing() {
+                    let db = graph();
+
+                    let result = db.exec(select(Vec::<i64>::new())).unwrap();
+
+                    assert_eq!(result, QueryResult::default());
+                }
+
+                #[test]
+                fn process_duplicate_ids_should_count_each_occurrence() {
+                    let db = graph();
+
+                    let result = db.exec(select(vec![2, 2])).unwrap();
+
+                    assert_eq!(result.result, 4);
+                }
+
+                #[test]
+                fn process_should_follow_value_changes() {
+                    let db = graph();
+
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .values([[("new", 1).into()]])
+                            .ids(3)
+                            .query(),
+                    )
+                    .unwrap();
+                    db.exec_mut(QueryBuilder::remove().values(["k", "l"]).ids(2).query())
+                        .unwrap();
+
+                    let result = db.exec(select(vec![2, 3])).unwrap();
+                    assert_eq!(counts(&result), vec![0, 1]);
+                }
+
+                #[test]
+                fn process_missing_ids_should_fail() {
+                    let db = graph();
+
+                    for query in [
+                        select(99),
+                        select(0),
+                        select("missing"),
+                        select(vec![1, 99]),
+                    ] {
+                        let error = db.exec(&query).unwrap_err();
+
+                        assert_eq!(error.ty, DbErrorType::NotFound, "query: {query:?}");
+                    }
+                }
+
+                #[test]
+                fn process_search_should_count_the_found_elements() {
+                    let db = graph();
+
+                    let result = db.exec(select(nodes())).unwrap();
+
+                    assert_eq!(counts(&result), vec![1, 2, 0]);
+                    assert_eq!(result.result, 3);
+                }
+
+                #[test]
+                fn process_failing_search_should_fail() {
+                    let db = graph();
+
+                    let error = db
+                        .exec(select(QueryBuilder::search().from("missing").query()))
+                        .unwrap_err();
+
+                    assert_eq!(error.ty, DbErrorType::NotFound);
+                }
+            }
+        }
+
+        mod search_query_builder {
+            use super::*;
+
+            mod search_mut {
+                use super::*;
+
+                #[test]
+                fn search_mut_should_give_access_to_the_search() {
+                    let mut query = select(nodes());
+
+                    query.search_mut().limit = 3;
+
+                    assert_eq!(
+                        query.0,
+                        QueryIds::Search(SearchQuery {
+                            limit: 3,
+                            ..nodes()
+                        })
+                    );
+                }
+
+                #[test]
+                #[should_panic(expected = "Expected search query")]
+                fn search_mut_without_search_should_panic() {
+                    select(1).search_mut();
+                }
+            }
+        }
     }
 }

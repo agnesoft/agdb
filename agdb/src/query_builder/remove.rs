@@ -214,3 +214,278 @@ impl Remove {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DbKeyValue;
+    use crate::QueryBuilder;
+    use crate::RemoveIndexQuery;
+    use crate::SelectValuesQuery;
+    use crate::query_builder::test_helpers::*;
+
+    fn kv(v: i64) -> Vec<DbKeyValue> {
+        vec![("k", v).into()]
+    }
+
+    fn amended(values: QueryValues, amend: Amend) -> InsertValuesQuery {
+        InsertValuesQuery {
+            ids: QueryIds::Ids(vec![1.into()]),
+            values,
+            amend,
+        }
+    }
+
+    mod remove {
+        use super::*;
+
+        mod aliases {
+            use super::*;
+
+            #[test]
+            fn aliases_should_build_remove_aliases_query() {
+                assert_eq!(
+                    QueryBuilder::remove().aliases(["a", "b"]).query(),
+                    RemoveAliasesQuery(vec!["a".into(), "b".into()])
+                );
+            }
+
+            #[test]
+            fn aliases_should_remove_aliases_on_every_storage() {
+                let query = QueryBuilder::remove().aliases(["a", "missing"]).query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 1);
+                assert_eq!(after[1].clone().unwrap().result, 2);
+            }
+        }
+
+        mod ids {
+            use super::*;
+
+            #[test]
+            fn ids_should_build_remove_query() {
+                assert_eq!(
+                    QueryBuilder::remove().ids([1, 2]).query(),
+                    RemoveQuery(QueryIds::Ids(vec![1.into(), 2.into()]))
+                );
+            }
+
+            #[test]
+            fn ids_should_remove_elements_on_every_storage() {
+                let query = QueryBuilder::remove().ids(["a", "missing"]).query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 1);
+                assert_eq!(after[0].clone().unwrap().elements.len(), 3);
+            }
+        }
+
+        mod index {
+            use super::*;
+
+            #[test]
+            fn index_should_build_remove_index_query() {
+                assert_eq!(
+                    QueryBuilder::remove().index("k").query(),
+                    RemoveIndexQuery("k".into())
+                );
+            }
+        }
+
+        mod search {
+            use super::*;
+
+            #[test]
+            fn search_should_use_a_search_query_as_ids() {
+                let query = QueryBuilder::remove().search().from("a").query();
+
+                assert_eq!(
+                    query,
+                    RemoveQuery(QueryIds::Search(QueryBuilder::search().from("a").query()))
+                );
+            }
+
+            #[test]
+            fn search_should_remove_found_elements_on_every_storage() {
+                let query = QueryBuilder::remove()
+                    .search()
+                    .from("a")
+                    .where_()
+                    .edge()
+                    .query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 3);
+                assert_eq!(after[0].clone().unwrap().elements.len(), 3);
+            }
+        }
+
+        mod values {
+            use super::*;
+
+            #[test]
+            fn values_should_build_remove_values_query() {
+                assert_eq!(
+                    QueryBuilder::remove().values(["k", "l"]).ids(1).query(),
+                    RemoveValuesQuery(SelectValuesQuery {
+                        keys: vec!["k".into(), "l".into()],
+                        ids: QueryIds::Ids(vec![1.into()]),
+                    })
+                );
+            }
+        }
+
+        mod amend {
+            use super::*;
+
+            #[test]
+            fn amend_should_set_multi_values_with_remove() {
+                let query = QueryBuilder::remove().amend([kv(1)]).ids(1).query();
+
+                assert_eq!(
+                    query,
+                    amended(QueryValues::Multi(vec![kv(1)]), Amend::Remove)
+                );
+            }
+
+            #[test]
+            fn amend_should_subtract_on_every_storage() {
+                let query = QueryBuilder::remove().amend([kv(1)]).ids("b").query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 1);
+                assert_eq!(
+                    after[0].clone().unwrap().elements[1].values[0],
+                    ("k", 1).into()
+                );
+            }
+        }
+
+        mod amend_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_uniform_should_set_single_values_with_remove() {
+                let query = QueryBuilder::remove().amend_uniform(kv(1)).ids(1).query();
+
+                assert_eq!(query, amended(QueryValues::Single(kv(1)), Amend::Remove));
+            }
+        }
+
+        mod amend_or {
+            use super::*;
+
+            #[test]
+            fn amend_or_should_set_multi_values_with_bitwise_or_remove() {
+                let query = QueryBuilder::remove().amend_or([kv(1)]).ids(1).query();
+
+                assert_eq!(
+                    query,
+                    amended(
+                        QueryValues::Multi(vec![kv(1)]),
+                        Amend::RemoveBitwise(BitwiseOp::Or)
+                    )
+                );
+            }
+        }
+
+        mod amend_or_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_or_uniform_should_set_single_values_with_bitwise_or_remove() {
+                let query = QueryBuilder::remove()
+                    .amend_or_uniform(kv(1))
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    amended(
+                        QueryValues::Single(kv(1)),
+                        Amend::RemoveBitwise(BitwiseOp::Or)
+                    )
+                );
+            }
+        }
+
+        mod amend_and {
+            use super::*;
+
+            #[test]
+            fn amend_and_should_set_multi_values_with_bitwise_and_remove() {
+                let query = QueryBuilder::remove().amend_and([kv(1)]).ids(1).query();
+
+                assert_eq!(
+                    query,
+                    amended(
+                        QueryValues::Multi(vec![kv(1)]),
+                        Amend::RemoveBitwise(BitwiseOp::And)
+                    )
+                );
+            }
+        }
+
+        mod amend_and_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_and_uniform_should_set_single_values_with_bitwise_and_remove() {
+                let query = QueryBuilder::remove()
+                    .amend_and_uniform(kv(1))
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    amended(
+                        QueryValues::Single(kv(1)),
+                        Amend::RemoveBitwise(BitwiseOp::And)
+                    )
+                );
+            }
+        }
+
+        mod amend_xor {
+            use super::*;
+
+            #[test]
+            fn amend_xor_should_set_multi_values_with_bitwise_xor_remove() {
+                let query = QueryBuilder::remove().amend_xor([kv(1)]).ids(1).query();
+
+                assert_eq!(
+                    query,
+                    amended(
+                        QueryValues::Multi(vec![kv(1)]),
+                        Amend::RemoveBitwise(BitwiseOp::Xor)
+                    )
+                );
+            }
+        }
+
+        mod amend_xor_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_xor_uniform_should_set_single_values_with_bitwise_xor_remove() {
+                let query = QueryBuilder::remove()
+                    .amend_xor_uniform(kv(1))
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    amended(
+                        QueryValues::Single(kv(1)),
+                        Amend::RemoveBitwise(BitwiseOp::Xor)
+                    )
+                );
+            }
+        }
+    }
+}

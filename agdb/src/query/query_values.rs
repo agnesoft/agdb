@@ -144,6 +144,7 @@ impl<T: DbType> From<&Vec<T>> for MultiValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DbElement;
     use crate::DbId;
 
     struct S {
@@ -161,7 +162,7 @@ mod tests {
             vec!["k".into()]
         }
 
-        fn from_db_element(element: &crate::DbElement) -> Result<Self::ValueType, crate::DbError> {
+        fn from_db_element(element: &DbElement) -> Result<Self::ValueType, crate::DbError> {
             Ok(Self {
                 k: element.values[0].value.to_i64()?,
             })
@@ -172,51 +173,158 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_s() {
-        let s = S { k: 1 };
-        assert_eq!(s.db_id(), None);
-        assert_eq!(S::db_keys(), vec!["k".into()]);
-        assert_eq!(s.to_db_values(), vec![("k", 1).into()]);
-        assert_eq!(
-            S::from_db_element(&crate::DbElement {
-                id: DbId::default(),
-                from: DbId::default(),
-                to: DbId::default(),
-                values: vec![("k", 1).into()],
-            })
-            .unwrap()
-            .k,
-            s.k
-        );
+    fn kv(v: i64) -> Vec<DbKeyValue> {
+        vec![("k", v).into()]
     }
 
-    #[test]
-    fn multi_values() {
-        let _values = MultiValues::from(vec![vec![("k", 1).into()]]);
-        let _values = MultiValues::from(&vec![vec![("k", 1).into()]]);
-        let _values = MultiValues::from(vec![[("k", 1).into()].as_slice()]);
-        let _values = MultiValues::from(&vec![[("k", 1).into()].as_slice()]);
+    mod query_values {
+        use super::*;
 
-        let _values = MultiValues::from([vec![("k", 1).into()]].as_slice());
-        let _values = MultiValues::from([[("k", 1).into()].as_slice()].as_slice());
+        #[test]
+        #[allow(clippy::redundant_clone)]
+        fn query_values_clone_should_equal_original() {
+            let single = QueryValues::Single(kv(1));
+            let multi = QueryValues::Multi(vec![kv(1), kv(2)]);
 
-        let _values = MultiValues::from([vec![("k", 1).into()]]);
-        let _values = MultiValues::from([[("k", 1).into()].as_slice()]);
-        let _values = MultiValues::from([[("k", 1).into()]]);
+            assert_eq!(single.clone(), single);
+            assert_eq!(multi.clone(), multi);
+        }
 
-        let _values = MultiValues::from(vec![S { k: 1 }]);
-        let _values = MultiValues::from(&vec![S { k: 1 }]);
-        let _values = MultiValues::from(S { k: 1 });
-        let _values = MultiValues::from([S { k: 1 }].as_slice());
-        let _values = MultiValues::from([S { k: 1 }]);
+        #[test]
+        fn query_values_should_compare_by_variant_and_content() {
+            assert_ne!(QueryValues::Single(kv(1)), QueryValues::Single(kv(2)));
+            assert_ne!(QueryValues::Single(kv(1)), QueryValues::Multi(vec![kv(1)]));
+            assert_ne!(QueryValues::Single(vec![]), QueryValues::Multi(vec![]));
+        }
+
+        #[test]
+        fn query_values_should_debug_print_the_variant() {
+            assert!(format!("{:?}", QueryValues::Single(vec![])).starts_with("Single("));
+            assert!(format!("{:?}", QueryValues::Multi(vec![])).starts_with("Multi("));
+        }
     }
 
-    #[test]
-    fn single_values() {
-        let _values = SingleValues::from(vec![("k", 1).into()]);
-        let _values = SingleValues::from(&vec![("k", 1).into()]);
-        let _values = SingleValues::from([("k", 1).into()].as_slice());
-        let _values = SingleValues::from([("k", 1).into()]);
+    mod single_values {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod from {
+                use super::*;
+
+                #[test]
+                fn from_key_values_should_keep_them() {
+                    assert_eq!(SingleValues::from(kv(1)).0, kv(1));
+                    assert_eq!(SingleValues::from(&kv(1)).0, kv(1));
+                    assert_eq!(SingleValues::from(kv(1).as_slice()).0, kv(1));
+                    assert_eq!(SingleValues::from([("k", 1).into()]).0, kv(1));
+                }
+
+                #[test]
+                fn from_empty_key_values_should_be_empty() {
+                    let empty: [DbKeyValue; 0] = [];
+                    let empty_slice: &[DbKeyValue] = &[];
+
+                    assert!(SingleValues::from(Vec::new()).0.is_empty());
+                    assert!(SingleValues::from(empty_slice.to_vec()).0.is_empty());
+                    assert!(SingleValues::from(empty).0.is_empty());
+                    assert!(SingleValues::from(empty_slice).0.is_empty());
+                }
+
+                #[test]
+                fn from_db_type_should_use_its_values() {
+                    let s = S { k: 3 };
+
+                    assert_eq!(SingleValues::from(S { k: 3 }).0, kv(3));
+                    assert_eq!(s.db_id(), None);
+                    assert_eq!(S::db_keys(), vec!["k".into()]);
+                    assert_eq!(
+                        S::from_db_element(&DbElement {
+                            id: DbId::default(),
+                            from: DbId::default(),
+                            to: DbId::default(),
+                            values: kv(3),
+                        })
+                        .unwrap()
+                        .k,
+                        3
+                    );
+                }
+
+                #[test]
+                fn from_db_type_with_a_non_integer_value_should_fail() {
+                    let element = DbElement {
+                        id: DbId::default(),
+                        from: DbId::default(),
+                        to: DbId::default(),
+                        values: vec![("k", "text").into()],
+                    };
+
+                    assert!(S::from_db_element(&element).is_err());
+                }
+            }
+        }
+    }
+
+    mod multi_values {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod from {
+                use super::*;
+
+                #[test]
+                fn from_key_value_lists_should_keep_them() {
+                    let expected = vec![kv(1), kv(2)];
+                    let slices = [kv(1), kv(2)];
+                    let refs: Vec<&[DbKeyValue]> = slices.iter().map(|v| v.as_slice()).collect();
+
+                    assert_eq!(MultiValues::from(expected.clone()).0, expected);
+                    assert_eq!(MultiValues::from(&expected).0, expected);
+                    assert_eq!(MultiValues::from(refs.clone()).0, expected);
+                    assert_eq!(MultiValues::from(&refs).0, expected);
+                    assert_eq!(MultiValues::from(expected.as_slice()).0, expected);
+                    assert_eq!(MultiValues::from(refs.as_slice()).0, expected);
+                    assert_eq!(MultiValues::from([kv(1), kv(2)]).0, expected);
+                    assert_eq!(MultiValues::from([refs[0], refs[1]]).0, expected);
+                    assert_eq!(
+                        MultiValues::from([[("k", 1).into()], [("k", 2).into()]]).0,
+                        expected
+                    );
+                }
+
+                #[test]
+                fn from_empty_lists_should_be_empty() {
+                    let empty: [Vec<DbKeyValue>; 0] = [];
+
+                    assert!(
+                        MultiValues::from(Vec::<Vec<DbKeyValue>>::new())
+                            .0
+                            .is_empty()
+                    );
+                    assert!(MultiValues::from(empty).0.is_empty());
+                    assert!(MultiValues::from(Vec::<S>::new()).0.is_empty());
+                }
+
+                #[test]
+                fn from_db_types_should_use_their_values() {
+                    let expected = vec![kv(1), kv(2)];
+
+                    assert_eq!(MultiValues::from(vec![S { k: 1 }, S { k: 2 }]).0, expected);
+                    assert_eq!(MultiValues::from(&vec![S { k: 1 }, S { k: 2 }]).0, expected);
+                    assert_eq!(
+                        MultiValues::from([S { k: 1 }, S { k: 2 }].as_slice()).0,
+                        expected
+                    );
+                    assert_eq!(MultiValues::from([S { k: 1 }, S { k: 2 }]).0, expected);
+                    assert_eq!(MultiValues::from(S { k: 1 }).0, vec![kv(1)]);
+                }
+            }
+        }
     }
 }

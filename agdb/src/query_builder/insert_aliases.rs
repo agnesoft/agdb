@@ -33,3 +33,98 @@ impl InsertAliasesIds {
         self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::QueryBuilder;
+    use crate::query_builder::test_helpers::*;
+
+    mod insert_aliases {
+        use super::*;
+
+        mod ids {
+            use super::*;
+
+            #[test]
+            fn ids_should_set_ids_of_the_query() {
+                let query = QueryBuilder::insert().aliases("x").ids(1).query();
+
+                assert_eq!(
+                    query,
+                    InsertAliasesQuery {
+                        ids: QueryIds::Ids(vec![1.into()]),
+                        aliases: vec!["x".into()],
+                    }
+                );
+            }
+
+            #[test]
+            fn ids_should_insert_aliases_on_every_storage() {
+                let query = QueryBuilder::insert()
+                    .aliases(["x", "y"])
+                    .ids(["a", "c"])
+                    .query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 2);
+                assert_eq!(after[1].clone().unwrap().result, 3);
+            }
+        }
+
+        mod search {
+            use super::*;
+
+            #[test]
+            fn search_should_use_a_search_query_as_ids() {
+                let query = QueryBuilder::insert()
+                    .aliases(["x", "y", "z"])
+                    .search()
+                    .elements()
+                    .where_()
+                    .node()
+                    .query();
+
+                assert_eq!(
+                    query.ids,
+                    QueryIds::Search(QueryBuilder::search().elements().where_().node().query())
+                );
+                assert_eq!(query.aliases, vec!["x", "y", "z"]);
+            }
+
+            #[test]
+            fn search_should_insert_aliases_on_every_storage() {
+                let query = QueryBuilder::insert()
+                    .aliases(["x", "y", "z"])
+                    .search()
+                    .elements()
+                    .where_()
+                    .node()
+                    .query();
+
+                let (outcome, _) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 3);
+            }
+        }
+    }
+
+    mod insert_aliases_ids {
+        use super::*;
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                let inner = InsertAliasesQuery {
+                    ids: QueryIds::Ids(vec![]),
+                    aliases: vec![],
+                };
+
+                assert_eq!(InsertAliasesIds(inner.clone()).query(), inner);
+            }
+        }
+    }
+}

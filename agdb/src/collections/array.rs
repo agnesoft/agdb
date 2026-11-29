@@ -99,7 +99,7 @@ pub(crate) mod tests {
     use crate::storage::pages::DEFAULT_PAGE_SHIFT;
     use crate::storage::pages::MAX_PAGE_SHIFT;
     use crate::storage::pages::View;
-    use crate::storage::storage_simulator::tests::with_simulator;
+    use crate::storage::storage_simulator::with_simulator;
 
     /// The (pos, size) of each segment.
     pub(crate) fn allocations(array: &SegmentedArray) -> Vec<(u64, u64)> {

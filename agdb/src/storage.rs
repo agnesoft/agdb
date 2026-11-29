@@ -221,6 +221,7 @@ pub trait StorageData: Sized {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::DbErrorType;
 
     mod sync_mode {
         use super::*;
@@ -298,8 +299,111 @@ pub(crate) mod tests {
             }
         }
 
+        /// An implementer that overrides only what the trait requires.
+        struct Plain {
+            name: String,
+            fail: &'static str,
+        }
+
+        impl Plain {
+            fn error() -> DbError {
+                DbError::storage(DbErrorType::NotAllowed, "plain failed")
+            }
+
+            fn touch(&mut self) {
+                let mut copy = self.copy("/copy").unwrap();
+                copy.rename("/renamed").unwrap();
+                copy.write(0, &[1]).unwrap();
+                self.backup("/backup").unwrap();
+                assert_eq!(copy.name(), "/renamed");
+                assert_eq!(copy.len(), 0);
+                assert!(copy.read(0, 0).unwrap().is_empty());
+            }
+        }
+
+        impl StorageData for Plain {
+            fn backup(&self, _name: &str) -> Result<(), DbError> {
+                Ok(())
+            }
+
+            fn copy(&self, name: &str) -> Result<Self, DbError> {
+                Self::new(name)
+            }
+
+            fn flush(&mut self) -> Result<(), DbError> {
+                if self.fail == "flush" {
+                    return Err(Self::error());
+                }
+
+                Ok(())
+            }
+
+            fn len(&self) -> u64 {
+                0
+            }
+
+            fn name(&self) -> &str {
+                &self.name
+            }
+
+            fn new(name: &str) -> Result<Self, DbError> {
+                let fail = match name {
+                    "/fail_new" => return Err(Self::error()),
+                    "/fail_resize" => "resize",
+                    "/fail_flush" => "flush",
+                    _ => "",
+                };
+
+                Ok(Self {
+                    name: name.to_string(),
+                    fail,
+                })
+            }
+
+            fn read(&self, _pos: u64, _value_len: u64) -> Result<StorageSlice<'_>, DbError> {
+                Ok(Cow::Borrowed(&[]))
+            }
+
+            fn rename(&mut self, new_name: &str) -> Result<(), DbError> {
+                self.name = new_name.to_string();
+                Ok(())
+            }
+
+            fn resize(&mut self, _new_len: u64) -> Result<(), DbError> {
+                if self.fail == "resize" {
+                    return Err(Self::error());
+                }
+
+                Ok(())
+            }
+
+            fn write(&mut self, _pos: u64, _bytes: &[u8]) -> Result<(), DbError> {
+                Ok(())
+            }
+        }
+
         pub(crate) mod create {
             use super::*;
+
+            #[test]
+            fn create_default_should_open_name_and_empty_it() {
+                let mut storage = Plain::new("/plain").unwrap();
+                storage.touch();
+
+                let created = storage.create("/created").unwrap();
+
+                assert_eq!(created.name(), "/created");
+                assert_eq!(created.len(), 0);
+            }
+
+            #[test]
+            fn create_default_should_fail_if_open_resize_or_flush_fails() {
+                let storage = Plain::new("/plain").unwrap();
+
+                for name in ["/fail_new", "/fail_resize", "/fail_flush"] {
+                    assert!(storage.create(name).is_err(), "{name}");
+                }
+            }
 
             pub(crate) fn create_should_replace_name_with_empty_storage<S: StorageData>(
                 mut storage: S,
@@ -489,8 +593,28 @@ pub(crate) mod tests {
             }
         }
 
+        pub(crate) mod snapshot {
+            use super::*;
+
+            #[test]
+            fn snapshot_default_should_be_none() {
+                let storage = Plain::new("/plain").unwrap();
+
+                assert!(storage.snapshot().is_none());
+            }
+        }
+
         pub(crate) mod set_overlay_limit {
             use super::*;
+
+            #[test]
+            fn set_overlay_limit_default_should_do_nothing() {
+                let mut storage = Plain::new("/plain").unwrap();
+
+                storage.set_overlay_limit(5);
+
+                assert_eq!(storage.overlay_limit(), DEFAULT_OVERLAY_LIMIT);
+            }
 
             pub(crate) fn set_overlay_limit_should_set_limit_if_supported<S: StorageData>(
                 mut storage: S,
@@ -505,6 +629,13 @@ pub(crate) mod tests {
 
         pub(crate) mod overlay_limit {
             use super::*;
+
+            #[test]
+            fn overlay_limit_default_should_be_default_overlay_limit() {
+                let storage = Plain::new("/plain").unwrap();
+
+                assert_eq!(storage.overlay_limit(), DEFAULT_OVERLAY_LIMIT);
+            }
 
             pub(crate) fn overlay_limit_should_default_to_default_overlay_limit<S: StorageData>(
                 storage: S,

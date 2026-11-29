@@ -26,10 +26,10 @@ const BATCH: u64 = 4096;
 const VERSION: u64 = 2;
 
 /// Runs `f` in a transaction of the `root` that is committed if it
-/// succeeds. `f` is dynamic so every batch shares one instantiation.
+/// succeeds.
 fn batch<S: StorageData>(
     root: &mut Root<S>,
-    f: &mut dyn FnMut(&mut RootMut<'_, S>) -> Result<(), DbError>,
+    f: impl FnOnce(&mut RootMut<'_, S>) -> Result<(), DbError>,
 ) -> Result<(), DbError> {
     let mut transaction = root.begin()?;
     f(&mut transaction)?;
@@ -226,7 +226,7 @@ fn rebuild<S: StorageData>(
             .iter()
             .map(|element| numbering.renumbered(element))
             .collect();
-        batch(root, &mut |transaction| {
+        batch(root, |transaction| {
             let graph = &mut transaction.meta.graph;
             let alloc = &mut transaction.meta.alloc;
 
@@ -247,7 +247,7 @@ fn rebuild<S: StorageData>(
     let linked = if keep { nodes } else { numbering.nodes.len };
     relink(root, linked, numbering.edges.len)?;
     let indexes = source.indexes()?;
-    batch(root, &mut |transaction| {
+    batch(root, |transaction| {
         let meta = &mut transaction.meta;
 
         for key in &indexes {
@@ -273,7 +273,7 @@ fn rebuild<S: StorageData>(
     }
 
     for aliases in aliases.chunks(BATCH as usize) {
-        batch(root, &mut |transaction| {
+        batch(root, |transaction| {
             let meta = &mut transaction.meta;
             let view = &mut transaction.view;
 
@@ -298,7 +298,7 @@ fn rebuild<S: StorageData>(
     for start in (0..source.value_slots()?).step_by(BATCH as usize) {
         let values = source.values(start, BATCH, fixed)?;
 
-        batch(root, &mut |transaction| {
+        batch(root, |transaction| {
             let meta = &mut transaction.meta;
             let view = &mut transaction.view;
 
@@ -347,7 +347,7 @@ fn relink<S: StorageData>(root: &mut Root<S>, nodes: u64, edges: u64) -> Result<
     let mut linked = [0, 0];
 
     for start in (1..=nodes).step_by(BATCH as usize) {
-        batch(root, &mut |transaction| {
+        batch(root, |transaction| {
             for slot in start..(start + BATCH).min(nodes + 1) {
                 let id = DbId(slot as i64);
                 let graph = &transaction.meta.graph;
@@ -936,6 +936,52 @@ mod tests {
 
     mod relink {
         use super::*;
+
+        #[test]
+        fn relink_failed_read_should_fail() {
+            let mut failures = 0;
+
+            for fail in 0.. {
+                let platform = Arc::new(test_platform());
+                let mut root = empty_root(&platform);
+                exec_mut(&mut root, QueryBuilder::insert().nodes().count(2).query());
+                exec_mut(
+                    &mut root,
+                    QueryBuilder::insert().edges().from(1).to(2).query(),
+                );
+                platform.fs().set_io_errors(
+                    FsOp::Read,
+                    "/",
+                    (0..=fail)
+                        .map(|call| (call == fail).then_some(ErrorKind::Other))
+                        .chain([None]),
+                );
+
+                if relink(&mut root, 2, 1).is_ok() {
+                    break;
+                }
+
+                failures += 1;
+            }
+
+            assert!(0 < failures);
+        }
+
+        #[test]
+        fn relink_unrecoverable_root_should_fail() {
+            let platform = Arc::new(test_platform());
+            let mut root = empty_root(&platform);
+            let mut transaction = TransactionMut::new(root.begin().unwrap());
+            transaction
+                .exec_mut(QueryBuilder::insert().nodes().count(1).query())
+                .unwrap();
+            platform
+                .fs()
+                .set_io_error(FsOp::Read, "/.target", ErrorKind::Other);
+            drop(transaction);
+
+            assert!(relink(&mut root, 1, 0).is_err());
+        }
 
         #[test]
         fn relink_invalid_graph_should_fail() {

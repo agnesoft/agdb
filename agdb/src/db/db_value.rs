@@ -14,6 +14,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+const F64_EXACT_INT_MAX: u64 = 1 << 53;
+
 /// Database value is a strongly typed value.
 ///
 /// It is an enum of limited number supported types
@@ -125,25 +127,29 @@ impl DbValue {
             DbValue::Bytes(_) => Self::type_error("bytes", "bool"),
             DbValue::I64(v) => Ok(*v != 0),
             DbValue::U64(v) => Ok(*v != 0),
-            DbValue::F64(v) => Ok(*v != 0.0.into()),
+            DbValue::F64(v) => Ok(v.to_f64() != 0.0),
             DbValue::String(v) => Ok(v == "true" || v == "1"),
-            DbValue::VecI64(_) => Self::type_error("Vec<i64>", "bool"),
-            DbValue::VecU64(_) => Self::type_error("Vec<u64>", "bool"),
-            DbValue::VecF64(_) => Self::type_error("Vec<f64>", "bool"),
-            DbValue::VecString(_) => Self::type_error("Vec<string>", "bool"),
-            DbValue::VecDbValue(_) => Self::type_error("Vec<db_value>", "bool"),
+            DbValue::VecI64(_) => Self::type_error("vec<i64>", "bool"),
+            DbValue::VecU64(_) => Self::type_error("vec<u64>", "bool"),
+            DbValue::VecF64(_) => Self::type_error("vec<f64>", "bool"),
+            DbValue::VecString(_) => Self::type_error("vec<string>", "bool"),
+            DbValue::VecDbValue(_) => Self::type_error("vec<db_value>", "bool"),
             DbValue::None => Self::type_error("none", "bool"),
         }
     }
 
     /// Returns `DbF64` possibly converted from `i64` or `u64`
     /// or an error if the conversion failed or the value is of
-    /// a different type.
+    /// a different type. Integers convert only if they are exactly
+    /// representable as `f64`, i.e. `i64` in `-(2^53)..=2^53` and
+    /// `u64` in `0..=2^53`.
     pub fn to_f64(&self) -> Result<DbF64, DbError> {
         match self {
             DbValue::Bytes(_) => Self::type_error("bytes", "f64"),
-            DbValue::I64(v) => Ok(DbF64::from(f64::from(i32::try_from(*v)?))),
-            DbValue::U64(v) => Ok(DbF64::from(f64::from(u32::try_from(*v)?))),
+            DbValue::I64(v) if v.unsigned_abs() <= F64_EXACT_INT_MAX => Ok(DbF64::from(*v as f64)),
+            DbValue::I64(v) => Self::lossy_f64_error(v),
+            DbValue::U64(v) if *v <= F64_EXACT_INT_MAX => Ok(DbF64::from(*v as f64)),
+            DbValue::U64(v) => Self::lossy_f64_error(v),
             DbValue::F64(v) => Ok(*v),
             DbValue::String(_) => Self::type_error("string", "f64"),
             DbValue::VecI64(_) => Self::type_error("vec<i64>", "f64"),
@@ -281,16 +287,16 @@ impl DbValue {
     pub fn vec_bool(&self) -> Result<Vec<bool>, DbError> {
         match self {
             DbValue::Bytes(v) => Ok(v.iter().map(|b| *b != 0).collect()),
-            DbValue::I64(_) => Self::type_error("i64", "Vec<bool>"),
-            DbValue::U64(_) => Self::type_error("u64", "Vec<bool>"),
-            DbValue::F64(_) => Self::type_error("f64", "Vec<bool>"),
-            DbValue::String(_) => Self::type_error("string", "Vec<bool>"),
+            DbValue::I64(_) => Self::type_error("i64", "vec<bool>"),
+            DbValue::U64(_) => Self::type_error("u64", "vec<bool>"),
+            DbValue::F64(_) => Self::type_error("f64", "vec<bool>"),
+            DbValue::String(_) => Self::type_error("string", "vec<bool>"),
             DbValue::VecI64(v) => Ok(v.iter().map(|i| *i != 0).collect()),
             DbValue::VecU64(v) => Ok(v.iter().map(|i| *i != 0).collect()),
-            DbValue::VecF64(v) => Ok(v.iter().map(|i| *i != 0.0.into()).collect()),
+            DbValue::VecF64(v) => Ok(v.iter().map(|i| i.to_f64() != 0.0).collect()),
             DbValue::VecString(v) => Ok(v.iter().map(|s| s == "true" || s == "1").collect()),
-            DbValue::VecDbValue(_) => Self::type_error("Vec<db_value>", "Vec<bool>"),
-            DbValue::None => Self::type_error("none", "Vec<bool>"),
+            DbValue::VecDbValue(_) => Self::type_error("vec<db_value>", "vec<bool>"),
+            DbValue::None => Self::type_error("none", "vec<bool>"),
         }
     }
 
@@ -541,6 +547,15 @@ impl DbValue {
     }
 
     #[track_caller]
+    fn lossy_f64_error<T>(value: impl Display) -> Result<T, DbError> {
+        Err(DbError::db(
+            DbErrorType::TypeError,
+            format!(
+                "Cannot convert '{value}' to 'f64' without loss (|value| must not exceed 2^53)."
+            ),
+        ))
+    }
+
     fn type_error<T>(from: &str, to: &str) -> Result<T, DbError> {
         Err(DbError::db(
             DbErrorType::TypeError,
@@ -555,12 +570,18 @@ impl Default for DbValue {
     }
 }
 
+/// Converts the path to `String`. The conversion is lossy by design:
+/// a path that is not valid UTF-8 has its invalid sequences replaced with
+/// `U+FFFD` (see `Path::to_string_lossy`) and will not round trip.
 impl From<PathBuf> for DbValue {
     fn from(value: PathBuf) -> Self {
         (&value).into()
     }
 }
 
+/// Converts the path to `String`. The conversion is lossy by design:
+/// a path that is not valid UTF-8 has its invalid sequences replaced with
+/// `U+FFFD` (see `Path::to_string_lossy`) and will not round trip.
 impl From<&PathBuf> for DbValue {
     fn from(value: &PathBuf) -> Self {
         DbValue::String(value.to_string_lossy().to_string())
@@ -893,31 +914,52 @@ impl<const N: usize> From<[bool; N]> for DbValue {
     }
 }
 
+/// Converts a vector of values into the matching vector variant. The type of
+/// the first element decides: if it is `I64`, `U64`, `F64` or `String` and every
+/// other element converts to that type (`to_i64`, `to_u64`, `to_f64`, `string`)
+/// the result is `VecI64`, `VecU64`, `VecF64` or `VecString`, so e.g.
+/// `[I64(1), U64(2)]` becomes `VecI64` but `[U64(2), I64(1)]` becomes `VecU64`.
+/// Otherwise (empty, or an element that does not convert) the result is
+/// `VecDbValue` keeping each value as is. Note that this coercion is
+/// decided by the first element and may surprise users of other languages
+/// where such a list is considered heterogeneous.
 impl<T: Into<DbValue> + DbTypeMarker> From<Vec<T>> for DbValue {
     fn from(value: Vec<T>) -> Self {
         let db_values = value
             .into_iter()
             .map(|v| v.into())
             .collect::<Vec<DbValue>>();
-        match db_values.first() {
-            Some(DbValue::I64(_)) => {
-                DbValue::VecI64(db_values.into_iter().map(|v| v.to_i64().unwrap()).collect())
-            }
-            Some(DbValue::U64(_)) => {
-                DbValue::VecU64(db_values.into_iter().map(|v| v.to_u64().unwrap()).collect())
-            }
-            Some(DbValue::F64(_)) => {
-                DbValue::VecF64(db_values.into_iter().map(|v| v.to_f64().unwrap()).collect())
-            }
-            Some(DbValue::String(_)) => DbValue::VecString(
-                db_values
-                    .into_iter()
-                    .map(|v| v.string().unwrap().to_owned())
-                    .collect(),
-            ),
-            Some(_) => DbValue::VecDbValue(db_values),
-            None => DbValue::VecDbValue(Vec::new()),
-        }
+
+        // WHY: a value type may convert to different variants, then the vector stays heterogeneous.
+        let uniform = match db_values.first() {
+            Some(DbValue::I64(_)) => db_values
+                .iter()
+                .map(DbValue::to_i64)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+                .map(DbValue::VecI64),
+            Some(DbValue::U64(_)) => db_values
+                .iter()
+                .map(DbValue::to_u64)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+                .map(DbValue::VecU64),
+            Some(DbValue::F64(_)) => db_values
+                .iter()
+                .map(DbValue::to_f64)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+                .map(DbValue::VecF64),
+            Some(DbValue::String(_)) => db_values
+                .iter()
+                .map(|v| v.string().cloned())
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+                .map(DbValue::VecString),
+            _ => None,
+        };
+
+        uniform.unwrap_or(DbValue::VecDbValue(db_values))
     }
 }
 
@@ -1160,18 +1202,18 @@ impl<T: TryFrom<DbValue, Error = DbError>> TryFrom<DbValue> for Vec<T> {
                 } else {
                     crate::AgdbSerialize::deserialize(&v).map_err(|mut e| {
                         e.description = format!(
-                            "Cannot convert 'bytes' to 'Vec<DbValue>': {}",
+                            "Cannot convert 'bytes' to 'vec<db_value>': {}",
                             e.description
                         );
                         e
                     })
                 }
             }
-            DbValue::I64(_) => DbValue::type_error("i64", "Vec<DbValue>"),
-            DbValue::U64(_) => DbValue::type_error("u64", "Vec<DbValue>"),
-            DbValue::F64(_) => DbValue::type_error("f64", "Vec<DbValue>"),
-            DbValue::String(_) => DbValue::type_error("string", "Vec<DbValue>"),
-            DbValue::None => DbValue::type_error("none", "Vec<DbValue>"),
+            DbValue::I64(_) => DbValue::type_error("i64", "vec<db_value>"),
+            DbValue::U64(_) => DbValue::type_error("u64", "vec<db_value>"),
+            DbValue::F64(_) => DbValue::type_error("f64", "vec<db_value>"),
+            DbValue::String(_) => DbValue::type_error("string", "vec<db_value>"),
+            DbValue::None => DbValue::type_error("none", "vec<db_value>"),
         }?;
         db_values
             .into_iter()
@@ -1261,6 +1303,9 @@ mod tests {
     use super::*;
     use std::cmp::Ordering;
     use std::collections::HashSet;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hash;
+    use std::hash::Hasher;
     use std::net::IpAddr;
     use std::net::SocketAddr;
     use std::time::Duration;
@@ -1282,1494 +1327,428 @@ mod tests {
         }
     }
 
-    #[test]
-    fn derived_from_eq() {
-        let mut map = HashSet::<DbValue>::new();
-        map.insert(DbValue::from(1));
-    }
+    #[derive(Clone)]
+    struct Wrapped(DbValue);
 
-    #[test]
-    fn derived_from_debug() {
-        let _ = format!("{:?}", DbValue::from(""));
-    }
+    impl DbTypeMarker for Wrapped {}
 
-    #[test]
-    fn derived_from_hash() {
-        let mut map = HashSet::<DbValue>::new();
-        map.insert(DbValue::from(1.0_f64));
-    }
-
-    #[test]
-    fn derived_from_ord() {
-        assert_eq!(DbValue::from("").cmp(&DbValue::from("")), Ordering::Equal);
-    }
-
-    #[test]
-    fn derived_from_partial_ord() {
-        let mut vec = vec![
-            DbValue::from(1.1_f64),
-            DbValue::from(1.3_f64),
-            DbValue::from(-3.333_f64),
-        ];
-        vec.sort();
-        assert_eq!(
-            vec,
-            vec![
-                DbValue::from(-3.333_f64),
-                DbValue::from(1.1_f64),
-                DbValue::from(1.3_f64)
-            ]
-        );
-    }
-    #[test]
-    fn derived_from_partial_eq() {
-        assert_eq!(DbValue::from(vec![1_u8]), DbValue::from(vec![1_u8]));
-        assert_eq!(DbValue::from(1.0_f64), DbValue::from(1.0_f64));
-        assert_eq!(DbValue::from(1_i64), DbValue::from(1_i64));
-        assert_eq!(DbValue::from(1_u64), DbValue::from(1_u64));
-        assert_eq!(
-            DbValue::from("Hello".to_string()),
-            DbValue::from("Hello".to_string())
-        );
-        assert_eq!(DbValue::from(vec![1.0_f64]), DbValue::from(vec![1.0_f64]));
-        assert_eq!(DbValue::from(vec![1_i64]), DbValue::from(vec![1_i64]));
-        assert_eq!(DbValue::from(vec![1_u64]), DbValue::from(vec![1_u64]));
-        assert_eq!(
-            DbValue::from(vec!["Hello".to_string()]),
-            DbValue::from(vec!["Hello".to_string()])
-        );
-    }
-
-    #[test]
-    fn derived_from_display() {
-        assert_eq!(format!("{}", DbValue::from(vec![65_u8])), "A");
-        assert_eq!(format!("{}", DbValue::from(1.1_f64)), "1.1");
-        assert_eq!(format!("{}", DbValue::from(-1_i64)), "-1");
-        assert_eq!(format!("{}", DbValue::from(1_u64)), "1");
-        assert_eq!(format!("{}", DbValue::from("Hello".to_string())), "Hello");
-        assert_eq!(
-            format!("{}", DbValue::from(vec![1.1_f64, -0.9_f64])),
-            "[1.1, -0.9]"
-        );
-        assert_eq!(format!("{}", DbValue::from(vec![-1_i64])), "[-1]");
-        assert_eq!(format!("{}", DbValue::from(vec![1_u64, 3_u64])), "[1, 3]");
-        assert_eq!(
-            format!(
-                "{}",
-                DbValue::from(vec!["Hello".to_string(), "World".to_string()])
-            ),
-            "[Hello, World]"
-        );
-    }
-
-    #[test]
-    fn from() {
-        assert!(matches!(
-            DbValue::from(Vec::<u8>::new()),
-            DbValue::Bytes { .. }
-        ));
-        assert!(matches!(DbValue::from(1_i32), DbValue::I64 { .. }));
-        assert!(matches!(DbValue::from(1_i64), DbValue::I64 { .. }));
-        assert!(matches!(DbValue::from(1_u32), DbValue::U64 { .. }));
-        assert!(matches!(DbValue::from(1_u64), DbValue::U64 { .. }));
-        assert!(matches!(DbValue::from(1.0_f32), DbValue::F64 { .. }));
-        assert!(matches!(DbValue::from(1.0_f64), DbValue::F64 { .. }));
-        assert!(matches!(
-            DbValue::from(DbF64::from(1.0_f64)),
-            DbValue::F64 { .. }
-        ));
-        assert!(matches!(DbValue::from(""), DbValue::String { .. }));
-        assert!(matches!(
-            DbValue::from(String::new()),
-            DbValue::String { .. }
-        ));
-        assert!(matches!(DbValue::from(vec![1_i32]), DbValue::VecI64 { .. }));
-        assert!(matches!(DbValue::from(vec![1_i64]), DbValue::VecI64 { .. }));
-        assert!(matches!(DbValue::from(vec![1_u32]), DbValue::VecU64 { .. }));
-        assert!(matches!(DbValue::from(vec![1_u64]), DbValue::VecU64 { .. }));
-        assert!(matches!(
-            DbValue::from(vec![1.0_f32]),
-            DbValue::VecF64 { .. }
-        ));
-        assert!(matches!(
-            DbValue::from(vec![1.0_f64]),
-            DbValue::VecF64 { .. }
-        ));
-        assert!(matches!(
-            DbValue::from(vec![DbF64::from(1.0_f64)]),
-            DbValue::VecF64 { .. }
-        ));
-        assert!(matches!(DbValue::from(vec![""]), DbValue::VecString { .. }));
-        assert_eq!(DbValue::from(QueryId::Id(crate::DbId(1))), DbValue::I64(1));
-        assert_eq!(
-            DbValue::from(QueryId::from("alias")),
-            DbValue::from("alias")
-        );
-    }
-
-    #[test]
-    fn stable_hash() {
-        assert_ne!(DbValue::from(vec![1_u8]).stable_hash(), 0);
-        assert_ne!(DbValue::from(1.0_f64).stable_hash(), 0);
-        assert_ne!(DbValue::from(1_i64).stable_hash(), 0);
-        assert_ne!(DbValue::from(1_u64).stable_hash(), 0);
-        assert_ne!(DbValue::from(" ").stable_hash(), 0);
-        assert_ne!(DbValue::from(vec![1_i64]).stable_hash(), 0);
-        assert_ne!(DbValue::from(vec![1_u64]).stable_hash(), 0);
-        assert_ne!(DbValue::from(vec![1.0_f64]).stable_hash(), 0);
-        assert_ne!(DbValue::from(vec![""]).stable_hash(), 0);
-    }
-
-    #[test]
-    fn to_u64() {
-        assert_eq!(DbValue::from(1_u64).to_u64().unwrap(), 1_u64);
-        assert_eq!(DbValue::from(1_i64).to_u64().unwrap(), 1_u64);
-        assert_eq!(DbValue::from(1_usize).to_u64().unwrap(), 1_u64);
-        assert_eq!(
-            DbValue::from(-1_i64).to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "number too small to fit in target type"
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8; 1]).to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'u64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'u64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'u64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u64]).to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'u64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_i64]).to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'u64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'u64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).to_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'u64'."
-            ))
-        );
-    }
-
-    #[test]
-    fn to_i64() {
-        assert_eq!(DbValue::from(-1_i64).to_i64().unwrap(), -1_i64);
-        assert_eq!(DbValue::from(1_u64).to_i64().unwrap(), 1_i64);
-        assert_eq!(
-            DbValue::from(u64::MAX).to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "number too large to fit in target type"
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8; 1]).to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'i64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'i64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'i64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u64]).to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'i64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_i64]).to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'i64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'i64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).to_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'i64'."
-            ))
-        );
-    }
-
-    #[test]
-    fn to_f64() {
-        assert_eq!(
-            DbValue::from(1.1_f64).to_f64().unwrap(),
-            DbF64::from(1.1_f64)
-        );
-        assert_eq!(
-            DbValue::from(-1_i64).to_f64().unwrap(),
-            DbF64::from(-1.0_f64)
-        );
-        assert_eq!(DbValue::from(1_i64).to_f64().unwrap(), DbF64::from(1.0_f64));
-        assert_eq!(DbValue::from(1_u64).to_f64().unwrap(), DbF64::from(1.0_f64));
-        assert_eq!(
-            DbValue::from(i64::MAX).to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "number too large to fit in target type"
-            ))
-        );
-        assert_eq!(
-            DbValue::from(u64::MAX).to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "number too large to fit in target type"
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8; 1]).to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'f64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'f64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u64]).to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'f64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_i64]).to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'f64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'f64'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).to_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'f64'."
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_i64() {
-        assert_eq!(
-            DbValue::from(vec![-1_i64]).vec_i64().unwrap(),
-            &vec![-1_i64]
-        );
-        assert_eq!(DbValue::from([-1_i64]).vec_i64().unwrap(), &vec![-1_i64]);
-        assert_eq!(
-            DbValue::from(vec![-1_i32]).vec_i64().unwrap(),
-            &vec![-1_i64]
-        );
-        assert_eq!(DbValue::from([-1_i32]).vec_i64().unwrap(), &vec![-1_i64]);
-
-        assert_eq!(
-            DbValue::from(-1_i64).vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'vec<i64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1_u64).vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'vec<i64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64]).vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'vec<i64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'vec<i64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8; 1]).vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'vec<i64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'vec<i64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'vec<i64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).vec_i64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'vec<i64>'."
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_u64() {
-        assert_eq!(DbValue::from(vec![1_u64]).vec_u64().unwrap(), &vec![1_u64]);
-        assert_eq!(DbValue::from([1_u64]).vec_u64().unwrap(), &vec![1_u64]);
-        assert_eq!(
-            DbValue::from(vec![1_usize]).vec_u64().unwrap(),
-            &vec![1_u64]
-        );
-        assert_eq!(DbValue::from([1_usize]).vec_u64().unwrap(), &vec![1_u64]);
-        assert_eq!(DbValue::from(vec![1_u32]).vec_u64().unwrap(), &vec![1_u64]);
-        assert_eq!(DbValue::from([1_u32]).vec_u64().unwrap(), &vec![1_u64]);
-
-        assert_eq!(
-            DbValue::from(-1_i64).vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'vec<u64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1_u64).vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'vec<u64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![-1_i64]).vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'vec<u64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'vec<u64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8; 1]).vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'vec<u64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'vec<u64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'vec<u64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).vec_u64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'vec<u64>'."
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_f64() {
-        assert_eq!(
-            DbValue::from(vec![1.1]).vec_f64().unwrap(),
-            &vec![DbF64::from(1.1_f64)]
-        );
-        assert_eq!(
-            DbValue::from([1.1]).vec_f64().unwrap(),
-            &vec![DbF64::from(1.1_f64)]
-        );
-        assert_eq!(
-            DbValue::from(vec![1.0_f32]).vec_f64().unwrap(),
-            &vec![DbF64::from(1.0_f64)]
-        );
-        assert_eq!(
-            DbValue::from([1.0_f32]).vec_f64().unwrap(),
-            &vec![DbF64::from(1.0_f64)]
-        );
-        assert_eq!(
-            DbValue::from(vec![DbF64::from(1.1)]).vec_f64().unwrap(),
-            &vec![DbF64::from(1.1_f64)]
-        );
-        assert_eq!(
-            DbValue::from([DbF64::from(1.1)]).vec_f64().unwrap(),
-            &vec![DbF64::from(1.1_f64)]
-        );
-
-        assert_eq!(
-            DbValue::from(-1_i64).vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'vec<f64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1_u64).vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'vec<f64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![-1_i64]).vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'vec<f64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64]).vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'vec<f64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'vec<f64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8; 1]).vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'vec<f64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'vec<f64>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).vec_f64(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'vec<f64>'."
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_string() {
-        assert_eq!(
-            DbValue::from(vec![""]).vec_string().unwrap(),
-            &vec!["".to_string()]
-        );
-        assert_eq!(
-            DbValue::from([""]).vec_string().unwrap(),
-            &vec!["".to_string()]
-        );
-        assert_eq!(
-            DbValue::from(vec![String::new()]).vec_string().unwrap(),
-            &vec!["".to_string()]
-        );
-        assert_eq!(
-            DbValue::from([String::new()]).vec_string().unwrap(),
-            &vec!["".to_string()]
-        );
-
-        assert_eq!(
-            DbValue::from(-1_i64).vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'vec<string>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1_u64).vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'vec<string>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![-1_i64]).vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'vec<string>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64]).vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'vec<string>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'vec<string>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'vec<string>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8; 1]).vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'vec<string>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").vec_string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'vec<string>'."
-            ))
-        );
-    }
-
-    #[test]
-    fn bytes() {
-        assert_eq!(DbValue::from(vec![1_u8]).bytes().unwrap(), &vec![1_u8]);
-        assert_eq!(DbValue::from([1_u8]).bytes().unwrap(), &vec![1_u8]);
-
-        assert_eq!(
-            DbValue::from(-1_i64).bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'bytes'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1_u64).bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'bytes'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![-1_i64]).bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'bytes'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64]).bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'bytes'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'bytes'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'bytes'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("").bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'bytes'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).bytes(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'bytes'."
-            ))
-        );
-    }
-
-    #[test]
-    fn string() {
-        assert_eq!(
-            DbValue::from("hello").string().unwrap(),
-            &"hello".to_string()
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u8]).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'string'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(-1_i64).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'string'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1_u64).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'string'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![-1_i64]).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<i64>' to 'string'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64]).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'string'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'string'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1]).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<f64>' to 'string'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![""]).string(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<string>' to 'string'."
-            ))
-        );
-    }
-
-    #[test]
-    fn to_bool() {
-        assert!(DbValue::from(true).to_bool().unwrap());
-        assert!(DbValue::from(1_u64).to_bool().unwrap());
-        assert!(DbValue::from(10_i64).to_bool().unwrap());
-        assert!(DbValue::from(1.1).to_bool().unwrap());
-        assert!(DbValue::from("true").to_bool().unwrap());
-        assert!(DbValue::from("1").to_bool().unwrap());
-
-        assert!(!DbValue::from(false).to_bool().unwrap());
-        assert!(!DbValue::from(0_u64).to_bool().unwrap());
-        assert!(!DbValue::from(0_i64).to_bool().unwrap());
-        assert!(!DbValue::from(0.0).to_bool().unwrap());
-        assert!(!DbValue::from("").to_bool().unwrap());
-        assert!(!DbValue::from("2").to_bool().unwrap());
-
-        assert_eq!(
-            DbValue::from(vec![0_u8]).to_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'bool'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_i64]).to_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'Vec<i64>' to 'bool'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64]).to_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'Vec<u64>' to 'bool'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![0.0_f64]).to_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'Vec<f64>' to 'bool'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec!["a", ""]).to_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'Vec<string>' to 'bool'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![true, false]).to_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'Vec<u64>' to 'bool'."
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_bool() {
-        assert_eq!(
-            DbValue::from(vec![true, false]).vec_bool().unwrap(),
-            vec![true, false]
-        );
-        assert_eq!(
-            DbValue::from(vec![1_i64, 0, -2]).vec_bool().unwrap(),
-            vec![true, false, true]
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64, 0, 2]).vec_bool().unwrap(),
-            vec![true, false, true]
-        );
-        assert_eq!(
-            DbValue::from(vec![1.1_f64, 0.0, 2.2]).vec_bool().unwrap(),
-            vec![true, false, true]
-        );
-        assert_eq!(
-            DbValue::from(vec!["true", "1", "", "0", "false", "2"])
-                .vec_bool()
-                .unwrap(),
-            vec![true, true, false, false, false, false]
-        );
-        assert_eq!(
-            DbValue::from(vec![0_u8, 1, 2]).vec_bool().unwrap(),
-            vec![false, true, true]
-        );
-        assert_eq!(
-            DbValue::from([true, false]).vec_bool().unwrap(),
-            vec![true, false]
-        );
-
-        assert_eq!(
-            DbValue::from(1_i64).vec_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'Vec<bool>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1_u64).vec_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'Vec<bool>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(1.1_f64).vec_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'Vec<bool>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("true").vec_bool(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'Vec<bool>'."
-            ))
-        );
-    }
-
-    #[test]
-    fn try_from_vec() {
-        let value: Result<Vec<u64>, DbError> = DbValue::from(0_u64).try_into();
-
-        assert_eq!(
-            value,
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'Vec<DbValue>'."
-            ))
-        );
-
-        let value: Result<Vec<u64>, DbError> = DbValue::from(0_i64).try_into();
-
-        assert_eq!(
-            value,
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'i64' to 'Vec<DbValue>'."
-            ))
-        );
-
-        let value: Result<Vec<u64>, DbError> = DbValue::from(0.0_f64).try_into();
-
-        assert_eq!(
-            value,
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'f64' to 'Vec<DbValue>'."
-            ))
-        );
-
-        let value: Result<Vec<u64>, DbError> = DbValue::from(vec![0_u8]).try_into();
-
-        assert_eq!(
-            value,
-            Err(DbError::db(
-                DbErrorType::OutOfBounds,
-                "Cannot convert 'bytes' to 'Vec<DbValue>': u64 deserialization error"
-            ))
-        );
-
-        let value: Result<Vec<u64>, DbError> = DbValue::from("").try_into();
-
-        assert_eq!(
-            value,
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'Vec<DbValue>'."
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_of_user_values_as_strings() {
-        let vec = vec![TestEnumString::A, TestEnumString::B];
-        let db_value: DbValue = vec.into();
-        let vec: Vec<String> = db_value.vec_string().unwrap().clone();
-        assert_eq!(vec, vec!["A", "B"]);
-    }
-
-    #[test]
-    fn vec_of_user_values_as_f64() {
-        enum TestEnum {
-            A,
-            B,
+    impl From<Wrapped> for DbValue {
+        fn from(value: Wrapped) -> Self {
+            value.0
         }
+    }
 
-        impl DbTypeMarker for TestEnum {}
+    fn wrapped(values: Vec<DbValue>) -> Vec<Wrapped> {
+        values.into_iter().map(Wrapped).collect()
+    }
 
-        impl From<TestEnum> for DbValue {
-            fn from(value: TestEnum) -> Self {
-                match value {
-                    TestEnum::A => DbValue::from(1.0),
-                    TestEnum::B => DbValue::from(2.0),
-                }
-            }
+    const SAMPLE_NAMES: [&str; 11] = [
+        "bytes",
+        "i64",
+        "u64",
+        "f64",
+        "string",
+        "vec<i64>",
+        "vec<u64>",
+        "vec<f64>",
+        "vec<string>",
+        "vec<db_value>",
+        "none",
+    ];
+
+    fn samples() -> Vec<DbValue> {
+        vec![
+            DbValue::Bytes(vec![1, 2]),
+            DbValue::I64(1),
+            DbValue::U64(2),
+            DbValue::F64(1.5.into()),
+            DbValue::String("s".to_string()),
+            DbValue::VecI64(vec![1]),
+            DbValue::VecU64(vec![2]),
+            DbValue::VecF64(vec![1.5.into()]),
+            DbValue::VecString(vec!["s".to_string()]),
+            DbValue::VecDbValue(vec![DbValue::I64(1)]),
+            DbValue::None,
+        ]
+    }
+
+    fn type_error(from: &str, to: &str) -> DbError {
+        DbError::db(
+            DbErrorType::TypeError,
+            format!("Cannot convert '{from}' to '{to}'."),
+        )
+    }
+
+    fn amend_error(existing: &str, other: &str) -> DbError {
+        DbError::db(
+            DbErrorType::TypeError,
+            format!("Cannot amend '{existing}' with '{other}'."),
+        )
+    }
+
+    fn assert_accessor(
+        target: &str,
+        ok: &[&str],
+        accessor: impl Fn(&DbValue) -> Result<(), DbError>,
+    ) {
+        for (name, sample) in SAMPLE_NAMES.iter().zip(samples()) {
+            let expected = if ok.contains(name) {
+                Ok(())
+            } else {
+                Err(type_error(name, target))
+            };
+
+            assert_eq!(accessor(&sample), expected, "{name} -> {target}");
         }
-
-        let vec = vec![TestEnum::A, TestEnum::B];
-        let db_value: DbValue = vec.into();
-        let vec: Vec<DbF64> = db_value.vec_f64().unwrap().clone();
-        assert_eq!(vec, vec![DbF64::from(1.0), DbF64::from(2.0)]);
     }
 
-    #[test]
-    fn vec_of_user_values_as_u64() {
-        enum TestEnum {
-            A,
-            B,
-        }
-
-        impl DbTypeMarker for TestEnum {}
-
-        impl From<TestEnum> for DbValue {
-            fn from(value: TestEnum) -> Self {
-                match value {
-                    TestEnum::A => DbValue::from(1_u64),
-                    TestEnum::B => DbValue::from(2_u64),
-                }
-            }
-        }
-
-        let vec = vec![TestEnum::A, TestEnum::B];
-        let db_value: DbValue = vec.into();
-        let vec: Vec<u64> = db_value.vec_u64().unwrap().clone();
-        assert_eq!(vec, vec![1, 2]);
+    fn hash_of(value: &DbValue) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
     }
 
-    #[test]
-    fn vec_of_user_values_as_i64() {
-        enum TestEnum {
-            A,
-            B,
-        }
-
-        impl DbTypeMarker for TestEnum {}
-
-        impl From<TestEnum> for DbValue {
-            fn from(value: TestEnum) -> Self {
-                match value {
-                    TestEnum::A => DbValue::from(1_i64),
-                    TestEnum::B => DbValue::from(2_i64),
-                }
-            }
-        }
-
-        let vec = vec![TestEnum::A, TestEnum::B];
-        let db_value: DbValue = vec.into();
-        let vec: Vec<i64> = db_value.vec_i64().unwrap().clone();
-        assert_eq!(vec, vec![1, 2]);
+    fn ints(values: &[i64]) -> DbValue {
+        DbValue::VecI64(values.to_vec())
     }
 
-    #[test]
-    fn vec_of_user_values_empty() {
-        let vec = Vec::<TestEnumString>::new();
-        let db_value: DbValue = vec.into();
-        let vec = db_value.vec_db_value().unwrap();
-        assert!(vec.is_empty());
+    fn uints(values: &[u64]) -> DbValue {
+        DbValue::VecU64(values.to_vec())
     }
 
-    #[test]
-    fn vec_of_user_values_slice() {
-        let vec = Vec::<TestEnumString>::new();
-        let db_value: DbValue = vec.as_slice().into();
-        let vec = db_value.vec_db_value().unwrap();
-        assert!(vec.is_empty());
+    fn floats(values: &[f64]) -> DbValue {
+        DbValue::VecF64(values.iter().map(|v| DbF64::from(*v)).collect())
     }
 
-    #[test]
-    fn to_db_values() {
-        assert_eq!(DbValues::from(1_u64).0, vec![DbValue::from(1_u64)]);
-        assert_eq!(
-            DbValues::from(vec![1, 2, 3]).0,
-            vec![DbValue::from(1), DbValue::from(2), DbValue::from(3)]
-        );
-        assert_eq!(
-            DbValues::from(&vec![1, 2, 3]).0,
-            vec![DbValue::from(1), DbValue::from(2), DbValue::from(3)]
-        );
-        assert_eq!(
-            DbValues::from([1, 2, 3]).0,
-            vec![DbValue::from(1), DbValue::from(2), DbValue::from(3)]
-        );
-        assert_eq!(
-            DbValues::from([1, 2, 3].as_slice()).0,
-            vec![DbValue::from(1), DbValue::from(2), DbValue::from(3)]
-        );
-        assert_eq!(DbValues::from(1_i64).0, vec![DbValue::from(1_i64)]);
-        assert_eq!(DbValues::from(1_i32).0, vec![DbValue::from(1_i32)]);
-        assert_eq!(DbValues::from(1_u64).0, vec![DbValue::from(1_u64)]);
-        assert_eq!(DbValues::from(1_u32).0, vec![DbValue::from(1_u32)]);
-        assert_eq!(DbValues::from(1_usize).0, vec![DbValue::from(1_usize)]);
-        assert_eq!(DbValues::from(1.0).0, vec![DbValue::from(1.0)]);
-        assert_eq!(DbValues::from(1.0_f32).0, vec![DbValue::from(1.0_f32)]);
-        assert_eq!(
-            DbValues::from(DbF64::from(1.0)).0,
-            vec![DbValue::from(DbF64::from(1.0))]
-        );
-        assert_eq!(DbValues::from("Hello").0, vec![DbValue::from("Hello")]);
-        assert_eq!(
-            DbValues::from("Hello".to_string()).0,
-            vec![DbValue::from("Hello".to_string())]
-        );
-        assert_eq!(
-            DbValues::from(&String::new()).0,
-            vec![DbValue::from(&String::new())]
-        );
-        assert_eq!(
-            DbValues::from(vec!["Hello"]).0,
-            vec![DbValue::from("Hello")]
-        );
-        assert_eq!(DbValues::from(["Hello"]).0, vec![DbValue::from("Hello")]);
-        assert_eq!(
-            DbValues::from(["Hello"].as_slice()).0,
-            vec![DbValue::from("Hello")]
-        );
+    fn strings(values: &[&str]) -> DbValue {
+        DbValue::VecString(values.iter().map(|v| v.to_string()).collect())
     }
 
-    #[test]
-    fn path_buf() {
-        let path = PathBuf::from("/some/path");
-        let db_value: DbValue = path.clone().into();
-        let path_back: PathBuf = db_value.clone().try_into().unwrap();
-        assert_eq!(path, path_back);
-
-        let string: String = db_value.clone().try_into().unwrap();
-        assert_eq!(string, "/some/path".to_string());
-    }
-
-    #[test]
-    fn system_time() {
-        let time = SystemTime::now();
-        let db_value: DbValue = time.into();
-        let time_back: SystemTime = db_value.try_into().unwrap();
-        assert_eq!(time, time_back);
-
-        let invalid = DbValue::Bytes(vec![]);
-        let result: Result<SystemTime, DbError> = invalid.try_into();
-        assert!(result.is_err());
-
-        let before_epoch = SystemTime::UNIX_EPOCH - Duration::from_secs(67);
-        let db_value: DbValue = before_epoch.into();
-        let db_time = db_value.try_into().unwrap();
-
-        assert_eq!(before_epoch, db_time);
-    }
-
-    #[test]
-    fn socket_addr() {
-        let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
-        let db_value: DbValue = addr.into();
-        let addr_back: SocketAddr = db_value.clone().try_into().unwrap();
-        assert_eq!(addr, addr_back);
-
-        let string: String = db_value.try_into().unwrap();
-        assert_eq!(string, "127.0.0.1:8080".to_string());
-
-        let ipv6: SocketAddr = "[::]:8080".parse().unwrap();
-        let db_value: DbValue = ipv6.into();
-        let addr_back: SocketAddr = db_value.clone().try_into().unwrap();
-        assert_eq!(ipv6, addr_back);
-
-        let string: String = db_value.try_into().unwrap();
-        assert_eq!(string, "[::]:8080".to_string());
-
-        let invalid = DbValue::String("invalid".to_string());
-        let result: Result<SocketAddr, DbError> = invalid.try_into();
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn ip_addr() {
-        let addr: IpAddr = "127.0.0.1".parse().unwrap();
-        let db_value: DbValue = addr.into();
-        let addr_back: IpAddr = db_value.try_into().unwrap();
-        assert_eq!(addr, addr_back);
-
-        let string: String = DbValue::from(addr).try_into().unwrap();
-        assert_eq!(string, "127.0.0.1".to_string());
-
-        let ipv6: IpAddr = "::".parse().unwrap();
-        let db_value: DbValue = ipv6.into();
-        let addr_back: IpAddr = db_value.try_into().unwrap();
-        assert_eq!(ipv6, addr_back);
-
-        let string: String = DbValue::from(ipv6).try_into().unwrap();
-        assert_eq!(string, "::".to_string());
-
-        let invalid = DbValue::String("invalid".to_string());
-        let result: Result<IpAddr, DbError> = invalid.try_into();
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn vec_pathbuf() {
-        let paths = vec![PathBuf::from("/some/path"), PathBuf::from("/other/path")];
-        let db_value: DbValue = paths.clone().into();
-        let paths_back: Vec<PathBuf> = db_value.clone().try_into().unwrap();
-        assert_eq!(paths, paths_back);
-
-        let strings: Vec<String> = db_value.vec_string().unwrap().clone();
-        assert_eq!(
-            strings,
-            vec!["/some/path".to_string(), "/other/path".to_string()]
-        );
-    }
-
-    #[test]
-    fn vec_system_time() {
-        let times = vec![
-            SystemTime::now(),
-            SystemTime::now() + Duration::from_secs(3600),
-        ];
-        let db_value: DbValue = times.clone().into();
-        let times_back: Vec<SystemTime> = db_value.try_into().unwrap();
-        assert_eq!(times, times_back);
-    }
-
-    #[test]
-    fn vec_socket_addr() {
-        let addrs: Vec<SocketAddr> = vec![
-            "127.0.0.1:8080".parse().unwrap(),
-            "[::]:8080".parse().unwrap(),
-        ];
-        let db_value: DbValue = addrs.clone().into();
-        let addrs_back: Vec<SocketAddr> = db_value.clone().try_into().unwrap();
-        assert_eq!(addrs, addrs_back);
-        let strings: Vec<String> = db_value.vec_string().unwrap().clone();
-        assert_eq!(
-            strings,
-            vec!["127.0.0.1:8080".to_string(), "[::]:8080".to_string()]
-        );
-    }
-
-    #[test]
-    fn vec_ip_addr() {
-        let addrs: Vec<IpAddr> = vec!["127.0.0.1".parse().unwrap(), "::".parse().unwrap()];
-        let db_value: DbValue = addrs.clone().into();
-        let addrs_back: Vec<IpAddr> = db_value.clone().try_into().unwrap();
-        assert_eq!(addrs, addrs_back);
-        let strings: Vec<String> = db_value.vec_string().unwrap().clone();
-        assert_eq!(strings, vec!["127.0.0.1".to_string(), "::".to_string()]);
-    }
-
-    #[test]
-    fn vec_db_value_from_custom_types() {
-        #[derive(Clone, PartialEq, Debug)]
-        struct Entry {
-            id: u64,
-            name: String,
-        }
-
-        impl DbTypeMarker for Entry {}
-
-        impl From<Entry> for DbValue {
-            fn from(value: Entry) -> Self {
-                // Converts to Bytes (not a native scalar), so Vec<Entry> → VecDbValue
-                let mut bytes = value.id.to_le_bytes().to_vec();
-                bytes.extend(value.name.as_bytes());
-                DbValue::Bytes(bytes)
-            }
-        }
-
-        let entries = vec![
-            Entry {
-                id: 1,
-                name: "Alice".to_string(),
-            },
-            Entry {
-                id: 2,
-                name: "Bob".to_string(),
-            },
-        ];
-        let db_value: DbValue = entries.into();
-
-        // Must be VecDbValue, not Bytes
-        assert!(matches!(db_value, DbValue::VecDbValue(_)));
-        let inner = db_value.vec_db_value().unwrap();
-        assert_eq!(inner.len(), 2);
-        assert!(matches!(&inner[0], DbValue::Bytes(_)));
-        assert!(matches!(&inner[1], DbValue::Bytes(_)));
-    }
-
-    #[test]
-    fn vec_db_value_accessor_success() {
-        let val = DbValue::VecDbValue(vec![DbValue::from(1_u64), DbValue::from("hello")]);
-        let inner = val.vec_db_value().unwrap();
-        assert_eq!(inner.len(), 2);
-        assert_eq!(inner[0], DbValue::from(1_u64));
-        assert_eq!(inner[1], DbValue::from("hello"));
-    }
-
-    #[test]
-    fn vec_db_value_accessor_error() {
-        assert_eq!(
-            DbValue::from(1_u64).vec_db_value(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'u64' to 'vec<db_value>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u64]).vec_db_value(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'vec<u64>' to 'vec<db_value>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from("hello").vec_db_value(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'string' to 'vec<db_value>'."
-            ))
-        );
-        assert_eq!(
-            DbValue::from(vec![1_u8]).vec_db_value(),
-            Err(DbError::db(
-                DbErrorType::TypeError,
-                "Cannot convert 'bytes' to 'vec<db_value>'."
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_db_value_type_errors_for_other_accessors() {
-        let val = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-
-        assert!(val.bytes().is_err());
-        assert!(val.string().is_err());
-        assert!(val.to_bool().is_err());
-        assert!(val.to_f64().is_err());
-        assert!(val.to_i64().is_err());
-        assert!(val.to_u64().is_err());
-        assert!(val.vec_f64().is_err());
-        assert!(val.vec_i64().is_err());
-        assert!(val.vec_u64().is_err());
-        assert!(val.vec_string().is_err());
-        assert!(val.vec_bool().is_err());
-    }
-
-    #[test]
-    fn vec_db_value_display() {
-        let val = DbValue::VecDbValue(vec![
-            DbValue::from(1_u64),
-            DbValue::from("hello"),
-            #[allow(clippy::approx_constant)]
-            DbValue::from(3.14_f64),
-        ]);
-        assert_eq!(format!("{val}"), "[1, hello, 3.14]");
-    }
-
-    #[test]
-    fn vec_db_value_display_empty() {
-        let val = DbValue::VecDbValue(vec![]);
-        assert_eq!(format!("{val}"), "[]");
-    }
-
-    #[test]
-    fn vec_db_value_stable_hash() {
-        let val = DbValue::VecDbValue(vec![DbValue::from(1_u64), DbValue::from("hello")]);
-        assert_ne!(val.stable_hash(), 0);
-    }
-
-    #[test]
-    fn vec_db_value_amend_add_extend() {
-        let a = DbValue::VecDbValue(vec![DbValue::from(1_u64), DbValue::from(2_u64)]);
-        let b = DbValue::VecDbValue(vec![DbValue::from(3_u64)]);
-        let result = a.amend_add(&b).unwrap();
-        assert_eq!(
-            result,
-            DbValue::VecDbValue(vec![
-                DbValue::from(1_u64),
-                DbValue::from(2_u64),
-                DbValue::from(3_u64),
-            ])
-        );
-    }
-
-    #[test]
-    fn vec_db_value_amend_add_push_single() {
-        let a = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-        let b = DbValue::from("hello");
-        let result = a.amend_add(&b).unwrap();
-        assert_eq!(
-            result,
-            DbValue::VecDbValue(vec![DbValue::from(1_u64), DbValue::from("hello"),])
-        );
-    }
-
-    #[test]
-    fn vec_db_value_amend_add_push_bytes() {
-        let a = DbValue::VecDbValue(vec![DbValue::Bytes(vec![1, 2, 3])]);
-        let b = DbValue::Bytes(vec![4, 5, 6]);
-        let result = a.amend_add(&b).unwrap();
-        assert_eq!(
-            result,
-            DbValue::VecDbValue(vec![
-                DbValue::Bytes(vec![1, 2, 3]),
-                DbValue::Bytes(vec![4, 5, 6]),
-            ])
-        );
-    }
-
-    #[test]
-    fn vec_db_value_amend_remove() {
-        let a = DbValue::VecDbValue(vec![
-            DbValue::from(1_u64),
-            DbValue::from(2_u64),
-            DbValue::from(3_u64),
-        ]);
-        let b = DbValue::VecDbValue(vec![DbValue::from(2_u64)]);
-        let result = a.amend_remove(&b).unwrap();
-        assert_eq!(
-            result,
-            DbValue::VecDbValue(vec![DbValue::from(1_u64), DbValue::from(3_u64),])
-        );
-    }
-
-    #[test]
-    fn vec_db_value_amend_remove_single() {
-        let a = DbValue::VecDbValue(vec![
-            DbValue::from("a"),
-            DbValue::from("b"),
-            DbValue::from("c"),
-        ]);
-        let b = DbValue::from("b");
-        let result = a.amend_remove(&b).unwrap();
-        assert_eq!(
-            result,
-            DbValue::VecDbValue(vec![DbValue::from("a"), DbValue::from("c"),])
-        );
-    }
-
-    #[test]
-    fn vec_db_value_amend_remove_not_found() {
-        let a = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-        let b = DbValue::from(99_u64);
-        let result = a.amend_remove(&b).unwrap();
-        assert_eq!(result, DbValue::VecDbValue(vec![DbValue::from(1_u64)]));
-    }
-
-    #[test]
-    fn vec_db_value_amend_bitwise_falls_through_to_add() {
-        // This is the core fix: bitwise OR on VecDbValue falls through
-        // to amend_add (extend), NOT byte-level XOR.
-        let a = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-        let b = DbValue::VecDbValue(vec![DbValue::from(2_u64)]);
-        let result = a.amend_bitwise(&b, &BitwiseOp::Or, true).unwrap();
-        assert_eq!(
-            result,
-            DbValue::VecDbValue(vec![DbValue::from(1_u64), DbValue::from(2_u64),])
-        );
-    }
-
-    #[test]
-    fn vec_db_value_amend_bitwise_falls_through_to_remove() {
-        let a = DbValue::VecDbValue(vec![DbValue::from(1_u64), DbValue::from(2_u64)]);
-        let b = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-        let result = a.amend_bitwise(&b, &BitwiseOp::Xor, false).unwrap();
-        assert_eq!(result, DbValue::VecDbValue(vec![DbValue::from(2_u64)]));
-    }
-
-    #[test]
-    fn vec_db_value_try_from_roundtrip() {
-        // Vec<SystemTime> now goes through VecDbValue, verify the round-trip
-        let times = vec![
-            SystemTime::now(),
-            SystemTime::now() + Duration::from_secs(100),
-        ];
-        let db_value: DbValue = times.clone().into();
-        assert!(matches!(db_value, DbValue::VecDbValue(_)));
-        let times_back: Vec<SystemTime> = db_value.try_into().unwrap();
-        assert_eq!(times, times_back);
-    }
-
-    #[test]
-    fn vec_db_value_eq_and_ord() {
-        let a = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-        let b = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-        let c = DbValue::VecDbValue(vec![DbValue::from(2_u64)]);
-        assert_eq!(a, b);
-        assert_ne!(a, c);
-        assert!(a < c);
-    }
-
-    #[test]
-    fn vec_db_value_clone_and_debug() {
-        let val = DbValue::VecDbValue(vec![DbValue::from(1_u64)]);
-        let cloned = val.clone();
-        assert_eq!(val, cloned);
-        let debug = format!("{:?}", val);
-        assert!(debug.contains("VecDbValue"));
-    }
-
-    #[test]
-    fn derive_db_value_with_std_types() {
-        #[derive(agdb::DbValue, agdb::DbSerialize, PartialEq, Debug)]
-        struct TestStruct {
-            pathbuf: PathBuf,
-            system_time: SystemTime,
-            socket_addr: SocketAddr,
-            ip_addr: IpAddr,
-        }
-
-        let original = TestStruct {
-            pathbuf: PathBuf::from("/some/path"),
-            system_time: SystemTime::now(),
-            socket_addr: "127.0.0.1:1".parse().unwrap(),
-            ip_addr: "::".parse().unwrap(),
-        };
-
-        let db_value: DbValue = (&original).into();
-
-        let struct_back: TestStruct = db_value.try_into().unwrap();
-
-        assert_eq!(original, struct_back);
+    fn nested(values: Vec<DbValue>) -> DbValue {
+        DbValue::VecDbValue(values)
     }
 
     mod db_value {
         use super::*;
+
+        #[test]
+        fn db_value_debug_should_name_variant_and_payload() {
+            assert_eq!(format!("{:?}", DbValue::from("")), "String(\"\")");
+            assert_eq!(format!("{:?}", DbValue::from(1)), "I64(1)");
+            assert_eq!(format!("{:?}", DbValue::from(1_u64)), "U64(1)");
+            assert_eq!(format!("{:?}", DbValue::from(vec![1_u8])), "Bytes([1])");
+            assert_eq!(format!("{:?}", DbValue::from(1.5)), "F64(DbF64(1.5))");
+            assert_eq!(format!("{:?}", DbValue::from(vec![1_i64])), "VecI64([1])");
+            assert_eq!(format!("{:?}", DbValue::from(vec![1_u64])), "VecU64([1])");
+            assert_eq!(
+                format!("{:?}", DbValue::from(vec![1.5])),
+                "VecF64([DbF64(1.5)])"
+            );
+            assert_eq!(
+                format!("{:?}", DbValue::from(vec!["a"])),
+                "VecString([\"a\"])"
+            );
+            assert_eq!(
+                format!("{:?}", nested(vec![DbValue::None])),
+                "VecDbValue([None])"
+            );
+            assert_eq!(format!("{:?}", DbValue::None), "None");
+        }
+
+        #[test]
+        fn db_value_clone_should_equal_original_for_every_variant() {
+            for sample in samples() {
+                assert_eq!(sample.clone(), sample);
+            }
+        }
+
+        #[test]
+        fn db_value_clone_should_be_independent_of_original() {
+            let original = nested(vec![DbValue::from("a")]);
+            let clone = original.clone();
+
+            assert_eq!(original, clone);
+            assert_ne!(
+                original.vec_db_value().unwrap().as_ptr(),
+                clone.vec_db_value().unwrap().as_ptr()
+            );
+        }
+
+        #[test]
+        fn db_value_eq_should_compare_variant_and_payload() {
+            assert_eq!(DbValue::from(vec![1_u8]), DbValue::from(vec![1_u8]));
+            assert_eq!(DbValue::from(1.0_f64), DbValue::from(1.0_f64));
+            assert_eq!(DbValue::from(1_i64), DbValue::from(1_i64));
+            assert_eq!(DbValue::from(1_u64), DbValue::from(1_u64));
+            assert_eq!(
+                DbValue::from("Hello".to_string()),
+                DbValue::from("Hello".to_string())
+            );
+            assert_eq!(DbValue::from(vec![1.0_f64]), DbValue::from(vec![1.0_f64]));
+            assert_eq!(DbValue::from(vec![1_i64]), DbValue::from(vec![1_i64]));
+            assert_eq!(DbValue::from(vec![1_u64]), DbValue::from(vec![1_u64]));
+            assert_eq!(
+                DbValue::from(vec!["Hello".to_string()]),
+                DbValue::from(vec!["Hello".to_string()])
+            );
+            assert_eq!(DbValue::None, DbValue::None);
+        }
+
+        #[test]
+        fn db_value_eq_should_distinguish_variants_with_same_number() {
+            assert_ne!(DbValue::I64(1), DbValue::U64(1));
+            assert_ne!(DbValue::I64(1), DbValue::F64(1.0.into()));
+            assert_ne!(DbValue::U64(1), DbValue::F64(1.0.into()));
+            assert_ne!(DbValue::Bytes(vec![]), DbValue::String(String::new()));
+            assert_ne!(DbValue::Bytes(vec![]), DbValue::None);
+            assert_ne!(ints(&[]), uints(&[]));
+            assert_ne!(ints(&[]), nested(vec![]));
+            assert_ne!(strings(&[]), nested(vec![]));
+        }
+
+        #[test]
+        fn db_value_eq_should_be_reflexive_for_nan_and_distinguish_negative_zero() {
+            assert_eq!(DbValue::from(f64::NAN), DbValue::from(f64::NAN));
+            assert_ne!(DbValue::from(0.0), DbValue::from(-0.0));
+            assert_eq!(floats(&[f64::NAN]), floats(&[f64::NAN]));
+        }
+
+        #[test]
+        fn db_value_hash_should_collect_into_set() {
+            let mut set = HashSet::<DbValue>::new();
+
+            for sample in samples().into_iter().chain(samples()) {
+                set.insert(sample);
+            }
+
+            assert_eq!(set.len(), 11);
+        }
+
+        #[test]
+        fn db_value_hash_should_be_equal_for_equal_values() {
+            for (left, right) in samples().into_iter().zip(samples()) {
+                assert_eq!(hash_of(&left), hash_of(&right));
+            }
+        }
+
+        #[test]
+        fn db_value_hash_should_distinguish_variants_and_values() {
+            let hashes: HashSet<u64> = samples().iter().map(hash_of).collect();
+
+            assert_eq!(hashes.len(), 11);
+            assert_ne!(hash_of(&DbValue::I64(1)), hash_of(&DbValue::U64(1)));
+            assert_ne!(hash_of(&DbValue::I64(1)), hash_of(&DbValue::I64(2)));
+            assert_ne!(hash_of(&DbValue::from(0.0)), hash_of(&DbValue::from(-0.0)));
+        }
+
+        #[test]
+        fn db_value_ord_should_follow_variant_declaration_order() {
+            let samples = samples();
+
+            for (i, left) in samples.iter().enumerate() {
+                for (j, right) in samples.iter().enumerate() {
+                    assert_eq!(left.cmp(right), i.cmp(&j), "{left:?} vs {right:?}");
+                    assert_eq!(left.partial_cmp(right), Some(i.cmp(&j)));
+                }
+            }
+        }
+
+        #[test]
+        fn db_value_ord_should_ignore_payload_across_variants() {
+            assert!(DbValue::Bytes(vec![255; 10]) < DbValue::I64(i64::MIN));
+            assert!(DbValue::I64(i64::MAX) < DbValue::U64(0));
+            assert!(DbValue::U64(u64::MAX) < DbValue::F64(f64::NEG_INFINITY.into()));
+            assert!(DbValue::F64(f64::NAN.into()) < DbValue::String(String::new()));
+            assert!(DbValue::VecDbValue(vec![DbValue::None]) < DbValue::None);
+        }
+
+        #[test]
+        fn db_value_ord_should_compare_equal_values_as_equal() {
+            assert_eq!(DbValue::from("").cmp(&DbValue::from("")), Ordering::Equal);
+            assert_eq!(DbValue::None.cmp(&DbValue::None), Ordering::Equal);
+
+            for sample in samples() {
+                assert_eq!(sample.cmp(&sample.clone()), Ordering::Equal);
+            }
+        }
+
+        #[test]
+        fn db_value_ord_should_compare_payload_within_variant() {
+            assert!(DbValue::I64(-1) < DbValue::I64(0));
+            assert!(DbValue::I64(i64::MIN) < DbValue::I64(i64::MAX));
+            assert!(DbValue::U64(1) < DbValue::U64(u64::MAX));
+            assert!(DbValue::from("a") < DbValue::from("b"));
+            assert!(DbValue::from("a") < DbValue::from("aa"));
+            assert!(DbValue::from("") < DbValue::from("a"));
+            assert!(DbValue::from("Z") < DbValue::from("a"));
+            assert!(DbValue::Bytes(vec![1]) < DbValue::Bytes(vec![1, 0]));
+            assert!(DbValue::Bytes(vec![1, 255]) < DbValue::Bytes(vec![2]));
+            assert!(ints(&[1, 2]) < ints(&[1, 3]));
+            assert!(ints(&[]) < ints(&[i64::MIN]));
+            assert!(uints(&[2]) < uints(&[10]));
+            assert!(floats(&[1.0, 2.0]) < floats(&[1.0, 2.5]));
+            assert!(strings(&["a", "z"]) < strings(&["b"]));
+            assert!(nested(vec![DbValue::from(1_u64)]) < nested(vec![DbValue::from(2_u64)]));
+            assert!(nested(vec![]) < nested(vec![DbValue::None]));
+        }
+
+        #[test]
+        fn db_value_ord_should_use_total_order_for_floats() {
+            let ordered = [
+                f64::NEG_INFINITY,
+                -1.0,
+                -0.0,
+                0.0,
+                1.0,
+                f64::INFINITY,
+                f64::NAN,
+            ];
+
+            for window in ordered.windows(2) {
+                assert!(DbValue::from(window[0]) < DbValue::from(window[1]));
+            }
+        }
+
+        #[test]
+        fn db_value_partial_ord_should_sort_values() {
+            let mut vec = vec![
+                DbValue::from(1.1_f64),
+                DbValue::from(1.3_f64),
+                DbValue::from(-3.333_f64),
+            ];
+
+            vec.sort();
+
+            assert_eq!(
+                vec,
+                vec![
+                    DbValue::from(-3.333_f64),
+                    DbValue::from(1.1_f64),
+                    DbValue::from(1.3_f64)
+                ]
+            );
+        }
+
+        #[test]
+        fn db_value_partial_ord_should_sort_mixed_variants_by_variant_first() {
+            let mut vec = vec![
+                DbValue::None,
+                DbValue::from("a"),
+                DbValue::from(5_u64),
+                DbValue::from(7),
+                DbValue::from(vec![1_u8]),
+            ];
+
+            vec.sort();
+
+            assert_eq!(
+                vec,
+                vec![
+                    DbValue::from(vec![1_u8]),
+                    DbValue::from(7),
+                    DbValue::from(5_u64),
+                    DbValue::from("a"),
+                    DbValue::None,
+                ]
+            );
+        }
+
+        #[test]
+        fn db_value_serialize_should_round_trip_every_variant() {
+            for sample in samples().into_iter().chain([
+                DbValue::Bytes(vec![]),
+                DbValue::I64(i64::MIN),
+                DbValue::U64(u64::MAX),
+                DbValue::F64(f64::NAN.into()),
+                DbValue::F64((-0.0).into()),
+                DbValue::String(String::new()),
+                DbValue::String("žluťoučký \u{1F600}".to_string()),
+                ints(&[]),
+                ints(&[i64::MIN, 0, i64::MAX]),
+                uints(&[0, u64::MAX]),
+                floats(&[f64::INFINITY, f64::NEG_INFINITY, f64::NAN]),
+                strings(&["", "a\0b"]),
+                nested(vec![]),
+                nested(vec![
+                    DbValue::None,
+                    nested(vec![DbValue::from("deep"), DbValue::from(vec![1_u8])]),
+                    DbValue::from(2.5),
+                ]),
+            ]) {
+                let bytes = AgdbSerialize::serialize(&sample);
+
+                assert_eq!(
+                    bytes.len() as u64,
+                    AgdbSerialize::serialized_size(&sample),
+                    "{sample:?}"
+                );
+                assert_eq!(
+                    <DbValue as AgdbSerialize>::deserialize(&bytes).unwrap(),
+                    sample
+                );
+            }
+        }
+
+        #[test]
+        fn db_value_deserialize_should_fail_on_empty_truncated_and_unknown_variant() {
+            let sample = nested(vec![DbValue::from("abc"), DbValue::from(7_u64)]);
+            let bytes = AgdbSerialize::serialize(&sample);
+
+            assert!(<DbValue as AgdbSerialize>::deserialize(&[]).is_err());
+
+            for len in 0..bytes.len() {
+                assert!(
+                    <DbValue as AgdbSerialize>::deserialize(&bytes[..len]).is_err(),
+                    "len {len}"
+                );
+            }
+
+            assert!(<DbValue as AgdbSerialize>::deserialize(&[0xFF; 32]).is_err());
+        }
+
+        #[test]
+        fn db_value_deserialize_should_never_panic_on_mutated_bytes() {
+            let sample = nested(vec![
+                DbValue::from("abc"),
+                ints(&[1, 2]),
+                DbValue::None,
+                DbValue::from(1.5),
+            ]);
+            let bytes = AgdbSerialize::serialize(&sample);
+
+            for pos in 0..bytes.len() {
+                for byte in [0_u8, 1, 0x7F, 0x80, 0xFF] {
+                    let mut mutated = bytes.clone();
+                    mutated[pos] = byte;
+
+                    let _ = <DbValue as AgdbSerialize>::deserialize(&mutated);
+                }
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn db_value_serde_should_round_trip_every_variant() {
+            for sample in samples() {
+                let json = serde_json::to_string(&sample).unwrap();
+
+                assert_eq!(serde_json::from_str::<DbValue>(&json).unwrap(), sample);
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn db_value_serde_should_use_variant_names_as_keys() {
+            assert_eq!(
+                serde_json::to_string(&DbValue::from("a")).unwrap(),
+                "{\"String\":\"a\"}"
+            );
+            assert_eq!(serde_json::to_string(&DbValue::None).unwrap(), "\"None\"");
+            assert_eq!(
+                serde_json::to_string(&DbValue::I64(-1)).unwrap(),
+                "{\"I64\":-1}"
+            );
+        }
 
         #[test]
         fn db_value_none_should_fail_conversions_and_store_inline() {
@@ -2799,8 +1778,8 @@ mod tests {
                 "vec<i64>",
                 "vec<u64>",
                 "vec<string>",
-                "Vec<bool>",
-                "Vec<DbValue>",
+                "vec<bool>",
+                "vec<db_value>",
             ];
 
             for (error, target) in errors.iter().zip(targets) {
@@ -2817,6 +1796,1830 @@ mod tests {
             assert_eq!(none.to_string(), "");
             assert_eq!(none.stable_hash(), u64::MAX);
             assert!(DbValue::VecDbValue(vec![]) < none);
+        }
+
+        #[test]
+        fn db_value_derive_should_convert_std_types_in_user_struct() {
+            #[derive(agdb::DbValue, agdb::DbSerialize, PartialEq, Debug)]
+            struct TestStruct {
+                pathbuf: PathBuf,
+                system_time: SystemTime,
+                socket_addr: SocketAddr,
+                ip_addr: IpAddr,
+            }
+
+            let original = TestStruct {
+                pathbuf: PathBuf::from("/some/path"),
+                system_time: SystemTime::now(),
+                socket_addr: "127.0.0.1:1".parse().unwrap(),
+                ip_addr: "::".parse().unwrap(),
+            };
+
+            let db_value: DbValue = (&original).into();
+
+            let struct_back: TestStruct = db_value.try_into().unwrap();
+
+            assert_eq!(original, struct_back);
+
+            let bytes = AgdbSerialize::serialize(&original);
+
+            assert_eq!(
+                bytes.len() as u64,
+                AgdbSerialize::serialized_size(&original)
+            );
+            assert_eq!(
+                <TestStruct as AgdbSerialize>::deserialize(&bytes).unwrap(),
+                original
+            );
+            assert!(TestStruct::try_from(DbValue::from(1)).is_err());
+
+            for len in 0..bytes.len() {
+                assert!(
+                    <TestStruct as AgdbSerialize>::deserialize(&bytes[..len]).is_err(),
+                    "len {len}"
+                );
+            }
+
+            assert!(format!("{original:?}").contains("TestStruct"));
+        }
+
+        #[test]
+        fn db_value_derive_should_reject_wrong_variant_in_user_struct() {
+            #[derive(agdb::DbValue, agdb::DbSerialize, PartialEq, Debug)]
+            struct TestStruct {
+                value: u64,
+            }
+
+            let original = TestStruct { value: 7 };
+            let value: DbValue = (&original).into();
+
+            assert_eq!(TestStruct::try_from(value).unwrap(), original);
+
+            let bytes = AgdbSerialize::serialize(&original);
+
+            assert_eq!(
+                bytes.len() as u64,
+                AgdbSerialize::serialized_size(&original)
+            );
+            assert_eq!(
+                <TestStruct as AgdbSerialize>::deserialize(&bytes).unwrap(),
+                original
+            );
+            assert!(TestStruct::try_from(DbValue::from("not a struct")).is_err());
+            assert!(TestStruct::try_from(DbValue::None).is_err());
+            assert!(TestStruct::try_from(DbValue::Bytes(vec![])).is_err());
+        }
+
+        mod bytes {
+            use super::*;
+
+            #[test]
+            fn bytes_should_return_reference_for_bytes_only() {
+                assert_accessor("bytes", &["bytes"], |v| v.bytes().map(|_| ()));
+                assert_eq!(DbValue::Bytes(vec![1, 2]).bytes().unwrap(), &vec![1, 2]);
+                assert!(DbValue::Bytes(vec![]).bytes().unwrap().is_empty());
+            }
+        }
+
+        mod string {
+            use super::*;
+
+            #[test]
+            fn string_should_return_reference_for_string_only() {
+                assert_accessor("string", &["string"], |v| v.string().map(|_| ()));
+                assert_eq!(DbValue::from("").string().unwrap(), "");
+                assert_eq!(DbValue::from("žluť").string().unwrap(), "žluť");
+            }
+        }
+
+        mod to_bool {
+            use super::*;
+
+            #[test]
+            fn to_bool_should_convert_scalars_only() {
+                assert_accessor("bool", &["i64", "u64", "f64", "string"], |v| {
+                    v.to_bool().map(|_| ())
+                });
+            }
+
+            #[test]
+            fn to_bool_integers_should_be_true_when_non_zero() {
+                assert!(!DbValue::I64(0).to_bool().unwrap());
+                assert!(DbValue::I64(1).to_bool().unwrap());
+                assert!(DbValue::I64(-1).to_bool().unwrap());
+                assert!(DbValue::I64(i64::MIN).to_bool().unwrap());
+                assert!(!DbValue::U64(0).to_bool().unwrap());
+                assert!(DbValue::U64(u64::MAX).to_bool().unwrap());
+            }
+
+            #[test]
+            fn to_bool_float_should_be_false_for_both_zeros() {
+                assert!(!DbValue::from(0.0).to_bool().unwrap());
+                assert!(!DbValue::from(-0.0).to_bool().unwrap());
+                assert!(DbValue::from(0.5).to_bool().unwrap());
+                assert!(DbValue::from(f64::MIN_POSITIVE).to_bool().unwrap());
+                assert!(DbValue::from(f64::INFINITY).to_bool().unwrap());
+                assert!(DbValue::from(f64::NAN).to_bool().unwrap());
+            }
+
+            #[test]
+            fn to_bool_string_should_be_true_only_for_true_and_one() {
+                assert!(DbValue::from("true").to_bool().unwrap());
+                assert!(DbValue::from("1").to_bool().unwrap());
+
+                for s in ["", "false", "0", "True", "TRUE", " 1", "1 ", "yes", "2"] {
+                    assert!(!DbValue::from(s).to_bool().unwrap(), "{s:?}");
+                }
+            }
+        }
+
+        mod to_f64 {
+            use super::*;
+
+            #[test]
+            fn to_f64_should_convert_numbers_only() {
+                assert_accessor("f64", &["i64", "u64", "f64"], |v| v.to_f64().map(|_| ()));
+            }
+
+            #[test]
+            fn to_f64_should_keep_float_bit_for_bit() {
+                for v in [0.0, -0.0, 1.5, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+                    let value = DbValue::from(v);
+
+                    assert_eq!(value.to_f64().unwrap().to_f64().to_bits(), v.to_bits());
+                }
+            }
+
+            #[test]
+            fn to_f64_should_convert_integers_up_to_2_pow_53() {
+                let max = 1_i64 << 53;
+
+                for v in [0, 1, -7, i32::MIN.into(), i32::MAX.into(), max, -max] {
+                    assert_eq!(DbValue::I64(v).to_f64().unwrap().to_f64(), v as f64);
+                }
+                for v in [0, 1, u32::MAX.into(), max as u64] {
+                    assert_eq!(DbValue::U64(v).to_f64().unwrap().to_f64(), v as f64);
+                }
+            }
+
+            #[test]
+            fn to_f64_should_fail_for_integers_beyond_2_pow_53() {
+                let beyond = (1_i64 << 53) + 1;
+
+                for value in [
+                    DbValue::I64(beyond),
+                    DbValue::I64(-beyond),
+                    DbValue::I64(i64::MIN),
+                    DbValue::I64(i64::MAX),
+                    DbValue::U64(beyond as u64),
+                    DbValue::U64(u64::MAX),
+                ] {
+                    let error = value.to_f64().unwrap_err();
+
+                    assert_eq!(error.ty, DbErrorType::TypeError);
+                    assert!(error.description.starts_with("Cannot convert '"));
+                    assert!(error.description.contains("to 'f64' without loss"));
+                }
+            }
+
+            #[test]
+            fn to_f64_should_report_the_offending_value() {
+                let error = DbValue::I64(-9_007_199_254_740_993).to_f64().unwrap_err();
+
+                assert!(error.description.contains("'-9007199254740993'"));
+            }
+        }
+
+        mod to_i64 {
+            use super::*;
+
+            #[test]
+            fn to_i64_should_convert_integers_only() {
+                assert_accessor("i64", &["i64", "u64"], |v| v.to_i64().map(|_| ()));
+            }
+
+            #[test]
+            fn to_i64_should_convert_u64_within_range() {
+                assert_eq!(DbValue::I64(i64::MIN).to_i64().unwrap(), i64::MIN);
+                assert_eq!(DbValue::I64(i64::MAX).to_i64().unwrap(), i64::MAX);
+                assert_eq!(DbValue::U64(0).to_i64().unwrap(), 0);
+                assert_eq!(DbValue::U64(i64::MAX as u64).to_i64().unwrap(), i64::MAX);
+            }
+
+            #[test]
+            fn to_i64_should_fail_for_u64_above_i64_max() {
+                let value = i64::MAX as u64 + 1;
+
+                assert_eq!(
+                    DbValue::U64(value).to_i64().unwrap_err().description,
+                    i64::try_from(value).unwrap_err().to_string()
+                );
+                assert!(DbValue::U64(u64::MAX).to_i64().is_err());
+            }
+        }
+
+        mod to_u64 {
+            use super::*;
+
+            #[test]
+            fn to_u64_should_convert_integers_only() {
+                assert_accessor("u64", &["i64", "u64"], |v| v.to_u64().map(|_| ()));
+            }
+
+            #[test]
+            fn to_u64_should_convert_non_negative_i64() {
+                assert_eq!(DbValue::I64(0).to_u64().unwrap(), 0);
+                assert_eq!(DbValue::I64(i64::MAX).to_u64().unwrap(), i64::MAX as u64);
+                assert_eq!(DbValue::U64(u64::MAX).to_u64().unwrap(), u64::MAX);
+            }
+
+            #[test]
+            fn to_u64_should_fail_for_negative_i64() {
+                assert_eq!(
+                    DbValue::I64(-1).to_u64().unwrap_err().description,
+                    u64::try_from(-1_i64).unwrap_err().to_string()
+                );
+                assert!(DbValue::I64(i64::MIN).to_u64().is_err());
+            }
+        }
+
+        mod vec_f64 {
+            use super::*;
+
+            #[test]
+            fn vec_f64_should_return_reference_for_vec_f64_only() {
+                assert_accessor("vec<f64>", &["vec<f64>"], |v| v.vec_f64().map(|_| ()));
+                assert_eq!(
+                    floats(&[1.5, f64::NAN]).vec_f64().unwrap(),
+                    &vec![DbF64::from(1.5), DbF64::from(f64::NAN)]
+                );
+                assert!(floats(&[]).vec_f64().unwrap().is_empty());
+            }
+        }
+
+        mod vec_i64 {
+            use super::*;
+
+            #[test]
+            fn vec_i64_should_return_reference_for_vec_i64_only() {
+                assert_accessor("vec<i64>", &["vec<i64>"], |v| v.vec_i64().map(|_| ()));
+                assert_eq!(ints(&[i64::MIN, 1]).vec_i64().unwrap(), &vec![i64::MIN, 1]);
+                assert!(ints(&[]).vec_i64().unwrap().is_empty());
+            }
+        }
+
+        mod vec_u64 {
+            use super::*;
+
+            #[test]
+            fn vec_u64_should_return_reference_for_vec_u64_only() {
+                assert_accessor("vec<u64>", &["vec<u64>"], |v| v.vec_u64().map(|_| ()));
+                assert_eq!(uints(&[u64::MAX]).vec_u64().unwrap(), &vec![u64::MAX]);
+                assert!(uints(&[]).vec_u64().unwrap().is_empty());
+            }
+        }
+
+        mod vec_string {
+            use super::*;
+
+            #[test]
+            fn vec_string_should_return_reference_for_vec_string_only() {
+                assert_accessor("vec<string>", &["vec<string>"], |v| {
+                    v.vec_string().map(|_| ())
+                });
+                assert_eq!(
+                    strings(&["", "a"]).vec_string().unwrap(),
+                    &vec![String::new(), "a".to_string()]
+                );
+                assert!(strings(&[]).vec_string().unwrap().is_empty());
+            }
+        }
+
+        mod vec_db_value {
+            use super::*;
+
+            #[test]
+            fn vec_db_value_should_return_reference_for_vec_db_value_only() {
+                assert_accessor("vec<db_value>", &["vec<db_value>"], |v| {
+                    v.vec_db_value().map(|_| ())
+                });
+                assert_eq!(
+                    nested(vec![DbValue::None, DbValue::I64(1)])
+                        .vec_db_value()
+                        .unwrap(),
+                    &vec![DbValue::None, DbValue::I64(1)]
+                );
+                assert!(nested(vec![]).vec_db_value().unwrap().is_empty());
+            }
+        }
+
+        mod vec_bool {
+            use super::*;
+
+            #[test]
+            fn vec_bool_should_convert_bytes_and_vectors_only() {
+                assert_accessor(
+                    "vec<bool>",
+                    &["bytes", "vec<i64>", "vec<u64>", "vec<f64>", "vec<string>"],
+                    |v| v.vec_bool().map(|_| ()),
+                );
+            }
+
+            #[test]
+            fn vec_bool_should_be_true_for_non_zero_items() {
+                let expected = vec![false, true, true];
+
+                assert_eq!(
+                    DbValue::Bytes(vec![0, 1, 255]).vec_bool().unwrap(),
+                    expected
+                );
+                assert_eq!(ints(&[0, 1, -1]).vec_bool().unwrap(), expected);
+                assert_eq!(uints(&[0, 1, u64::MAX]).vec_bool().unwrap(), expected);
+                assert_eq!(floats(&[0.0, 0.1, -3.0]).vec_bool().unwrap(), expected);
+                assert_eq!(strings(&["0", "true", "1"]).vec_bool().unwrap(), expected);
+            }
+
+            #[test]
+            fn vec_bool_float_should_be_false_for_both_zeros() {
+                assert_eq!(
+                    floats(&[0.0, -0.0, f64::NAN, f64::INFINITY])
+                        .vec_bool()
+                        .unwrap(),
+                    vec![false, false, true, true]
+                );
+            }
+
+            #[test]
+            fn vec_bool_string_should_be_true_only_for_true_and_one() {
+                assert_eq!(
+                    strings(&["true", "1", "True", "", "false", "10"])
+                        .vec_bool()
+                        .unwrap(),
+                    vec![true, true, false, false, false, false]
+                );
+            }
+
+            #[test]
+            fn vec_bool_should_return_empty_for_empty_input() {
+                assert!(DbValue::Bytes(vec![]).vec_bool().unwrap().is_empty());
+                assert!(ints(&[]).vec_bool().unwrap().is_empty());
+                assert!(uints(&[]).vec_bool().unwrap().is_empty());
+                assert!(floats(&[]).vec_bool().unwrap().is_empty());
+                assert!(strings(&[]).vec_bool().unwrap().is_empty());
+            }
+        }
+
+        mod type_name {
+            use super::*;
+
+            #[test]
+            fn type_name_should_return_snake_case_variant_names() {
+                for (name, sample) in SAMPLE_NAMES.iter().zip(samples()) {
+                    assert_eq!(sample.type_name(), *name);
+                }
+            }
+        }
+
+        mod type_error {
+            use super::*;
+
+            #[test]
+            fn type_error_should_be_type_error_with_message_and_caller_location() {
+                let error = DbValue::type_error::<()>("a", "b").unwrap_err();
+
+                assert_eq!(error.description, "Cannot convert 'a' to 'b'.");
+                assert_eq!(error.ty, DbErrorType::TypeError);
+                assert!(error.source_location.file().ends_with("db_value.rs"));
+            }
+        }
+
+        mod amend_type_error {
+            use super::*;
+
+            #[test]
+            fn amend_type_error_should_name_both_types() {
+                let error =
+                    DbValue::amend_type_error::<()>(&DbValue::None, &ints(&[])).unwrap_err();
+
+                assert_eq!(error, amend_error("none", "vec<i64>"));
+            }
+        }
+
+        mod vec_remove_first {
+            use super::*;
+
+            #[test]
+            fn vec_remove_first_should_remove_one_occurrence_per_item() {
+                assert_eq!(
+                    DbValue::vec_remove_first(&[1, 2, 1, 3, 1], &[1, 1, 4]),
+                    vec![2, 3, 1]
+                );
+            }
+
+            #[test]
+            fn vec_remove_first_should_keep_source_for_empty_or_missing() {
+                assert_eq!(DbValue::vec_remove_first(&[1, 2], &[]), vec![1, 2]);
+                assert_eq!(DbValue::vec_remove_first(&[1, 2], &[3]), vec![1, 2]);
+                assert_eq!(
+                    DbValue::vec_remove_first::<i64>(&[], &[3]),
+                    Vec::<i64>::new()
+                );
+            }
+
+            #[test]
+            fn vec_remove_first_should_remove_all_when_matched() {
+                assert_eq!(
+                    DbValue::vec_remove_first(&[1, 2], &[2, 1]),
+                    Vec::<i32>::new()
+                );
+            }
+        }
+
+        fn amend_sample(index: usize) -> DbValue {
+            samples().remove(index)
+        }
+
+        fn add_supported(a: usize, b: usize) -> bool {
+            matches!(
+                (a, b),
+                (0, 0)
+                    | (1, 1)
+                    | (2, 2)
+                    | (3, 3)
+                    | (3, 1)
+                    | (3, 2)
+                    | (4, 4)
+                    | (5, 5)
+                    | (6, 6)
+                    | (7, 7)
+                    | (8, 8)
+                    | (5, 1)
+                    | (6, 2)
+                    | (7, 3)
+                    | (8, 4)
+                    | (9, _)
+            )
+        }
+
+        mod amend_add {
+            use super::*;
+
+            #[allow(clippy::needless_range_loop)]
+            #[test]
+            fn amend_add_should_accept_exactly_the_supported_pairs() {
+                for a in 0..11 {
+                    for b in 0..11 {
+                        let result = amend_sample(a).amend_add(&amend_sample(b));
+
+                        if add_supported(a, b) {
+                            assert!(result.is_ok(), "{a} {b}");
+                        } else {
+                            assert_eq!(
+                                result,
+                                Err(amend_error(SAMPLE_NAMES[a], SAMPLE_NAMES[b])),
+                                "{a} {b}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn amend_add_integers_should_saturate() {
+                assert_eq!(
+                    DbValue::I64(1).amend_add(&DbValue::I64(2)).unwrap(),
+                    DbValue::I64(3)
+                );
+                assert_eq!(
+                    DbValue::I64(i64::MAX).amend_add(&DbValue::I64(1)).unwrap(),
+                    DbValue::I64(i64::MAX)
+                );
+                assert_eq!(
+                    DbValue::I64(i64::MIN).amend_add(&DbValue::I64(-1)).unwrap(),
+                    DbValue::I64(i64::MIN)
+                );
+                assert_eq!(
+                    DbValue::U64(u64::MAX).amend_add(&DbValue::U64(1)).unwrap(),
+                    DbValue::U64(u64::MAX)
+                );
+                assert_eq!(
+                    DbValue::U64(1).amend_add(&DbValue::U64(2)).unwrap(),
+                    DbValue::U64(3)
+                );
+            }
+
+            #[test]
+            fn amend_add_float_should_add_floats_and_integers() {
+                let one = DbValue::from(1.5);
+
+                assert_eq!(
+                    one.amend_add(&DbValue::from(2.0)).unwrap(),
+                    DbValue::from(3.5)
+                );
+                assert_eq!(
+                    one.amend_add(&DbValue::I64(-2)).unwrap(),
+                    DbValue::from(-0.5)
+                );
+                assert_eq!(one.amend_add(&DbValue::U64(2)).unwrap(), DbValue::from(3.5));
+                assert!(
+                    DbValue::from(f64::INFINITY)
+                        .amend_add(&DbValue::from(f64::NEG_INFINITY))
+                        .unwrap()
+                        .to_f64()
+                        .unwrap()
+                        .to_f64()
+                        .is_nan()
+                );
+                assert_eq!(
+                    one.amend_add(&DbValue::U64(u64::MAX)).unwrap(),
+                    DbValue::from(1.5 + u64::MAX as f64)
+                );
+            }
+
+            #[test]
+            fn amend_add_should_concatenate_strings_and_bytes() {
+                assert_eq!(
+                    DbValue::from("ab").amend_add(&DbValue::from("cd")).unwrap(),
+                    DbValue::from("abcd")
+                );
+                assert_eq!(
+                    DbValue::from("").amend_add(&DbValue::from("")).unwrap(),
+                    DbValue::from("")
+                );
+                assert_eq!(
+                    DbValue::Bytes(vec![1])
+                        .amend_add(&DbValue::Bytes(vec![2, 3]))
+                        .unwrap(),
+                    DbValue::Bytes(vec![1, 2, 3])
+                );
+            }
+
+            #[test]
+            fn amend_add_should_extend_vectors() {
+                assert_eq!(
+                    ints(&[1]).amend_add(&ints(&[2, 3])).unwrap(),
+                    ints(&[1, 2, 3])
+                );
+                assert_eq!(uints(&[1]).amend_add(&uints(&[2])).unwrap(), uints(&[1, 2]));
+                assert_eq!(
+                    floats(&[1.0]).amend_add(&floats(&[2.0])).unwrap(),
+                    floats(&[1.0, 2.0])
+                );
+                assert_eq!(
+                    strings(&["a"]).amend_add(&strings(&["b"])).unwrap(),
+                    strings(&["a", "b"])
+                );
+                assert_eq!(ints(&[]).amend_add(&ints(&[])).unwrap(), ints(&[]));
+            }
+
+            #[test]
+            fn amend_add_should_push_scalar_to_vectors() {
+                assert_eq!(
+                    ints(&[1]).amend_add(&DbValue::I64(2)).unwrap(),
+                    ints(&[1, 2])
+                );
+                assert_eq!(
+                    uints(&[1]).amend_add(&DbValue::U64(2)).unwrap(),
+                    uints(&[1, 2])
+                );
+                assert_eq!(
+                    floats(&[1.0]).amend_add(&DbValue::from(2.0)).unwrap(),
+                    floats(&[1.0, 2.0])
+                );
+                assert_eq!(
+                    strings(&["a"]).amend_add(&DbValue::from("b")).unwrap(),
+                    strings(&["a", "b"])
+                );
+            }
+
+            #[test]
+            fn amend_add_should_extend_or_push_to_vec_db_value() {
+                let base = nested(vec![DbValue::I64(1)]);
+
+                assert_eq!(
+                    base.amend_add(&nested(vec![DbValue::None, DbValue::from("a")]))
+                        .unwrap(),
+                    nested(vec![DbValue::I64(1), DbValue::None, DbValue::from("a")])
+                );
+                assert_eq!(
+                    base.amend_add(&DbValue::None).unwrap(),
+                    nested(vec![DbValue::I64(1), DbValue::None])
+                );
+                assert_eq!(
+                    base.amend_add(&ints(&[5])).unwrap(),
+                    nested(vec![DbValue::I64(1), ints(&[5])])
+                );
+            }
+
+            #[test]
+            fn amend_add_should_not_modify_operands() {
+                let left = ints(&[1]);
+                let right = ints(&[2]);
+
+                let _ = left.amend_add(&right).unwrap();
+
+                assert_eq!(left, ints(&[1]));
+                assert_eq!(right, ints(&[2]));
+            }
+        }
+
+        mod amend_remove {
+            use super::*;
+
+            #[allow(clippy::needless_range_loop)]
+            #[test]
+            fn amend_remove_should_accept_exactly_the_supported_pairs() {
+                for a in 0..11 {
+                    for b in 0..11 {
+                        let result = amend_sample(a).amend_remove(&amend_sample(b));
+
+                        if (a, b) == (0, 0) {
+                            assert_eq!(
+                                result,
+                                Err(DbError::db(
+                                    DbErrorType::TypeError,
+                                    "Amend remove is not supported for bytes.".to_string()
+                                ))
+                            );
+                        } else if add_supported(a, b) {
+                            assert!(result.is_ok(), "{a} {b}");
+                        } else {
+                            assert_eq!(
+                                result,
+                                Err(amend_error(SAMPLE_NAMES[a], SAMPLE_NAMES[b])),
+                                "{a} {b}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn amend_remove_integers_should_saturate() {
+                assert_eq!(
+                    DbValue::I64(3).amend_remove(&DbValue::I64(2)).unwrap(),
+                    DbValue::I64(1)
+                );
+                assert_eq!(
+                    DbValue::I64(i64::MIN)
+                        .amend_remove(&DbValue::I64(1))
+                        .unwrap(),
+                    DbValue::I64(i64::MIN)
+                );
+                assert_eq!(
+                    DbValue::I64(i64::MAX)
+                        .amend_remove(&DbValue::I64(-1))
+                        .unwrap(),
+                    DbValue::I64(i64::MAX)
+                );
+                assert_eq!(
+                    DbValue::U64(1).amend_remove(&DbValue::U64(2)).unwrap(),
+                    DbValue::U64(0)
+                );
+                assert_eq!(
+                    DbValue::U64(5).amend_remove(&DbValue::U64(2)).unwrap(),
+                    DbValue::U64(3)
+                );
+            }
+
+            #[test]
+            fn amend_remove_float_should_subtract_floats_and_integers() {
+                let one = DbValue::from(1.5);
+
+                assert_eq!(
+                    one.amend_remove(&DbValue::from(2.0)).unwrap(),
+                    DbValue::from(-0.5)
+                );
+                assert_eq!(
+                    one.amend_remove(&DbValue::I64(-2)).unwrap(),
+                    DbValue::from(3.5)
+                );
+                assert_eq!(
+                    one.amend_remove(&DbValue::U64(1)).unwrap(),
+                    DbValue::from(0.5)
+                );
+            }
+
+            #[test]
+            fn amend_remove_string_should_remove_all_occurrences() {
+                assert_eq!(
+                    DbValue::from("abcabc")
+                        .amend_remove(&DbValue::from("b"))
+                        .unwrap(),
+                    DbValue::from("acac")
+                );
+                assert_eq!(
+                    DbValue::from("aaa")
+                        .amend_remove(&DbValue::from("aa"))
+                        .unwrap(),
+                    DbValue::from("a")
+                );
+                assert_eq!(
+                    DbValue::from("abc")
+                        .amend_remove(&DbValue::from("x"))
+                        .unwrap(),
+                    DbValue::from("abc")
+                );
+            }
+
+            #[test]
+            fn amend_remove_string_should_not_loop_on_empty_pattern() {
+                assert_eq!(
+                    DbValue::from("abc")
+                        .amend_remove(&DbValue::from(""))
+                        .unwrap(),
+                    DbValue::from("abc")
+                );
+            }
+
+            #[test]
+            fn amend_remove_should_drop_first_match_per_item_in_vectors() {
+                assert_eq!(
+                    ints(&[1, 2, 1]).amend_remove(&ints(&[1])).unwrap(),
+                    ints(&[2, 1])
+                );
+                assert_eq!(
+                    uints(&[1, 2, 1]).amend_remove(&uints(&[1, 1, 1])).unwrap(),
+                    uints(&[2])
+                );
+                assert_eq!(
+                    floats(&[1.0, 2.0]).amend_remove(&floats(&[2.0])).unwrap(),
+                    floats(&[1.0])
+                );
+                assert_eq!(
+                    strings(&["a", "b", "a"])
+                        .amend_remove(&strings(&["a", "c"]))
+                        .unwrap(),
+                    strings(&["b", "a"])
+                );
+            }
+
+            #[test]
+            fn amend_remove_should_drop_scalar_from_vectors() {
+                assert_eq!(
+                    ints(&[1, 2, 1]).amend_remove(&DbValue::I64(1)).unwrap(),
+                    ints(&[2, 1])
+                );
+                assert_eq!(
+                    uints(&[1, 2]).amend_remove(&DbValue::U64(9)).unwrap(),
+                    uints(&[1, 2])
+                );
+                assert_eq!(
+                    floats(&[0.0, -0.0])
+                        .amend_remove(&DbValue::from(-0.0))
+                        .unwrap(),
+                    floats(&[0.0])
+                );
+                assert_eq!(
+                    floats(&[f64::NAN])
+                        .amend_remove(&DbValue::from(f64::NAN))
+                        .unwrap(),
+                    floats(&[])
+                );
+                assert_eq!(
+                    strings(&["a", "b"])
+                        .amend_remove(&DbValue::from("a"))
+                        .unwrap(),
+                    strings(&["b"])
+                );
+            }
+
+            #[test]
+            fn amend_remove_should_drop_items_from_vec_db_value() {
+                let base = nested(vec![DbValue::I64(1), DbValue::None, DbValue::I64(1)]);
+
+                assert_eq!(
+                    base.amend_remove(&DbValue::I64(1)).unwrap(),
+                    nested(vec![DbValue::None, DbValue::I64(1)])
+                );
+                assert_eq!(
+                    base.amend_remove(&nested(vec![DbValue::None, DbValue::I64(1)]))
+                        .unwrap(),
+                    nested(vec![DbValue::I64(1)])
+                );
+                assert_eq!(base.amend_remove(&DbValue::from("missing")).unwrap(), base);
+            }
+        }
+
+        mod amend_bitwise {
+            use super::*;
+
+            fn bitwise_supported(a: usize, b: usize) -> bool {
+                matches!((a, b), (0, 0) | (1, 1) | (1, 2) | (2, 1) | (2, 2))
+            }
+
+            #[test]
+            fn amend_bitwise_should_fall_back_for_unsupported_pairs() {
+                for op in [BitwiseOp::And, BitwiseOp::Or, BitwiseOp::Xor] {
+                    for a in 0..11 {
+                        for b in 0..11 {
+                            if bitwise_supported(a, b) {
+                                continue;
+                            }
+
+                            let left = amend_sample(a);
+                            let right = amend_sample(b);
+
+                            assert_eq!(
+                                left.amend_bitwise(&right, &op, true),
+                                left.amend_add(&right),
+                                "{a} {b}"
+                            );
+                            assert_eq!(
+                                left.amend_bitwise(&right, &op, false),
+                                left.amend_remove(&right),
+                                "{a} {b}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn amend_bitwise_should_ignore_fallback_flag_for_supported_pairs() {
+                for op in [BitwiseOp::And, BitwiseOp::Or, BitwiseOp::Xor] {
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            if !bitwise_supported(a, b) {
+                                continue;
+                            }
+
+                            let left = amend_sample(a);
+                            let right = amend_sample(b);
+
+                            assert_eq!(
+                                left.amend_bitwise(&right, &op, true),
+                                left.amend_bitwise(&right, &op, false)
+                            );
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn amend_bitwise_i64_should_apply_operator() {
+                let a = DbValue::I64(0b1100);
+                let b = DbValue::I64(0b1010);
+
+                assert_eq!(
+                    a.amend_bitwise(&b, &BitwiseOp::And, true).unwrap(),
+                    DbValue::I64(0b1000)
+                );
+                assert_eq!(
+                    a.amend_bitwise(&b, &BitwiseOp::Or, true).unwrap(),
+                    DbValue::I64(0b1110)
+                );
+                assert_eq!(
+                    a.amend_bitwise(&b, &BitwiseOp::Xor, true).unwrap(),
+                    DbValue::I64(0b0110)
+                );
+            }
+
+            #[test]
+            fn amend_bitwise_u64_should_apply_operator() {
+                let a = DbValue::U64(u64::MAX);
+                let b = DbValue::U64(0xF0);
+
+                assert_eq!(
+                    a.amend_bitwise(&b, &BitwiseOp::And, true).unwrap(),
+                    DbValue::U64(0xF0)
+                );
+                assert_eq!(
+                    b.amend_bitwise(&a, &BitwiseOp::Or, true).unwrap(),
+                    DbValue::U64(u64::MAX)
+                );
+                assert_eq!(
+                    a.amend_bitwise(&b, &BitwiseOp::Xor, true).unwrap(),
+                    DbValue::U64(u64::MAX ^ 0xF0)
+                );
+            }
+
+            #[test]
+            fn amend_bitwise_mixed_integers_should_keep_left_type_and_reinterpret_right() {
+                assert_eq!(
+                    DbValue::I64(-1)
+                        .amend_bitwise(&DbValue::U64(u64::MAX), &BitwiseOp::And, true)
+                        .unwrap(),
+                    DbValue::I64(-1)
+                );
+                assert_eq!(
+                    DbValue::U64(u64::MAX)
+                        .amend_bitwise(&DbValue::I64(-1), &BitwiseOp::And, true)
+                        .unwrap(),
+                    DbValue::U64(u64::MAX)
+                );
+                assert_eq!(
+                    DbValue::U64(0)
+                        .amend_bitwise(&DbValue::I64(-1), &BitwiseOp::Or, false)
+                        .unwrap(),
+                    DbValue::U64(u64::MAX)
+                );
+                assert_eq!(
+                    DbValue::I64(0)
+                        .amend_bitwise(&DbValue::U64(u64::MAX), &BitwiseOp::Xor, false)
+                        .unwrap(),
+                    DbValue::I64(-1)
+                );
+            }
+
+            #[test]
+            fn amend_bitwise_bytes_should_pad_shorter_operand_with_zeros() {
+                let a = DbValue::Bytes(vec![0b1100, 0xFF]);
+                let b = DbValue::Bytes(vec![0b1010]);
+
+                assert_eq!(
+                    a.amend_bitwise(&b, &BitwiseOp::And, true).unwrap(),
+                    DbValue::Bytes(vec![0b1000, 0])
+                );
+                assert_eq!(
+                    a.amend_bitwise(&b, &BitwiseOp::Or, true).unwrap(),
+                    DbValue::Bytes(vec![0b1110, 0xFF])
+                );
+                assert_eq!(
+                    b.amend_bitwise(&a, &BitwiseOp::Xor, true).unwrap(),
+                    DbValue::Bytes(vec![0b0110, 0xFF])
+                );
+            }
+
+            #[test]
+            fn amend_bitwise_bytes_should_handle_empty_operands() {
+                let empty = DbValue::Bytes(vec![]);
+                let one = DbValue::Bytes(vec![7]);
+
+                assert_eq!(
+                    empty.amend_bitwise(&empty, &BitwiseOp::Or, true).unwrap(),
+                    empty
+                );
+                assert_eq!(
+                    empty.amend_bitwise(&one, &BitwiseOp::Or, true).unwrap(),
+                    one
+                );
+                assert_eq!(
+                    one.amend_bitwise(&empty, &BitwiseOp::And, true).unwrap(),
+                    DbValue::Bytes(vec![0])
+                );
+            }
+        }
+
+        mod bitwise_i64 {
+            use super::*;
+
+            #[test]
+            fn bitwise_i64_should_apply_each_operator() {
+                assert_eq!(DbValue::bitwise_i64(6, 3, &BitwiseOp::And), 2);
+                assert_eq!(DbValue::bitwise_i64(6, 3, &BitwiseOp::Or), 7);
+                assert_eq!(DbValue::bitwise_i64(6, 3, &BitwiseOp::Xor), 5);
+            }
+        }
+
+        mod bitwise_u64 {
+            use super::*;
+
+            #[test]
+            fn bitwise_u64_should_apply_each_operator() {
+                assert_eq!(DbValue::bitwise_u64(6, 3, &BitwiseOp::And), 2);
+                assert_eq!(DbValue::bitwise_u64(6, 3, &BitwiseOp::Or), 7);
+                assert_eq!(DbValue::bitwise_u64(6, 3, &BitwiseOp::Xor), 5);
+            }
+        }
+
+        mod bitwise_bytes {
+            use super::*;
+
+            #[test]
+            fn bitwise_bytes_should_apply_each_operator_over_longest_operand() {
+                assert_eq!(
+                    DbValue::bitwise_bytes(&[6], &[3, 1], &BitwiseOp::And),
+                    vec![2, 0]
+                );
+                assert_eq!(
+                    DbValue::bitwise_bytes(&[6, 1], &[3], &BitwiseOp::Or),
+                    vec![7, 1]
+                );
+                assert_eq!(
+                    DbValue::bitwise_bytes(&[], &[], &BitwiseOp::Xor),
+                    Vec::<u8>::new()
+                );
+                assert_eq!(DbValue::bitwise_bytes(&[6], &[3], &BitwiseOp::Xor), vec![5]);
+            }
+        }
+
+        mod default {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod default {
+                use super::*;
+
+                #[test]
+                fn default_should_be_zero_i64() {
+                    assert_eq!(DbValue::default(), DbValue::I64(0));
+                }
+            }
+        }
+
+        mod from {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod from {
+                use super::*;
+
+                #[test]
+                fn from_numbers_should_pick_widest_variant() {
+                    assert_eq!(DbValue::from(-1_i32), DbValue::I64(-1));
+                    assert_eq!(DbValue::from(i32::MIN), DbValue::I64(i64::from(i32::MIN)));
+                    assert_eq!(DbValue::from(i64::MIN), DbValue::I64(i64::MIN));
+                    assert_eq!(DbValue::from(u32::MAX), DbValue::U64(u64::from(u32::MAX)));
+                    assert_eq!(DbValue::from(u64::MAX), DbValue::U64(u64::MAX));
+                    assert_eq!(DbValue::from(usize::MAX), DbValue::U64(usize::MAX as u64));
+                    assert_eq!(DbValue::from(1.5_f32), DbValue::F64(1.5.into()));
+                    assert_eq!(DbValue::from(1.5_f64), DbValue::F64(1.5.into()));
+                    assert_eq!(DbValue::from(DbF64::from(2.5)), DbValue::F64(2.5.into()));
+                }
+
+                #[test]
+                fn from_f32_should_widen_exactly() {
+                    assert_eq!(
+                        DbValue::from(0.1_f32),
+                        DbValue::F64(DbF64::from(f64::from(0.1_f32)))
+                    );
+                    assert!(DbValue::from(f32::NAN).to_f64().unwrap().to_f64().is_nan());
+                }
+
+                #[test]
+                fn from_bool_should_be_u64_zero_or_one() {
+                    assert_eq!(DbValue::from(true), DbValue::U64(1));
+                    assert_eq!(DbValue::from(false), DbValue::U64(0));
+                }
+
+                #[test]
+                fn from_strings_should_copy_text() {
+                    let owned = "x".to_string();
+
+                    assert_eq!(DbValue::from("x"), DbValue::String("x".to_string()));
+                    assert_eq!(DbValue::from(&owned), DbValue::String("x".to_string()));
+                    assert_eq!(DbValue::from(owned), DbValue::String("x".to_string()));
+                    assert_eq!(DbValue::from(""), DbValue::String(String::new()));
+                }
+
+                #[test]
+                #[cfg(unix)]
+                fn from_path_should_replace_invalid_utf8_with_replacement_character() {
+                    use std::ffi::OsString;
+                    use std::os::unix::ffi::OsStringExt;
+
+                    let path = PathBuf::from(OsString::from_vec(b"/a\xFFb".to_vec()));
+
+                    assert_eq!(DbValue::from(&path), DbValue::from("/a\u{FFFD}b"));
+                    assert_eq!(DbValue::from(path), DbValue::from("/a\u{FFFD}b"));
+                }
+
+                #[test]
+                fn from_path_should_use_lossy_string() {
+                    let path = PathBuf::from("/some/path");
+
+                    assert_eq!(DbValue::from(&path), DbValue::from("/some/path"));
+                    assert_eq!(DbValue::from(path), DbValue::from("/some/path"));
+                }
+
+                #[test]
+                fn from_system_time_should_store_serialized_bytes() {
+                    let time = SystemTime::UNIX_EPOCH + Duration::new(5, 6_000);
+
+                    assert_eq!(
+                        DbValue::from(time),
+                        DbValue::Bytes(<SystemTime as AgdbSerialize>::serialize(&time))
+                    );
+                }
+
+                #[test]
+                fn from_addresses_should_store_display_string() {
+                    let socket: SocketAddr = "127.0.0.1:80".parse().unwrap();
+                    let v6: SocketAddr = "[::1]:80".parse().unwrap();
+                    let ip: IpAddr = "::1".parse().unwrap();
+
+                    assert_eq!(DbValue::from(socket), DbValue::from("127.0.0.1:80"));
+                    assert_eq!(DbValue::from(v6), DbValue::from("[::1]:80"));
+                    assert_eq!(DbValue::from(ip), DbValue::from("::1"));
+                }
+
+                #[test]
+                fn from_query_id_should_use_numeric_id_or_alias_string() {
+                    assert_eq!(
+                        DbValue::from(QueryId::Id(crate::DbId(-3))),
+                        DbValue::I64(-3)
+                    );
+                    assert_eq!(DbValue::from(QueryId::from("a")), DbValue::from("a"));
+                }
+
+                #[test]
+                fn from_vec_should_pick_vector_variant() {
+                    assert_eq!(DbValue::from(vec![1_u8, 2]), DbValue::Bytes(vec![1, 2]));
+                    assert_eq!(DbValue::from(vec![1_i64]), ints(&[1]));
+                    assert_eq!(DbValue::from(vec![-1_i32]), ints(&[-1]));
+                    assert_eq!(DbValue::from(vec![1_u64]), uints(&[1]));
+                    assert_eq!(DbValue::from(vec![1_u32]), uints(&[1]));
+                    assert_eq!(DbValue::from(vec![1_usize]), uints(&[1]));
+                    assert_eq!(DbValue::from(vec![1.5_f64]), floats(&[1.5]));
+                    assert_eq!(DbValue::from(vec![1.5_f32]), floats(&[1.5]));
+                    assert_eq!(DbValue::from(vec![DbF64::from(1.5)]), floats(&[1.5]));
+                    assert_eq!(DbValue::from(vec!["a".to_string()]), strings(&["a"]));
+                    assert_eq!(DbValue::from(vec!["a"]), strings(&["a"]));
+                    assert_eq!(DbValue::from(vec![true, false]), uints(&[1, 0]));
+                }
+
+                #[test]
+                fn from_vec_empty_should_keep_declared_type() {
+                    assert_eq!(DbValue::from(Vec::<u8>::new()), DbValue::Bytes(vec![]));
+                    assert_eq!(DbValue::from(Vec::<i64>::new()), ints(&[]));
+                    assert_eq!(DbValue::from(Vec::<String>::new()), strings(&[]));
+                    assert_eq!(DbValue::from(Vec::<PathBuf>::new()), nested(vec![]));
+                }
+
+                #[test]
+                fn from_slice_should_copy_into_same_variants_as_vec() {
+                    assert_eq!(DbValue::from(&[1_u8][..]), DbValue::Bytes(vec![1]));
+                    assert_eq!(DbValue::from(&[1_i64][..]), ints(&[1]));
+                    assert_eq!(DbValue::from(&[1_i32][..]), ints(&[1]));
+                    assert_eq!(DbValue::from(&[1_u64][..]), uints(&[1]));
+                    assert_eq!(DbValue::from(&[1_u32][..]), uints(&[1]));
+                    assert_eq!(DbValue::from(&[1_usize][..]), uints(&[1]));
+                    assert_eq!(DbValue::from(&[1.5_f64][..]), floats(&[1.5]));
+                    assert_eq!(DbValue::from(&[1.5_f32][..]), floats(&[1.5]));
+                    assert_eq!(DbValue::from(&[DbF64::from(1.5)][..]), floats(&[1.5]));
+                    assert_eq!(DbValue::from(&["a".to_string()][..]), strings(&["a"]));
+                    assert_eq!(DbValue::from(&["a"][..]), strings(&["a"]));
+                    assert_eq!(DbValue::from(&[true, false][..]), uints(&[1, 0]));
+                    assert_eq!(DbValue::from(&[PathBuf::from("p")][..]), strings(&["p"]));
+                }
+
+                #[test]
+                fn from_array_should_copy_into_same_variants_as_vec() {
+                    assert_eq!(DbValue::from([1_u8, 2]), DbValue::Bytes(vec![1, 2]));
+                    assert_eq!(DbValue::from([1_i32]), ints(&[1]));
+                    assert_eq!(DbValue::from([1_i64]), ints(&[1]));
+                    assert_eq!(DbValue::from([1_u64]), uints(&[1]));
+                    assert_eq!(DbValue::from([1_u32]), uints(&[1]));
+                    assert_eq!(DbValue::from([1_usize]), uints(&[1]));
+                    assert_eq!(DbValue::from([1.5_f32]), floats(&[1.5]));
+                    assert_eq!(DbValue::from([1.5_f64]), floats(&[1.5]));
+                    assert_eq!(DbValue::from([DbF64::from(1.5)]), floats(&[1.5]));
+                    assert_eq!(DbValue::from(["a".to_string()]), strings(&["a"]));
+                    assert_eq!(DbValue::from(["a"]), strings(&["a"]));
+                    assert_eq!(DbValue::from([true]), uints(&[1]));
+                    assert_eq!(DbValue::from([0_u8; 0]), DbValue::Bytes(vec![]));
+                }
+
+                #[test]
+                fn from_vec_of_marker_types_should_use_their_conversion() {
+                    assert_eq!(
+                        DbValue::from(vec![TestEnumString::A, TestEnumString::B]),
+                        strings(&["A", "B"])
+                    );
+                    assert_eq!(
+                        DbValue::from(vec![PathBuf::from("a"), PathBuf::from("b")]),
+                        strings(&["a", "b"])
+                    );
+                    assert_eq!(
+                        DbValue::from(vec!["127.0.0.1".parse::<IpAddr>().unwrap()]),
+                        strings(&["127.0.0.1"])
+                    );
+                    assert_eq!(
+                        DbValue::from(vec!["127.0.0.1:1".parse::<SocketAddr>().unwrap()]),
+                        strings(&["127.0.0.1:1"])
+                    );
+                }
+
+                #[test]
+                fn from_vec_of_system_time_should_be_vec_db_value_of_bytes() {
+                    let time = SystemTime::UNIX_EPOCH + Duration::new(1, 0);
+
+                    assert_eq!(DbValue::from(vec![time]), nested(vec![DbValue::from(time)]));
+                }
+
+                #[test]
+                fn from_vec_of_marker_types_should_pick_scalar_vector_when_uniform() {
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::I64(1), DbValue::I64(-2)])),
+                        ints(&[1, -2])
+                    );
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::U64(1), DbValue::U64(2)])),
+                        uints(&[1, 2])
+                    );
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::from(1.5), DbValue::from(2.5)])),
+                        floats(&[1.5, 2.5])
+                    );
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::from("a"), DbValue::from("b")])),
+                        strings(&["a", "b"])
+                    );
+                }
+
+                #[test]
+                fn from_vec_of_marker_types_should_keep_other_variants_as_vec_db_value() {
+                    for sample in [
+                        DbValue::Bytes(vec![1]),
+                        ints(&[1]),
+                        uints(&[1]),
+                        floats(&[1.0]),
+                        strings(&["a"]),
+                        nested(vec![]),
+                        DbValue::None,
+                    ] {
+                        assert_eq!(
+                            DbValue::from(wrapped(vec![sample.clone(), sample.clone()])),
+                            nested(vec![sample.clone(), sample])
+                        );
+                    }
+                }
+
+                #[test]
+                fn from_vec_of_marker_types_should_not_panic_on_heterogeneous_values() {
+                    for values in [
+                        vec![DbValue::I64(1), DbValue::from("a")],
+                        vec![DbValue::U64(1), DbValue::None],
+                        vec![DbValue::from(1.5), DbValue::from("a")],
+                        vec![DbValue::from("a"), DbValue::I64(1)],
+                        vec![DbValue::I64(1), DbValue::Bytes(vec![])],
+                        vec![DbValue::I64(i64::MAX), DbValue::I64(1), DbValue::None],
+                    ] {
+                        assert_eq!(
+                            DbValue::from(wrapped(values.clone())),
+                            nested(values.clone()),
+                            "{values:?}"
+                        );
+                    }
+                }
+
+                #[test]
+                fn from_vec_of_marker_types_should_coerce_to_the_type_of_the_first_value() {
+                    let limit = 1_u64 << 53;
+
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::I64(1), DbValue::U64(2)])),
+                        ints(&[1, 2])
+                    );
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::U64(2), DbValue::I64(1)])),
+                        DbValue::VecU64(vec![2, 1])
+                    );
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::from(1.5), DbValue::U64(limit)])),
+                        DbValue::VecF64(vec![1.5.into(), (limit as f64).into()])
+                    );
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::from(1.5), DbValue::U64(limit + 1)])),
+                        nested(vec![DbValue::from(1.5), DbValue::U64(limit + 1)])
+                    );
+                }
+
+                #[test]
+                fn from_vec_of_marker_types_should_not_panic_on_out_of_range_numbers() {
+                    assert_eq!(
+                        DbValue::from(wrapped(vec![DbValue::U64(u64::MAX), DbValue::I64(-1)])),
+                        nested(vec![DbValue::U64(u64::MAX), DbValue::I64(-1)])
+                    );
+                }
+
+                #[test]
+                fn from_slice_of_marker_types_should_clone_into_vec_conversion() {
+                    let items = [TestEnumString::B, TestEnumString::A];
+
+                    assert_eq!(DbValue::from(&items[..]), strings(&["B", "A"]));
+                    assert_eq!(
+                        DbValue::from(&wrapped(vec![DbValue::I64(1), DbValue::None])[..]),
+                        nested(vec![DbValue::I64(1), DbValue::None])
+                    );
+                }
+            }
+        }
+
+        mod display {
+            use super::*;
+
+            mod fmt {
+                use super::*;
+
+                #[test]
+                fn fmt_should_print_scalars() {
+                    assert_eq!(DbValue::Bytes(b"hi".to_vec()).to_string(), "hi");
+                    assert_eq!(DbValue::Bytes(vec![0xFF, b'a']).to_string(), "\u{FFFD}a");
+                    assert_eq!(DbValue::Bytes(vec![]).to_string(), "");
+                    assert_eq!(DbValue::I64(i64::MIN).to_string(), i64::MIN.to_string());
+                    assert_eq!(DbValue::U64(u64::MAX).to_string(), u64::MAX.to_string());
+                    assert_eq!(DbValue::from("a b").to_string(), "a b");
+                    assert_eq!(DbValue::from("").to_string(), "");
+                    assert_eq!(DbValue::None.to_string(), "");
+                }
+
+                #[test]
+                fn fmt_float_should_use_shortest_rust_representation() {
+                    assert_eq!(DbValue::from(1.5).to_string(), "1.5");
+                    assert_eq!(DbValue::from(1.0).to_string(), "1");
+                    assert_eq!(DbValue::from(-0.0).to_string(), "-0");
+                    assert_eq!(DbValue::from(f64::NAN).to_string(), "NaN");
+                    assert_eq!(DbValue::from(f64::INFINITY).to_string(), "inf");
+                    assert_eq!(DbValue::from(f64::NEG_INFINITY).to_string(), "-inf");
+                }
+
+                #[test]
+                fn fmt_vectors_should_join_items_in_brackets() {
+                    assert_eq!(ints(&[1, -2]).to_string(), "[1, -2]");
+                    assert_eq!(uints(&[1, 2]).to_string(), "[1, 2]");
+                    assert_eq!(floats(&[1.5, 2.0]).to_string(), "[1.5, 2]");
+                    assert_eq!(strings(&["a", "b"]).to_string(), "[a, b]");
+                    assert_eq!(strings(&["a"]).to_string(), "[a]");
+                }
+
+                #[test]
+                fn fmt_empty_vectors_should_print_empty_brackets() {
+                    assert_eq!(ints(&[]).to_string(), "[]");
+                    assert_eq!(uints(&[]).to_string(), "[]");
+                    assert_eq!(floats(&[]).to_string(), "[]");
+                    assert_eq!(strings(&[]).to_string(), "[]");
+                    assert_eq!(nested(vec![]).to_string(), "[]");
+                }
+
+                #[test]
+                fn fmt_vec_db_value_should_print_items_recursively() {
+                    assert_eq!(
+                        nested(vec![
+                            DbValue::I64(1),
+                            DbValue::None,
+                            strings(&["a", "b"]),
+                            nested(vec![DbValue::from("x")])
+                        ])
+                        .to_string(),
+                        "[1, , [a, b], [x]]"
+                    );
+                }
+
+                #[test]
+                fn fmt_should_support_width_free_formatting_via_format_macro() {
+                    assert_eq!(format!("<{}>", DbValue::I64(7)), "<7>");
+                    assert_eq!(format!("<{}>", DbValue::None), "<>");
+                }
+            }
+        }
+
+        mod stable_hash {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod stable_hash {
+                use super::*;
+
+                #[test]
+                fn stable_hash_should_delegate_to_the_payload() {
+                    assert_eq!(
+                        DbValue::Bytes(vec![1, 2]).stable_hash(),
+                        vec![1_u8, 2].stable_hash()
+                    );
+                    assert_eq!(DbValue::I64(-5).stable_hash(), (-5_i64).stable_hash());
+                    assert_eq!(DbValue::U64(5).stable_hash(), 5_u64.stable_hash());
+                    assert_eq!(
+                        DbValue::from(1.5).stable_hash(),
+                        DbF64::from(1.5).stable_hash()
+                    );
+                    assert_eq!(
+                        DbValue::from("ab").stable_hash(),
+                        "ab".to_string().stable_hash()
+                    );
+                    assert_eq!(ints(&[1, 2]).stable_hash(), vec![1_i64, 2].stable_hash());
+                    assert_eq!(uints(&[1, 2]).stable_hash(), vec![1_u64, 2].stable_hash());
+                    assert_eq!(
+                        floats(&[1.5]).stable_hash(),
+                        vec![DbF64::from(1.5)].stable_hash()
+                    );
+                    assert_eq!(
+                        strings(&["a"]).stable_hash(),
+                        vec!["a".to_string()].stable_hash()
+                    );
+                    assert_eq!(
+                        nested(vec![DbValue::I64(1)]).stable_hash(),
+                        vec![DbValue::I64(1)].stable_hash()
+                    );
+                }
+
+                #[test]
+                fn stable_hash_none_should_be_u64_max() {
+                    assert_eq!(DbValue::None.stable_hash(), u64::MAX);
+                }
+
+                #[test]
+                fn stable_hash_should_be_pinned() {
+                    assert_eq!(DbValue::from(1.0).stable_hash(), 0x3ff0_0000_0000_0000);
+                    assert_eq!(floats(&[1.5]).stable_hash(), 0x30a5_3008_47b9_284c);
+                    assert_eq!(strings(&["a", "bc"]).stable_hash(), 0xf0b8_9c03_e7b0_3a69);
+                    assert_eq!(
+                        DbValue::Bytes(b"a".to_vec()).stable_hash(),
+                        0x7fb9_150e_5f1b_3601
+                    );
+                    assert_eq!(
+                        nested(vec![
+                            DbValue::I64(1),
+                            DbValue::Bytes(b"a".to_vec()),
+                            DbValue::None
+                        ])
+                        .stable_hash(),
+                        0xfb5c_b2ce_619b_15da
+                    );
+                }
+
+                #[test]
+                fn stable_hash_should_be_deterministic_for_equal_values() {
+                    for (left, right) in samples().into_iter().zip(samples()) {
+                        assert_eq!(left.stable_hash(), right.stable_hash());
+                    }
+                }
+
+                #[test]
+                fn stable_hash_should_distinguish_float_zero_signs() {
+                    assert_ne!(
+                        DbValue::from(0.0).stable_hash(),
+                        DbValue::from(-0.0).stable_hash()
+                    );
+                }
+            }
+        }
+    }
+
+    mod try_from {
+        use super::*;
+
+        #[allow(clippy::module_inception)]
+        mod try_from {
+            use super::*;
+
+            #[test]
+            fn try_from_should_round_trip_scalars() {
+                assert_eq!(i64::try_from(DbValue::from(i64::MIN)).unwrap(), i64::MIN);
+                assert_eq!(i32::try_from(DbValue::from(i32::MIN)).unwrap(), i32::MIN);
+                assert_eq!(u64::try_from(DbValue::from(u64::MAX)).unwrap(), u64::MAX);
+                assert_eq!(u32::try_from(DbValue::from(u32::MAX)).unwrap(), u32::MAX);
+                assert_eq!(f64::try_from(DbValue::from(1.5)).unwrap(), 1.5);
+                assert_eq!(f32::try_from(DbValue::from(1.5_f32)).unwrap(), 1.5_f32);
+                assert_eq!(String::try_from(DbValue::from("a")).unwrap(), "a");
+                assert!(bool::try_from(DbValue::from(true)).unwrap());
+                assert!(!bool::try_from(DbValue::from(false)).unwrap());
+                assert_eq!(
+                    Vec::<u8>::try_from(DbValue::Bytes(vec![1, 2])).unwrap(),
+                    vec![1, 2]
+                );
+            }
+
+            #[test]
+            fn try_from_integer_should_fail_when_out_of_range() {
+                assert_eq!(
+                    u32::try_from(DbValue::U64(u64::from(u32::MAX) + 1))
+                        .unwrap_err()
+                        .description,
+                    u32::try_from(u64::from(u32::MAX) + 1)
+                        .unwrap_err()
+                        .to_string()
+                );
+                assert!(i32::try_from(DbValue::I64(i64::from(i32::MAX) + 1)).is_err());
+                assert!(i32::try_from(DbValue::I64(i64::from(i32::MIN) - 1)).is_err());
+                assert!(u64::try_from(DbValue::I64(-1)).is_err());
+                assert!(u32::try_from(DbValue::I64(-1)).is_err());
+                assert!(i64::try_from(DbValue::U64(u64::MAX)).is_err());
+            }
+
+            #[test]
+            fn try_from_should_convert_between_integer_variants_when_in_range() {
+                assert_eq!(u64::try_from(DbValue::I64(5)).unwrap(), 5);
+                assert_eq!(i64::try_from(DbValue::U64(5)).unwrap(), 5);
+                assert_eq!(u32::try_from(DbValue::I64(5)).unwrap(), 5);
+                assert_eq!(i32::try_from(DbValue::U64(5)).unwrap(), 5);
+                assert_eq!(f64::try_from(DbValue::I64(-5)).unwrap(), -5.0);
+                assert_eq!(f32::try_from(DbValue::U64(5)).unwrap(), 5.0);
+            }
+
+            #[test]
+            fn try_from_f32_should_narrow_with_rounding() {
+                assert_eq!(f32::try_from(DbValue::from(1e300)).unwrap(), f32::INFINITY);
+                assert!(f32::try_from(DbValue::from(f64::NAN)).unwrap().is_nan());
+            }
+
+            #[test]
+            fn try_from_should_fail_for_wrong_variant() {
+                assert_eq!(
+                    String::try_from(DbValue::I64(1)).unwrap_err(),
+                    type_error("i64", "string")
+                );
+                assert_eq!(
+                    Vec::<u8>::try_from(DbValue::from("a")).unwrap_err(),
+                    type_error("string", "bytes")
+                );
+                assert_eq!(
+                    u64::try_from(DbValue::from("a")).unwrap_err(),
+                    type_error("string", "u64")
+                );
+                assert_eq!(
+                    i64::try_from(DbValue::from(1.5)).unwrap_err(),
+                    type_error("f64", "i64")
+                );
+                assert_eq!(
+                    f64::try_from(DbValue::from("a")).unwrap_err(),
+                    type_error("string", "f64")
+                );
+                assert_eq!(
+                    bool::try_from(DbValue::Bytes(vec![])).unwrap_err(),
+                    type_error("bytes", "bool")
+                );
+                assert!(u32::try_from(DbValue::None).is_err());
+                assert!(i32::try_from(DbValue::None).is_err());
+                assert!(f32::try_from(DbValue::None).is_err());
+            }
+
+            #[test]
+            fn try_from_path_should_convert_string() {
+                assert_eq!(
+                    PathBuf::try_from(DbValue::from("/a/b")).unwrap(),
+                    PathBuf::from("/a/b")
+                );
+                assert_eq!(
+                    PathBuf::try_from(DbValue::from("")).unwrap(),
+                    PathBuf::new()
+                );
+                assert!(PathBuf::try_from(DbValue::I64(1)).is_err());
+            }
+
+            #[test]
+            fn try_from_system_time_should_round_trip_bytes() {
+                let time = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_000);
+
+                assert_eq!(SystemTime::try_from(DbValue::from(time)).unwrap(), time);
+            }
+
+            #[test]
+            fn try_from_system_time_should_fail_for_wrong_variant_or_bad_bytes() {
+                assert!(SystemTime::try_from(DbValue::from("a")).is_err());
+                assert!(SystemTime::try_from(DbValue::Bytes(vec![])).is_err());
+                assert!(SystemTime::try_from(DbValue::Bytes(vec![1])).is_err());
+                assert!(SystemTime::try_from(DbValue::Bytes(vec![0xFF; 40])).is_err());
+            }
+
+            #[test]
+            fn try_from_socket_addr_should_parse_string() {
+                assert_eq!(
+                    SocketAddr::try_from(DbValue::from("127.0.0.1:80")).unwrap(),
+                    "127.0.0.1:80".parse::<SocketAddr>().unwrap()
+                );
+                assert_eq!(
+                    SocketAddr::try_from(DbValue::from("[::1]:1")).unwrap(),
+                    "[::1]:1".parse::<SocketAddr>().unwrap()
+                );
+            }
+
+            #[test]
+            fn try_from_socket_addr_should_fail_for_invalid_text_or_variant() {
+                let error = SocketAddr::try_from(DbValue::from("nope")).unwrap_err();
+
+                assert_eq!(
+                    error.description,
+                    format!(
+                        "Cannot convert string to SocketAddr: {}",
+                        "nope".parse::<SocketAddr>().unwrap_err()
+                    )
+                );
+                assert_eq!(error.ty, DbErrorType::TypeError);
+                assert!(SocketAddr::try_from(DbValue::from("127.0.0.1")).is_err());
+                assert!(SocketAddr::try_from(DbValue::I64(1)).is_err());
+            }
+
+            #[test]
+            fn try_from_ip_addr_should_parse_string() {
+                assert_eq!(
+                    IpAddr::try_from(DbValue::from("10.0.0.1")).unwrap(),
+                    "10.0.0.1".parse::<IpAddr>().unwrap()
+                );
+                assert_eq!(
+                    IpAddr::try_from(DbValue::from("::")).unwrap(),
+                    "::".parse::<IpAddr>().unwrap()
+                );
+            }
+
+            #[test]
+            fn try_from_ip_addr_should_fail_for_invalid_text_or_variant() {
+                let error = IpAddr::try_from(DbValue::from("300.0.0.1")).unwrap_err();
+
+                assert_eq!(
+                    error.description,
+                    format!(
+                        "Cannot convert string to IpAddr: {}",
+                        "300.0.0.1".parse::<IpAddr>().unwrap_err()
+                    )
+                );
+                assert!(IpAddr::try_from(DbValue::from("")).is_err());
+                assert!(IpAddr::try_from(DbValue::None).is_err());
+            }
+
+            #[test]
+            fn try_from_vec_should_convert_every_vector_variant() {
+                assert_eq!(Vec::<i64>::try_from(ints(&[1, -2])).unwrap(), vec![1, -2]);
+                assert_eq!(Vec::<u64>::try_from(uints(&[1, 2])).unwrap(), vec![1, 2]);
+                assert_eq!(Vec::<f64>::try_from(floats(&[1.5])).unwrap(), vec![1.5]);
+                assert_eq!(
+                    Vec::<String>::try_from(strings(&["a", "b"])).unwrap(),
+                    vec!["a".to_string(), "b".to_string()]
+                );
+                assert_eq!(
+                    Vec::<i64>::try_from(nested(vec![DbValue::I64(1), DbValue::U64(2)])).unwrap(),
+                    vec![1, 2]
+                );
+            }
+
+            #[test]
+            fn try_from_vec_should_convert_items_between_numeric_variants() {
+                assert_eq!(Vec::<u64>::try_from(ints(&[1, 2])).unwrap(), vec![1, 2]);
+                assert_eq!(Vec::<i64>::try_from(uints(&[1, 2])).unwrap(), vec![1, 2]);
+                assert!(Vec::<u64>::try_from(ints(&[1, -2])).is_err());
+                assert!(Vec::<i32>::try_from(ints(&[i64::MAX])).is_err());
+            }
+
+            #[test]
+            fn try_from_vec_should_fail_when_an_item_fails() {
+                assert!(Vec::<String>::try_from(ints(&[1])).is_err());
+                assert!(Vec::<i64>::try_from(strings(&["a"])).is_err());
+                assert!(
+                    Vec::<i64>::try_from(nested(vec![DbValue::I64(1), DbValue::None])).is_err()
+                );
+            }
+
+            #[test]
+            fn try_from_vec_should_accept_empty_vectors_and_bytes() {
+                assert_eq!(Vec::<i64>::try_from(ints(&[])).unwrap(), Vec::<i64>::new());
+                assert_eq!(
+                    Vec::<i64>::try_from(nested(vec![])).unwrap(),
+                    Vec::<i64>::new()
+                );
+                assert_eq!(
+                    Vec::<i64>::try_from(DbValue::Bytes(vec![])).unwrap(),
+                    Vec::<i64>::new()
+                );
+            }
+
+            #[test]
+            fn try_from_vec_should_deserialize_bytes_of_db_values() {
+                let bytes = AgdbSerialize::serialize(&vec![DbValue::I64(1), DbValue::U64(2)]);
+
+                assert_eq!(
+                    Vec::<i64>::try_from(DbValue::Bytes(bytes.clone())).unwrap(),
+                    vec![1, 2]
+                );
+            }
+
+            #[test]
+            fn try_from_vec_should_describe_corrupt_bytes() {
+                let error = Vec::<i64>::try_from(DbValue::Bytes(vec![1])).unwrap_err();
+
+                assert!(
+                    error
+                        .description
+                        .starts_with("Cannot convert 'bytes' to 'vec<db_value>': "),
+                    "{}",
+                    error.description
+                );
+            }
+
+            #[test]
+            fn try_from_vec_i64_should_reach_every_source_variant() {
+                let bytes = AgdbSerialize::serialize(&vec![DbValue::I64(1)]);
+
+                assert_eq!(Vec::<i64>::try_from(ints(&[1])).unwrap(), vec![1]);
+                assert_eq!(Vec::<i64>::try_from(uints(&[1])).unwrap(), vec![1]);
+                assert!(Vec::<i64>::try_from(floats(&[1.5])).is_err());
+                assert!(Vec::<i64>::try_from(strings(&["a"])).is_err());
+                assert_eq!(
+                    Vec::<i64>::try_from(nested(vec![DbValue::I64(1)])).unwrap(),
+                    vec![1]
+                );
+                assert!(
+                    Vec::<i64>::try_from(DbValue::Bytes(vec![]))
+                        .unwrap()
+                        .is_empty()
+                );
+                assert_eq!(
+                    Vec::<i64>::try_from(DbValue::Bytes(bytes)).unwrap(),
+                    vec![1]
+                );
+                assert!(Vec::<i64>::try_from(DbValue::Bytes(vec![1])).is_err());
+                assert!(Vec::<i64>::try_from(DbValue::I64(1)).is_err());
+                assert!(Vec::<i64>::try_from(DbValue::U64(1)).is_err());
+                assert!(Vec::<i64>::try_from(DbValue::from(1.5)).is_err());
+                assert!(Vec::<i64>::try_from(DbValue::from("a")).is_err());
+                assert!(Vec::<i64>::try_from(DbValue::None).is_err());
+            }
+
+            #[test]
+            fn try_from_vec_should_fail_for_scalars() {
+                for (value, name) in [
+                    (DbValue::I64(1), "i64"),
+                    (DbValue::U64(1), "u64"),
+                    (DbValue::from(1.5), "f64"),
+                    (DbValue::from("a"), "string"),
+                    (DbValue::None, "none"),
+                ] {
+                    assert_eq!(
+                        Vec::<i64>::try_from(value).unwrap_err(),
+                        type_error(name, "vec<db_value>")
+                    );
+                }
+            }
+
+            #[test]
+            fn try_from_vec_should_round_trip_through_from() {
+                let paths = vec![PathBuf::from("a"), PathBuf::from("b")];
+                let addrs: Vec<SocketAddr> = vec!["127.0.0.1:1".parse().unwrap()];
+                let times = vec![SystemTime::UNIX_EPOCH + Duration::new(3, 4_000)];
+                let ips: Vec<IpAddr> = vec!["127.0.0.1".parse().unwrap(), "::".parse().unwrap()];
+
+                assert_eq!(
+                    Vec::<PathBuf>::try_from(DbValue::from(paths.clone())).unwrap(),
+                    paths
+                );
+                assert_eq!(
+                    Vec::<SocketAddr>::try_from(DbValue::from(addrs.clone())).unwrap(),
+                    addrs
+                );
+                assert_eq!(
+                    Vec::<SystemTime>::try_from(DbValue::from(times.clone())).unwrap(),
+                    times
+                );
+                assert_eq!(
+                    Vec::<IpAddr>::try_from(DbValue::from(ips.clone())).unwrap(),
+                    ips
+                );
+            }
+
+            #[test]
+            fn try_from_vec_should_round_trip_user_types_with_mixed_conversion() {
+                let items = vec![TestEnumString::A, TestEnumString::B];
+                let value = DbValue::from(items);
+
+                assert_eq!(
+                    value.vec_string().unwrap(),
+                    &vec!["A".to_string(), "B".to_string()]
+                );
+                assert_eq!(
+                    Vec::<String>::try_from(value).unwrap(),
+                    vec!["A".to_string(), "B".to_string()]
+                );
+            }
+        }
+    }
+
+    mod db_values {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod from {
+                use super::*;
+
+                #[test]
+                fn from_db_values_should_wrap_each_item() {
+                    assert_eq!(
+                        DbValues::from(vec![1, 2]).0,
+                        vec![DbValue::I64(1), DbValue::I64(2)]
+                    );
+                    assert_eq!(
+                        DbValues::from(&vec!["a".to_string()]).0,
+                        vec![DbValue::from("a")]
+                    );
+                    assert_eq!(
+                        DbValues::from(&["a", "b"][..]).0,
+                        vec![DbValue::from("a"), DbValue::from("b")]
+                    );
+                    assert_eq!(
+                        DbValues::from([1.5, 2.5]).0,
+                        vec![DbValue::from(1.5), DbValue::from(2.5)]
+                    );
+                    assert_eq!(DbValues::from(Vec::<i32>::new()).0, vec![]);
+                    assert_eq!(DbValues::from([0_u64; 0]).0, vec![]);
+                }
+
+                #[test]
+                fn from_db_values_scalar_should_wrap_single_value() {
+                    assert_eq!(DbValues::from(1_u64).0, vec![DbValue::U64(1)]);
+                    assert_eq!(DbValues::from(1_u32).0, vec![DbValue::U64(1)]);
+                    assert_eq!(DbValues::from(1_usize).0, vec![DbValue::U64(1)]);
+                    assert_eq!(DbValues::from(-1_i64).0, vec![DbValue::I64(-1)]);
+                    assert_eq!(DbValues::from(-1_i32).0, vec![DbValue::I64(-1)]);
+                    assert_eq!(DbValues::from(1.5_f64).0, vec![DbValue::from(1.5)]);
+                    assert_eq!(DbValues::from(1.5_f32).0, vec![DbValue::from(1.5)]);
+                    assert_eq!(DbValues::from(DbF64::from(1.5)).0, vec![DbValue::from(1.5)]);
+                    assert_eq!(DbValues::from("a").0, vec![DbValue::from("a")]);
+                    assert_eq!(DbValues::from(&"a".to_string()).0, vec![DbValue::from("a")]);
+                    assert_eq!(DbValues::from("a".to_string()).0, vec![DbValue::from("a")]);
+                }
+            }
         }
     }
 }

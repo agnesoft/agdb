@@ -321,3 +321,430 @@ impl Insert {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DbId;
+    use crate::DbMemory;
+    use crate::QueryBuilder;
+    use crate::QueryResult;
+    use crate::query_builder::test_helpers::*;
+
+    fn kv(k: &str, v: i64) -> crate::DbKeyValue {
+        (k, v).into()
+    }
+
+    fn values_query(values: QueryValues, amend: Amend) -> InsertValuesQuery {
+        InsertValuesQuery {
+            ids: QueryIds::Ids(vec![1.into()]),
+            values,
+            amend,
+        }
+    }
+
+    mod insert {
+        use super::*;
+
+        mod aliases {
+            use super::*;
+
+            #[test]
+            fn aliases_should_build_insert_aliases_query() {
+                let query = QueryBuilder::insert()
+                    .aliases(["a", "b"])
+                    .ids([1, 2])
+                    .query();
+
+                assert_eq!(
+                    query,
+                    InsertAliasesQuery {
+                        ids: QueryIds::Ids(vec![1.into(), 2.into()]),
+                        aliases: vec!["a".into(), "b".into()],
+                    }
+                );
+            }
+
+            #[test]
+            fn aliases_empty_should_build_empty_aliases() {
+                let query = QueryBuilder::insert()
+                    .aliases(Vec::<String>::new())
+                    .ids(Vec::<i64>::new())
+                    .query();
+
+                assert!(query.aliases.is_empty());
+            }
+        }
+
+        mod edges {
+            use super::*;
+
+            #[test]
+            fn edges_should_start_with_empty_edges_query() {
+                assert_eq!(
+                    QueryBuilder::insert().edges().0,
+                    InsertEdgesQuery {
+                        from: QueryIds::Ids(vec![]),
+                        to: QueryIds::Ids(vec![]),
+                        ids: QueryIds::Ids(vec![]),
+                        values: QueryValues::Single(vec![]),
+                        each: false,
+                    }
+                );
+            }
+        }
+
+        mod element {
+            use super::*;
+
+            #[test]
+            fn element_should_insert_values_of_the_element_by_its_id() {
+                let query = QueryBuilder::insert()
+                    .element(Elem { id: Some(5), k: 7 })
+                    .query();
+
+                assert_eq!(
+                    query,
+                    InsertValuesQuery {
+                        ids: QueryIds::Ids(vec![5.into()]),
+                        values: QueryValues::Multi(vec![vec![kv("k", 7)]]),
+                        amend: Amend::None,
+                    }
+                );
+            }
+
+            #[test]
+            fn element_without_id_should_use_zero_id() {
+                let query = QueryBuilder::insert()
+                    .element(Elem { id: None, k: 7 })
+                    .query();
+
+                assert_eq!(query.ids, QueryIds::Ids(vec![0.into()]));
+            }
+
+            #[test]
+            fn element_should_insert_a_new_node_and_read_back() {
+                let db = DbMemory::new("insert_element").unwrap();
+
+                let inserted = db
+                    .exec_mut(
+                        QueryBuilder::insert()
+                            .element(Elem { id: None, k: 7 })
+                            .query(),
+                    )
+                    .unwrap();
+                let result = db
+                    .exec(QueryBuilder::select().ids(inserted.ids()[0].0).query())
+                    .unwrap();
+
+                let elems: Vec<Elem> = result.try_into().unwrap();
+                assert_eq!(elems, vec![Elem { id: Some(1), k: 7 }]);
+            }
+
+            #[test]
+            fn element_of_wrong_value_type_should_fail_to_read_back() {
+                let db = DbMemory::new("insert_element_type").unwrap();
+                db.exec_mut(
+                    QueryBuilder::insert()
+                        .values([[("k", "text").into()]])
+                        .ids(0)
+                        .query(),
+                )
+                .unwrap();
+
+                let result = db.exec(QueryBuilder::select().ids(1).query()).unwrap();
+
+                let elems: Result<Vec<Elem>, _> = result.try_into();
+                assert!(elems.is_err());
+            }
+        }
+
+        mod elements {
+            use super::*;
+
+            #[test]
+            fn elements_should_insert_values_of_all_elements() {
+                let query = QueryBuilder::insert()
+                    .elements(&[Elem { id: Some(1), k: 1 }, Elem { id: None, k: 2 }])
+                    .query();
+
+                assert_eq!(
+                    query,
+                    InsertValuesQuery {
+                        ids: QueryIds::Ids(vec![1.into(), 0.into()]),
+                        values: QueryValues::Multi(vec![vec![kv("k", 1)], vec![kv("k", 2)]]),
+                        amend: Amend::None,
+                    }
+                );
+            }
+
+            #[test]
+            fn elements_empty_should_insert_nothing() {
+                let query = QueryBuilder::insert().elements::<Elem>(&[]).query();
+
+                assert_eq!(query.ids, QueryIds::Ids(vec![]));
+                assert_eq!(query.values, QueryValues::Multi(vec![]));
+            }
+        }
+
+        mod index {
+            use super::*;
+
+            #[test]
+            fn index_should_build_insert_index_query() {
+                assert_eq!(
+                    QueryBuilder::insert().index("k").query(),
+                    crate::InsertIndexQuery("k".into())
+                );
+                assert_eq!(
+                    QueryBuilder::insert().index(1).query(),
+                    crate::InsertIndexQuery(1.into())
+                );
+            }
+        }
+
+        mod nodes {
+            use super::*;
+
+            #[test]
+            fn nodes_should_start_with_empty_nodes_query() {
+                assert_eq!(
+                    QueryBuilder::insert().nodes().0,
+                    InsertNodesQuery {
+                        count: 0,
+                        values: QueryValues::Single(vec![]),
+                        aliases: vec![],
+                        ids: QueryIds::Ids(vec![]),
+                    }
+                );
+            }
+        }
+
+        mod values {
+            use super::*;
+
+            #[test]
+            fn values_should_set_multi_values_without_amend() {
+                let query = QueryBuilder::insert()
+                    .values([[("k", 1).into()], [("k", 2).into()]])
+                    .ids([1, 2])
+                    .query();
+
+                assert_eq!(
+                    query,
+                    InsertValuesQuery {
+                        ids: QueryIds::Ids(vec![1.into(), 2.into()]),
+                        values: QueryValues::Multi(vec![vec![kv("k", 1)], vec![kv("k", 2)]]),
+                        amend: Amend::None,
+                    }
+                );
+            }
+
+            #[test]
+            fn values_should_insert_and_overwrite_on_every_storage() {
+                let query = QueryBuilder::insert()
+                    .values([[("k", 10).into()]])
+                    .ids("a")
+                    .query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 1);
+                let all: QueryResult = after[0].clone().unwrap();
+                assert_eq!(all.elements[0].id, DbId(1));
+                assert_eq!(all.elements[0].values, vec![kv("k", 10)]);
+            }
+        }
+
+        mod values_uniform {
+            use super::*;
+
+            #[test]
+            fn values_uniform_should_set_single_values_without_amend() {
+                let query = QueryBuilder::insert()
+                    .values_uniform([("k", 1).into()])
+                    .ids([1, 2])
+                    .query();
+
+                assert_eq!(
+                    query,
+                    InsertValuesQuery {
+                        ids: QueryIds::Ids(vec![1.into(), 2.into()]),
+                        values: QueryValues::Single(vec![kv("k", 1)]),
+                        amend: Amend::None,
+                    }
+                );
+            }
+        }
+
+        mod amend {
+            use super::*;
+
+            #[test]
+            fn amend_should_set_multi_values_with_add() {
+                let query = QueryBuilder::insert()
+                    .amend([[("k", 1).into()]])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(QueryValues::Multi(vec![vec![kv("k", 1)]]), Amend::Add)
+                );
+            }
+
+            #[test]
+            fn amend_should_add_to_existing_values_on_every_storage() {
+                let query = QueryBuilder::insert()
+                    .amend([[("k", 5).into()]])
+                    .ids("a")
+                    .query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 1);
+                assert_eq!(
+                    after[0].clone().unwrap().elements[0].values,
+                    vec![kv("k", 6)]
+                );
+            }
+        }
+
+        mod amend_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_uniform_should_set_single_values_with_add() {
+                let query = QueryBuilder::insert()
+                    .amend_uniform([("k", 1).into()])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(QueryValues::Single(vec![kv("k", 1)]), Amend::Add)
+                );
+            }
+        }
+
+        mod amend_and {
+            use super::*;
+
+            #[test]
+            fn amend_and_should_set_multi_values_with_bitwise_and() {
+                let query = QueryBuilder::insert()
+                    .amend_and([[("k", 1).into()]])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(
+                        QueryValues::Multi(vec![vec![kv("k", 1)]]),
+                        Amend::AddBitwise(BitwiseOp::And)
+                    )
+                );
+            }
+        }
+
+        mod amend_and_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_and_uniform_should_set_single_values_with_bitwise_and() {
+                let query = QueryBuilder::insert()
+                    .amend_and_uniform([("k", 1).into()])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(
+                        QueryValues::Single(vec![kv("k", 1)]),
+                        Amend::AddBitwise(BitwiseOp::And)
+                    )
+                );
+            }
+        }
+
+        mod amend_or {
+            use super::*;
+
+            #[test]
+            fn amend_or_should_set_multi_values_with_bitwise_or() {
+                let query = QueryBuilder::insert()
+                    .amend_or([[("k", 1).into()]])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(
+                        QueryValues::Multi(vec![vec![kv("k", 1)]]),
+                        Amend::AddBitwise(BitwiseOp::Or)
+                    )
+                );
+            }
+        }
+
+        mod amend_or_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_or_uniform_should_set_single_values_with_bitwise_or() {
+                let query = QueryBuilder::insert()
+                    .amend_or_uniform([("k", 1).into()])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(
+                        QueryValues::Single(vec![kv("k", 1)]),
+                        Amend::AddBitwise(BitwiseOp::Or)
+                    )
+                );
+            }
+        }
+
+        mod amend_xor {
+            use super::*;
+
+            #[test]
+            fn amend_xor_should_set_multi_values_with_bitwise_xor() {
+                let query = QueryBuilder::insert()
+                    .amend_xor([[("k", 1).into()]])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(
+                        QueryValues::Multi(vec![vec![kv("k", 1)]]),
+                        Amend::AddBitwise(BitwiseOp::Xor)
+                    )
+                );
+            }
+        }
+
+        mod amend_xor_uniform {
+            use super::*;
+
+            #[test]
+            fn amend_xor_uniform_should_set_single_values_with_bitwise_xor() {
+                let query = QueryBuilder::insert()
+                    .amend_xor_uniform([("k", 1).into()])
+                    .ids(1)
+                    .query();
+
+                assert_eq!(
+                    query,
+                    values_query(
+                        QueryValues::Single(vec![kv("k", 1)]),
+                        Amend::AddBitwise(BitwiseOp::Xor)
+                    )
+                );
+            }
+        }
+    }
+}

@@ -161,3 +161,255 @@ impl Select {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::QueryBuilder;
+    use crate::SelectAliasesQuery;
+    use crate::SelectAllAliasesQuery;
+    use crate::SelectIndexesQuery;
+    use crate::SelectKeyCountQuery;
+    use crate::SelectKeysQuery;
+    use crate::SelectNodeCountQuery;
+    use crate::query_builder::test_helpers::*;
+
+    fn edge_count(ids: QueryIds, from: bool, to: bool) -> SelectEdgeCountQuery {
+        SelectEdgeCountQuery { ids, from, to }
+    }
+
+    mod select {
+        use super::*;
+
+        mod aliases {
+            use super::*;
+
+            #[test]
+            fn aliases_should_build_select_aliases_query() {
+                assert_eq!(
+                    QueryBuilder::select().aliases().ids(1).query(),
+                    SelectAliasesQuery(QueryIds::Ids(vec![1.into()]))
+                );
+                assert_eq!(
+                    QueryBuilder::select().aliases().query(),
+                    SelectAllAliasesQuery {}
+                );
+            }
+        }
+
+        mod edge_count {
+            use super::*;
+
+            #[test]
+            fn edge_count_should_count_both_directions() {
+                assert_eq!(
+                    QueryBuilder::select().edge_count().ids(1).query(),
+                    edge_count(QueryIds::Ids(vec![1.into()]), true, true)
+                );
+            }
+
+            #[test]
+            fn edge_count_should_count_edges_on_every_storage() {
+                let query = QueryBuilder::select().edge_count().ids("a").query();
+
+                let outcome = exec_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 2);
+            }
+        }
+
+        mod edge_count_from {
+            use super::*;
+
+            #[test]
+            fn edge_count_from_should_count_outgoing_only() {
+                assert_eq!(
+                    QueryBuilder::select().edge_count_from().ids(1).query(),
+                    edge_count(QueryIds::Ids(vec![1.into()]), true, false)
+                );
+            }
+
+            #[test]
+            fn edge_count_from_should_count_edges_on_every_storage() {
+                let query = QueryBuilder::select().edge_count_from().ids("c").query();
+
+                assert_eq!(exec_on_every_storage(&query).unwrap().result, 0);
+            }
+        }
+
+        mod edge_count_to {
+            use super::*;
+
+            #[test]
+            fn edge_count_to_should_count_incoming_only() {
+                assert_eq!(
+                    QueryBuilder::select().edge_count_to().ids(1).query(),
+                    edge_count(QueryIds::Ids(vec![1.into()]), false, true)
+                );
+            }
+
+            #[test]
+            fn edge_count_to_should_count_edges_on_every_storage() {
+                let query = QueryBuilder::select().edge_count_to().ids("c").query();
+
+                assert_eq!(exec_on_every_storage(&query).unwrap().result, 2);
+            }
+        }
+
+        mod element {
+            use super::*;
+
+            #[test]
+            fn element_should_select_values_of_the_element_keys_with_limit_one() {
+                let select = QueryBuilder::select().element::<Elem>();
+
+                assert_eq!(select.query.keys, vec!["k".into()]);
+                assert_eq!(select.element_id, None);
+                assert_eq!(select.limit, 1);
+            }
+
+            #[test]
+            fn element_with_element_id_should_keep_the_element_id() {
+                let select = QueryBuilder::select().element::<Tagged>();
+
+                assert_eq!(select.query.keys, vec!["t1".into(), "t2".into()]);
+                assert_eq!(select.element_id, Some("tagged".into()));
+                assert_eq!(select.limit, 1);
+            }
+        }
+
+        mod elements {
+            use super::*;
+
+            #[test]
+            fn elements_should_select_values_of_the_element_keys_without_limit() {
+                let select = QueryBuilder::select().elements::<Elem>();
+
+                assert_eq!(select.query.keys, vec!["k".into()]);
+                assert_eq!(select.element_id, None);
+                assert_eq!(select.limit, 0);
+            }
+
+            #[test]
+            fn elements_with_element_id_should_keep_the_element_id() {
+                let select = QueryBuilder::select().elements::<Tagged>();
+
+                assert_eq!(select.element_id, Some("tagged".into()));
+                assert_eq!(select.limit, 0);
+            }
+        }
+
+        mod ids {
+            use super::*;
+
+            #[test]
+            fn ids_should_select_all_values_of_the_ids() {
+                assert_eq!(
+                    QueryBuilder::select().ids([1, 2]).query(),
+                    SelectValuesQuery {
+                        keys: vec![],
+                        ids: QueryIds::Ids(vec![1.into(), 2.into()]),
+                    }
+                );
+            }
+
+            #[test]
+            fn ids_should_select_values_on_every_storage() {
+                let query = QueryBuilder::select().ids(["a", "b"]).query();
+
+                let outcome = exec_on_every_storage(&query).unwrap();
+
+                assert_eq!(outcome.elements.len(), 2);
+                assert_eq!(outcome.elements[1].values.len(), 2);
+            }
+
+            #[test]
+            fn ids_missing_should_fail_the_same_on_every_storage() {
+                let query = QueryBuilder::select().ids(99).query();
+
+                assert_eq!(
+                    exec_on_every_storage(&query).unwrap_err().2,
+                    "Id '99' not found"
+                );
+            }
+        }
+
+        mod indexes {
+            use super::*;
+
+            #[test]
+            fn indexes_should_build_select_indexes_query() {
+                assert_eq!(
+                    QueryBuilder::select().indexes().query(),
+                    SelectIndexesQuery {}
+                );
+            }
+        }
+
+        mod keys {
+            use super::*;
+
+            #[test]
+            fn keys_should_build_select_keys_query() {
+                assert_eq!(
+                    QueryBuilder::select().keys().ids(1).query(),
+                    SelectKeysQuery(QueryIds::Ids(vec![1.into()]))
+                );
+            }
+        }
+
+        mod key_count {
+            use super::*;
+
+            #[test]
+            fn key_count_should_build_select_key_count_query() {
+                assert_eq!(
+                    QueryBuilder::select().key_count().ids(1).query(),
+                    SelectKeyCountQuery(QueryIds::Ids(vec![1.into()]))
+                );
+            }
+        }
+
+        mod node_count {
+            use super::*;
+
+            #[test]
+            fn node_count_should_build_select_node_count_query() {
+                assert_eq!(
+                    QueryBuilder::select().node_count().query(),
+                    SelectNodeCountQuery {}
+                );
+            }
+        }
+
+        mod search {
+            use super::*;
+
+            #[test]
+            fn search_should_select_all_values_of_found_elements() {
+                let query = QueryBuilder::select().search().from(1).query();
+
+                assert_eq!(
+                    query,
+                    SelectValuesQuery {
+                        keys: vec![],
+                        ids: QueryIds::Search(QueryBuilder::search().from(1).query()),
+                    }
+                );
+            }
+        }
+
+        mod values {
+            use super::*;
+
+            #[test]
+            fn values_should_select_the_keys() {
+                let select = QueryBuilder::select().values(["k", "l"]);
+
+                assert_eq!(select.query.keys, vec!["k".into(), "l".into()]);
+                assert_eq!(select.element_id, None);
+                assert_eq!(select.limit, 0);
+            }
+        }
+    }
+}

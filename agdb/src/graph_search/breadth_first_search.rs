@@ -60,9 +60,12 @@ impl SearchIterator for BreadthFirstSearch {
 
 #[cfg(test)]
 mod tests {
+    use super::BreadthFirstSearch;
     use crate::DbId;
     use crate::collections::value::tests::with_view;
     use crate::graph_search::GraphSearch;
+    use crate::graph_search::search_impl::SearchIndex;
+    use crate::graph_search::search_impl::SearchIterator;
     use crate::graph_search::tests::Handler;
     use crate::graph_search::tests::all;
     use crate::graph_search::tests::diamond;
@@ -96,6 +99,40 @@ mod tests {
                     assert_eq!(search.breadth_first_search(DbId(1), handler), expected);
                 }
             });
+        }
+
+        mod search_iterator {
+            use super::*;
+
+            mod expand {
+                use super::*;
+
+                #[test]
+                fn expand_missing_element_should_leave_the_search_unchanged() {
+                    with_view(|view, alloc| {
+                        let graph = diamond(view, alloc);
+
+                        for id in [-99, 99] {
+                            let mut search = BreadthFirstSearch::new(DbId(1));
+
+                            search
+                                .expand(
+                                    SearchIndex {
+                                        id: DbId(id),
+                                        distance: 0,
+                                    },
+                                    &graph,
+                                    &*view,
+                                    true,
+                                )
+                                .unwrap();
+
+                            assert_eq!(search.next().map(|index| index.id), Some(DbId(1)));
+                            assert!(search.next().is_none(), "{id}");
+                        }
+                    });
+                }
+            }
         }
     }
 }

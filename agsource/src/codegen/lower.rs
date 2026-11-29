@@ -337,6 +337,13 @@ impl<'a> Lower<'a> {
                 let at = self.location(id, syn_fn.sig.ident.span());
                 let mut test = self.func(&f.sig, Some(&f.body), false, at, true);
                 test.ignore = attrs.iter().find_map(ignore);
+                let module = self.c.module(id.module).path();
+                test.name = module
+                    .iter()
+                    .cloned()
+                    .chain([syn_fn.sig.ident.to_string()])
+                    .collect::<Vec<_>>()
+                    .join("::");
                 self.m.tests.push(test);
             }
         }
@@ -3439,6 +3446,22 @@ mod private {
 
         mod lower_tests {
             use super::*;
+
+            #[test]
+            fn lower_tests_should_name_the_tests_of_modules_by_their_path() {
+                let (m, errors) = tested(
+                    "pub struct Root;",
+                    &[],
+                    "#[test]\nfn top() {}\nmod a {\n    #[test]\n    fn one() {}\n    mod b {\n        #[test]\n        fn two() {}\n    }\n}",
+                    &[],
+                );
+
+                assert_eq!(
+                    m.tests.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                    ["top", "a::one", "a::b::two"]
+                );
+                assert_eq!(errors, Vec::<String>::new());
+            }
 
             #[test]
             fn lower_tests_should_lower_the_test_functions_and_the_types_of_a_test_crate() {

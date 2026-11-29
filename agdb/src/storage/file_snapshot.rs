@@ -434,11 +434,15 @@ mod tests {
         storage
     }
 
-    fn take_snapshot(storage: &TestFileStorage) -> FileSnapshot {
-        match storage.snapshot() {
+    fn file_of(snapshot: Option<StorageSnapshot>) -> FileSnapshot {
+        match snapshot {
             Some(StorageSnapshot::File(snapshot)) => snapshot,
             _ => panic!("file snapshot"),
         }
+    }
+
+    fn take_snapshot(storage: &TestFileStorage) -> FileSnapshot {
+        file_of(storage.snapshot())
     }
 
     fn fail_reads(platform: &Arc<TestPlatform>) {
@@ -494,8 +498,474 @@ mod tests {
         }
     }
 
+    mod cacheable {
+        use super::*;
+
+        #[test]
+        fn cacheable_should_accept_nonempty_reads_of_at_most_max_pages() {
+            for (pos, end, expected) in [
+                (0, 0, false),
+                (5, 5, false),
+                (6, 5, false),
+                (0, 1, true),
+                (PAGE - 1, PAGE, true),
+                (PAGE - 1, PAGE + 1, true),
+                (0, MAX_CACHED_READ_PAGES * PAGE, true),
+                (0, MAX_CACHED_READ_PAGES * PAGE + 1, false),
+                (PAGE, MAX_CACHED_READ_PAGES * PAGE + 1, true),
+                (PAGE - 1, MAX_CACHED_READ_PAGES * PAGE + 1, false),
+            ] {
+                assert_eq!(cacheable(pos, end), expected, "pos: {pos}, end: {end}");
+            }
+        }
+    }
+
+    mod file_state {
+        use super::*;
+
+        fn state() -> FileState {
+            FileState {
+                versions: VecDeque::new(),
+                spare: None,
+                pins: VecDeque::new(),
+                committed: 0,
+            }
+        }
+
+        fn records(byte: u8) -> Records {
+            let mut records = Records::default();
+            records.add(0, &[byte; 4]);
+            records
+        }
+
+        mod pin {
+            use super::*;
+
+            #[test]
+            fn pin_should_keep_versions_sorted_and_count_pins() {
+                let mut state = state();
+
+                for version in [5, 3, 5, 7, 3, 5] {
+                    state.pin(version);
+                }
+
+                assert_eq!(
+                    state.pins.iter().copied().collect::<Vec<_>>(),
+                    vec![(3, 2), (5, 3), (7, 1)]
+                );
+            }
+        }
+
+        mod prune {
+            use super::*;
+
+            #[test]
+            fn prune_without_versions_should_return_zero() {
+                assert_eq!(state().prune(), 0);
+            }
+
+            #[test]
+            fn prune_without_pins_should_drop_versions_up_to_committed() {
+                let mut state = state();
+                state.committed = 4;
+                state
+                    .versions
+                    .extend([(2, records(1)), (4, records(2)), (5, records(3))]);
+
+                let newest = state.prune();
+
+                assert_eq!(newest, 5);
+                assert_eq!(state.versions.len(), 1);
+                assert_eq!(state.versions[0].0, 5);
+            }
+
+            #[test]
+            fn prune_should_keep_versions_after_oldest_pin() {
+                let mut state = state();
+                state.committed = 9;
+                state.pins.push_back((2, 1));
+                state
+                    .versions
+                    .extend([(1, records(1)), (2, records(2)), (3, records(3))]);
+
+                let newest = state.prune();
+
+                assert_eq!(newest, 3);
+                assert_eq!(
+                    state.versions.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
+                    vec![3]
+                );
+            }
+
+            #[test]
+            fn prune_should_keep_versions_after_committed_if_pin_is_newer() {
+                let mut state = state();
+                state.committed = 1;
+                state.pins.push_back((8, 1));
+                state.versions.extend([(1, records(1)), (2, records(2))]);
+
+                state.prune();
+
+                assert_eq!(state.versions.len(), 1);
+                assert_eq!(state.versions[0].0, 2);
+            }
+
+            #[test]
+            fn prune_should_recycle_small_records_as_cleared_spare() {
+                let mut state = state();
+                state.committed = 1;
+                state.versions.push_back((1, records(1)));
+
+                state.prune();
+
+                let spare = state.spare.as_ref().unwrap();
+                assert!(spare.is_empty());
+                assert!(spare.bytes.is_empty());
+                assert!(spare.bytes.capacity() > 0);
+            }
+
+            #[test]
+            fn prune_should_drop_records_over_spare_limit() {
+                let mut state = state();
+                state.committed = 1;
+                let big = Records {
+                    ranges: BTreeMap::new(),
+                    bytes: Vec::with_capacity(MAX_SPARE_BYTES + 1),
+                };
+                state.versions.push_back((1, big));
+
+                state.prune();
+
+                assert!(state.spare.is_none());
+            }
+
+            #[test]
+            fn prune_records_at_spare_limit_should_be_recycled() {
+                let mut state = state();
+                state.committed = 1;
+                let exact = Records {
+                    ranges: BTreeMap::new(),
+                    bytes: Vec::with_capacity(MAX_SPARE_BYTES),
+                };
+                state.versions.push_back((1, exact));
+
+                state.prune();
+
+                assert!(state.spare.is_some());
+            }
+        }
+    }
+
+    mod file_shared {
+        use super::*;
+
+        mod lock {
+            use super::*;
+
+            #[test]
+            fn lock_poisoned_should_recover_state_and_clear_poison() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                let shared = storage.shared();
+                shared.lock().committed = 3;
+
+                let result = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let _guard = shared.state.lock().unwrap();
+                            panic!("poison");
+                        })
+                        .join()
+                });
+
+                assert!(result.is_err());
+                assert!(shared.state.is_poisoned());
+                assert_eq!(shared.lock().committed, 3);
+                assert!(!shared.state.is_poisoned());
+            }
+        }
+
+        mod commit {
+            use super::*;
+
+            #[test]
+            fn commit_should_prune_versions_and_publish_newest() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                let shared = storage.shared();
+                let mut pending = Records::default();
+                pending.add(0, &[1]);
+                shared.publish(1, &mut pending);
+                pending.add(0, &[2]);
+                shared.publish(2, &mut pending);
+
+                shared.commit(1);
+
+                assert_eq!(shared.versions(), vec![2]);
+                assert_eq!(shared.newest.load(Ordering::Acquire), 2);
+                assert_eq!(shared.lock().committed, 1);
+            }
+        }
+
+        mod publish {
+            use super::*;
+
+            #[test]
+            fn publish_new_version_should_take_pending() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                let shared = storage.shared();
+                let mut pending = Records::default();
+                pending.add(0, &[1, 2]);
+
+                shared.publish(4, &mut pending);
+
+                assert!(pending.is_empty());
+                assert_eq!(shared.versions(), vec![4]);
+                assert_eq!(shared.newest.load(Ordering::Acquire), 4);
+            }
+
+            #[test]
+            fn publish_same_version_should_merge_keeping_first_old_bytes() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                let shared = storage.shared();
+                let mut pending = Records::default();
+                pending.add(0, &[1, 1]);
+                shared.publish(4, &mut pending);
+                pending.add(1, &[2, 2]);
+                pending.add(5, &[3]);
+
+                shared.publish(4, &mut pending);
+
+                assert!(pending.is_empty());
+                assert_eq!(shared.versions(), vec![4]);
+                let state = shared.lock();
+                let mut buffer = [9; 6];
+                state.versions[0].1.apply(0, &mut buffer);
+                assert_eq!(buffer, [1, 1, 2, 9, 9, 3]);
+            }
+
+            #[test]
+            fn publish_older_version_should_not_lower_newest() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                let shared = storage.shared();
+                let mut pending = Records::default();
+                pending.add(0, &[1]);
+                shared.publish(5, &mut pending);
+                pending.add(0, &[2]);
+
+                shared.publish(3, &mut pending);
+
+                assert_eq!(shared.newest.load(Ordering::Acquire), 5);
+            }
+
+            #[test]
+            fn publish_should_reuse_spare_records() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                let shared = storage.shared();
+                let mut pending = Records::default();
+                pending.add(0, &[1; 64]);
+                shared.publish(1, &mut pending);
+                shared.commit(1);
+                assert!(shared.lock().spare.is_some());
+                pending.add(0, &[2]);
+
+                shared.publish(2, &mut pending);
+
+                assert!(shared.lock().spare.is_none());
+                assert!(pending.bytes.capacity() >= 64);
+            }
+        }
+
+        mod read {
+            use super::*;
+
+            #[test]
+            fn read_empty_buffer_should_not_touch_file() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                fail_reads(&platform);
+
+                assert!(storage.shared().read(0, &mut [], false, None).is_ok());
+            }
+
+            #[test]
+            fn read_past_end_of_file_should_zero_fill() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                let mut buffer = [9; 5];
+
+                storage
+                    .shared()
+                    .read(3 * PAGE - 2, &mut buffer, false, None)
+                    .unwrap();
+
+                assert_eq!(buffer, [3, 3, 0, 0, 0]);
+            }
+
+            #[test]
+            fn read_uncached_should_bypass_active_cache() {
+                let platform = test_platform().into();
+                let mut storage = storage(&platform);
+                storage.set_memory_limit(Some(2 * PAGE));
+                let shared = storage.shared();
+                shared.read(0, &mut [0; 1], true, None).unwrap();
+                fail_reads(&platform);
+
+                assert!(shared.read(0, &mut [0; 1], true, None).is_ok());
+                assert!(shared.read(0, &mut [0; 1], false, None).is_err());
+            }
+
+            #[test]
+            fn read_over_page_limit_should_bypass_cache() {
+                let platform = test_platform().into();
+                let mut storage = storage(&platform);
+                storage.set_memory_limit(Some(2 * PAGE));
+                fail_reads(&platform);
+                let mut buffer = vec![0; (MAX_CACHED_READ_PAGES * PAGE) as usize + 1];
+
+                assert!(storage.shared().read(0, &mut buffer, true, None).is_err());
+            }
+        }
+
+        mod write {
+            use super::*;
+
+            #[test]
+            fn write_should_return_result_of_closure() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+
+                let result = storage.shared().write(0, 1, |_| 42);
+
+                assert_eq!(result, 42);
+            }
+        }
+
+        mod recording {
+            use super::*;
+
+            #[test]
+            fn recording_should_start_with_first_snapshot_and_stay() {
+                let platform = test_platform().into();
+                let storage = storage(&platform);
+                assert!(!storage.shared().recording());
+
+                let first = take_snapshot(&storage);
+                let second = take_snapshot(&storage);
+
+                assert!(storage.shared().recording());
+                drop((first, second));
+                assert!(storage.shared().recording());
+            }
+        }
+
+        mod source {
+            use super::*;
+
+            mod read {
+                use super::*;
+
+                #[test]
+                fn read_should_apply_records_newer_than_version() {
+                    let platform = test_platform().into();
+                    let storage = storage(&platform);
+                    let shared = storage.shared();
+                    let mut pending = Records::default();
+                    pending.add(0, &[8, 8]);
+                    shared.publish(3, &mut pending);
+                    let mut buffer = [0; 3];
+
+                    Source::read(shared, 1, 0, &mut buffer).unwrap();
+
+                    assert_eq!(buffer, [8, 8, 1]);
+                }
+            }
+
+            mod stop_recording_if_sole {
+                use super::*;
+
+                #[test]
+                fn stop_recording_if_sole_should_stop_for_only_pin_of_version() {
+                    let platform = test_platform().into();
+                    let storage = storage(&platform);
+                    let snapshot = take_snapshot(&storage);
+
+                    assert!(snapshot.stop_recording_if_sole());
+
+                    assert!(!storage.shared().recording());
+                }
+
+                #[test]
+                fn stop_recording_if_sole_should_keep_recording_for_shared_version() {
+                    let platform = test_platform().into();
+                    let storage = storage(&platform);
+                    let snapshot = take_snapshot(&storage);
+                    let _other = take_snapshot(&storage);
+
+                    assert!(!snapshot.stop_recording_if_sole());
+
+                    assert!(storage.shared().recording());
+                }
+
+                #[test]
+                fn stop_recording_if_sole_should_keep_recording_with_other_version_pinned() {
+                    let platform = test_platform().into();
+                    let mut storage = storage(&platform);
+                    let old = take_snapshot(&storage);
+                    storage.write(0, &[5]).unwrap();
+                    storage.flush().unwrap();
+                    let _newer = take_snapshot(&storage);
+
+                    assert!(!old.stop_recording_if_sole());
+
+                    assert!(storage.shared().recording());
+                }
+            }
+
+            mod unpin {
+                use super::*;
+
+                #[test]
+                fn unpin_unknown_version_should_do_nothing() {
+                    let platform = test_platform().into();
+                    let storage = storage(&platform);
+                    let snapshot = take_snapshot(&storage);
+
+                    Source::unpin(storage.shared(), 99);
+
+                    assert_eq!(storage.shared().lock().pins.len(), 1);
+                    drop(snapshot);
+                }
+
+                #[test]
+                fn unpin_one_of_two_should_keep_pin() {
+                    let platform = test_platform().into();
+                    let storage = storage(&platform);
+                    let first = take_snapshot(&storage);
+                    let second = take_snapshot(&storage);
+
+                    drop(first);
+
+                    assert_eq!(storage.shared().lock().pins.len(), 1);
+                    drop(second);
+                    assert!(storage.shared().lock().pins.is_empty());
+                }
+            }
+        }
+    }
+
     mod file_snapshot {
         use super::*;
+
+        #[test]
+        #[should_panic(expected = "file snapshot")]
+        fn file_snapshot_of_in_memory_snapshot_should_panic_in_helper() {
+            file_of(Some(StorageSnapshot::Segments(Default::default())));
+        }
 
         mod read {
             use super::*;
@@ -612,6 +1082,43 @@ mod tests {
                 fail_reads(&platform);
 
                 assert!(snapshot.read(0, 1).is_err());
+            }
+        }
+
+        mod len {
+            use super::*;
+
+            #[test]
+            fn len_should_be_len_of_storage_at_snapshot() {
+                let platform = test_platform().into();
+                let mut storage = storage(&platform);
+                let snapshot = take_snapshot(&storage);
+
+                storage.write(0, &vec![0; 5 * PAGE as usize]).unwrap();
+                storage.flush().unwrap();
+
+                assert_eq!(snapshot.len(), 3 * PAGE);
+                assert_eq!(take_snapshot(&storage).len(), 5 * PAGE);
+            }
+        }
+
+        mod std_fmt_debug {
+            use super::*;
+
+            mod fmt {
+                use super::*;
+
+                #[test]
+                fn fmt_should_show_version_and_len() {
+                    let platform = test_platform().into();
+                    let storage = storage(&platform);
+                    let snapshot = take_snapshot(&storage);
+
+                    assert_eq!(
+                        format!("{snapshot:?}"),
+                        format!("FileSnapshot {{ version: 1, len: {}, .. }}", 3 * PAGE)
+                    );
+                }
             }
         }
 

@@ -7,6 +7,8 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+const NANOS_PER_SEC: u32 = 1_000_000_000;
+
 pub trait Serialize: Sized {
     fn serialize(&self) -> Vec<u8>;
     fn deserialize(bytes: &[u8]) -> Result<Self, DbError>;
@@ -36,14 +38,13 @@ impl Serialize for i64 {
     }
 
     fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        Ok(Self::from_le_bytes(
-            bytes
-                .get(0..std::mem::size_of::<Self>())
-                .ok_or_else(|| {
-                    DbError::serialization(DbErrorType::OutOfBounds, "i64 deserialization error")
-                })?
-                .try_into()?,
-        ))
+        bytes
+            .get(0..std::mem::size_of::<Self>())
+            .and_then(|b| b.try_into().ok())
+            .map(Self::from_le_bytes)
+            .ok_or_else(|| {
+                DbError::serialization(DbErrorType::OutOfBounds, "i64 deserialization error")
+            })
     }
 
     fn serialized_size(&self) -> u64 {
@@ -57,14 +58,13 @@ impl Serialize for u64 {
     }
 
     fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        Ok(Self::from_le_bytes(
-            bytes
-                .get(0..std::mem::size_of::<Self>())
-                .ok_or_else(|| {
-                    DbError::serialization(DbErrorType::OutOfBounds, "u64 deserialization error")
-                })?
-                .try_into()?,
-        ))
+        bytes
+            .get(0..std::mem::size_of::<Self>())
+            .and_then(|b| b.try_into().ok())
+            .map(Self::from_le_bytes)
+            .ok_or_else(|| {
+                DbError::serialization(DbErrorType::OutOfBounds, "u64 deserialization error")
+            })
     }
 
     fn serialized_size(&self) -> u64 {
@@ -78,14 +78,13 @@ impl Serialize for f64 {
     }
 
     fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        Ok(Self::from_le_bytes(
-            bytes
-                .get(0..std::mem::size_of::<Self>())
-                .ok_or_else(|| {
-                    DbError::serialization(DbErrorType::OutOfBounds, "f64 deserialization error")
-                })?
-                .try_into()?,
-        ))
+        bytes
+            .get(0..std::mem::size_of::<Self>())
+            .and_then(|b| b.try_into().ok())
+            .map(Self::from_le_bytes)
+            .ok_or_else(|| {
+                DbError::serialization(DbErrorType::OutOfBounds, "f64 deserialization error")
+            })
     }
 
     fn serialized_size(&self) -> u64 {
@@ -100,7 +99,7 @@ impl Serialize for usize {
 
     fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
         let value = u64::deserialize(bytes)?;
-        Ok(usize::try_from(value)?)
+        usize::try_from(value).map_err(DbError::from)
     }
 
     fn serialized_size(&self) -> u64 {
@@ -120,11 +119,11 @@ impl Serialize for String {
     fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
         let len = usize::deserialize(bytes)?;
         let begin = len.serialized_size() as usize;
-        let end = begin + len;
 
         Ok(String::from_utf8(
-            bytes
-                .get(begin..end)
+            begin
+                .checked_add(len)
+                .and_then(|end| bytes.get(begin..end))
                 .ok_or_else(|| {
                     DbError::serialization(DbErrorType::OutOfBounds, "String deserialization error")
                 })?
@@ -213,10 +212,10 @@ impl Serialize for Vec<u8> {
     fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
         let len = usize::deserialize(bytes)?;
         let begin = len.serialized_size() as usize;
-        let end = begin + len;
 
-        Ok(bytes
-            .get(begin..end)
+        Ok(begin
+            .checked_add(len)
+            .and_then(|end| bytes.get(begin..end))
             .ok_or_else(|| {
                 DbError::serialization(DbErrorType::OutOfBounds, "Vec<u8> deserialization error")
             })?
@@ -327,7 +326,15 @@ impl Serialize for SystemTime {
         let before_epoch = bytes[12] == 0_u8;
         let secs = u64::from_le_bytes(secs_bytes);
         let nanos = u32::from_le_bytes(nanos_bytes);
-        let duration = Duration::new(secs, nanos);
+        let secs = secs
+            .checked_add(u64::from(nanos / NANOS_PER_SEC))
+            .ok_or_else(|| {
+                DbError::serialization(
+                    DbErrorType::OutOfBounds,
+                    "SystemTime deserialization error: seconds overflow",
+                )
+            })?;
+        let duration = Duration::new(secs, nanos % NANOS_PER_SEC);
 
         if before_epoch {
             Ok(UNIX_EPOCH.checked_sub(duration).ok_or_else(|| {
@@ -394,329 +401,959 @@ impl Serialize for IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Debug;
 
-    #[test]
-    fn i64() {
-        let original = -10_i64;
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
+    const NANOS: u32 = 1_000_000_000;
 
-        assert_eq!(bytes.len() as u64, serialized_size);
+    fn round_trip<T: Serialize + PartialEq + Debug>(value: T) {
+        let mut bytes = value.serialize();
 
-        bytes.push(0);
-        let deserialized = i64::deserialize(&bytes).unwrap();
+        assert_eq!(bytes.len() as u64, value.serialized_size(), "{value:?}");
+        assert_eq!(T::deserialize(&bytes).unwrap(), value);
 
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn i64_out_of_bounds() {
+        bytes.extend([0xAB, 0xCD]);
         assert_eq!(
-            i64::deserialize(&Vec::<u8>::new()),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                "i64 deserialization error"
-            ))
+            T::deserialize(&bytes).unwrap(),
+            value,
+            "with trailing bytes"
         );
     }
 
-    #[test]
-    fn u64() {
-        let original = 10_u64;
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
+    fn assert_prefixes_fail<T: Serialize + Debug>(value: &T) {
+        let bytes = value.serialize();
 
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        bytes.push(0);
-        let deserialized = u64::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn u64_out_of_bounds() {
-        assert_eq!(
-            u64::deserialize(&Vec::<u8>::new()),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                "u64 deserialization error"
-            ))
-        );
-    }
-
-    #[test]
-    fn f64() {
-        use std::f64::consts::PI;
-
-        let original = -PI;
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        bytes.push(0);
-        let deserialized = f64::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn f64_out_of_bounds() {
-        assert_eq!(
-            f64::deserialize(&Vec::<u8>::new()),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                "f64 deserialization error"
-            ))
-        );
-    }
-
-    #[test]
-    fn usize() {
-        let original: usize = 10;
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        bytes.push(0);
-        let deserialized = usize::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn string() {
-        let original = "This string has 24 bytes".to_string();
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        bytes.push(0);
-        let deserialized = String::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn string_invalid_utf8() {
-        let len: usize = 2;
-        let mut bytes = len.serialize();
-        bytes.push(0xdf);
-        bytes.push(0xff);
-
-        assert!(String::deserialize(&bytes).is_err());
-    }
-
-    #[test]
-    fn string_out_of_bounds() {
-        let mut bytes = "This string has 24 bytes".to_string().serialize();
-        bytes.pop();
-
-        assert_eq!(
-            String::deserialize(&bytes),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                "String deserialization error"
-            ))
-        );
-    }
-
-    #[test]
-    fn ar_u8() {
-        let original = vec![1_u8, 2_u8, 3_u8];
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        bytes.push(0);
-        let deserialized = Vec::<u8>::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn ar_u8_out_of_bounds() {
-        let mut bytes = vec![1_u8, 2_u8, 3_u8].serialize();
-        bytes.pop();
-
-        assert_eq!(
-            Vec::<u8>::deserialize(&bytes),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                "Vec<u8> deserialization error"
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_u64() {
-        let original = vec![1_u64, 2_u64, 3_u64];
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        bytes.push(0);
-        let deserialized = Vec::<u64>::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn vec_u64_out_of_bounds() {
-        let mut bytes = vec![1_u64, 2_u64, 3_u64].serialize();
-        bytes.pop();
-
-        assert_eq!(
-            Vec::<u64>::deserialize(&bytes),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                "Vec<u64> deserialization error"
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_string() {
-        let original = vec!["Hello".to_string(), "World".to_string()];
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-        bytes.push(0);
-        let deserialized = Vec::<String>::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn vec_string_out_of_bounds() {
-        let mut bytes = vec!["Hello".to_string(), "World".to_string()].serialize();
-        bytes.pop();
-
-        assert_eq!(
-            Vec::<String>::deserialize(&bytes),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                format!(
-                    "Vec<{}> deserialization error",
-                    std::any::type_name::<String>()
-                )
-            ))
-        );
-
-        let len: usize = 1;
-        bytes = len.serialize();
-
-        assert_eq!(
-            Vec::<String>::deserialize(&bytes),
-            Err(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                format!(
-                    "Vec<{}> deserialization error",
-                    std::any::type_name::<String>()
-                )
-            ))
-        );
-    }
-
-    #[test]
-    fn vec_huge_len_does_not_preallocate() {
-        let bytes = usize::MAX.serialize();
-
-        assert!(Vec::<u64>::deserialize(&bytes).is_err());
-    }
-
-    #[test]
-    fn option() {
-        for original in [Some(7_u64), None] {
-            let serialized_size = original.serialized_size();
-            let mut bytes = original.serialize();
-
-            assert_eq!(bytes.len() as u64, serialized_size);
-
-            bytes.push(0);
-            let deserialized = Option::<u64>::deserialize(&bytes).unwrap();
-
-            assert_eq!(original, deserialized);
+        for len in 0..bytes.len() {
+            assert!(
+                T::deserialize(&bytes[..len]).is_err(),
+                "{value:?} deserialized from {len} of {} bytes",
+                bytes.len()
+            );
         }
     }
 
-    #[test]
-    fn option_invalid() {
-        assert!(Option::<u64>::deserialize(&[]).is_err());
-        assert!(Option::<u64>::deserialize(&[2]).is_err());
-        assert!(Option::<u64>::deserialize(&[1, 0]).is_err());
+    fn out_of_bounds(description: &str) -> DbError {
+        DbError::serialization(DbErrorType::OutOfBounds, description)
     }
 
-    #[test]
-    fn tuple() {
-        let original = ("owner".to_string(), 5_u64);
-        let serialized_size = original.serialized_size();
-        let mut bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        bytes.push(0);
-        let deserialized = <(String, u64)>::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
+    fn vec_error<T>() -> DbError {
+        out_of_bounds(&format!(
+            "Vec<{}> deserialization error",
+            std::any::type_name::<T>()
+        ))
     }
 
-    #[test]
-    fn tuple_out_of_bounds() {
-        let mut bytes = ("owner".to_string(), 5_u64).serialize();
-        bytes.pop();
-
-        assert!(<(String, u64)>::deserialize(&bytes).is_err());
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
     }
 
-    #[test]
-    fn path_buf() {
-        let original = PathBuf::from("/some/test/path");
-        let serialized_size = original.serialized_size();
-        let bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        let deserialized = PathBuf::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
+    fn random_bytes(state: &mut u64, len: usize) -> Vec<u8> {
+        (0..len).map(|_| xorshift(state) as u8).collect()
     }
 
-    #[test]
-    fn system_time() {
-        let original = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let serialized_size = original.serialized_size();
-        let bytes = original.serialize();
-
-        assert_eq!(bytes.len() as u64, serialized_size);
-
-        let deserialized = SystemTime::deserialize(&bytes).unwrap();
-
-        assert_eq!(original, deserialized);
+    fn survive<T: Serialize>(bytes: &[u8]) {
+        if let Ok(value) = T::deserialize(bytes) {
+            let _ = value.serialize();
+            let _ = value.serialized_size();
+        }
     }
 
-    #[test]
-    fn socket_address() {
-        let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
-        let bytes = addr.serialize();
-        let deserialized = SocketAddr::deserialize(&bytes).unwrap();
-
-        assert_eq!(addr, deserialized);
+    fn survive_all(bytes: &[u8]) {
+        survive::<i64>(bytes);
+        survive::<u64>(bytes);
+        survive::<f64>(bytes);
+        survive::<usize>(bytes);
+        survive::<bool>(bytes);
+        survive::<String>(bytes);
+        survive::<Vec<u8>>(bytes);
+        survive::<Vec<u64>>(bytes);
+        survive::<Vec<String>>(bytes);
+        survive::<Vec<Vec<u8>>>(bytes);
+        survive::<Vec<bool>>(bytes);
+        survive::<Option<u64>>(bytes);
+        survive::<Option<String>>(bytes);
+        survive::<(String, u64)>(bytes);
+        survive::<(Vec<u8>, Option<String>)>(bytes);
+        survive::<PathBuf>(bytes);
+        survive::<SystemTime>(bytes);
+        survive::<SocketAddr>(bytes);
+        survive::<IpAddr>(bytes);
     }
 
-    #[test]
-    fn ip_address() {
-        let addr: IpAddr = "127.0.0.1".parse().unwrap();
-        let bytes = addr.serialize();
-        let deserialized = IpAddr::deserialize(&bytes).unwrap();
+    fn time(secs: u64, nanos: u32, after_epoch: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend(secs.to_le_bytes());
+        bytes.extend(nanos.to_le_bytes());
+        bytes.push(after_epoch as u8);
+        bytes
+    }
 
-        assert_eq!(addr, deserialized);
+    fn string_bytes(len: u64, content: &[u8]) -> Vec<u8> {
+        let mut bytes = len.serialize();
+        bytes.extend(content);
+        bytes
+    }
+
+    mod serialize {
+        use super::*;
+
+        #[allow(clippy::module_inception)]
+        mod serialize {
+            use super::*;
+
+            #[test]
+            fn serialize_i64_should_be_little_endian() {
+                assert_eq!(1_i64.serialize(), vec![1, 0, 0, 0, 0, 0, 0, 0]);
+                assert_eq!(
+                    (-2_i64).serialize(),
+                    vec![0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+                );
+                assert_eq!(i64::MIN.serialize(), vec![0, 0, 0, 0, 0, 0, 0, 0x80]);
+            }
+
+            #[test]
+            fn serialize_i64_should_round_trip_boundaries() {
+                for value in [
+                    0,
+                    1,
+                    -1,
+                    i64::MIN,
+                    i64::MAX,
+                    i64::MIN + 1,
+                    i64::MAX - 1,
+                    256,
+                    -256,
+                ] {
+                    round_trip(value);
+                }
+            }
+
+            #[test]
+            fn serialize_u64_should_be_little_endian() {
+                assert_eq!(258_u64.serialize(), vec![2, 1, 0, 0, 0, 0, 0, 0]);
+                assert_eq!(u64::MAX.serialize(), vec![0xFF; 8]);
+            }
+
+            #[test]
+            fn serialize_u64_should_round_trip_boundaries() {
+                for value in [
+                    0,
+                    1,
+                    u64::MAX,
+                    u64::MAX - 1,
+                    u32::MAX as u64,
+                    u32::MAX as u64 + 1,
+                ] {
+                    round_trip(value);
+                }
+            }
+
+            #[test]
+            fn serialize_f64_should_round_trip_values() {
+                for value in [
+                    0.0,
+                    1.5,
+                    -std::f64::consts::PI,
+                    f64::MIN,
+                    f64::MAX,
+                    f64::MIN_POSITIVE,
+                    f64::EPSILON,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    5e-324,
+                ] {
+                    round_trip(value);
+                }
+            }
+
+            #[test]
+            fn serialize_f64_should_keep_bits_of_nan_and_negative_zero() {
+                for value in [
+                    f64::NAN,
+                    -f64::NAN,
+                    -0.0,
+                    f64::from_bits(0x7ff0_0000_0000_0001),
+                    f64::from_bits(0x7fff_ffff_ffff_ffff),
+                ] {
+                    let restored = f64::deserialize(&value.serialize()).unwrap();
+
+                    assert_eq!(restored.to_bits(), value.to_bits());
+                }
+            }
+
+            #[test]
+            fn serialize_usize_should_match_u64() {
+                for value in [0_usize, 1, 10, usize::MAX] {
+                    assert_eq!(value.serialize(), (value as u64).serialize());
+                    round_trip(value);
+                }
+            }
+
+            #[test]
+            fn serialize_bool_should_be_one_byte() {
+                assert_eq!(true.serialize(), vec![1]);
+                assert_eq!(false.serialize(), vec![0]);
+                round_trip(true);
+                round_trip(false);
+            }
+
+            #[test]
+            fn serialize_string_should_prefix_length() {
+                assert_eq!("".to_string().serialize(), vec![0; 8]);
+                assert_eq!("ab".to_string().serialize(), string_bytes(2, b"ab"));
+            }
+
+            #[test]
+            fn serialize_string_should_round_trip_special_contents() {
+                for text in [
+                    "",
+                    "a",
+                    "This string has 24 bytes",
+                    "žluťoučký kůň",
+                    "日本語",
+                    "emoji \u{1F600}",
+                    "with\0nul",
+                    "\n\r\t",
+                    "C:\\windows\\path",
+                    "\u{10FFFF}",
+                ] {
+                    round_trip(text.to_string());
+                }
+            }
+
+            #[test]
+            fn serialize_string_should_round_trip_large_value() {
+                round_trip("x".repeat(1 << 20));
+            }
+
+            #[test]
+            fn serialize_bytes_should_prefix_length() {
+                assert_eq!(Vec::<u8>::new().serialize(), vec![0; 8]);
+                assert_eq!(vec![9_u8, 8].serialize(), string_bytes(2, &[9, 8]));
+            }
+
+            #[test]
+            fn serialize_bytes_should_round_trip_values() {
+                round_trip(Vec::<u8>::new());
+                round_trip(vec![0_u8]);
+                round_trip(vec![1_u8, 2_u8, 3_u8]);
+                round_trip((0..=255_u8).collect::<Vec<u8>>());
+                round_trip(vec![0xFF_u8; 1 << 20]);
+            }
+
+            #[test]
+            fn serialize_vec_should_prefix_count_and_concatenate_elements() {
+                let mut expected = 2_u64.serialize();
+                expected.extend(1_u64.serialize());
+                expected.extend(2_u64.serialize());
+
+                assert_eq!(vec![1_u64, 2].serialize(), expected);
+                assert_eq!(Vec::<u64>::new().serialize(), vec![0; 8]);
+            }
+
+            #[test]
+            fn serialize_vec_should_round_trip_element_types() {
+                round_trip(Vec::<u64>::new());
+                round_trip(vec![1_u64, 2_u64, 3_u64]);
+                round_trip(vec![i64::MIN, 0, i64::MAX]);
+                round_trip(vec![0.5_f64, -1.5]);
+                round_trip(vec![true, false, true]);
+                round_trip(vec![
+                    "Hello".to_string(),
+                    String::new(),
+                    "World".to_string(),
+                ]);
+                round_trip(vec![vec![1_u8], vec![], vec![2, 3]]);
+                round_trip(vec![Some(1_u64), None, Some(3)]);
+                round_trip(vec![("a".to_string(), 1_u64), (String::new(), 2)]);
+                round_trip(vec![vec![vec![1_u64, 2], vec![]], vec![]]);
+            }
+
+            #[test]
+            fn serialize_vec_should_round_trip_many_elements() {
+                round_trip((0..100_000_u64).collect::<Vec<u64>>());
+                round_trip(
+                    (0..10_000)
+                        .map(|i| format!("item {i}"))
+                        .collect::<Vec<String>>(),
+                );
+            }
+
+            #[test]
+            fn serialize_option_should_use_tag_byte() {
+                assert_eq!(None::<u64>.serialize(), vec![0]);
+                assert_eq!(
+                    Some(5_u64).serialize(),
+                    [vec![1], 5_u64.serialize()].concat()
+                );
+            }
+
+            #[test]
+            fn serialize_option_should_round_trip_values() {
+                round_trip(None::<u64>);
+                round_trip(Some(7_u64));
+                round_trip(Some(String::new()));
+                round_trip(Some(Some(1_u64)));
+                round_trip(Some(None::<u64>));
+                round_trip(None::<Option<u64>>);
+                round_trip(Some(vec![1_u8]));
+            }
+
+            #[test]
+            fn serialize_tuple_should_concatenate_both_values() {
+                assert_eq!(
+                    ("a".to_string(), 5_u64).serialize(),
+                    [string_bytes(1, b"a"), 5_u64.serialize()].concat()
+                );
+            }
+
+            #[test]
+            fn serialize_tuple_should_round_trip_values() {
+                round_trip(("owner".to_string(), 5_u64));
+                round_trip((String::new(), String::new()));
+                round_trip((1_u64, 2_u64));
+                round_trip((vec![1_u8], Some(true)));
+                round_trip((("a".to_string(), 1_u64), vec![2_u64]));
+            }
+
+            #[test]
+            fn serialize_path_buf_should_round_trip_values() {
+                for path in [
+                    "",
+                    "/some/test/path",
+                    "relative/path",
+                    "C:\\Users\\name\\file.txt",
+                    "\\\\server\\share\\file",
+                    "./a/../b",
+                    "dir with spaces/žluťoučký",
+                ] {
+                    round_trip(PathBuf::from(path));
+                }
+            }
+
+            #[test]
+            fn serialize_path_buf_should_serialize_as_string() {
+                assert_eq!(
+                    PathBuf::from("a/b").serialize(),
+                    PathBuf::from("a/b")
+                        .to_string_lossy()
+                        .to_string()
+                        .serialize()
+                );
+            }
+
+            #[cfg(unix)]
+            #[test]
+            fn serialize_path_buf_non_utf8_should_be_lossy() {
+                use std::ffi::OsString;
+                use std::os::unix::ffi::OsStringExt;
+                let path = PathBuf::from(OsString::from_vec(vec![b'a', 0xFF, b'b']));
+
+                let restored = PathBuf::deserialize(&path.serialize()).unwrap();
+
+                assert_eq!(restored, PathBuf::from("a\u{FFFD}b"));
+            }
+
+            #[test]
+            fn serialize_system_time_should_use_thirteen_byte_layout() {
+                let time_value = UNIX_EPOCH + Duration::new(0x0102, 7_000);
+
+                assert_eq!(time_value.serialize(), time(0x0102, 7_000, true));
+                assert_eq!(
+                    (UNIX_EPOCH - Duration::new(5, 6_000)).serialize(),
+                    time(5, 6_000, false)
+                );
+            }
+
+            #[test]
+            fn serialize_system_time_should_round_trip_values() {
+                for value in [
+                    UNIX_EPOCH,
+                    UNIX_EPOCH + Duration::from_secs(1_000_000),
+                    UNIX_EPOCH + Duration::new(1, 1_000),
+                    UNIX_EPOCH + Duration::new(1, NANOS - 1_000),
+                    UNIX_EPOCH - Duration::from_secs(1),
+                    UNIX_EPOCH - Duration::new(86_400 * 365 * 100, 999_000),
+                    UNIX_EPOCH + Duration::from_secs(86_400 * 365 * 3000),
+                    SystemTime::now(),
+                ] {
+                    round_trip(value);
+                }
+            }
+
+            #[test]
+            fn serialize_system_time_epoch_should_be_after_epoch_zero() {
+                assert_eq!(UNIX_EPOCH.serialize(), time(0, 0, true));
+            }
+
+            #[test]
+            fn serialize_socket_address_should_round_trip_values() {
+                for addr in [
+                    "127.0.0.1:8080",
+                    "0.0.0.0:0",
+                    "255.255.255.255:65535",
+                    "[::1]:443",
+                    "[2001:db8::1]:80",
+                    "[::]:1",
+                    "[::ffff:1.2.3.4]:5",
+                ] {
+                    round_trip(addr.parse::<SocketAddr>().unwrap());
+                }
+            }
+
+            #[test]
+            fn serialize_ip_address_should_round_trip_values() {
+                for addr in [
+                    "127.0.0.1",
+                    "0.0.0.0",
+                    "255.255.255.255",
+                    "::1",
+                    "::",
+                    "2001:db8::1",
+                    "::ffff:1.2.3.4",
+                    "fe80::1",
+                ] {
+                    round_trip(addr.parse::<IpAddr>().unwrap());
+                }
+            }
+
+            #[test]
+            fn serialize_address_should_serialize_as_string() {
+                let socket: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+                let ip: IpAddr = "::1".parse().unwrap();
+
+                assert_eq!(socket.serialize(), "127.0.0.1:8080".to_string().serialize());
+                assert_eq!(ip.serialize(), "::1".to_string().serialize());
+            }
+        }
+
+        mod deserialize {
+            use super::*;
+
+            #[test]
+            fn deserialize_i64_empty_and_short_should_fail() {
+                for len in 0..8 {
+                    assert_eq!(
+                        i64::deserialize(&vec![0; len]),
+                        Err(out_of_bounds("i64 deserialization error"))
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_i64_should_use_first_eight_bytes() {
+                assert_eq!(i64::deserialize(&[1, 0, 0, 0, 0, 0, 0, 0, 9, 9]), Ok(1));
+            }
+
+            #[test]
+            fn deserialize_u64_empty_and_short_should_fail() {
+                for len in 0..8 {
+                    assert_eq!(
+                        u64::deserialize(&vec![0; len]),
+                        Err(out_of_bounds("u64 deserialization error"))
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_u64_should_use_first_eight_bytes() {
+                assert_eq!(u64::deserialize(&[0xFF; 9]), Ok(u64::MAX));
+            }
+
+            #[test]
+            fn deserialize_f64_empty_and_short_should_fail() {
+                for len in 0..8 {
+                    assert_eq!(
+                        f64::deserialize(&vec![0; len]),
+                        Err(out_of_bounds("f64 deserialization error"))
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_usize_short_should_fail() {
+                assert_eq!(
+                    usize::deserialize(&[1, 2, 3]),
+                    Err(out_of_bounds("u64 deserialization error"))
+                );
+            }
+
+            #[test]
+            fn deserialize_bool_empty_should_fail() {
+                assert_eq!(
+                    bool::deserialize(&[]),
+                    Err(out_of_bounds("bool deserialization error"))
+                );
+            }
+
+            #[test]
+            fn deserialize_bool_should_treat_any_nonzero_byte_as_true() {
+                assert_eq!(bool::deserialize(&[0]), Ok(false));
+
+                for byte in 1..=255_u8 {
+                    assert_eq!(bool::deserialize(&[byte]), Ok(true));
+                }
+            }
+
+            #[test]
+            fn deserialize_string_truncated_should_fail() {
+                let mut bytes = "This string has 24 bytes".to_string().serialize();
+                bytes.pop();
+
+                assert_eq!(
+                    String::deserialize(&bytes),
+                    Err(out_of_bounds("String deserialization error"))
+                );
+                assert_prefixes_fail(&"This string has 24 bytes".to_string());
+            }
+
+            #[test]
+            fn deserialize_string_invalid_utf8_should_fail() {
+                for content in [
+                    &[0xdf, 0xff][..],
+                    &[0xff],
+                    &[0xc0, 0x80],
+                    &[0xed, 0xa0, 0x80],
+                ] {
+                    let bytes = string_bytes(content.len() as u64, content);
+
+                    let error = String::deserialize(&bytes).unwrap_err();
+
+                    assert_eq!(error.ty, DbErrorType::TypeError);
+                }
+            }
+
+            #[test]
+            fn deserialize_string_huge_length_should_fail_without_overflow() {
+                for len in [
+                    u64::MAX,
+                    u64::MAX - 7,
+                    u64::MAX - 8,
+                    u64::MAX - 9,
+                    1 << 63,
+                    (1 << 32) + 1,
+                    9,
+                ] {
+                    assert_eq!(
+                        String::deserialize(&string_bytes(len, b"abc")),
+                        Err(out_of_bounds("String deserialization error")),
+                        "len {len}"
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_string_zero_length_should_be_empty() {
+                assert_eq!(
+                    String::deserialize(&string_bytes(0, b"ignored")),
+                    Ok(String::new())
+                );
+            }
+
+            #[test]
+            fn deserialize_bytes_truncated_should_fail() {
+                let mut bytes = vec![1_u8, 2_u8, 3_u8].serialize();
+                bytes.pop();
+
+                assert_eq!(
+                    Vec::<u8>::deserialize(&bytes),
+                    Err(out_of_bounds("Vec<u8> deserialization error"))
+                );
+                assert_prefixes_fail(&vec![1_u8, 2, 3]);
+            }
+
+            #[test]
+            fn deserialize_bytes_huge_length_should_fail_without_overflow() {
+                for len in [u64::MAX, u64::MAX - 7, u64::MAX - 8, 1 << 63, 4] {
+                    assert_eq!(
+                        Vec::<u8>::deserialize(&string_bytes(len, b"abc")),
+                        Err(out_of_bounds("Vec<u8> deserialization error")),
+                        "len {len}"
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_vec_truncated_should_fail_with_element_type() {
+                let mut bytes = vec![1_u64, 2_u64, 3_u64].serialize();
+                bytes.pop();
+
+                assert_eq!(Vec::<u64>::deserialize(&bytes), Err(vec_error::<u64>()));
+                assert_prefixes_fail(&vec![1_u64, 2, 3]);
+                assert_prefixes_fail(&vec!["Hello".to_string(), "World".to_string()]);
+            }
+
+            #[test]
+            fn deserialize_vec_with_too_few_elements_should_fail() {
+                let bytes = 1_usize.serialize();
+
+                assert_eq!(
+                    Vec::<String>::deserialize(&bytes),
+                    Err(vec_error::<String>())
+                );
+
+                let mut bytes = 3_usize.serialize();
+                bytes.extend(1_u64.serialize());
+                bytes.extend(2_u64.serialize());
+
+                assert_eq!(Vec::<u64>::deserialize(&bytes), Err(vec_error::<u64>()));
+            }
+
+            #[test]
+            fn deserialize_vec_huge_count_should_fail_without_preallocating() {
+                for len in [usize::MAX, usize::MAX / 2, 1 << 40, 1 << 20] {
+                    let bytes = len.serialize();
+
+                    assert_eq!(Vec::<u64>::deserialize(&bytes), Err(vec_error::<u64>()));
+                    assert_eq!(
+                        Vec::<String>::deserialize(&bytes),
+                        Err(vec_error::<String>())
+                    );
+                    assert_eq!(Vec::<bool>::deserialize(&bytes), Err(vec_error::<bool>()));
+                }
+            }
+
+            #[test]
+            fn deserialize_vec_missing_count_should_fail() {
+                assert_eq!(
+                    Vec::<u64>::deserialize(&[1, 2, 3]),
+                    Err(out_of_bounds("u64 deserialization error"))
+                );
+                assert!(Vec::<u64>::deserialize(&[]).is_err());
+            }
+
+            #[test]
+            fn deserialize_option_invalid_should_fail() {
+                assert!(Option::<u64>::deserialize(&[]).is_err());
+                assert!(Option::<u64>::deserialize(&[1, 0]).is_err());
+
+                for tag in 2..=255_u8 {
+                    assert_eq!(
+                        Option::<u64>::deserialize(&[tag]),
+                        Err(out_of_bounds("Option deserialization error"))
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_option_none_should_ignore_trailing_bytes() {
+                assert_eq!(Option::<u64>::deserialize(&[0, 1, 2, 3]), Ok(None));
+            }
+
+            #[test]
+            fn deserialize_option_some_should_propagate_value_error() {
+                assert_eq!(
+                    Option::<String>::deserialize(&[1, 1, 2]),
+                    Err(out_of_bounds("u64 deserialization error"))
+                );
+            }
+
+            #[test]
+            fn deserialize_tuple_truncated_should_fail() {
+                let mut bytes = ("owner".to_string(), 5_u64).serialize();
+                bytes.pop();
+
+                assert!(<(String, u64)>::deserialize(&bytes).is_err());
+                assert_prefixes_fail(&("owner".to_string(), 5_u64));
+                assert_prefixes_fail(&(1_u64, Some("x".to_string())));
+            }
+
+            #[test]
+            fn deserialize_tuple_should_report_failing_member() {
+                let bytes = string_bytes(1, b"a");
+
+                assert_eq!(
+                    <(String, u64)>::deserialize(&bytes),
+                    Err(out_of_bounds("u64 deserialization error"))
+                );
+            }
+
+            #[test]
+            fn deserialize_path_buf_invalid_should_fail() {
+                assert!(PathBuf::deserialize(&[]).is_err());
+                assert!(PathBuf::deserialize(&string_bytes(2, &[0xdf, 0xff])).is_err());
+                assert_prefixes_fail(&PathBuf::from("/some/test/path"));
+            }
+
+            #[test]
+            fn deserialize_system_time_short_should_fail_with_not_enough_data() {
+                for len in 0..13 {
+                    assert_eq!(
+                        SystemTime::deserialize(&vec![0; len]),
+                        Err(DbError::serialization(
+                            DbErrorType::NotEnoughData,
+                            format!(
+                                "SystemTime deserialization error: got {len} bytes, expected at least 13 bytes"
+                            )
+                        ))
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_system_time_should_ignore_trailing_bytes() {
+                let mut bytes = time(5, 0, true);
+                bytes.extend([9; 10]);
+
+                assert_eq!(
+                    SystemTime::deserialize(&bytes),
+                    Ok(UNIX_EPOCH + Duration::from_secs(5))
+                );
+            }
+
+            #[test]
+            fn deserialize_system_time_flag_other_than_zero_should_be_after_epoch() {
+                for flag in 1..=255_u8 {
+                    let mut bytes = time(5, 0, true);
+                    bytes[12] = flag;
+
+                    assert_eq!(
+                        SystemTime::deserialize(&bytes),
+                        Ok(UNIX_EPOCH + Duration::from_secs(5))
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_system_time_nanos_over_second_should_carry_into_seconds() {
+                assert_eq!(
+                    SystemTime::deserialize(&time(1, NANOS + 5, true)),
+                    Ok(UNIX_EPOCH + Duration::new(2, 5))
+                );
+                assert_eq!(
+                    SystemTime::deserialize(&time(1, u32::MAX, true)),
+                    Ok(UNIX_EPOCH
+                        + Duration::new(1 + u64::from(u32::MAX / NANOS), u32::MAX % NANOS))
+                );
+                assert_eq!(
+                    SystemTime::deserialize(&time(1, NANOS + 5, false)),
+                    Ok(UNIX_EPOCH - Duration::new(2, 5))
+                );
+            }
+
+            #[test]
+            fn deserialize_system_time_seconds_overflow_should_fail_instead_of_panic() {
+                assert_eq!(
+                    SystemTime::deserialize(&time(u64::MAX, NANOS, true)),
+                    Err(out_of_bounds(
+                        "SystemTime deserialization error: seconds overflow"
+                    ))
+                );
+                assert!(SystemTime::deserialize(&time(u64::MAX, u32::MAX, false)).is_err());
+            }
+
+            #[test]
+            fn deserialize_system_time_too_far_after_epoch_should_fail() {
+                assert_eq!(
+                    SystemTime::deserialize(&time(u64::MAX, 0, true)),
+                    Err(out_of_bounds(
+                        "SystemTime after UNIX_EPOCH is too far in the future"
+                    ))
+                );
+            }
+
+            #[test]
+            fn deserialize_system_time_too_far_before_epoch_should_fail() {
+                assert_eq!(
+                    SystemTime::deserialize(&time(u64::MAX, 0, false)),
+                    Err(out_of_bounds(
+                        "SystemTime before UNIX_EPOCH is too far in the past"
+                    ))
+                );
+            }
+
+            #[test]
+            fn deserialize_socket_address_invalid_should_fail_with_type_error() {
+                for text in [
+                    "",
+                    "garbage",
+                    "127.0.0.1",
+                    "127.0.0.1:",
+                    "127.0.0.1:65536",
+                    "127.0.0.1:-1",
+                    "256.0.0.1:80",
+                    "::1:80",
+                    " 127.0.0.1:80",
+                    "127.0.0.1:80 ",
+                ] {
+                    let error = SocketAddr::deserialize(&text.to_string().serialize()).unwrap_err();
+
+                    assert_eq!(error.ty, DbErrorType::TypeError, "{text:?}");
+                    assert!(
+                        error
+                            .description
+                            .starts_with("Cannot convert string to SocketAddr: "),
+                        "{text:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_socket_address_truncated_should_fail() {
+                assert_prefixes_fail(&"127.0.0.1:8080".parse::<SocketAddr>().unwrap());
+                assert!(SocketAddr::deserialize(&[]).is_err());
+            }
+
+            #[test]
+            fn deserialize_ip_address_invalid_should_fail_with_type_error() {
+                for text in [
+                    "",
+                    "garbage",
+                    "1.2.3",
+                    "1.2.3.4.5",
+                    "256.1.1.1",
+                    "::g",
+                    "1.2.3.4:80",
+                    " ::1",
+                ] {
+                    let error = IpAddr::deserialize(&text.to_string().serialize()).unwrap_err();
+
+                    assert_eq!(error.ty, DbErrorType::TypeError, "{text:?}");
+                    assert!(
+                        error
+                            .description
+                            .starts_with("Cannot convert string to IpAddr: "),
+                        "{text:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn deserialize_ip_address_truncated_should_fail() {
+                assert_prefixes_fail(&"2001:db8::1".parse::<IpAddr>().unwrap());
+                assert!(IpAddr::deserialize(&[]).is_err());
+            }
+
+            #[test]
+            fn deserialize_random_bytes_should_never_panic() {
+                let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+
+                for len in 0..80 {
+                    for _ in 0..200 {
+                        survive_all(&random_bytes(&mut state, len));
+                    }
+                }
+            }
+
+            #[test]
+            fn deserialize_mutated_valid_bytes_should_never_panic() {
+                let samples: Vec<Vec<u8>> = vec![
+                    "hello".to_string().serialize(),
+                    vec![1_u8, 2, 3].serialize(),
+                    vec![1_u64, 2, 3].serialize(),
+                    vec!["a".to_string(), "bc".to_string()].serialize(),
+                    Some("x".to_string()).serialize(),
+                    ("owner".to_string(), 5_u64).serialize(),
+                    (UNIX_EPOCH + Duration::new(7, 8)).serialize(),
+                    "127.0.0.1:80".parse::<SocketAddr>().unwrap().serialize(),
+                    "::1".parse::<IpAddr>().unwrap().serialize(),
+                    vec![vec![1_u8], vec![2, 3]].serialize(),
+                ];
+
+                for sample in samples {
+                    for pos in 0..sample.len() {
+                        for byte in [0x00, 0x01, 0x7F, 0x80, 0xFF] {
+                            let mut mutated = sample.clone();
+                            mutated[pos] = byte;
+                            survive_all(&mutated);
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn deserialize_every_prefix_of_valid_bytes_should_never_panic() {
+                let sample = (
+                    vec!["a".to_string(), "bc".to_string()],
+                    Some(vec![vec![1_u8], vec![2, 3]]),
+                )
+                    .serialize();
+
+                for len in 0..=sample.len() {
+                    survive_all(&sample[..len]);
+                }
+            }
+        }
+
+        mod serialized_size {
+            use super::*;
+
+            #[test]
+            fn serialized_size_should_be_fixed_for_fixed_size_types() {
+                assert_eq!(0_i64.serialized_size(), 8);
+                assert_eq!(0_u64.serialized_size(), 8);
+                assert_eq!(0.0_f64.serialized_size(), 8);
+                assert_eq!(usize::MAX.serialized_size(), 8);
+                assert_eq!(true.serialized_size(), 1);
+                assert_eq!(UNIX_EPOCH.serialized_size(), 13);
+                assert_eq!((UNIX_EPOCH - Duration::from_secs(1)).serialized_size(), 13);
+            }
+
+            #[test]
+            fn serialized_size_should_match_serialized_length_of_variable_types() {
+                assert_eq!(String::new().serialized_size(), 8);
+                assert_eq!("abc".to_string().serialized_size(), 11);
+                assert_eq!(Vec::<u8>::new().serialized_size(), 8);
+                assert_eq!(vec![1_u8, 2].serialized_size(), 10);
+                assert_eq!(Vec::<u64>::new().serialized_size(), 8);
+                assert_eq!(vec![1_u64, 2].serialized_size(), 24);
+                assert_eq!(
+                    vec!["a".to_string(), "bc".to_string()].serialized_size(),
+                    8 + 9 + 10
+                );
+                assert_eq!(None::<u64>.serialized_size(), 1);
+                assert_eq!(Some(1_u64).serialized_size(), 9);
+                assert_eq!(("a".to_string(), 1_u64).serialized_size(), 9 + 8);
+                assert_eq!(PathBuf::from("ab").serialized_size(), 10);
+                assert_eq!(
+                    "127.0.0.1".parse::<IpAddr>().unwrap().serialized_size(),
+                    8 + 9
+                );
+                assert_eq!(
+                    "127.0.0.1:80"
+                        .parse::<SocketAddr>()
+                        .unwrap()
+                        .serialized_size(),
+                    8 + 12
+                );
+            }
+
+            #[test]
+            fn serialized_size_should_count_bytes_not_characters() {
+                assert_eq!(
+                    "žluť".to_string().serialized_size(),
+                    8 + "žluť".len() as u64
+                );
+                assert_eq!(
+                    PathBuf::from("日本").serialized_size(),
+                    8 + "日本".len() as u64
+                );
+            }
+        }
+    }
+
+    mod serialize_static {
+        use super::*;
+
+        mod serialized_size_static {
+            use super::*;
+
+            #[test]
+            fn serialized_size_static_should_be_size_of_type() {
+                assert_eq!(i64::serialized_size_static(), 8);
+                assert_eq!(u64::serialized_size_static(), 8);
+                assert_eq!(f64::serialized_size_static(), 8);
+            }
+
+            #[test]
+            fn serialized_size_static_should_equal_instance_size() {
+                assert_eq!(i64::serialized_size_static(), i64::MIN.serialized_size());
+                assert_eq!(u64::serialized_size_static(), u64::MAX.serialized_size());
+                assert_eq!(f64::serialized_size_static(), f64::NAN.serialized_size());
+            }
+        }
     }
 
     mod u64_at {
@@ -728,6 +1365,41 @@ mod tests {
 
             assert_eq!(u64_at(&bytes, 0), 1);
             assert_eq!(u64_at(&bytes, 1), 258);
+        }
+
+        #[test]
+        fn u64_at_should_read_boundary_words() {
+            let bytes = [
+                0_u64.to_le_bytes(),
+                u64::MAX.to_le_bytes(),
+                (1_u64 << 63).to_le_bytes(),
+            ]
+            .concat();
+
+            assert_eq!(u64_at(&bytes, 0), 0);
+            assert_eq!(u64_at(&bytes, 1), u64::MAX);
+            assert_eq!(u64_at(&bytes, 2), 1 << 63);
+        }
+
+        #[test]
+        fn u64_at_should_ignore_surrounding_bytes() {
+            let mut bytes = vec![0xFF; 3];
+            bytes.extend(7_u64.to_le_bytes());
+            bytes.extend([0xFF; 3]);
+
+            assert_eq!(u64_at(&bytes[3..], 0), 7);
+        }
+
+        #[test]
+        #[should_panic]
+        fn u64_at_past_end_should_panic() {
+            u64_at(&[0; 8], 1);
+        }
+
+        #[test]
+        #[should_panic]
+        fn u64_at_partial_word_should_panic() {
+            u64_at(&[0; 12], 1);
         }
     }
 }

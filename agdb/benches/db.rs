@@ -1,4 +1,5 @@
 use agbench::Bench;
+use agdb::Comparison;
 use agdb::DbId;
 use agdb::DbImpl;
 use agdb::DbKeyValue;
@@ -29,6 +30,10 @@ fn main() -> ExitCode {
         remove_nodes_bulk,
         select_values,
         search_select,
+        search_where_equal,
+        search_where_less_than,
+        search_where_starts_with,
+        search_where_cross_type,
     ])
 }
 
@@ -272,4 +277,58 @@ fn search<S: StorageData>(db: &DbImpl<S>, _: &mut u64) -> u64 {
 
 fn search_select(bench: &mut Bench) {
     targets!(bench.benchmark("db/search_select_100", dbs), search);
+}
+
+fn search_where<S: StorageData>(db: &DbImpl<S>, key: &str, comparison: Comparison) -> u64 {
+    db.exec(
+        QueryBuilder::search()
+            .elements()
+            .where_()
+            .key(key)
+            .value(comparison)
+            .query(),
+    )
+    .unwrap()
+    .result
+}
+
+fn where_equal<S: StorageData>(db: &DbImpl<S>, _: &mut u64) -> u64 {
+    search_where(db, "k", Comparison::Equal((NODES / 2).into()))
+}
+
+fn search_where_equal(bench: &mut Bench) {
+    targets!(bench.benchmark("db/search_where_equal", dbs), where_equal);
+}
+
+fn where_less_than<S: StorageData>(db: &DbImpl<S>, _: &mut u64) -> u64 {
+    search_where(db, "k", Comparison::LessThan((NODES / 2).into()))
+}
+
+fn search_where_less_than(bench: &mut Bench) {
+    targets!(
+        bench.benchmark("db/search_where_less_than", dbs),
+        where_less_than
+    );
+}
+
+fn where_starts_with<S: StorageData>(db: &DbImpl<S>, _: &mut u64) -> u64 {
+    search_where(db, "name", Comparison::StartsWith("node5".into()))
+}
+
+fn search_where_starts_with(bench: &mut Bench) {
+    targets!(
+        bench.benchmark("db/search_where_starts_with", dbs),
+        where_starts_with
+    );
+}
+
+fn where_cross_type<S: StorageData>(db: &DbImpl<S>, _: &mut u64) -> u64 {
+    search_where(db, "k", Comparison::LessThan(((NODES / 2) as i64).into()))
+}
+
+fn search_where_cross_type(bench: &mut Bench) {
+    targets!(
+        bench.benchmark("db/search_where_cross_type", dbs),
+        where_cross_type
+    );
 }

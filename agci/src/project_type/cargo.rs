@@ -120,6 +120,9 @@ struct Fields {
     /// The `coverage` check requires the project's own tests to cover all of its lines, regions
     /// and functions (default), `false` only runs the tests (the check is named `test`).
     coverage: Option<bool>,
+    /// Other packages whose sources count in the coverage of the project, e.g. the proc-macro
+    /// crate of a library that cannot be tested on its own. They run with the project's tests.
+    coverage_with: Vec<String>,
     /// Additionally lint each combination with `--no-default-features`.
     feature_combinations: Vec<String>,
 }
@@ -132,6 +135,7 @@ pub(crate) struct Cargo {
     hooks: Hooks,
     /// The `coverage` check requires full coverage, otherwise it only runs the tests.
     coverage: bool,
+    coverage_with: Vec<String>,
     feature_combinations: Vec<String>,
 }
 
@@ -203,11 +207,17 @@ impl Cargo {
                 vec![cargo(&[&["test", "-p", name], &features[..]].concat(), &[])]
             }
             Builtin::Coverage => {
-                let ignore = coverage_ignore(project, projects, root);
+                let ignore = coverage_ignore(project, &self.coverage_with, projects, root);
+                let mut args = vec!["llvm-cov", "-p", name];
+
+                for package in &self.coverage_with {
+                    args.extend(["-p", package]);
+                }
+
                 vec![
                     cargo(&["llvm-cov", "clean", "--workspace"], &[]),
                     cargo(
-                        &[&["llvm-cov", "-p", name], &features[..]].concat(),
+                        &[&args[..], &features[..]].concat(),
                         &[
                             "--show-missing-lines",
                             "--ignore-filename-regex",
@@ -311,6 +321,7 @@ impl ProjectType for Cargo {
             scripts,
             hooks: Hooks::find(dir, path_exists),
             coverage: fields.coverage.unwrap_or(true),
+            coverage_with: fields.coverage_with,
             feature_combinations: fields.feature_combinations,
         })
     }
@@ -373,8 +384,9 @@ pub(crate) fn build_release(
     Ok(metadata::target_dir(platform)?.join("release").join(exe))
 }
 
-/// Coverage counts only the project's own sources: other Cargo projects and its examples are ignored.
-fn coverage_ignore(project: &Project, projects: &[Project], root: &str) -> String {
+/// Coverage counts only the project's own sources and those of the `with` packages: other Cargo
+/// projects and its examples are ignored.
+fn coverage_ignore(project: &Project, with: &[String], projects: &[Project], root: &str) -> String {
     let sep = r"[/\\]";
     let path = |p: &str| p.split('/').map(regex_escape).collect::<Vec<_>>().join(sep);
     let mut ignored: Vec<String> = projects
@@ -384,6 +396,7 @@ fn coverage_ignore(project: &Project, projects: &[Project], root: &str) -> Strin
                 && p.dir != project.dir
                 && !project.owns(&p.dir)
                 && !p.owns(&project.dir)
+                && !p.packages.iter().any(|package| with.contains(package))
         })
         .map(|p| path(&p.dir))
         .collect();
@@ -544,6 +557,25 @@ pub(crate) mod tests {
                 "> cargo llvm-cov clean --workspace".to_string(),
                 format!(
                     "> cargo llvm-cov -p agdb --all-features --show-missing-lines --ignore-filename-regex ^{sep}repo{sep}(agdb_server|agdb{sep}examples){sep} --fail-uncovered-lines 0 --fail-uncovered-regions 0 --fail-uncovered-functions 0"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn coverage_with_runs_and_counts_the_other_packages() {
+        let sep = r"[/\\]";
+
+        assert_eq!(
+            lines("agdb", |c| {
+                c.checks = checks(&["coverage"]);
+                c.fields
+                    .insert("coverage_with".to_string(), vec!["agdb_server"].into());
+            }),
+            vec![
+                "> cargo llvm-cov clean --workspace".to_string(),
+                format!(
+                    "> cargo llvm-cov -p agdb -p agdb_server --all-features --show-missing-lines --ignore-filename-regex ^{sep}repo{sep}(agdb{sep}examples){sep} --fail-uncovered-lines 0 --fail-uncovered-regions 0 --fail-uncovered-functions 0"
                 ),
             ]
         );

@@ -392,18 +392,34 @@ pub(crate) mod tests {
         struct Recorder {
             visits: RefCell<Vec<(i64, u64)>>,
             fail: bool,
+            fail_at: Option<i64>,
+            control: Option<(i64, Variant)>,
+            skip: Option<i64>,
+        }
+
+        impl Recorder {
+            fn controlling(id: i64, variant: Variant) -> Self {
+                Self {
+                    control: Some((id, variant)),
+                    ..Self::default()
+                }
+            }
         }
 
         impl SearchHandler for &Recorder {
             fn process(&mut self, id: DbId, distance: u64) -> Result<SearchControl, DbError> {
                 self.visits.borrow_mut().push((id.0, distance));
-                Ok(SearchControl::Continue(true))
+
+                Ok(match self.control {
+                    Some((at, variant)) if at == id.0 => variant(true),
+                    _ => SearchControl::Continue(true),
+                })
             }
         }
 
         impl PathSearchHandler for &Recorder {
             fn process(&self, id: DbId, distance: u64) -> Result<(u64, bool), DbError> {
-                if self.fail {
+                if self.fail || self.fail_at == Some(id.0) {
                     return Err(DbError::query(
                         crate::DbErrorType::NotAllowed,
                         "recorder failure",
@@ -411,7 +427,7 @@ pub(crate) mod tests {
                 }
 
                 self.visits.borrow_mut().push((id.0, distance));
-                Ok((1, true))
+                Ok((u64::from(self.skip != Some(id.0)), true))
             }
         }
 
@@ -471,6 +487,39 @@ pub(crate) mod tests {
                         .map(|_| ())
                 });
             }
+
+            #[test]
+            fn breadth_first_search_finish_should_end_the_search() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .breadth_first_search(DbId(1), &Recorder::controlling(2, FINISH));
+
+                    assert_eq!(result, ids(&[1, -1, 2]));
+                });
+            }
+
+            #[test]
+            fn breadth_first_search_stop_should_not_follow_the_element() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .breadth_first_search(DbId(1), &Recorder::controlling(-1, STOP));
+
+                    assert_eq!(result, ids(&[1, -1]));
+                });
+            }
+
+            #[test]
+            fn breadth_first_search_stop_read_failure_should_return_error() {
+                assert_failures(chain, |view, _, graph| {
+                    GraphSearch::new(&graph, &*view)
+                        .breadth_first_search(DbId(1), &Recorder::controlling(-1, STOP))
+                        .map(|_| ())
+                });
+            }
         }
 
         mod breadth_first_search_reverse {
@@ -497,6 +546,39 @@ pub(crate) mod tests {
                 assert_failures(chain, |view, _, graph| {
                     GraphSearch::new(&graph, &*view)
                         .breadth_first_search_reverse(DbId(3), &Recorder::default())
+                        .map(|_| ())
+                });
+            }
+
+            #[test]
+            fn breadth_first_search_reverse_finish_should_end_the_search() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .breadth_first_search_reverse(DbId(3), &Recorder::controlling(2, FINISH));
+
+                    assert_eq!(result, ids(&[3, -2, 2]));
+                });
+            }
+
+            #[test]
+            fn breadth_first_search_reverse_stop_should_not_follow_the_element() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .breadth_first_search_reverse(DbId(3), &Recorder::controlling(-2, STOP));
+
+                    assert_eq!(result, ids(&[3, -2]));
+                });
+            }
+
+            #[test]
+            fn breadth_first_search_reverse_stop_read_failure_should_return_error() {
+                assert_failures(chain, |view, _, graph| {
+                    GraphSearch::new(&graph, &*view)
+                        .breadth_first_search_reverse(DbId(3), &Recorder::controlling(-2, STOP))
                         .map(|_| ())
                 });
             }
@@ -529,6 +611,39 @@ pub(crate) mod tests {
                         .map(|_| ())
                 });
             }
+
+            #[test]
+            fn depth_first_search_finish_should_end_the_search() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .depth_first_search(DbId(1), &Recorder::controlling(2, FINISH));
+
+                    assert_eq!(result, ids(&[1, -1, 2]));
+                });
+            }
+
+            #[test]
+            fn depth_first_search_stop_should_not_follow_the_element() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .depth_first_search(DbId(1), &Recorder::controlling(-1, STOP));
+
+                    assert_eq!(result, ids(&[1, -1]));
+                });
+            }
+
+            #[test]
+            fn depth_first_search_stop_read_failure_should_return_error() {
+                assert_failures(chain, |view, _, graph| {
+                    GraphSearch::new(&graph, &*view)
+                        .depth_first_search(DbId(1), &Recorder::controlling(-1, STOP))
+                        .map(|_| ())
+                });
+            }
         }
 
         mod depth_first_search_reverse {
@@ -558,6 +673,39 @@ pub(crate) mod tests {
                         .map(|_| ())
                 });
             }
+
+            #[test]
+            fn depth_first_search_reverse_finish_should_end_the_search() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .depth_first_search_reverse(DbId(3), &Recorder::controlling(2, FINISH));
+
+                    assert_eq!(result, ids(&[3, -2, 2]));
+                });
+            }
+
+            #[test]
+            fn depth_first_search_reverse_stop_should_not_follow_the_element() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .depth_first_search_reverse(DbId(3), &Recorder::controlling(-2, STOP));
+
+                    assert_eq!(result, ids(&[3, -2]));
+                });
+            }
+
+            #[test]
+            fn depth_first_search_reverse_stop_read_failure_should_return_error() {
+                assert_failures(chain, |view, _, graph| {
+                    GraphSearch::new(&graph, &*view)
+                        .depth_first_search_reverse(DbId(3), &Recorder::controlling(-2, STOP))
+                        .map(|_| ())
+                });
+            }
         }
 
         mod elements {
@@ -569,6 +717,30 @@ pub(crate) mod tests {
                     GraphSearch::new(&graph, &*view)
                         .elements(&Recorder::default())
                         .map(|_| ())
+                });
+            }
+
+            #[test]
+            fn elements_finish_should_end_the_search() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result = GraphSearch::new(&graph, &*view)
+                        .elements(&Recorder::controlling(2, FINISH));
+
+                    assert_eq!(result, ids(&[1, 2]));
+                });
+            }
+
+            #[test]
+            fn elements_stop_should_continue_with_the_next_element() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    let result =
+                        GraphSearch::new(&graph, &*view).elements(&Recorder::controlling(2, STOP));
+
+                    assert_eq!(result, ids(&[1, 2, 3, -1, -2]));
                 });
             }
         }
@@ -633,8 +805,8 @@ pub(crate) mod tests {
                 with_view(|view, alloc| {
                     let graph = chain(view, alloc);
                     let handler = Recorder {
-                        visits: RefCell::default(),
                         fail: true,
+                        ..Recorder::default()
                     };
 
                     assert!(
@@ -642,6 +814,75 @@ pub(crate) mod tests {
                             .path(DbId(1), DbId(3), &handler)
                             .is_err()
                     );
+                });
+            }
+
+            #[test]
+            fn path_handler_failure_at_an_edge_should_return_error() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+                    let handler = Recorder {
+                        fail_at: Some(-1),
+                        ..Recorder::default()
+                    };
+
+                    assert!(
+                        GraphSearch::new(&graph, &*view)
+                            .path(DbId(1), DbId(3), &handler)
+                            .is_err()
+                    );
+                });
+            }
+
+            #[test]
+            fn path_handler_failure_at_the_next_node_should_return_error() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+                    let handler = Recorder {
+                        fail_at: Some(2),
+                        ..Recorder::default()
+                    };
+
+                    assert!(
+                        GraphSearch::new(&graph, &*view)
+                            .path(DbId(1), DbId(3), &handler)
+                            .is_err()
+                    );
+                });
+            }
+
+            #[test]
+            fn path_zero_cost_edge_or_node_should_leave_no_path() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    for skip in [-1, 2] {
+                        let handler = Recorder {
+                            skip: Some(skip),
+                            ..Recorder::default()
+                        };
+
+                        assert_eq!(
+                            GraphSearch::new(&graph, &*view).path(DbId(1), DbId(3), &handler),
+                            Ok(vec![]),
+                            "{skip}"
+                        );
+                    }
+                });
+            }
+
+            #[test]
+            fn path_cycle_should_not_revisit_the_nodes() {
+                with_view(|view, alloc| {
+                    let graph = graph(view, alloc, 3, &[(1, 2), (2, 1), (2, 3)]);
+
+                    let result = GraphSearch::new(&graph, &*view).path(
+                        DbId(1),
+                        DbId(3),
+                        &Recorder::default(),
+                    );
+
+                    assert_eq!(result, ids(&[1, -1, 2, -3, 3]));
                 });
             }
         }
@@ -706,8 +947,8 @@ pub(crate) mod tests {
                 with_view(|view, alloc| {
                     let graph = chain(view, alloc);
                     let handler = Recorder {
-                        visits: RefCell::default(),
                         fail: true,
+                        ..Recorder::default()
                     };
 
                     assert!(
@@ -715,6 +956,79 @@ pub(crate) mod tests {
                             .path_reverse(DbId(1), DbId(3), &handler)
                             .is_err()
                     );
+                });
+            }
+
+            #[test]
+            fn path_reverse_handler_failure_at_an_edge_should_return_error() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+                    let handler = Recorder {
+                        fail_at: Some(-1),
+                        ..Recorder::default()
+                    };
+
+                    assert!(
+                        GraphSearch::new(&graph, &*view)
+                            .path_reverse(DbId(1), DbId(3), &handler)
+                            .is_err()
+                    );
+                });
+            }
+
+            #[test]
+            fn path_reverse_handler_failure_at_the_next_node_should_return_error() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+                    let handler = Recorder {
+                        fail_at: Some(2),
+                        ..Recorder::default()
+                    };
+
+                    assert!(
+                        GraphSearch::new(&graph, &*view)
+                            .path_reverse(DbId(1), DbId(3), &handler)
+                            .is_err()
+                    );
+                });
+            }
+
+            #[test]
+            fn path_reverse_zero_cost_edge_or_node_should_leave_no_path() {
+                with_view(|view, alloc| {
+                    let graph = chain(view, alloc);
+
+                    for skip in [-1, 2] {
+                        let handler = Recorder {
+                            skip: Some(skip),
+                            ..Recorder::default()
+                        };
+
+                        assert_eq!(
+                            GraphSearch::new(&graph, &*view).path_reverse(
+                                DbId(1),
+                                DbId(3),
+                                &handler
+                            ),
+                            Ok(vec![]),
+                            "{skip}"
+                        );
+                    }
+                });
+            }
+
+            #[test]
+            fn path_reverse_cycle_should_not_revisit_the_nodes() {
+                with_view(|view, alloc| {
+                    let graph = graph(view, alloc, 3, &[(1, 2), (2, 1), (2, 3)]);
+
+                    let result = GraphSearch::new(&graph, &*view).path_reverse(
+                        DbId(1),
+                        DbId(3),
+                        &Recorder::default(),
+                    );
+
+                    assert_eq!(result, ids(&[1, -1, 2, -3, 3]));
                 });
             }
         }

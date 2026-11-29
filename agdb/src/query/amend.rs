@@ -70,3 +70,127 @@ impl Amend {
         matches!(self, Amend::None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::test_helpers::*;
+
+    mod bitwise_op {
+        use super::*;
+
+        #[test]
+        fn bitwise_op_should_clone_copy_compare_and_debug_print() {
+            let op = BitwiseOp::And;
+            let copy = op;
+
+            assert_eq!(op, copy);
+            assert_ne!(BitwiseOp::And, BitwiseOp::Or);
+            assert_ne!(BitwiseOp::Or, BitwiseOp::Xor);
+            assert_eq!(format!("{:?}", BitwiseOp::Xor), "Xor");
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn bitwise_op_should_round_trip_through_agdb_serialize() {
+            for op in [BitwiseOp::And, BitwiseOp::Or, BitwiseOp::Xor] {
+                agdb_round_trip(&op);
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn bitwise_op_should_round_trip_through_serde() {
+            assert_eq!(serde_round_trip(&BitwiseOp::And), r#""And""#);
+            assert_eq!(serde_round_trip(&BitwiseOp::Or), r#""Or""#);
+            assert_eq!(serde_round_trip(&BitwiseOp::Xor), r#""Xor""#);
+        }
+    }
+
+    mod amend {
+        use super::*;
+
+        fn every() -> Vec<Amend> {
+            vec![
+                Amend::None,
+                Amend::Add,
+                Amend::Remove,
+                Amend::AddBitwise(BitwiseOp::And),
+                Amend::AddBitwise(BitwiseOp::Or),
+                Amend::RemoveBitwise(BitwiseOp::Xor),
+            ]
+        }
+
+        #[test]
+        fn amend_should_clone_compare_and_debug_print() {
+            derives(Amend::Add, Amend::Remove);
+            derives(
+                Amend::AddBitwise(BitwiseOp::And),
+                Amend::AddBitwise(BitwiseOp::Or),
+            );
+            derives(
+                Amend::AddBitwise(BitwiseOp::And),
+                Amend::RemoveBitwise(BitwiseOp::And),
+            );
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn amend_should_round_trip_through_agdb_serialize() {
+            for amend in every() {
+                agdb_round_trip(&amend);
+            }
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn amend_should_deserialize_what_it_serialized() {
+            use crate::AgdbSerialize;
+
+            for amend in every() {
+                assert_eq!(Amend::deserialize(&amend.serialize()).unwrap(), amend);
+            }
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn amend_deserialize_invalid_variant_should_fail() {
+            use crate::AgdbSerialize;
+
+            let error = Amend::deserialize(&[u8::MAX]).unwrap_err();
+
+            assert_eq!(error.description, "Invalid enum variant");
+            assert_eq!(error.ty, crate::DbErrorType::TypeError);
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn amend_should_round_trip_through_serde() {
+            for amend in every() {
+                serde_round_trip(&amend);
+            }
+
+            assert_eq!(serde_round_trip(&Amend::Add), r#""Add""#);
+            assert_eq!(
+                serde_round_trip(&Amend::RemoveBitwise(BitwiseOp::Xor)),
+                r#"{"RemoveBitwise":"Xor"}"#
+            );
+        }
+
+        #[test]
+        fn amend_default_should_be_none() {
+            assert_eq!(Amend::default(), Amend::None);
+        }
+
+        mod is_none {
+            use super::*;
+
+            #[test]
+            fn is_none_should_be_true_only_for_none() {
+                for amend in every() {
+                    assert_eq!(amend.is_none(), amend == Amend::None, "amend: {amend:?}");
+                }
+            }
+        }
+    }
+}

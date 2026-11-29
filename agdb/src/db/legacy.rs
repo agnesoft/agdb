@@ -949,38 +949,44 @@ pub(crate) mod tests {
                         "Read (24..40) out of bounds (26)",
                     ),
                 ];
-                let mut add = |description: &'static str, build: &dyn Fn(&mut File)| {
+                fn built(build: impl FnOnce(&mut File)) -> Vec<u8> {
                     let mut file = File::new(1);
                     build(&mut file);
-                    cases.push((file.bytes, description));
-                };
-                add(
+                    file.bytes
+                }
+                cases.push((
+                    built(|file| root(file, &[2, 0, 0, 0, 0, 0])),
                     "Database version '2' is not supported by storage version '1'",
-                    &|file| root(file, &[2, 0, 0, 0, 0, 0]),
-                );
-                add("Value size (8) out of bounds (4)", &|file| {
-                    file.put(ROOT, &[0; 4])
-                });
-                add("Value size (48) out of bounds (44)", &|file| {
-                    file.put(ROOT, &[&words(&[1, 0, 0, 0, 0])[..], &[0; 4]].concat())
-                });
-                add("Index (9) not found", &|file| {
-                    root(file, &[1, 9, 0, 0, 0, 0])
-                });
-                add(
-                    "Graph v1 vectors have different lengths (1 != 2)",
-                    &|file| {
+                ));
+                cases.push((
+                    built(|file| file.put(ROOT, &[0; 4])),
+                    "Value size (8) out of bounds (4)",
+                ));
+                cases.push((
+                    built(|file| file.put(ROOT, &[&words(&[1, 0, 0, 0, 0])[..], &[0; 4]].concat())),
+                    "Value size (48) out of bounds (44)",
+                ));
+                cases.push((
+                    built(|file| root(file, &[1, 9, 0, 0, 0, 0])),
+                    "Index (9) not found",
+                ));
+                cases.push((
+                    built(|file| {
                         let two = file.vec(2, &[0; 16]);
                         let one = file.vec(1, &[0; 8]);
                         let graph = file.add(&words(&[two, two, one, two]));
                         root(file, &[1, graph, 0, 0, 0, 0]);
-                    },
-                );
-                add("Graph v1 vectors are empty", &|file| {
-                    let empty = file.vec(0, &[]);
-                    let graph = file.add(&words(&[empty; 4]));
-                    root(file, &[1, graph, 0, 0, 0, 0]);
-                });
+                    }),
+                    "Graph v1 vectors have different lengths (1 != 2)",
+                ));
+                cases.push((
+                    built(|file| {
+                        let empty = file.vec(0, &[]);
+                        let graph = file.add(&words(&[empty; 4]));
+                        root(file, &[1, graph, 0, 0, 0, 0]);
+                    }),
+                    "Graph v1 vectors are empty",
+                ));
 
                 for (bytes, description) in cases {
                     let storage = MemoryStorageImpl::from_buffer_with_platform(

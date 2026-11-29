@@ -182,3 +182,295 @@ impl InsertNodesIds {
         InsertNodesValues(self.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DbKeyValue;
+    use crate::QueryBuilder;
+    use crate::query_builder::test_helpers::*;
+
+    fn kv(v: i64) -> Vec<DbKeyValue> {
+        vec![("k", v).into()]
+    }
+
+    fn nodes(count: u64, values: QueryValues, aliases: &[&str], ids: &[i64]) -> InsertNodesQuery {
+        InsertNodesQuery {
+            count,
+            values,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            ids: QueryIds::from(ids),
+        }
+    }
+
+    mod insert_nodes {
+        use super::*;
+
+        mod aliases {
+            use super::*;
+
+            #[test]
+            fn aliases_should_set_aliases() {
+                let query = QueryBuilder::insert().nodes().aliases(["x", "y"]).query();
+
+                assert_eq!(
+                    query,
+                    nodes(0, QueryValues::Single(vec![]), &["x", "y"], &[])
+                );
+            }
+        }
+
+        mod count {
+            use super::*;
+
+            #[test]
+            fn count_should_set_count() {
+                let query = QueryBuilder::insert().nodes().count(3).query();
+
+                assert_eq!(query, nodes(3, QueryValues::Single(vec![]), &[], &[]));
+            }
+
+            #[test]
+            fn count_should_insert_nodes_on_every_storage() {
+                let query = QueryBuilder::insert().nodes().count(3).query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 3);
+                assert_eq!(after[0].clone().unwrap().elements.len(), 9);
+            }
+
+            #[test]
+            fn count_zero_should_insert_nothing_on_every_storage() {
+                let query = QueryBuilder::insert().nodes().count(0).query();
+
+                let (outcome, _) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 0);
+            }
+        }
+
+        mod ids {
+            use super::*;
+
+            #[test]
+            fn ids_should_set_ids_of_existing_nodes() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .ids([1, 2])
+                    .values([kv(1), kv(2)])
+                    .query();
+
+                assert_eq!(
+                    query,
+                    nodes(0, QueryValues::Multi(vec![kv(1), kv(2)]), &[], &[1, 2])
+                );
+            }
+        }
+
+        mod values {
+            use super::*;
+
+            #[test]
+            fn values_should_set_multi_values() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .values([kv(1), kv(2)])
+                    .query();
+
+                assert_eq!(
+                    query,
+                    nodes(0, QueryValues::Multi(vec![kv(1), kv(2)]), &[], &[])
+                );
+            }
+
+            #[test]
+            fn values_should_insert_one_node_per_values_on_every_storage() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .values([kv(1), kv(2)])
+                    .query();
+
+                let (outcome, _) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 2);
+            }
+        }
+    }
+
+    mod insert_nodes_aliases {
+        use super::*;
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                let inner = nodes(0, QueryValues::Single(vec![]), &["x"], &[]);
+
+                assert_eq!(InsertNodesAliases(inner.clone()).query(), inner);
+            }
+
+            #[test]
+            fn query_should_upsert_existing_alias_on_every_storage() {
+                let query = QueryBuilder::insert().nodes().aliases(["a", "n"]).query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 2);
+                assert_eq!(after[1].clone().unwrap().result, 4);
+            }
+        }
+
+        mod values {
+            use super::*;
+
+            #[test]
+            fn values_should_set_multi_values_after_aliases() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .aliases(["x", "y"])
+                    .values([kv(1), kv(2)])
+                    .query();
+
+                assert_eq!(
+                    query,
+                    nodes(0, QueryValues::Multi(vec![kv(1), kv(2)]), &["x", "y"], &[])
+                );
+            }
+        }
+
+        mod values_uniform {
+            use super::*;
+
+            #[test]
+            fn values_uniform_should_set_single_values_after_aliases() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .aliases(["x", "y"])
+                    .values_uniform(kv(1))
+                    .query();
+
+                assert_eq!(
+                    query,
+                    nodes(0, QueryValues::Single(kv(1)), &["x", "y"], &[])
+                );
+            }
+        }
+    }
+
+    mod insert_nodes_count {
+        use super::*;
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                let inner = nodes(2, QueryValues::Single(vec![]), &[], &[]);
+
+                assert_eq!(InsertNodesCount(inner.clone()).query(), inner);
+            }
+        }
+
+        mod values_uniform {
+            use super::*;
+
+            #[test]
+            fn values_uniform_should_set_single_values_after_count() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .count(2)
+                    .values_uniform(kv(1))
+                    .query();
+
+                assert_eq!(query, nodes(2, QueryValues::Single(kv(1)), &[], &[]));
+            }
+        }
+    }
+
+    mod insert_nodes_ids {
+        use super::*;
+
+        mod aliases {
+            use super::*;
+
+            #[test]
+            fn aliases_should_set_aliases_after_ids() {
+                let query = QueryBuilder::insert().nodes().ids(1).aliases("x").query();
+
+                assert_eq!(query, nodes(0, QueryValues::Single(vec![]), &["x"], &[1]));
+            }
+        }
+
+        mod count {
+            use super::*;
+
+            #[test]
+            fn count_should_set_count_after_ids() {
+                let query = QueryBuilder::insert().nodes().ids(1).count(2).query();
+
+                assert_eq!(query, nodes(2, QueryValues::Single(vec![]), &[], &[1]));
+            }
+        }
+
+        mod values {
+            use super::*;
+
+            #[test]
+            fn values_should_set_multi_values_after_ids() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .ids([1, 2])
+                    .values([kv(1), kv(2)])
+                    .query();
+
+                assert_eq!(query.values, QueryValues::Multi(vec![kv(1), kv(2)]));
+            }
+
+            #[test]
+            fn values_should_update_existing_nodes_on_every_storage() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .ids(["a", "b"])
+                    .values([kv(10), kv(20)])
+                    .query();
+
+                let (outcome, after) = exec_mut_on_every_storage(&query);
+
+                assert_eq!(outcome.unwrap().result, 2);
+                assert_eq!(after[0].clone().unwrap().elements[0].values, kv(10));
+            }
+        }
+
+        mod values_uniform {
+            use super::*;
+
+            #[test]
+            fn values_uniform_should_set_single_values_after_ids() {
+                let query = QueryBuilder::insert()
+                    .nodes()
+                    .ids([1, 2])
+                    .values_uniform(kv(1))
+                    .query();
+
+                assert_eq!(query.values, QueryValues::Single(kv(1)));
+            }
+        }
+    }
+
+    mod insert_nodes_values {
+        use super::*;
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                let inner = nodes(0, QueryValues::Single(kv(1)), &[], &[]);
+
+                assert_eq!(InsertNodesValues(inner.clone()).query(), inner);
+            }
+        }
+    }
+}

@@ -1375,9 +1375,7 @@ impl ServerDb {
     }
 
     pub(crate) async fn remove_expired_tokens(&self) -> ServerResult<()> {
-        // WHY: concurrent so the scan does not hold up the other writers; it only removes
-        // tokens and their expiry never changes, so it cannot conflict nor remove a valid one.
-        self.db.transaction(|t| {
+        self.db.transaction_mut(|t| {
             let users = t
                 .exec(
                     QueryBuilder::search()

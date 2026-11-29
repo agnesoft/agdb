@@ -164,11 +164,6 @@ impl Overlay {
         self.arena.clear();
     }
 
-    pub(crate) fn recycle(&mut self) {
-        self.reset();
-        self.shrink();
-    }
-
     /// Keeps the capacity for [`KEPT_ARENA`] bytes of pages after a reset.
     fn shrink(&mut self) {
         let kept = ((2 * KEPT_ARENA) >> self.shift).max(MIN_TABLE);
@@ -217,7 +212,7 @@ impl Overlay {
 /// storage is restored from its WAL if the transaction does not commit
 /// after it was written to.
 pub(crate) struct Writer<'a, S: StorageData> {
-    base: Base<'a, S>,
+    storage: &'a mut S,
     overlay: &'a mut Overlay,
     len: u64,
     /// The shortest length of the transaction: the storage bytes past
@@ -225,41 +220,6 @@ pub(crate) struct Writer<'a, S: StorageData> {
     low: u64,
     limit: u64,
     touched: bool,
-}
-
-enum Base<'a, S: StorageData> {
-    Storage(&'a mut S),
-    Snapshot(&'a dyn View),
-}
-
-impl<S: StorageData> Base<'_, S> {
-    fn len(&self) -> u64 {
-        match self {
-            Self::Storage(storage) => storage.len(),
-            Self::Snapshot(snapshot) => snapshot.len(),
-        }
-    }
-
-    fn read(&self, pos: u64, len: u64) -> Result<StorageSlice<'_>, DbError> {
-        match self {
-            Self::Storage(storage) => storage.read(pos, len),
-            Self::Snapshot(snapshot) => snapshot.read(pos, len),
-        }
-    }
-
-    fn check_len(&self, len: u64) -> Result<(), DbError> {
-        match self {
-            Self::Storage(storage) => storage.check_len(len),
-            Self::Snapshot(_) => Ok(()),
-        }
-    }
-
-    fn storage(&mut self) -> &mut S {
-        match self {
-            Self::Storage(storage) => storage,
-            Self::Snapshot(_) => unreachable!("the writes over a snapshot are adopted"),
-        }
-    }
 }
 
 impl<'a, S: StorageData> Writer<'a, S> {
@@ -273,7 +233,7 @@ impl<'a, S: StorageData> Writer<'a, S> {
         let limit = storage.overlay_limit();
 
         Ok(Self {
-            base: Base::Storage(storage),
+            storage,
             overlay,
             len,
             low: len,
@@ -282,44 +242,16 @@ impl<'a, S: StorageData> Writer<'a, S> {
         })
     }
 
-    pub(crate) fn over(snapshot: &'a dyn View, overlay: &'a mut Overlay) -> Self {
-        let len = snapshot.len();
-
-        Self {
-            base: Base::Snapshot(snapshot),
-            overlay,
-            len,
-            low: len,
-            limit: u64::MAX,
-            touched: false,
-        }
-    }
-
     pub(crate) fn written(&self) -> (u64, SyncMode) {
         let pages = self.overlay.pages.len() as u64 * self.overlay.page_size();
-        let sync = match &self.base {
-            Base::Storage(storage) => storage.sync_mode(),
-            Base::Snapshot(_) => SyncMode::None,
-        };
-        (pages + self.len.saturating_sub(self.base.len()), sync)
-    }
-
-    pub(crate) fn lens(&self) -> (u64, u64) {
-        (self.len, self.low)
-    }
-
-    pub(crate) fn adopt(&mut self, overlay: &mut Overlay, (len, low): (u64, u64)) {
-        std::mem::swap(&mut self.overlay.table, &mut overlay.table);
-        std::mem::swap(&mut self.overlay.arena, &mut overlay.arena);
-        std::mem::swap(&mut self.overlay.pages, &mut overlay.pages);
-        self.len = len;
-        self.low = low;
+        (
+            pages + self.len.saturating_sub(self.storage.len()),
+            self.storage.sync_mode(),
+        )
     }
 
     pub(crate) fn commit(mut self) -> Result<(), DbError> {
-        let result = self.apply().and_then(|()| self.base.storage().flush());
-
-        match result {
+        match self.apply().and_then(|()| self.storage.flush()) {
             Ok(()) => {
                 self.touched = false;
                 Ok(())
@@ -335,23 +267,18 @@ impl<'a, S: StorageData> Writer<'a, S> {
         }
     }
 
-    pub(crate) fn rollback(mut self) -> Result<(), DbError> {
-        self.restore()
-    }
-
     fn apply(&mut self) -> Result<(), DbError> {
         let base_end = self.base_end();
-        let storage = self.base.storage();
 
         if base_end < self.len {
-            storage.check_len(self.len)?;
+            self.storage.check_len(self.len)?;
         }
 
         self.touched = true;
 
         for len in [base_end, self.len] {
-            if storage.len() != len {
-                storage.resize(len)?;
+            if self.storage.len() != len {
+                self.storage.resize(len)?;
             }
         }
 
@@ -369,7 +296,8 @@ impl<'a, S: StorageData> Writer<'a, S> {
 
             if start < self.len {
                 let len = self.overlay.page_size().min(self.len - start) as usize;
-                storage.write(start, &self.overlay.bytes(slot)[..len])?;
+                self.storage
+                    .write(start, &self.overlay.bytes(slot)[..len])?;
             }
         }
 
@@ -379,7 +307,7 @@ impl<'a, S: StorageData> Writer<'a, S> {
     }
 
     fn base_end(&self) -> u64 {
-        self.low.min(self.base.len())
+        self.low.min(self.storage.len())
     }
 
     fn lift(&mut self, page: u64) -> Result<usize, DbError> {
@@ -393,7 +321,7 @@ impl<'a, S: StorageData> Writer<'a, S> {
         let arena_len = self.overlay.arena.len();
 
         if from_base != 0 {
-            let bytes = self.base.read(start, from_base)?;
+            let bytes = self.storage.read(start, from_base)?;
             self.overlay.arena.extend_from_slice(&bytes);
         }
 
@@ -405,7 +333,7 @@ impl<'a, S: StorageData> Writer<'a, S> {
         if self.touched {
             self.touched = false;
             self.overlay.poisoned = true;
-            self.base.storage().recover_from_wal()?;
+            self.storage.recover_from_wal()?;
             self.overlay.poisoned = false;
         }
 
@@ -444,14 +372,14 @@ impl<S: StorageData> View for Writer<'_, S> {
         let dirty = (first..=last).any(|page| self.overlay.slot(page).is_some());
 
         if !dirty && end <= base_end {
-            return self.base.read(pos, len);
+            return self.storage.read(pos, len);
         }
 
         let mut buffer = vec![0_u8; len as usize];
         let from_base = base_end.saturating_sub(pos).min(len);
 
         if from_base != 0 {
-            buffer[..from_base as usize].copy_from_slice(&self.base.read(pos, from_base)?);
+            buffer[..from_base as usize].copy_from_slice(&self.storage.read(pos, from_base)?);
         }
 
         for page in first..=last {
@@ -477,7 +405,7 @@ impl<S: StorageData> ViewMut for Writer<'_, S> {
         }
 
         if self.base_end() < end {
-            self.base.check_len(self.len)?;
+            self.storage.check_len(self.len)?;
         }
 
         let shift = self.overlay.shift;
@@ -514,11 +442,9 @@ impl<S: StorageData> ViewMut for Writer<'_, S> {
 /// commit, e.g. on an error or a panic.
 impl<S: StorageData> Drop for Writer<'_, S> {
     fn drop(&mut self) {
-        if let Base::Storage(_) = self.base {
-            let _ = self.restore();
-            self.overlay.reset();
-            self.overlay.shrink();
-        }
+        let _ = self.restore();
+        self.overlay.reset();
+        self.overlay.shrink();
     }
 }
 
@@ -647,7 +573,7 @@ pub(crate) mod tests {
             writer.commit().unwrap();
             model
         } else {
-            writer.rollback().unwrap();
+            drop(writer);
             original
         }
     }
@@ -949,55 +875,6 @@ pub(crate) mod tests {
 
                 assert!(writer.commit().is_err());
                 assert!(overlay.poisoned());
-            }
-        }
-
-        mod rollback {
-            use super::*;
-
-            #[test]
-            fn rollback_should_discard_writes() {
-                let platform = platform();
-                let mut storage = file(&platform, 3000, DEFAULT_OVERLAY_LIMIT);
-                let mut overlay = Overlay::new(DEFAULT_PAGE_SHIFT);
-                let mut writer = Writer::new(&mut storage, &mut overlay).unwrap();
-                writer.write(1000, &[9; 100]).unwrap();
-                writer.set_len(5000);
-
-                writer.rollback().unwrap();
-
-                assert_eq!(storage.read_all().unwrap(), bytes(3000));
-            }
-
-            #[test]
-            fn rollback_spilled_should_restore_storage() {
-                let platform = platform();
-                let mut storage = file(&platform, 3000, 0);
-                let mut overlay = Overlay::new(DEFAULT_PAGE_SHIFT);
-                let mut writer = Writer::new(&mut storage, &mut overlay).unwrap();
-                writer.write(1000, &[9; 100]).unwrap();
-                writer.set_len(5000);
-                writer.write(4500, &[9]).unwrap();
-
-                writer.rollback().unwrap();
-
-                assert_eq!(storage.read_all().unwrap(), bytes(3000));
-                drop(storage);
-                assert_eq!(reopened(&platform), bytes(3000));
-            }
-
-            #[test]
-            fn rollback_spilled_failure_should_fail() {
-                let platform = platform();
-                let mut storage = file(&platform, 3000, 0);
-                let mut overlay = Overlay::new(DEFAULT_PAGE_SHIFT);
-                let mut writer = Writer::new(&mut storage, &mut overlay).unwrap();
-                writer.write(1000, &[9]).unwrap();
-                platform
-                    .fs()
-                    .set_io_error(FsOp::Read, WAL, ErrorKind::Other);
-
-                assert!(writer.rollback().is_err());
             }
         }
 

@@ -8,12 +8,11 @@ pub mod memory_storage;
 
 mod overlay;
 mod page_cache;
-#[allow(dead_code)]
 pub(crate) mod pages;
 mod ranges;
 pub(crate) mod root;
 pub(crate) mod segments;
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) mod storage_simulator;
 mod write_ahead_log;
 

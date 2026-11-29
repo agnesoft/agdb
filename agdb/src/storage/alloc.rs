@@ -979,7 +979,7 @@ pub(crate) mod tests {
             }
 
             if random.next(3) == 0 {
-                writer.rollback().unwrap();
+                drop(writer);
             } else {
                 writer.commit().unwrap();
                 (allocator, live) = changed;

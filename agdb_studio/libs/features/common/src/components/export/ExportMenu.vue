@@ -48,7 +48,7 @@ const runItem = (item: ExportItem) => {
       <LuDownload />
       <span v-if="!props.compact">{{ props.label }}</span>
     </button>
-    <div v-if="open" class="export-items">
+    <div v-if="open" class="export-items" role="menu">
       <button
         v-for="item in props.items"
         :key="item.key"
@@ -56,6 +56,7 @@ const runItem = (item: ExportItem) => {
         :disabled="item.disabled"
         :title="item.title"
         :data-testid="`${props.testId}-${item.key}`"
+        role="menuitem"
         @click="runItem(item)"
       >
         <component :is="item.icon" v-if="item.icon" />

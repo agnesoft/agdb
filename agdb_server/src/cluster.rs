@@ -1105,6 +1105,9 @@ impl ExecContext {
             notes.push(format!("log_executed failed: {e:?}"));
         }
 
+        // WHY: the prune is capped at the executed prefix, the log must keep its flags until here.
+        self.executed.send_modify(|e| e.complete(log_index));
+
         if let Some(rs) = result_notifier
             && rs.send(result.map(|r| (log_index, r))).is_err()
         {
@@ -1121,9 +1124,6 @@ impl ExecContext {
             error_detail,
             &notes,
         );
-
-        // WHY: the prune is capped at the executed prefix, the log must keep its flags until here.
-        self.executed.send_modify(|e| e.complete(log_index));
     }
 }
 

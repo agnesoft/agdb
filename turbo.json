@@ -14,7 +14,9 @@
             "persistent": true,
             "cache": false
         },
-        "format": {},
+        "format": {
+            "cache": false
+        },
         "format:check": {},
         "lint": {},
         "lint:check": {},

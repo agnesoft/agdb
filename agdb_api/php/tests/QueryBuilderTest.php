@@ -8,7 +8,7 @@ require_once __DIR__ . "/query_builder_derived.php";
 
 final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
 {
-    public function testInsertAliasesIdsAliasId(): void
+    public function testInsertAliasesIdsIdsAliasIdShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::InsertAlias(
@@ -21,7 +21,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testInsertAliasesIdsAliasAlias(): void
+    public function testInsertAliasesIdsIdsAliasAliasShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::InsertAlias(
@@ -34,7 +34,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testInsertAliasesIdsAliasesIds(): void
+    public function testInsertAliasesIdsIdsAliasesIdsShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::InsertAlias(
@@ -50,7 +50,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testInsertAliasesIdsAliasesSearch(): void
+    public function testInsertAliasesIdsIdsAliasesSearchShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::InsertAlias(
@@ -83,7 +83,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testInsertAliasesSearchFromWhereNode(): void
+    public function testWhereNodeNodeInsertAliasesSearchFromWhereNodeShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::InsertAlias(
@@ -119,2539 +119,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testInsertEdgesFromToIdId(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()->edges()->from(1)->to(2)->query()
-        );
-    }
-
-    public function testInsertEdgesFromToAliasAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
-                    to: QueryIds::Ids([QueryId::Alias("b")]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()->edges()->from("a")->to("b")->query()
-        );
-    }
-
-    public function testInsertEdgesFromToAliasIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
-                    to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from("a")
-                ->to([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from([1, 2])
-                ->to([2, 3])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToEach(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([]),
-                    each: true
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from([1, 2])
-                ->to([2, 3])
-                ->each()
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToEachValues(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    each: true
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from([1, 2])
-                ->to([2, 3])
-                ->each()
-                ->values([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToEachValuesUniform(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ]),
-                    each: true
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from([1, 2])
-                ->to([2, 3])
-                ->each()
-                ->values_uniform([
-                    into_DbKeyValue(["k", 1]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToValuesAliasIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
-                    to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from("a")
-                ->to([1, 2])
-                ->values([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToValuesUniformAliasIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
-                    to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from("a")
-                ->to([1, 2])
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToSearchSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::Node()
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    ),
-                    to: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("b"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::Node()
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    ),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from(
-                    QueryBuilder::search()->from("a")->where()->node()->query()
-                )
-                ->to(
-                    QueryBuilder::search()->from("b")->where()->node()->query()
-                )
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToValuesSearchSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::Node()
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    ),
-                    to: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("b"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::Node()
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    ),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from(
-                    QueryBuilder::search()->from("a")->where()->node()->query()
-                )
-                ->to(
-                    QueryBuilder::search()->from("b")->where()->node()->query()
-                )
-                ->values([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesFromToValuesUniformSearchSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::Node()
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    ),
-                    to: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("b"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::Node()
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    ),
-                    ids: QueryIds::Ids([]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->from(
-                    QueryBuilder::search()->from("a")->where()->node()->query()
-                )
-                ->to(
-                    QueryBuilder::search()->from("b")->where()->node()->query()
-                )
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesIdsFromToEdge(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
-                    ids: QueryIds::Ids([QueryId::Id(0 - 3)]),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->ids(0 - 3)
-                ->from(1)
-                ->to(2)
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesIdsFromToIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
-                    ids: QueryIds::Ids([
-                        QueryId::Id(0 - 3),
-                        QueryId::Id(0 - 4),
-                    ]),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->ids([0 - 3, 0 - 4])
-                ->from(1)
-                ->to(2)
-                ->query()
-        );
-    }
-
-    public function testInsertEdgesIdsFromToSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertEdges(
-                new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::Edge()
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    ),
-                    values: QueryValues::Single([]),
-                    each: false
-                )
-            ),
-            QueryBuilder::insert()
-                ->edges()
-                ->ids(QueryBuilder::search()->from(1)->where()->edge()->query())
-                ->from(1)
-                ->to(2)
-                ->query()
-        );
-    }
-
-    public function testInsertIndex(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertIndex(DbValue::String("key")),
-            QueryBuilder::insert()->index("key")->query()
-        );
-    }
-
-    public function testInsertNodesCount(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 2,
-                    values: QueryValues::Single([]),
-                    aliases: [],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()->nodes()->count(2)->query()
-        );
-    }
-
-    public function testInsertNodesCountValuesUniform(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 2,
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ]),
-                    aliases: [],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->count(2)
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesAliases(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Single([]),
-                    aliases: ["a", "b"],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->aliases(["a", "b"])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesAliasesValues(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    aliases: ["a", "b"],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->aliases(["a", "b"])
-                ->values([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesAliasesValuesUniform(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ]),
-                    aliases: ["a", "b"],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->aliases(["a", "b"])
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesValues(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    aliases: [],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->values([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesValuesElement(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(0)
-                            ),
-                        ],
-                    ]),
-                    aliases: [],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->values(
-                    (object) ["db_id" => null, "value1" => "", "value2" => 0]
-                )
-                ->query()
-        );
-    }
-
-    public function testInsertNodesValuesElements(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(0)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(0)
-                            ),
-                        ],
-                    ]),
-                    aliases: [],
-                    ids: QueryIds::Ids([])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->values([
-                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
-                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesIdsCountId(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 1,
-                    values: QueryValues::Single([]),
-                    aliases: [],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
-                )
-            ),
-            QueryBuilder::insert()->nodes()->ids(1)->count(1)->query()
-        );
-    }
-
-    public function testInsertNodesIdsCountIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 1,
-                    values: QueryValues::Single([]),
-                    aliases: [],
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->ids([1, 2])
-                ->count(1)
-                ->query()
-        );
-    }
-
-    public function testInsertNodesIdsCountAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 1,
-                    values: QueryValues::Single([]),
-                    aliases: [],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
-                )
-            ),
-            QueryBuilder::insert()->nodes()->ids("a")->count(1)->query()
-        );
-    }
-
-    public function testInsertNodesIdsAliases(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Single([]),
-                    aliases: ["a"],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
-                )
-            ),
-            QueryBuilder::insert()->nodes()->ids("a")->aliases("a")->query()
-        );
-    }
-
-    public function testInsertNodesIdsCountAliases(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 1,
-                    values: QueryValues::Single([]),
-                    aliases: [],
-                    ids: QueryIds::Ids([
-                        QueryId::Alias("a"),
-                        QueryId::Alias("b"),
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->ids(["a", "b"])
-                ->count(1)
-                ->query()
-        );
-    }
-
-    public function testInsertNodesIdsValues(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::String("v")
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::I64(1),
-                                value: DbValue::I64(10)
-                            ),
-                        ],
-                    ]),
-                    aliases: [],
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->ids([1, 2])
-                ->values([
-                    [into_DbKeyValue(["k", "v"])],
-                    [into_DbKeyValue([1, 10])],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesIdsValuesUniform(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 0,
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ]),
-                    aliases: [],
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->ids([1, 2])
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertNodesIdsCountSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertNodes(
-                new InsertNodesQuery(
-                    count: 1,
-                    values: QueryValues::Single([]),
-                    aliases: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::insert()
-                ->nodes()
-                ->ids(QueryBuilder::search()->from(1)->query())
-                ->count(1)
-                ->query()
-        );
-    }
-
-    public function testInsertElement(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(0)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(0)
-                            ),
-                        ],
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->element(
-                    (object) ["db_id" => null, "value1" => "", "value2" => 0]
-                )
-                ->query()
-        );
-    }
-
-    public function testInsertElements(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(0), QueryId::Id(0)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(0)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(0)
-                            ),
-                        ],
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->elements([
-                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
-                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertElementsDbIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([
-                        QueryId::Id(42),
-                        QueryId::Alias("users"),
-                    ]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("a")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("value1"),
-                                value: DbValue::String("b")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::String("value2"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->elements([
-                    (object) [
-                        "db_id" => QueryId::Id(42),
-                        "value1" => "a",
-                        "value2" => 1,
-                    ],
-                    (object) [
-                        "db_id" => QueryId::Alias("users"),
-                        "value1" => "b",
-                        "value2" => 2,
-                    ],
-                ])
-                ->query()
-        );
-    }
-
-    public function testInsertValuesIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::String("v")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::I64(1),
-                                value: DbValue::I64(10)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values([
-                    [into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertValuesIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    ),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::String("v")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::I64(1),
-                                value: DbValue::I64(10)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values([
-                    [into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids(QueryBuilder::search()->from("a")->query())
-                ->query()
-        );
-    }
-
-    public function testInsertValuesSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    ),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::String("v")
-                            ),
-                            new DbKeyValue(
-                                key: DbValue::I64(1),
-                                value: DbValue::I64(10)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values([
-                    [into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->search()
-                ->from("a")
-                ->query()
-        );
-    }
-
-    public function testInsertValuesUniformIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertValuesUniformIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    ),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->ids(QueryBuilder::search()->from("a")->query())
-                ->query()
-        );
-    }
-
-    public function testInsertValuesUniformSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    ),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::String("v")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::I64(1),
-                            value: DbValue::I64(10)
-                        ),
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values_uniform([
-                    into_DbKeyValue(["k", "v"]),
-                    into_DbKeyValue([1, 10]),
-                ])
-                ->search()
-                ->from("a")
-                ->query()
-        );
-    }
-
-    public function testInsertValuesUniformElementIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("value1"),
-                            value: DbValue::String("")
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("value2"),
-                            value: DbValue::I64(0)
-                        ),
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values_uniform(
-                    (object) ["db_id" => null, "value1" => "", "value2" => 0]
-                )
-                ->ids(1)
-                ->query()
-        );
-    }
-
-    public function testInsertValuesUniformConvertedValuesIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("bool"),
-                            value: DbValue::U64(1)
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("false"),
-                            value: DbValue::U64(0)
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("strs"),
-                            value: DbValue::VecString(["a", "b"])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("bools"),
-                            value: DbValue::VecU64([1, 0])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("ints"),
-                            value: DbValue::VecI64([1, 2])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("floats"),
-                            value: DbValue::VecF64([1.5, 2.5])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("value"),
-                            value: DbValue::U64(1)
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("id"),
-                            value: DbValue::I64(1)
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("alias"),
-                            value: DbValue::String("a")
-                        ),
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values_uniform([
-                    into_DbKeyValue(["bool", true]),
-                    into_DbKeyValue(["false", false]),
-                    into_DbKeyValue(["strs", ["a", "b"]]),
-                    into_DbKeyValue(["bools", [true, false]]),
-                    into_DbKeyValue(["ints", [1, 2]]),
-                    into_DbKeyValue(["floats", [1.5, 2.5]]),
-                    into_DbKeyValue(["value", DbValue::U64(1)]),
-                    into_DbKeyValue(["id", QueryId::Id(1)]),
-                    into_DbKeyValue(["alias", QueryId::Alias("a")]),
-                ])
-                ->ids(1)
-                ->query()
-        );
-    }
-
-    public function testInsertValuesUniformDbValuesIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("bytes"),
-                            value: DbValue::Bytes([1])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("float"),
-                            value: DbValue::F64(1.5)
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("u64s"),
-                            value: DbValue::VecU64([1])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("f64s"),
-                            value: DbValue::VecF64([1.5])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("strings"),
-                            value: DbValue::VecString(["a"])
-                        ),
-                        new DbKeyValue(
-                            key: DbValue::String("values"),
-                            value: DbValue::VecDbValue([DbValue::I64(1)])
-                        ),
-                    ])
-                )
-            ),
-            QueryBuilder::insert()
-                ->values_uniform([
-                    into_DbKeyValue(["bytes", DbValue::Bytes([1])]),
-                    into_DbKeyValue(["float", DbValue::F64(1.5)]),
-                    into_DbKeyValue(["u64s", DbValue::VecU64([1])]),
-                    into_DbKeyValue(["f64s", DbValue::VecF64([1.5])]),
-                    into_DbKeyValue(["strings", DbValue::VecString(["a"])]),
-                    into_DbKeyValue([
-                        "values",
-                        DbValue::VecDbValue([DbValue::I64(1)]),
-                    ]),
-                ])
-                ->ids(1)
-                ->query()
-        );
-    }
-
-    public function testInsertAmendIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::Add()
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertAmendUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::Add()
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertAmendOrIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::AddBitwise(BitwiseOp::Or)
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend_or([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertAmendOrUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::AddBitwise(BitwiseOp::Or)
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend_or_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertAmendAndIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::AddBitwise(BitwiseOp::And)
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend_and([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertAmendAndUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::AddBitwise(BitwiseOp::And)
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend_and_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertAmendXorIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::AddBitwise(BitwiseOp::Xor)
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend_xor([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testInsertAmendXorUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::AddBitwise(BitwiseOp::Xor)
-                )
-            ),
-            QueryBuilder::insert()
-                ->amend_xor_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAliasesAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::RemoveAliases(["a"]),
-            QueryBuilder::remove()->aliases("a")->query()
-        );
-    }
-
-    public function testRemoveAliasesAliases(): void
-    {
-        $this->assertEquals(
-            QueryType::RemoveAliases(["a", "b"]),
-            QueryBuilder::remove()
-                ->aliases(["a", "b"])
-                ->query()
-        );
-    }
-
-    public function testRemoveIdsId(): void
-    {
-        $this->assertEquals(
-            QueryType::Remove(QueryIds::Ids([QueryId::Id(1)])),
-            QueryBuilder::remove()->ids(1)->query()
-        );
-    }
-
-    public function testRemoveIdsAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::Remove(QueryIds::Ids([QueryId::Alias("a")])),
-            QueryBuilder::remove()->ids("a")->query()
-        );
-    }
-
-    public function testRemoveIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::Remove(QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])),
-            QueryBuilder::remove()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveIdsAliases(): void
-    {
-        $this->assertEquals(
-            QueryType::Remove(
-                QueryIds::Ids([QueryId::Alias("a"), QueryId::Alias("b")])
-            ),
-            QueryBuilder::remove()
-                ->ids(["a", "b"])
-                ->query()
-        );
-    }
-
-    public function testRemoveIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::Remove(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Alias("a"),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::remove()
-                ->ids(QueryBuilder::search()->from("a")->query())
-                ->query()
-        );
-    }
-
-    public function testRemoveSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::Remove(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Alias("a"),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::remove()->search()->from("a")->query()
-        );
-    }
-
-    public function testRemoveIndex(): void
-    {
-        $this->assertEquals(
-            QueryType::RemoveIndex(DbValue::String("key")),
-            QueryBuilder::remove()->index("key")->query()
-        );
-    }
-
-    public function testRemoveValuesIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::RemoveValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k1"), DbValue::String("k2")],
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-                )
-            ),
-            QueryBuilder::remove()
-                ->values(["k1", "k2"])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveValuesIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::RemoveValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k1"), DbValue::String("k2")],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::remove()
-                ->values(["k1", "k2"])
-                ->ids(QueryBuilder::search()->from("a")->query())
-                ->query()
-        );
-    }
-
-    public function testRemoveValuesSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::RemoveValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k1"), DbValue::String("k2")],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::remove()
-                ->values(["k1", "k2"])
-                ->search()
-                ->from("a")
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::Remove()
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::Remove()
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendUniformSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    ),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::Remove()
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_uniform([into_DbKeyValue(["k", 1])])
-                ->search()
-                ->from("a")
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendOrIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::RemoveBitwise(BitwiseOp::Or)
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_or([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendOrUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::RemoveBitwise(BitwiseOp::Or)
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_or_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendAndIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::RemoveBitwise(BitwiseOp::And)
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_and([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendAndUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::RemoveBitwise(BitwiseOp::And)
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_and_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendXorIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Multi([
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(1)
-                            ),
-                        ],
-                        [
-                            new DbKeyValue(
-                                key: DbValue::String("k"),
-                                value: DbValue::I64(2)
-                            ),
-                        ],
-                    ]),
-                    amend: Amend::RemoveBitwise(BitwiseOp::Xor)
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_xor([
-                    [into_DbKeyValue(["k", 1])],
-                    [into_DbKeyValue(["k", 2])],
-                ])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testRemoveAmendXorUniformIds(): void
-    {
-        $this->assertEquals(
-            QueryType::InsertValues(
-                new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    values: QueryValues::Single([
-                        new DbKeyValue(
-                            key: DbValue::String("k"),
-                            value: DbValue::I64(1)
-                        ),
-                    ]),
-                    amend: Amend::RemoveBitwise(BitwiseOp::Xor)
-                )
-            ),
-            QueryBuilder::remove()
-                ->amend_xor_uniform([into_DbKeyValue(["k", 1])])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectAliasesIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectAliases(
-                QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-            ),
-            QueryBuilder::select()
-                ->aliases()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectAliasesIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectAliases(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Id(1),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->aliases()
-                ->ids(QueryBuilder::search()->from(1)->query())
-                ->query()
-        );
-    }
-
-    public function testSelectAliasesSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectAliases(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Id(1),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::select()->aliases()->search()->from(1)->query()
-        );
-    }
-
-    public function testSelectAliases(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectAllAliases(new SelectAllAliasesQuery()),
-            QueryBuilder::select()->aliases()->query()
-        );
-    }
-
-    public function testSelectEdgeCount(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectAllEdgeCount(new SelectAllEdgeCountQuery()),
-            QueryBuilder::select()->edge_count()->query()
-        );
-    }
-
-    public function testSelectEdgeCountIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectEdgeCount(
-                new SelectEdgeCountQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    from: true,
-                    to: true
-                )
-            ),
-            QueryBuilder::select()
-                ->edge_count()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectEdgeCountFromIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectEdgeCount(
-                new SelectEdgeCountQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    from: true,
-                    to: false
-                )
-            ),
-            QueryBuilder::select()
-                ->edge_count_from()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectEdgeCountToIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectEdgeCount(
-                new SelectEdgeCountQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
-                    from: false,
-                    to: true
-                )
-            ),
-            QueryBuilder::select()
-                ->edge_count_to()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectEdgeCountSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectEdgeCount(
-                new SelectEdgeCountQuery(
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    ),
-                    from: true,
-                    to: true
-                )
-            ),
-            QueryBuilder::select()->edge_count()->search()->from(1)->query()
-        );
-    }
-
-    public function testSelectIdsAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
-                )
-            ),
-            QueryBuilder::select()->ids("a")->query()
-        );
-    }
-
-    public function testSelectIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-                )
-            ),
-            QueryBuilder::select()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->ids(QueryBuilder::search()->from(1)->query())
-                ->query()
-        );
-    }
-
-    public function testSelectIdsQueryId(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
-                )
-            ),
-            QueryBuilder::select()->ids(QueryId::Alias("a"))->query()
-        );
-    }
-
-    public function testSelectIdsQueryIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Alias("a")])
-                )
-            ),
-            QueryBuilder::select()
-                ->ids(QueryIds::Ids([QueryId::Id(1), QueryId::Alias("a")]))
-                ->query()
-        );
-    }
-
-    public function testSelectIdsQueryIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->ids(
-                    QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-                ->query()
-        );
-    }
-
-    public function testSelectSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()->search()->from(1)->query()
-        );
-    }
-
-    public function testSelectSearchTo(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(0),
-                            destination: QueryId::Id(1),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()->search()->to(1)->query()
-        );
-    }
-
-    public function testSelectSearchIndexValue(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::Index,
-                            origin: QueryId::Id(0),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::KeyValue(
-                                        new KeyValueComparison(
-                                            key: DbValue::String("age"),
-                                            value: Comparison::Equal(
-                                                DbValue::I64(20)
-                                            )
-                                        )
-                                    )
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()->search()->index("age")->value(20)->query()
-        );
-    }
-
-    public function testSelectSearchFromLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 10,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()->search()->from("a")->limit(10)->query()
-        );
-    }
-
-    public function testSelectSearchFromOffset(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 10,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()->search()->from("a")->offset(10)->query()
-        );
-    }
-
-    public function testSelectSearchFromOrderBy(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Alias("a"),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [
-                                DbKeyOrder::Desc(DbValue::String("age")),
-                            ],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->search()
-                ->from("a")
-                ->order_by(DbKeyOrder::Desc(DbValue::String("age")))
-                ->query()
-        );
-    }
-
-    public function testSelectSearchFromWhereNode(): void
+    public function testWhereNodeNodeSelectSearchFromWhereNodeShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::SelectValues(
@@ -2686,346 +154,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSelectIndexes(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectIndexes(new SelectIndexesQuery()),
-            QueryBuilder::select()->indexes()->query()
-        );
-    }
-
-    public function testSelectKeysIdsAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeys(QueryIds::Ids([QueryId::Alias("a")])),
-            QueryBuilder::select()->keys()->ids("a")->query()
-        );
-    }
-
-    public function testSelectKeysIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeys(
-                QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-            ),
-            QueryBuilder::select()
-                ->keys()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectKeysIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeys(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Id(1),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->keys()
-                ->ids(QueryBuilder::search()->from(1)->query())
-                ->query()
-        );
-    }
-
-    public function testSelectKeysSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeys(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Id(1),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::select()->keys()->search()->from(1)->query()
-        );
-    }
-
-    public function testSelectKeyCountIdsAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeyCount(QueryIds::Ids([QueryId::Alias("a")])),
-            QueryBuilder::select()->key_count()->ids("a")->query()
-        );
-    }
-
-    public function testSelectKeyCountIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeyCount(
-                QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-            ),
-            QueryBuilder::select()
-                ->key_count()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectKeyCountIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeyCount(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Id(1),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->key_count()
-                ->ids(QueryBuilder::search()->from(1)->query())
-                ->query()
-        );
-    }
-
-    public function testSelectKeyCountSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectKeyCount(
-                QueryIds::Search(
-                    new SearchQuery(
-                        algorithm: SearchQueryAlgorithm::BreadthFirst,
-                        origin: QueryId::Id(1),
-                        destination: QueryId::Id(0),
-                        limit: 0,
-                        offset: 0,
-                        order_by: [],
-                        conditions: [],
-                        reverse: false
-                    )
-                )
-            ),
-            QueryBuilder::select()->key_count()->search()->from(1)->query()
-        );
-    }
-
-    public function testSelectNodeCount(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectNodeCount(new SelectNodeCountQuery()),
-            QueryBuilder::select()->node_count()->query()
-        );
-    }
-
-    public function testSelectValuesIdsAlias(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k"), DbValue::String("k2")],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
-                )
-            ),
-            QueryBuilder::select()
-                ->values(["k", "k2"])
-                ->ids("a")
-                ->query()
-        );
-    }
-
-    public function testSelectValuesIdsIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k"), DbValue::String("k2")],
-                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
-                )
-            ),
-            QueryBuilder::select()
-                ->values(["k", "k2"])
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSelectValuesIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k"), DbValue::String("k2")],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->values(["k", "k2"])
-                ->ids(QueryBuilder::search()->from(1)->query())
-                ->query()
-        );
-    }
-
-    public function testSelectValuesSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k"), DbValue::String("k2")],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->values(["k", "k2"])
-                ->search()
-                ->from(1)
-                ->query()
-        );
-    }
-
-    public function testSelectValuesIntIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::I64(1)],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
-                )
-            ),
-            QueryBuilder::select()->values(1)->ids(1)->query()
-        );
-    }
-
-    public function testSelectValuesFloatIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::F64(1.5)],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
-                )
-            ),
-            QueryBuilder::select()->values(1.5)->ids(1)->query()
-        );
-    }
-
-    public function testSelectValuesDbValuesIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("k"), DbValue::I64(1)],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
-                )
-            ),
-            QueryBuilder::select()
-                ->values([DbValue::String("k"), DbValue::I64(1)])
-                ->ids(1)
-                ->query()
-        );
-    }
-
-    public function testSelectElementIds(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [
-                        DbValue::String("value1"),
-                        DbValue::String("value2"),
-                    ],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
-                )
-            ),
-            QueryBuilder::select()
-                ->element(T_DbType)
-                ->ids(1)
-                ->query()
-        );
-    }
-
-    public function testSelectElementsSearchFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::SelectValues(
-                new SelectValuesQuery(
-                    keys: [DbValue::String("value")],
-                    ids: QueryIds::Search(
-                        new SearchQuery(
-                            algorithm: SearchQueryAlgorithm::BreadthFirst,
-                            origin: QueryId::Id(1),
-                            destination: QueryId::Id(0),
-                            limit: 0,
-                            offset: 0,
-                            order_by: [],
-                            conditions: [
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::KeyValue(
-                                        new KeyValueComparison(
-                                            key: DbValue::String(
-                                                "db_element_id"
-                                            ),
-                                            value: Comparison::Equal(
-                                                DbValue::String("E")
-                                            )
-                                        )
-                                    )
-                                ),
-                            ],
-                            reverse: false
-                        )
-                    )
-                )
-            ),
-            QueryBuilder::select()
-                ->elements(E_DbType)
-                ->search()
-                ->from(1)
-                ->query()
-        );
-    }
-
-    public function testSelectElementsSearchFromWhereNode(): void
+    public function testWhereNodeNodeSelectElementsSearchFromWhereNodeShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::SelectValues(
@@ -3075,26 +204,112 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFrom(): void
+    public function testWhereNodeNodeSearchFromWhereNodeShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
                 new SearchQuery(
                     algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Alias("a"),
+                    origin: QueryId::Id(1),
                     destination: QueryId::Id(0),
                     limit: 0,
                     offset: 0,
                     order_by: [],
-                    conditions: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
                     reverse: false
                 )
             ),
-            QueryBuilder::search()->from("a")->query()
+            QueryBuilder::search()->from(1)->where()->node()->query()
         );
     }
 
-    public function testSearchTo(): void
+    public function testWhereNodeNodeSearchFromOrderByWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
+                ->where()
+                ->node()
+                ->query()
+        );
+    }
+
+    public function testWhereNodeNodeSearchFromLimitWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 1,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->limit(1)->where()->node()->query()
+        );
+    }
+
+    public function testWhereNodeNodeSearchFromOffsetWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 1,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->offset(1)->where()->node()->query()
+        );
+    }
+
+    public function testWhereNodeNodeSearchToWhereNodeShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -3105,2001 +320,35 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
                     limit: 0,
                     offset: 0,
                     order_by: [],
-                    conditions: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
                     reverse: false
                 )
             ),
-            QueryBuilder::search()->to(1)->query()
+            QueryBuilder::search()->to(1)->where()->node()->query()
         );
     }
 
-    public function testSearchFromTo(): void
+    public function testWhereNodeNodeSearchToOrderByWhereNodeShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
                 new SearchQuery(
                     algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Alias("a"),
-                    destination: QueryId::Alias("b"),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from("a")->to("b")->query()
-        );
-    }
-
-    public function testSearchToFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Alias("b"),
-                    destination: QueryId::Alias("a"),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: true
-                )
-            ),
-            QueryBuilder::search()->to("a")->from("b")->query()
-        );
-    }
-
-    public function testSearchBreadthFirstFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Alias("a"),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->breadth_first()->from("a")->query()
-        );
-    }
-
-    public function testSearchDepthFirstTo(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::DepthFirst,
                     origin: QueryId::Id(0),
                     destination: QueryId::Id(1),
                     limit: 0,
                     offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->depth_first()->to(1)->query()
-        );
-    }
-
-    public function testSearchDepthFirstFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::DepthFirst,
-                    origin: QueryId::Alias("a"),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->depth_first()->from("a")->query()
-        );
-    }
-
-    public function testSearchElements(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Elements,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->elements()->query()
-        );
-    }
-
-    public function testSearchIndexValue(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->index("age")->value(20)->query()
-        );
-    }
-
-    public function testSearchIndexValueLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 5,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->index("age")->value(20)->limit(5)->query()
-        );
-    }
-
-    public function testSearchIndexValueOffset(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 5,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->index("age")->value(20)->offset(5)->query()
-        );
-    }
-
-    public function testSearchIndexValueOffsetLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 1,
-                    offset: 5,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->offset(5)
-                ->limit(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueOffsetLimitWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 1,
-                    offset: 5,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->offset(5)
-                ->limit(1)
-                ->where()
-                ->node()
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueLimitWhereElement(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 1,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Keys([
-                                DbValue::String("value1"),
-                                DbValue::String("value2"),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->limit(1)
-                ->where()
-                ->element(T_DbType)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueLimitWhereElementId(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 1,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("db_element_id"),
-                                    value: Comparison::Equal(
-                                        DbValue::String("E")
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->limit(1)
-                ->where()
-                ->element(E_DbType)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueLimitWhereEdge(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 1,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Edge()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->limit(1)
-                ->where()
-                ->edge()
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueOffsetWhereKeys(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 5,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Keys([
-                                DbValue::String("name"),
-                                DbValue::String("age"),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->offset(5)
-                ->where()
-                ->keys(["name", "age"])
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereIds(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Ids([
-                                QueryId::Id(1),
-                                QueryId::Id(2),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereNotKeys(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::Not,
-                            data: QueryConditionData::Keys([
-                                DbValue::String("name"),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->not()
-                ->keys("name")
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::GreaterThan(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->greater_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::GreaterThanOrEqual(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->greater_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::LessThan(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->less_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::LessThanOrEqual(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->less_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::NotEqual(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->not_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyContains(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Contains(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->contains(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyStartsWith(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::StartsWith(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->starts_with(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyEndsWith(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::EndsWith(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->ends_with(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyAny(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Any(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->any(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCount(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::Equal(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count(2)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::Equal(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_from(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountTo(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::Equal(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_to(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::GreaterThan(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_greater_than(2)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::GreaterThanOrEqual(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_greater_than_or_equal(2)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::LessThan(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_less_than(2)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::LessThanOrEqual(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_less_than_or_equal(2)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::NotEqual(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_not_equal(2)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountFromGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::GreaterThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_from_greater_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountFromGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::GreaterThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_from_greater_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountFromLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::LessThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_from_less_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountFromLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::LessThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_from_less_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountFromNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::NotEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_from_not_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountToGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::GreaterThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_to_greater_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountToGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::GreaterThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_to_greater_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountToLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::LessThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_to_less_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountToLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::LessThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_to_less_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdgeCountToNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::NotEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge_count_to_not_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->node()
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereEdge(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Edge()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->edge()
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereNodeAndWhereKeyValueOrKeyValueEndWhere(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Where([
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::And,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::KeyValue(
-                                        new KeyValueComparison(
-                                            key: DbValue::String("k"),
-                                            value: Comparison::Equal(
-                                                DbValue::I64(1)
-                                            )
-                                        )
-                                    )
-                                ),
-                                new QueryCondition(
-                                    logic: QueryConditionLogic::Or,
-                                    modifier: QueryConditionModifier::None,
-                                    data: QueryConditionData::KeyValue(
-                                        new KeyValueComparison(
-                                            key: DbValue::String("k"),
-                                            value: Comparison::Equal(
-                                                DbValue::I64(2)
-                                            )
-                                        )
-                                    )
-                                ),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->node()
-                ->and()
-                ->where()
-                ->key("k")
-                ->value(1)
-                ->or()
-                ->key("k")
-                ->value(2)
-                ->end_where()
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueWhereKeyRegex(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Regex(
-                                        DbValue::String("pattern")
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->where()
-                ->key("k")
-                ->regex("pattern")
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueOrderBy(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
                     order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
                     conditions: [
                         new QueryCondition(
                             logic: QueryConditionLogic::And,
                             modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueOrderByWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
                             data: QueryConditionData::Node()
                         ),
                     ],
@@ -5107,8 +356,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
                 )
             ),
             QueryBuilder::search()
-                ->index("age")
-                ->value(20)
+                ->to(1)
                 ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
                 ->where()
                 ->node()
@@ -5116,289 +364,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchIndexValueOrderByOffsetWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 5,
-                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
-                ->offset(5)
-                ->where()
-                ->node()
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueOrderByLimitWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 5,
-                    offset: 0,
-                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
-                ->limit(5)
-                ->where()
-                ->node()
-                ->query()
-        );
-    }
-
-    public function testSearchIndexValueOrderByOffsetLimitWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::Index,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(0),
-                    limit: 5,
-                    offset: 5,
-                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("age"),
-                                    value: Comparison::Equal(DbValue::I64(20))
-                                )
-                            )
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->index("age")
-                ->value(20)
-                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
-                ->offset(5)
-                ->limit(5)
-                ->where()
-                ->node()
-                ->query()
-        );
-    }
-
-    public function testSearchFromOrderBy(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [
-                        DbKeyOrder::Desc(DbValue::String("age")),
-                        DbKeyOrder::Asc(DbValue::String("name")),
-                    ],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->order_by([
-                    DbKeyOrder::Desc(DbValue::String("age")),
-                    DbKeyOrder::Asc(DbValue::String("name")),
-                ])
-                ->query()
-        );
-    }
-
-    public function testSearchFromOffset(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 10,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->offset(10)->query()
-        );
-    }
-
-    public function testSearchFromLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 5,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->limit(5)->query()
-        );
-    }
-
-    public function testSearchFromOrderByOffset(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 10,
-                    order_by: [DbKeyOrder::Desc(DbValue::String("k"))],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->order_by([DbKeyOrder::Desc(DbValue::String("k"))])
-                ->offset(10)
-                ->query()
-        );
-    }
-
-    public function testSearchFromOrderByLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 5,
-                    offset: 0,
-                    order_by: [DbKeyOrder::Desc(DbValue::String("k"))],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->order_by([DbKeyOrder::Desc(DbValue::String("k"))])
-                ->limit(5)
-                ->query()
-        );
-    }
-
-    public function testSearchFromOrderByOffsetLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 5,
-                    offset: 10,
-                    order_by: [DbKeyOrder::Desc(DbValue::String("k"))],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->order_by([DbKeyOrder::Desc(DbValue::String("k"))])
-                ->offset(10)
-                ->limit(5)
-                ->query()
-        );
-    }
-
-    public function testSearchFromOffsetLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 5,
-                    offset: 10,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->offset(10)->limit(5)->query()
-        );
-    }
-
-    public function testSearchFromWhereDistance(): void
+    public function testWhereDistanceDistanceSearchFromWhereDistanceShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -5429,7 +395,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereDistanceEqual(): void
+    public function testWhereDistanceDistanceEqualShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -5460,437 +426,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereNeighbor(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Distance(
-                                CountComparison::Equal(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->where()->neighbor()->query()
-        );
-    }
-
-    public function testSearchFromWhereElement(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Keys([
-                                DbValue::String("value1"),
-                                DbValue::String("value2"),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->element(T_DbType)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereElementId(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("db_element_id"),
-                                    value: Comparison::Equal(
-                                        DbValue::String("E")
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->element(E_DbType)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdge(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Edge()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->where()->edge()->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCount(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::GreaterThan(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count(CountComparison::GreaterThan(2))
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountFrom(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::Equal(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_from(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountU64(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::Equal(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->where()->edge_count(2)->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountFromU64(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::Equal(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_from(2)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountToU64(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::Equal(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->where()->edge_count_to(2)->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountTo(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::NotEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_to(CountComparison::NotEqual(1))
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->where()->node()->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyValue(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Equal(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->value(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyValueEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Equal(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->value(Comparison::Equal(DbValue::I64(1)))
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyValueRegex(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Regex(
-                                        DbValue::String("^a")
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->value(Comparison::Regex(DbValue::String("^a")))
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyValueComparisonsDistance(): void
+    public function testWhereDistanceDistanceSearchFromWhereKeyValueComparisonsDistanceShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -5992,264 +528,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereKeys(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Keys([
-                                DbValue::String("k1"),
-                                DbValue::String("k2"),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->keys(["k1", "k2"])
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereNotKeys(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::Not,
-                            data: QueryConditionData::Keys([
-                                DbValue::String("k1"),
-                                DbValue::String("k2"),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->not()
-                ->keys(["k1", "k2"])
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereIds(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Ids([
-                                QueryId::Id(1),
-                                QueryId::Id(2),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereIdsSearch(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Ids([])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->ids(QueryBuilder::search()->from(2)->query())
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereBeyondKeys(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::Beyond,
-                            data: QueryConditionData::Keys([
-                                DbValue::String("k"),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->beyond()
-                ->keys(["k"])
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereNotIds(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::Not,
-                            data: QueryConditionData::Ids([
-                                QueryId::Id(1),
-                                QueryId::Id(2),
-                            ])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->not()
-                ->ids([1, 2])
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereNotBeyondIds(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::NotBeyond,
-                            data: QueryConditionData::Ids([QueryId::Alias("a")])
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->not_beyond()
-                ->ids("a")
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereNodeOrEdge(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                        new QueryCondition(
-                            logic: QueryConditionLogic::Or,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Edge()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->node()
-                ->or()
-                ->edge()
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereNodeAndDistance(): void
+    public function testWhereDistanceDistanceSearchFromWhereNodeAndDistanceShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -6287,7 +566,6930 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereNodeOrWhereEdgeAndKeyValueEndWhereEqual(): void
+    public function testWhereNeighborNeighborSearchFromWhereNeighborShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Distance(
+                                CountComparison::Equal(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->where()->neighbor()->query()
+        );
+    }
+
+    public function testWhereElementElementSearchFromWhereElementShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Keys([
+                                DbValue::String("value1"),
+                                DbValue::String("value2"),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->element(T_DbType)
+                ->query()
+        );
+    }
+
+    public function testWhereElementElementIdShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("db_element_id"),
+                                    value: Comparison::Equal(
+                                        DbValue::String("E")
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->element(E_DbType)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeEdgeSearchFromWhereEdgeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Edge()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->where()->edge()->query()
+        );
+    }
+
+    public function testWhereEdgeEdgeSearchFromWhereNodeOrEdgeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::Or,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Edge()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->node()
+                ->or()
+                ->edge()
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountEdgeCountSearchFromWhereEdgeCountShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::GreaterThan(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count(CountComparison::GreaterThan(2))
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountEdgeCountU64ShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::Equal(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->where()->edge_count(2)->query()
+        );
+    }
+
+    public function testWhereEdgeCountFromEdgeCountFromSearchFromWhereEdgeCountFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::Equal(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_from(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountFromEdgeCountFromU64ShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::Equal(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_from(2)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountToEdgeCountToU64ShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::Equal(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->where()->edge_count_to(2)->query()
+        );
+    }
+
+    public function testWhereEdgeCountToEdgeCountToSearchFromWhereEdgeCountToShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::NotEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_to(CountComparison::NotEqual(1))
+                ->query()
+        );
+    }
+
+    public function testWhereKeysKeysSearchFromWhereKeysShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Keys([
+                                DbValue::String("k1"),
+                                DbValue::String("k2"),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->keys(["k1", "k2"])
+                ->query()
+        );
+    }
+
+    public function testWhereKeysKeysSearchFromWhereNotKeysShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::Not,
+                            data: QueryConditionData::Keys([
+                                DbValue::String("k1"),
+                                DbValue::String("k2"),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->not()
+                ->keys(["k1", "k2"])
+                ->query()
+        );
+    }
+
+    public function testWhereKeysKeysSearchFromWhereBeyondKeysShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::Beyond,
+                            data: QueryConditionData::Keys([
+                                DbValue::String("k"),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->beyond()
+                ->keys(["k"])
+                ->query()
+        );
+    }
+
+    public function testWhereIdsIdsSearchFromWhereIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Ids([
+                                QueryId::Id(1),
+                                QueryId::Id(2),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testWhereIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Ids([])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->ids(QueryBuilder::search()->from(2)->query())
+                ->query()
+        );
+    }
+
+    public function testWhereIdsIdsSearchFromWhereNotIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::Not,
+                            data: QueryConditionData::Ids([
+                                QueryId::Id(1),
+                                QueryId::Id(2),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->not()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testWhereIdsIdsSearchFromWhereNotBeyondIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::NotBeyond,
+                            data: QueryConditionData::Ids([QueryId::Alias("a")])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->not_beyond()
+                ->ids("a")
+                ->query()
+        );
+    }
+
+    public function testWhereDistanceGreaterThanDistanceGreaterThanSearchFromWhereDistanceGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Distance(
+                                CountComparison::GreaterThan(3)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->distance_greater_than(3)
+                ->query()
+        );
+    }
+
+    public function testWhereDistanceGreaterThanOrEqualDistanceGreaterThanOrEqualSearchFromWhereDistanceGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Distance(
+                                CountComparison::GreaterThanOrEqual(3)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->distance_greater_than_or_equal(3)
+                ->query()
+        );
+    }
+
+    public function testWhereDistanceLessThanDistanceLessThanSearchFromWhereDistanceLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Distance(
+                                CountComparison::LessThan(3)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->distance_less_than(3)
+                ->query()
+        );
+    }
+
+    public function testWhereDistanceLessThanOrEqualDistanceLessThanOrEqualSearchFromWhereDistanceLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Distance(
+                                CountComparison::LessThanOrEqual(3)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->distance_less_than_or_equal(3)
+                ->query()
+        );
+    }
+
+    public function testWhereDistanceNotEqualDistanceNotEqualSearchFromWhereDistanceNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Distance(
+                                CountComparison::NotEqual(3)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->distance_not_equal(3)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountGreaterThanEdgeCountGreaterThanSearchFromWhereEdgeCountGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::GreaterThan(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_greater_than(2)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountGreaterThanOrEqualEdgeCountGreaterThanOrEqualSearchFromWhereEdgeCountGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::GreaterThanOrEqual(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_greater_than_or_equal(2)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountLessThanEdgeCountLessThanSearchFromWhereEdgeCountLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::LessThan(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_less_than(2)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountLessThanOrEqualEdgeCountLessThanOrEqualSearchFromWhereEdgeCountLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::LessThanOrEqual(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_less_than_or_equal(2)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountNotEqualEdgeCountNotEqualSearchFromWhereEdgeCountNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::NotEqual(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_not_equal(2)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountFromGreaterThanEdgeCountFromGreaterThanSearchFromWhereEdgeCountFromGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::GreaterThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_from_greater_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountFromGreaterThanOrEqualEdgeCountFromGreaterThanOrEqualSearchFromWhereEdgeCountFromGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::GreaterThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_from_greater_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountFromLessThanEdgeCountFromLessThanSearchFromWhereEdgeCountFromLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::LessThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_from_less_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountFromLessThanOrEqualEdgeCountFromLessThanOrEqualSearchFromWhereEdgeCountFromLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::LessThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_from_less_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountFromNotEqualEdgeCountFromNotEqualSearchFromWhereEdgeCountFromNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::NotEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_from_not_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountToGreaterThanEdgeCountToGreaterThanSearchFromWhereEdgeCountToGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::GreaterThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_to_greater_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountToGreaterThanOrEqualEdgeCountToGreaterThanOrEqualSearchFromWhereEdgeCountToGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::GreaterThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_to_greater_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountToLessThanEdgeCountToLessThanSearchFromWhereEdgeCountToLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::LessThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_to_less_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountToLessThanOrEqualEdgeCountToLessThanOrEqualSearchFromWhereEdgeCountToLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::LessThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_to_less_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereEdgeCountToNotEqualEdgeCountToNotEqualSearchFromWhereEdgeCountToNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::NotEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->edge_count_to_not_equal(1)
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToIdIdShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1)]),
+                    to: QueryIds::Ids([QueryId::Id(2)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()->edges()->from(1)->to(2)->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToAliasAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Alias("a")]),
+                    to: QueryIds::Ids([QueryId::Alias("b")]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()->edges()->from("a")->to("b")->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToAliasIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Alias("a")]),
+                    to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from("a")
+                ->to([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from([1, 2])
+                ->to([2, 3])
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToSearchSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::Node()
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    ),
+                    to: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("b"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::Node()
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    ),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from(
+                    QueryBuilder::search()->from("a")->where()->node()->query()
+                )
+                ->to(
+                    QueryBuilder::search()->from("b")->where()->node()->query()
+                )
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToEdgeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1)]),
+                    to: QueryIds::Ids([QueryId::Id(2)]),
+                    ids: QueryIds::Ids([QueryId::Id(0 - 3)]),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->ids(0 - 3)
+                ->from(1)
+                ->to(2)
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1)]),
+                    to: QueryIds::Ids([QueryId::Id(2)]),
+                    ids: QueryIds::Ids([
+                        QueryId::Id(0 - 3),
+                        QueryId::Id(0 - 4),
+                    ]),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->ids([0 - 3, 0 - 4])
+                ->from(1)
+                ->to(2)
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToToSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1)]),
+                    to: QueryIds::Ids([QueryId::Id(2)]),
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::Edge()
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    ),
+                    values: QueryValues::Single([]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->ids(QueryBuilder::search()->from(1)->where()->edge()->query())
+                ->from(1)
+                ->to(2)
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToEachEachInsertEdgesFromToEachShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([]),
+                    each: true
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from([1, 2])
+                ->to([2, 3])
+                ->each()
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToValuesValuesAliasIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Alias("a")]),
+                    to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from("a")
+                ->to([1, 2])
+                ->values([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToValuesValuesSearchSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::Node()
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    ),
+                    to: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("b"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::Node()
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    ),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from(
+                    QueryBuilder::search()->from("a")->where()->node()->query()
+                )
+                ->to(
+                    QueryBuilder::search()->from("b")->where()->node()->query()
+                )
+                ->values([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToValuesUniformValuesUniformAliasIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Alias("a")]),
+                    to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from("a")
+                ->to([1, 2])
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesFromToValuesUniformValuesUniformSearchSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::Node()
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    ),
+                    to: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("b"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::Node()
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    ),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ]),
+                    each: false
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from(
+                    QueryBuilder::search()->from("a")->where()->node()->query()
+                )
+                ->to(
+                    QueryBuilder::search()->from("b")->where()->node()->query()
+                )
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesEachValuesValuesInsertEdgesFromToEachValuesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    each: true
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from([1, 2])
+                ->to([2, 3])
+                ->each()
+                ->values([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertEdgesEachValuesUniformValuesUniformInsertEdgesFromToEachValuesUniformShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertEdges(
+                new InsertEdgesQuery(
+                    from: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    to: QueryIds::Ids([QueryId::Id(2), QueryId::Id(3)]),
+                    ids: QueryIds::Ids([]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ]),
+                    each: true
+                )
+            ),
+            QueryBuilder::insert()
+                ->edges()
+                ->from([1, 2])
+                ->to([2, 3])
+                ->each()
+                ->values_uniform([
+                    into_DbKeyValue(["k", 1]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertIndexIndexInsertIndexShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertIndex(DbValue::String("key")),
+            QueryBuilder::insert()->index("key")->query()
+        );
+    }
+
+    public function testInsertElementElementInsertElementShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(0)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(0)
+                            ),
+                        ],
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->element(
+                    (object) ["db_id" => null, "value1" => "", "value2" => 0]
+                )
+                ->query()
+        );
+    }
+
+    public function testInsertElementsElementsInsertElementsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(0), QueryId::Id(0)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(0)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(0)
+                            ),
+                        ],
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->elements([
+                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
+                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertElementsElementsDbIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([
+                        QueryId::Id(42),
+                        QueryId::Alias("users"),
+                    ]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("a")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("b")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->elements([
+                    (object) [
+                        "db_id" => QueryId::Id(42),
+                        "value1" => "a",
+                        "value2" => 1,
+                    ],
+                    (object) [
+                        "db_id" => QueryId::Alias("users"),
+                        "value1" => "b",
+                        "value2" => 2,
+                    ],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesCountCountInsertNodesCountShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 2,
+                    values: QueryValues::Single([]),
+                    aliases: [],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()->nodes()->count(2)->query()
+        );
+    }
+
+    public function testInsertNodesAliasesAliasesInsertNodesAliasesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Single([]),
+                    aliases: ["a", "b"],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["a", "b"])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesValuesValuesInsertNodesValuesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    aliases: [],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesValuesValuesElementShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(0)
+                            ),
+                        ],
+                    ]),
+                    aliases: [],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->values(
+                    (object) ["db_id" => null, "value1" => "", "value2" => 0]
+                )
+                ->query()
+        );
+    }
+
+    public function testInsertNodesValuesValuesElementsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(0)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("value1"),
+                                value: DbValue::String("")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::String("value2"),
+                                value: DbValue::I64(0)
+                            ),
+                        ],
+                    ]),
+                    aliases: [],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([
+                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
+                    (object) ["db_id" => null, "value1" => "", "value2" => 0],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesCountValuesUniformValuesUniformInsertNodesCountValuesUniformShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 2,
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ]),
+                    aliases: [],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->count(2)
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesAliasesValuesValuesInsertNodesAliasesValuesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    aliases: ["a", "b"],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["a", "b"])
+                ->values([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesAliasesValuesUniformValuesUniformInsertNodesAliasesValuesUniformShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ]),
+                    aliases: ["a", "b"],
+                    ids: QueryIds::Ids([])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["a", "b"])
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesIdsCountCountIdShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 1,
+                    values: QueryValues::Single([]),
+                    aliases: [],
+                    ids: QueryIds::Ids([QueryId::Id(1)])
+                )
+            ),
+            QueryBuilder::insert()->nodes()->ids(1)->count(1)->query()
+        );
+    }
+
+    public function testInsertNodesIdsCountCountIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 1,
+                    values: QueryValues::Single([]),
+                    aliases: [],
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->ids([1, 2])
+                ->count(1)
+                ->query()
+        );
+    }
+
+    public function testInsertNodesIdsCountCountAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 1,
+                    values: QueryValues::Single([]),
+                    aliases: [],
+                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                )
+            ),
+            QueryBuilder::insert()->nodes()->ids("a")->count(1)->query()
+        );
+    }
+
+    public function testInsertNodesIdsCountCountAliasesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 1,
+                    values: QueryValues::Single([]),
+                    aliases: [],
+                    ids: QueryIds::Ids([
+                        QueryId::Alias("a"),
+                        QueryId::Alias("b"),
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->ids(["a", "b"])
+                ->count(1)
+                ->query()
+        );
+    }
+
+    public function testInsertNodesIdsCountCountSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 1,
+                    values: QueryValues::Single([]),
+                    aliases: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->ids(QueryBuilder::search()->from(1)->query())
+                ->count(1)
+                ->query()
+        );
+    }
+
+    public function testInsertNodesIdsAliasesAliasesInsertNodesIdsAliasesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Single([]),
+                    aliases: ["a"],
+                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                )
+            ),
+            QueryBuilder::insert()->nodes()->ids("a")->aliases("a")->query()
+        );
+    }
+
+    public function testInsertNodesIdsValuesValuesInsertNodesIdsValuesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::String("v")
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::I64(1),
+                                value: DbValue::I64(10)
+                            ),
+                        ],
+                    ]),
+                    aliases: [],
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->ids([1, 2])
+                ->values([
+                    [into_DbKeyValue(["k", "v"])],
+                    [into_DbKeyValue([1, 10])],
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertNodesIdsValuesUniformValuesUniformInsertNodesIdsValuesUniformShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertNodes(
+                new InsertNodesQuery(
+                    count: 0,
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ]),
+                    aliases: [],
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+                )
+            ),
+            QueryBuilder::insert()
+                ->nodes()
+                ->ids([1, 2])
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertValuesIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::String("v")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::I64(1),
+                                value: DbValue::I64(10)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values([
+                    [into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertValuesIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::String("v")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::I64(1),
+                                value: DbValue::I64(10)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values([
+                    [into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids(QueryBuilder::search()->from("a")->query())
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertValuesUniformIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertValuesUniformIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->ids(QueryBuilder::search()->from("a")->query())
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertValuesUniformElementIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("value1"),
+                            value: DbValue::String("")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("value2"),
+                            value: DbValue::I64(0)
+                        ),
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values_uniform(
+                    (object) ["db_id" => null, "value1" => "", "value2" => 0]
+                )
+                ->ids(1)
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertValuesUniformConvertedValuesIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("bool"),
+                            value: DbValue::U64(1)
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("false"),
+                            value: DbValue::U64(0)
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("strs"),
+                            value: DbValue::VecString(["a", "b"])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("bools"),
+                            value: DbValue::VecU64([1, 0])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("ints"),
+                            value: DbValue::VecI64([1, 2])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("floats"),
+                            value: DbValue::VecF64([1.5, 2.5])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("value"),
+                            value: DbValue::U64(1)
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("id"),
+                            value: DbValue::I64(1)
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("alias"),
+                            value: DbValue::String("a")
+                        ),
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values_uniform([
+                    into_DbKeyValue(["bool", true]),
+                    into_DbKeyValue(["false", false]),
+                    into_DbKeyValue(["strs", ["a", "b"]]),
+                    into_DbKeyValue(["bools", [true, false]]),
+                    into_DbKeyValue(["ints", [1, 2]]),
+                    into_DbKeyValue(["floats", [1.5, 2.5]]),
+                    into_DbKeyValue(["value", DbValue::U64(1)]),
+                    into_DbKeyValue(["id", QueryId::Id(1)]),
+                    into_DbKeyValue(["alias", QueryId::Alias("a")]),
+                ])
+                ->ids(1)
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertValuesUniformDbValuesIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("bytes"),
+                            value: DbValue::Bytes([1])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("float"),
+                            value: DbValue::F64(1.5)
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("u64s"),
+                            value: DbValue::VecU64([1])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("f64s"),
+                            value: DbValue::VecF64([1.5])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("strings"),
+                            value: DbValue::VecString(["a"])
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::String("values"),
+                            value: DbValue::VecDbValue([DbValue::I64(1)])
+                        ),
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values_uniform([
+                    into_DbKeyValue(["bytes", DbValue::Bytes([1])]),
+                    into_DbKeyValue(["float", DbValue::F64(1.5)]),
+                    into_DbKeyValue(["u64s", DbValue::VecU64([1])]),
+                    into_DbKeyValue(["f64s", DbValue::VecF64([1.5])]),
+                    into_DbKeyValue(["strings", DbValue::VecString(["a"])]),
+                    into_DbKeyValue([
+                        "values",
+                        DbValue::VecDbValue([DbValue::I64(1)]),
+                    ]),
+                ])
+                ->ids(1)
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::Add()
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::Add()
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendOrIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::AddBitwise(BitwiseOp::Or)
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend_or([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendOrUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::AddBitwise(BitwiseOp::Or)
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend_or_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendAndIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::AddBitwise(BitwiseOp::And)
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend_and([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendAndUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::AddBitwise(BitwiseOp::And)
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend_and_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendXorIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::AddBitwise(BitwiseOp::Xor)
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend_xor([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsInsertAmendXorUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::AddBitwise(BitwiseOp::Xor)
+                )
+            ),
+            QueryBuilder::insert()
+                ->amend_xor_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::Remove()
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::Remove()
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendOrIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::RemoveBitwise(BitwiseOp::Or)
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_or([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendOrUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::RemoveBitwise(BitwiseOp::Or)
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_or_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendAndIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::RemoveBitwise(BitwiseOp::And)
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_and([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendAndUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::RemoveBitwise(BitwiseOp::And)
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_and_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendXorIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(1)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ]),
+                    amend: Amend::RemoveBitwise(BitwiseOp::Xor)
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_xor([
+                    [into_DbKeyValue(["k", 1])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testInsertValuesIdsIdsRemoveAmendXorUniformIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::RemoveBitwise(BitwiseOp::Xor)
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_xor_uniform([into_DbKeyValue(["k", 1])])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSearchFromFromInsertValuesSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    values: QueryValues::Multi([
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::String("v")
+                            ),
+                            new DbKeyValue(
+                                key: DbValue::I64(1),
+                                value: DbValue::I64(10)
+                            ),
+                        ],
+                        [
+                            new DbKeyValue(
+                                key: DbValue::String("k"),
+                                value: DbValue::I64(2)
+                            ),
+                        ],
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values([
+                    [into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])],
+                    [into_DbKeyValue(["k", 2])],
+                ])
+                ->search()
+                ->from("a")
+                ->query()
+        );
+    }
+
+    public function testSearchFromFromInsertValuesUniformSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::String("v")
+                        ),
+                        new DbKeyValue(
+                            key: DbValue::I64(1),
+                            value: DbValue::I64(10)
+                        ),
+                    ])
+                )
+            ),
+            QueryBuilder::insert()
+                ->values_uniform([
+                    into_DbKeyValue(["k", "v"]),
+                    into_DbKeyValue([1, 10]),
+                ])
+                ->search()
+                ->from("a")
+                ->query()
+        );
+    }
+
+    public function testSearchFromFromRemoveSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Remove(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Alias("a"),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::remove()->search()->from("a")->query()
+        );
+    }
+
+    public function testSearchFromFromRemoveValuesSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::RemoveValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k1"), DbValue::String("k2")],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::remove()
+                ->values(["k1", "k2"])
+                ->search()
+                ->from("a")
+                ->query()
+        );
+    }
+
+    public function testSearchFromFromRemoveAmendUniformSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::InsertValues(
+                new InsertValuesQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    values: QueryValues::Single([
+                        new DbKeyValue(
+                            key: DbValue::String("k"),
+                            value: DbValue::I64(1)
+                        ),
+                    ]),
+                    amend: Amend::Remove()
+                )
+            ),
+            QueryBuilder::remove()
+                ->amend_uniform([into_DbKeyValue(["k", 1])])
+                ->search()
+                ->from("a")
+                ->query()
+        );
+    }
+
+    public function testSearchFromFromSelectAliasesSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectAliases(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Id(1),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::select()->aliases()->search()->from(1)->query()
+        );
+    }
+
+    public function testSearchFromFromSelectEdgeCountSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectEdgeCount(
+                new SelectEdgeCountQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    from: true,
+                    to: true
+                )
+            ),
+            QueryBuilder::select()->edge_count()->search()->from(1)->query()
+        );
+    }
+
+    public function testSearchFromFromSelectSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()->search()->from(1)->query()
+        );
+    }
+
+    public function testSearchFromFromSelectKeysSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeys(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Id(1),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::select()->keys()->search()->from(1)->query()
+        );
+    }
+
+    public function testSearchFromFromSelectKeyCountSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeyCount(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Id(1),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::select()->key_count()->search()->from(1)->query()
+        );
+    }
+
+    public function testSearchFromFromSelectValuesSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k"), DbValue::String("k2")],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->values(["k", "k2"])
+                ->search()
+                ->from(1)
+                ->query()
+        );
+    }
+
+    public function testSearchFromFromSelectElementsSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("value")],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::KeyValue(
+                                        new KeyValueComparison(
+                                            key: DbValue::String(
+                                                "db_element_id"
+                                            ),
+                                            value: Comparison::Equal(
+                                                DbValue::String("E")
+                                            )
+                                        )
+                                    )
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->elements(E_DbType)
+                ->search()
+                ->from(1)
+                ->query()
+        );
+    }
+
+    public function testSearchFromFromSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Alias("a"),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from("a")->query()
+        );
+    }
+
+    public function testSearchToToSelectSearchToShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(0),
+                            destination: QueryId::Id(1),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()->search()->to(1)->query()
+        );
+    }
+
+    public function testSearchToToSearchToShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(1),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->to(1)->query()
+        );
+    }
+
+    public function testSearchElementsElementsSearchElementsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Elements,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->elements()->query()
+        );
+    }
+
+    public function testRemoveAliasesAliasesAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::RemoveAliases(["a"]),
+            QueryBuilder::remove()->aliases("a")->query()
+        );
+    }
+
+    public function testRemoveAliasesAliasesAliasesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::RemoveAliases(["a", "b"]),
+            QueryBuilder::remove()
+                ->aliases(["a", "b"])
+                ->query()
+        );
+    }
+
+    public function testRemoveIdsIdsIdShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Remove(QueryIds::Ids([QueryId::Id(1)])),
+            QueryBuilder::remove()->ids(1)->query()
+        );
+    }
+
+    public function testRemoveIdsIdsAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Remove(QueryIds::Ids([QueryId::Alias("a")])),
+            QueryBuilder::remove()->ids("a")->query()
+        );
+    }
+
+    public function testRemoveIdsIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Remove(QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])),
+            QueryBuilder::remove()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testRemoveIdsIdsAliasesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Remove(
+                QueryIds::Ids([QueryId::Alias("a"), QueryId::Alias("b")])
+            ),
+            QueryBuilder::remove()
+                ->ids(["a", "b"])
+                ->query()
+        );
+    }
+
+    public function testRemoveIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Remove(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Alias("a"),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::remove()
+                ->ids(QueryBuilder::search()->from("a")->query())
+                ->query()
+        );
+    }
+
+    public function testRemoveIndexIndexRemoveIndexShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::RemoveIndex(DbValue::String("key")),
+            QueryBuilder::remove()->index("key")->query()
+        );
+    }
+
+    public function testRemoveValuesIdsIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::RemoveValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k1"), DbValue::String("k2")],
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+                )
+            ),
+            QueryBuilder::remove()
+                ->values(["k1", "k2"])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testRemoveValuesIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::RemoveValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k1"), DbValue::String("k2")],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::remove()
+                ->values(["k1", "k2"])
+                ->ids(QueryBuilder::search()->from("a")->query())
+                ->query()
+        );
+    }
+
+    public function testSelectAliasesIdsIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectAliases(
+                QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+            ),
+            QueryBuilder::select()
+                ->aliases()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectAliasesIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectAliases(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Id(1),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->aliases()
+                ->ids(QueryBuilder::search()->from(1)->query())
+                ->query()
+        );
+    }
+
+    public function testSelectAliasesAliasesSelectAliasesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectAllAliases(new SelectAllAliasesQuery()),
+            QueryBuilder::select()->aliases()->query()
+        );
+    }
+
+    public function testSelectEdgeCountEdgeCountSelectEdgeCountShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectAllEdgeCount(new SelectAllEdgeCountQuery()),
+            QueryBuilder::select()->edge_count()->query()
+        );
+    }
+
+    public function testSelectIdsIdsAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                )
+            ),
+            QueryBuilder::select()->ids("a")->query()
+        );
+    }
+
+    public function testSelectIdsIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+                )
+            ),
+            QueryBuilder::select()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->ids(QueryBuilder::search()->from(1)->query())
+                ->query()
+        );
+    }
+
+    public function testSelectIdsIdsQueryIdShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                )
+            ),
+            QueryBuilder::select()->ids(QueryId::Alias("a"))->query()
+        );
+    }
+
+    public function testSelectIdsIdsQueryIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Alias("a")])
+                )
+            ),
+            QueryBuilder::select()
+                ->ids(QueryIds::Ids([QueryId::Id(1), QueryId::Alias("a")]))
+                ->query()
+        );
+    }
+
+    public function testSelectIdsIdsQueryIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->ids(
+                    QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+                ->query()
+        );
+    }
+
+    public function testSelectIndexesIndexesSelectIndexesShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectIndexes(new SelectIndexesQuery()),
+            QueryBuilder::select()->indexes()->query()
+        );
+    }
+
+    public function testSelectNodeCountNodeCountSelectNodeCountShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectNodeCount(new SelectNodeCountQuery()),
+            QueryBuilder::select()->node_count()->query()
+        );
+    }
+
+    public function testSelectEdgeCountIdsIdsSelectEdgeCountIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectEdgeCount(
+                new SelectEdgeCountQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    from: true,
+                    to: true
+                )
+            ),
+            QueryBuilder::select()
+                ->edge_count()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectDirectedEdgeCountIdsIdsSelectEdgeCountFromIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectEdgeCount(
+                new SelectEdgeCountQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    from: true,
+                    to: false
+                )
+            ),
+            QueryBuilder::select()
+                ->edge_count_from()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectDirectedEdgeCountIdsIdsSelectEdgeCountToIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectEdgeCount(
+                new SelectEdgeCountQuery(
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
+                    from: false,
+                    to: true
+                )
+            ),
+            QueryBuilder::select()
+                ->edge_count_to()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectDirectedEdgeCountSearchSearchSelectEdgeCountFromSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectEdgeCount(
+                new SelectEdgeCountQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    from: true,
+                    to: false
+                )
+            ),
+            QueryBuilder::select()
+                ->edge_count_from()
+                ->search()
+                ->from(1)
+                ->query()
+        );
+    }
+
+    public function testSelectDirectedEdgeCountSearchSearchSelectEdgeCountToSearchFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectEdgeCount(
+                new SelectEdgeCountQuery(
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    ),
+                    from: false,
+                    to: true
+                )
+            ),
+            QueryBuilder::select()->edge_count_to()->search()->from(1)->query()
+        );
+    }
+
+    public function testSearchIndexValueValueSelectSearchIndexValueShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::Index,
+                            origin: QueryId::Id(0),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::KeyValue(
+                                        new KeyValueComparison(
+                                            key: DbValue::String("age"),
+                                            value: Comparison::Equal(
+                                                DbValue::I64(20)
+                                            )
+                                        )
+                                    )
+                                ),
+                            ],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()->search()->index("age")->value(20)->query()
+        );
+    }
+
+    public function testSearchIndexValueValueSearchIndexValueShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->index("age")->value(20)->query()
+        );
+    }
+
+    public function testSearchFromLimitLimitSelectSearchFromLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 10,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()->search()->from("a")->limit(10)->query()
+        );
+    }
+
+    public function testSearchFromLimitLimitSearchFromLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 5,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->limit(5)->query()
+        );
+    }
+
+    public function testSearchFromOffsetOffsetSelectSearchFromOffsetShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 10,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()->search()->from("a")->offset(10)->query()
+        );
+    }
+
+    public function testSearchFromOffsetOffsetSearchFromOffsetShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 10,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->offset(10)->query()
+        );
+    }
+
+    public function testSearchFromOrderByOrderBySelectSearchFromOrderByShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Alias("a"),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [
+                                DbKeyOrder::Desc(DbValue::String("age")),
+                            ],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->search()
+                ->from("a")
+                ->order_by(DbKeyOrder::Desc(DbValue::String("age")))
+                ->query()
+        );
+    }
+
+    public function testSearchFromOrderByOrderBySearchFromOrderByShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [
+                        DbKeyOrder::Desc(DbValue::String("age")),
+                        DbKeyOrder::Asc(DbValue::String("name")),
+                    ],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->order_by([
+                    DbKeyOrder::Desc(DbValue::String("age")),
+                    DbKeyOrder::Asc(DbValue::String("name")),
+                ])
+                ->query()
+        );
+    }
+
+    public function testSearchFromToToSearchFromToShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Alias("a"),
+                    destination: QueryId::Alias("b"),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from("a")->to("b")->query()
+        );
+    }
+
+    public function testSelectKeysIdsIdsAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeys(QueryIds::Ids([QueryId::Alias("a")])),
+            QueryBuilder::select()->keys()->ids("a")->query()
+        );
+    }
+
+    public function testSelectKeysIdsIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeys(
+                QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+            ),
+            QueryBuilder::select()
+                ->keys()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectKeysIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeys(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Id(1),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->keys()
+                ->ids(QueryBuilder::search()->from(1)->query())
+                ->query()
+        );
+    }
+
+    public function testSelectKeyCountIdsIdsAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeyCount(QueryIds::Ids([QueryId::Alias("a")])),
+            QueryBuilder::select()->key_count()->ids("a")->query()
+        );
+    }
+
+    public function testSelectKeyCountIdsIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeyCount(
+                QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+            ),
+            QueryBuilder::select()
+                ->key_count()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectKeyCountIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectKeyCount(
+                QueryIds::Search(
+                    new SearchQuery(
+                        algorithm: SearchQueryAlgorithm::BreadthFirst,
+                        origin: QueryId::Id(1),
+                        destination: QueryId::Id(0),
+                        limit: 0,
+                        offset: 0,
+                        order_by: [],
+                        conditions: [],
+                        reverse: false
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->key_count()
+                ->ids(QueryBuilder::search()->from(1)->query())
+                ->query()
+        );
+    }
+
+    public function testSelectValuesIdsIdsAliasShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k"), DbValue::String("k2")],
+                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                )
+            ),
+            QueryBuilder::select()
+                ->values(["k", "k2"])
+                ->ids("a")
+                ->query()
+        );
+    }
+
+    public function testSelectValuesIdsIdsIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k"), DbValue::String("k2")],
+                    ids: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)])
+                )
+            ),
+            QueryBuilder::select()
+                ->values(["k", "k2"])
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testSelectValuesIdsIdsSearchShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k"), DbValue::String("k2")],
+                    ids: QueryIds::Search(
+                        new SearchQuery(
+                            algorithm: SearchQueryAlgorithm::BreadthFirst,
+                            origin: QueryId::Id(1),
+                            destination: QueryId::Id(0),
+                            limit: 0,
+                            offset: 0,
+                            order_by: [],
+                            conditions: [],
+                            reverse: false
+                        )
+                    )
+                )
+            ),
+            QueryBuilder::select()
+                ->values(["k", "k2"])
+                ->ids(QueryBuilder::search()->from(1)->query())
+                ->query()
+        );
+    }
+
+    public function testSelectValuesIdsIdsSelectValuesIntIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::I64(1)],
+                    ids: QueryIds::Ids([QueryId::Id(1)])
+                )
+            ),
+            QueryBuilder::select()->values(1)->ids(1)->query()
+        );
+    }
+
+    public function testSelectValuesIdsIdsSelectValuesFloatIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::F64(1.5)],
+                    ids: QueryIds::Ids([QueryId::Id(1)])
+                )
+            ),
+            QueryBuilder::select()->values(1.5)->ids(1)->query()
+        );
+    }
+
+    public function testSelectValuesIdsIdsSelectValuesDbValuesIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [DbValue::String("k"), DbValue::I64(1)],
+                    ids: QueryIds::Ids([QueryId::Id(1)])
+                )
+            ),
+            QueryBuilder::select()
+                ->values([DbValue::String("k"), DbValue::I64(1)])
+                ->ids(1)
+                ->query()
+        );
+    }
+
+    public function testSelectValuesIdsIdsSelectElementIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::SelectValues(
+                new SelectValuesQuery(
+                    keys: [
+                        DbValue::String("value1"),
+                        DbValue::String("value2"),
+                    ],
+                    ids: QueryIds::Ids([QueryId::Id(1)])
+                )
+            ),
+            QueryBuilder::select()
+                ->element(T_DbType)
+                ->ids(1)
+                ->query()
+        );
+    }
+
+    public function testSearchToFromFromSearchToFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Alias("b"),
+                    destination: QueryId::Alias("a"),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: true
+                )
+            ),
+            QueryBuilder::search()->to("a")->from("b")->query()
+        );
+    }
+
+    public function testSearchToOffsetOffsetSearchToOffsetShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(1),
+                    limit: 0,
+                    offset: 1,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->to(1)->offset(1)->query()
+        );
+    }
+
+    public function testSearchToLimitLimitSearchToLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(1),
+                    limit: 1,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->to(1)->limit(1)->query()
+        );
+    }
+
+    public function testSearchAlgorithmFromFromSearchBreadthFirstFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Alias("a"),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->breadth_first()->from("a")->query()
+        );
+    }
+
+    public function testSearchAlgorithmFromFromSearchDepthFirstFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::DepthFirst,
+                    origin: QueryId::Alias("a"),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->depth_first()->from("a")->query()
+        );
+    }
+
+    public function testSearchAlgorithmToToSearchDepthFirstToShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::DepthFirst,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(1),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->depth_first()->to(1)->query()
+        );
+    }
+
+    public function testSearchIndexValueLimitLimitSearchIndexValueLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 5,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->index("age")->value(20)->limit(5)->query()
+        );
+    }
+
+    public function testSearchIndexValueOffsetOffsetSearchIndexValueOffsetShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 5,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->index("age")->value(20)->offset(5)->query()
+        );
+    }
+
+    public function testSearchIndexValueOrderByOrderBySearchIndexValueOrderByShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
+                ->query()
+        );
+    }
+
+    public function testSelectIndexOffsetLimitLimitSearchIndexValueOffsetLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 1,
+                    offset: 5,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->offset(5)
+                ->limit(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterNodeNodeSearchIndexValueOffsetLimitWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 1,
+                    offset: 5,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->offset(5)
+                ->limit(1)
+                ->where()
+                ->node()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterNodeNodeSearchIndexValueWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->node()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterNodeNodeSearchIndexValueOrderByWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
+                ->where()
+                ->node()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterNodeNodeSearchIndexValueOrderByOffsetWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 5,
+                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
+                ->offset(5)
+                ->where()
+                ->node()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterNodeNodeSearchIndexValueOrderByLimitWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 5,
+                    offset: 0,
+                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
+                ->limit(5)
+                ->where()
+                ->node()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterNodeNodeSearchIndexValueOrderByOffsetLimitWhereNodeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 5,
+                    offset: 5,
+                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
+                ->offset(5)
+                ->limit(5)
+                ->where()
+                ->node()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterElementElementSearchIndexValueLimitWhereElementShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 1,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Keys([
+                                DbValue::String("value1"),
+                                DbValue::String("value2"),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->limit(1)
+                ->where()
+                ->element(T_DbType)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterElementElementIdShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 1,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("db_element_id"),
+                                    value: Comparison::Equal(
+                                        DbValue::String("E")
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->limit(1)
+                ->where()
+                ->element(E_DbType)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeEdgeSearchIndexValueLimitWhereEdgeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 1,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Edge()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->limit(1)
+                ->where()
+                ->edge()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeEdgeSearchIndexValueWhereEdgeShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Edge()
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge()
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeysKeysSearchIndexValueOffsetWhereKeysShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 5,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Keys([
+                                DbValue::String("name"),
+                                DbValue::String("age"),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->offset(5)
+                ->where()
+                ->keys(["name", "age"])
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeysKeysSearchIndexValueWhereNotKeysShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::Not,
+                            data: QueryConditionData::Keys([
+                                DbValue::String("name"),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->not()
+                ->keys("name")
+                ->query()
+        );
+    }
+
+    public function testWhereFilterIdsIdsSearchIndexValueWhereIdsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Ids([
+                                QueryId::Id(1),
+                                QueryId::Id(2),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->ids([1, 2])
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountEdgeCountSearchIndexValueWhereEdgeCountShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::Equal(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count(2)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountFromEdgeCountFromSearchIndexValueWhereEdgeCountFromShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::Equal(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_from(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountToEdgeCountToSearchIndexValueWhereEdgeCountToShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::Equal(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_to(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountGreaterThanEdgeCountGreaterThanSearchIndexValueWhereEdgeCountGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::GreaterThan(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_greater_than(2)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountGreaterThanOrEqualEdgeCountGreaterThanOrEqualSearchIndexValueWhereEdgeCountGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::GreaterThanOrEqual(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_greater_than_or_equal(2)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountLessThanEdgeCountLessThanSearchIndexValueWhereEdgeCountLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::LessThan(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_less_than(2)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountLessThanOrEqualEdgeCountLessThanOrEqualSearchIndexValueWhereEdgeCountLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::LessThanOrEqual(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_less_than_or_equal(2)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountNotEqualEdgeCountNotEqualSearchIndexValueWhereEdgeCountNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCount(
+                                CountComparison::NotEqual(2)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_not_equal(2)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountFromGreaterThanEdgeCountFromGreaterThanSearchIndexValueWhereEdgeCountFromGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::GreaterThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_from_greater_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountFromGreaterThanOrEqualEdgeCountFromGreaterThanOrEqualSearchIndexValueWhereEdgeCountFromGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::GreaterThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_from_greater_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountFromLessThanEdgeCountFromLessThanSearchIndexValueWhereEdgeCountFromLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::LessThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_from_less_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountFromLessThanOrEqualEdgeCountFromLessThanOrEqualSearchIndexValueWhereEdgeCountFromLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::LessThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_from_less_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountFromNotEqualEdgeCountFromNotEqualSearchIndexValueWhereEdgeCountFromNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountFrom(
+                                CountComparison::NotEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_from_not_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountToGreaterThanEdgeCountToGreaterThanSearchIndexValueWhereEdgeCountToGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::GreaterThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_to_greater_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountToGreaterThanOrEqualEdgeCountToGreaterThanOrEqualSearchIndexValueWhereEdgeCountToGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::GreaterThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_to_greater_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountToLessThanEdgeCountToLessThanSearchIndexValueWhereEdgeCountToLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::LessThan(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_to_less_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountToLessThanOrEqualEdgeCountToLessThanOrEqualSearchIndexValueWhereEdgeCountToLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::LessThanOrEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_to_less_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterEdgeCountToNotEqualEdgeCountToNotEqualSearchIndexValueWhereEdgeCountToNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::EdgeCountTo(
+                                CountComparison::NotEqual(1)
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->edge_count_to_not_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyGreaterThanGreaterThanSearchIndexValueWhereKeyGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::GreaterThan(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->greater_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyGreaterThanOrEqualGreaterThanOrEqualSearchIndexValueWhereKeyGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::GreaterThanOrEqual(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->greater_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyLessThanLessThanSearchIndexValueWhereKeyLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::LessThan(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->less_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyLessThanOrEqualLessThanOrEqualSearchIndexValueWhereKeyLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::LessThanOrEqual(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->less_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyNotEqualNotEqualSearchIndexValueWhereKeyNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::NotEqual(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->not_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyContainsContainsSearchIndexValueWhereKeyContainsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Contains(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->contains(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyStartsWithStartsWithSearchIndexValueWhereKeyStartsWithShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::StartsWith(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->starts_with(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyEndsWithEndsWithSearchIndexValueWhereKeyEndsWithShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::EndsWith(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->ends_with(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyAnyAnySearchIndexValueWhereKeyAnyShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Any(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->any(1)
+                ->query()
+        );
+    }
+
+    public function testWhereFilterKeyRegexRegexSearchIndexValueWhereKeyRegexShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Regex(
+                                        DbValue::String("pattern")
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->key("k")
+                ->regex("pattern")
+                ->query()
+        );
+    }
+
+    public function testWhereFilterLogicOperatorEndWhereEndWhereSearchIndexValueWhereNodeAndWhereKeyValueOrKeyValueEndWhereShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::Index,
+                    origin: QueryId::Id(0),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("age"),
+                                    value: Comparison::Equal(DbValue::I64(20))
+                                )
+                            )
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Node()
+                        ),
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::Where([
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::And,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::KeyValue(
+                                        new KeyValueComparison(
+                                            key: DbValue::String("k"),
+                                            value: Comparison::Equal(
+                                                DbValue::I64(1)
+                                            )
+                                        )
+                                    )
+                                ),
+                                new QueryCondition(
+                                    logic: QueryConditionLogic::Or,
+                                    modifier: QueryConditionModifier::None,
+                                    data: QueryConditionData::KeyValue(
+                                        new KeyValueComparison(
+                                            key: DbValue::String("k"),
+                                            value: Comparison::Equal(
+                                                DbValue::I64(2)
+                                            )
+                                        )
+                                    )
+                                ),
+                            ])
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->index("age")
+                ->value(20)
+                ->where()
+                ->node()
+                ->and()
+                ->where()
+                ->key("k")
+                ->value(1)
+                ->or()
+                ->key("k")
+                ->value(2)
+                ->end_where()
+                ->query()
+        );
+    }
+
+    public function testSearchOrderByOffsetOffsetSearchFromOrderByOffsetShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 10,
+                    order_by: [DbKeyOrder::Desc(DbValue::String("k"))],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->order_by([DbKeyOrder::Desc(DbValue::String("k"))])
+                ->offset(10)
+                ->query()
+        );
+    }
+
+    public function testSearchOrderByLimitLimitSearchFromOrderByLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 5,
+                    offset: 0,
+                    order_by: [DbKeyOrder::Desc(DbValue::String("k"))],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->order_by([DbKeyOrder::Desc(DbValue::String("k"))])
+                ->limit(5)
+                ->query()
+        );
+    }
+
+    public function testSelectOffsetLimitLimitSearchFromOrderByOffsetLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 5,
+                    offset: 10,
+                    order_by: [DbKeyOrder::Desc(DbValue::String("k"))],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->order_by([DbKeyOrder::Desc(DbValue::String("k"))])
+                ->offset(10)
+                ->limit(5)
+                ->query()
+        );
+    }
+
+    public function testSelectOffsetLimitLimitSearchFromOffsetLimitShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 5,
+                    offset: 10,
+                    order_by: [],
+                    conditions: [],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->offset(10)->limit(5)->query()
+        );
+    }
+
+    public function testWhereKeyValueValueSearchFromWhereKeyValueShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Equal(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->value(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyValueValueEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Equal(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->value(Comparison::Equal(DbValue::I64(1)))
+                ->query()
+        );
+    }
+
+    public function testWhereKeyValueValueRegexShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Regex(
+                                        DbValue::String("^a")
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->value(Comparison::Regex(DbValue::String("^a")))
+                ->query()
+        );
+    }
+
+    public function testWhereKeyGreaterThanGreaterThanSearchFromWhereKeyGreaterThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::GreaterThan(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->greater_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyGreaterThanOrEqualGreaterThanOrEqualSearchFromWhereKeyGreaterThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::GreaterThanOrEqual(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->greater_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyLessThanLessThanSearchFromWhereKeyLessThanShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::LessThan(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->less_than(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyLessThanOrEqualLessThanOrEqualSearchFromWhereKeyLessThanOrEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::LessThanOrEqual(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->less_than_or_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyNotEqualNotEqualSearchFromWhereKeyNotEqualShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::NotEqual(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->not_equal(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyContainsContainsSearchFromWhereKeyContainsShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Contains(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->contains(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyStartsWithStartsWithSearchFromWhereKeyStartsWithShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::StartsWith(
+                                        DbValue::I64(1)
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->starts_with(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyEndsWithEndsWithSearchFromWhereKeyEndsWithShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::EndsWith(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->ends_with(1)
+                ->query()
+        );
+    }
+
+    public function testWhereKeyAnyAnySearchFromWhereKeyAnyShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Any(DbValue::I64(1))
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()->from(1)->where()->key("k")->any(1)->query()
+        );
+    }
+
+    public function testWhereKeyRegexRegexSearchFromWhereKeyRegexShouldBuildQuery(): void
+    {
+        $this->assertEquals(
+            QueryType::Search(
+                new SearchQuery(
+                    algorithm: SearchQueryAlgorithm::BreadthFirst,
+                    origin: QueryId::Id(1),
+                    destination: QueryId::Id(0),
+                    limit: 0,
+                    offset: 0,
+                    order_by: [],
+                    conditions: [
+                        new QueryCondition(
+                            logic: QueryConditionLogic::And,
+                            modifier: QueryConditionModifier::None,
+                            data: QueryConditionData::KeyValue(
+                                new KeyValueComparison(
+                                    key: DbValue::String("k"),
+                                    value: Comparison::Regex(
+                                        DbValue::String("pattern")
+                                    )
+                                )
+                            )
+                        ),
+                    ],
+                    reverse: false
+                )
+            ),
+            QueryBuilder::search()
+                ->from(1)
+                ->where()
+                ->key("k")
+                ->regex("pattern")
+                ->query()
+        );
+    }
+
+    public function testWhereLogicOperatorEndWhereEndWhereEqualShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -6346,7 +7548,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereNodeOrWhereEdgeAndKeyValueEndWhereContains(): void
+    public function testWhereLogicOperatorEndWhereEndWhereContainsShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -6405,7 +7607,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereNodeOrWhereEdgeAndKeyValueEndWhereContainsList(): void
+    public function testWhereLogicOperatorEndWhereEndWhereContainsListShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -6464,7 +7666,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereNodeOrWhereEdgeAndKeyValueEndWhereStartsWith(): void
+    public function testWhereLogicOperatorEndWhereEndWhereStartsWithShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -6523,7 +7725,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereNodeOrWhereEdgeAndKeyValueEndWhereEndsWithList(): void
+    public function testWhereLogicOperatorEndWhereEndWhereEndsWithListShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -6582,7 +7784,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         );
     }
 
-    public function testSearchFromWhereNodeOrWhereEdgeAndKeyValueEndWhereAnyList(): void
+    public function testWhereLogicOperatorEndWhereEndWhereAnyListShouldBuildQuery(): void
     {
         $this->assertEquals(
             QueryType::Search(
@@ -6637,1154 +7839,6 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
                 ->key("k")
                 ->value(Comparison::Any(DbValue::VecI64([1, 2])))
                 ->end_where()
-                ->query()
-        );
-    }
-
-    public function testSearchFromOrderByWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
-                ->where()
-                ->node()
-                ->query()
-        );
-    }
-
-    public function testSearchFromLimitWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 1,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->limit(1)->where()->node()->query()
-        );
-    }
-
-    public function testSearchFromOffsetWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 1,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->offset(1)->where()->node()->query()
-        );
-    }
-
-    public function testSearchToOffset(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(1),
-                    limit: 0,
-                    offset: 1,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->to(1)->offset(1)->query()
-        );
-    }
-
-    public function testSearchToLimit(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(1),
-                    limit: 1,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->to(1)->limit(1)->query()
-        );
-    }
-
-    public function testSearchToWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(1),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->to(1)->where()->node()->query()
-        );
-    }
-
-    public function testSearchToOrderByWhereNode(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(0),
-                    destination: QueryId::Id(1),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [DbKeyOrder::Asc(DbValue::String("k"))],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Node()
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->to(1)
-                ->order_by([DbKeyOrder::Asc(DbValue::String("k"))])
-                ->where()
-                ->node()
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::GreaterThan(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->greater_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::GreaterThanOrEqual(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->greater_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::LessThan(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->less_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::LessThanOrEqual(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->less_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::NotEqual(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->not_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyContains(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Contains(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->contains(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyStartsWith(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::StartsWith(
-                                        DbValue::I64(1)
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->starts_with(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyEndsWith(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::EndsWith(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->ends_with(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyAny(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Any(DbValue::I64(1))
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()->from(1)->where()->key("k")->any(1)->query()
-        );
-    }
-
-    public function testSearchFromWhereDistanceGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Distance(
-                                CountComparison::GreaterThan(3)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->distance_greater_than(3)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereDistanceGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Distance(
-                                CountComparison::GreaterThanOrEqual(3)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->distance_greater_than_or_equal(3)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereDistanceLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Distance(
-                                CountComparison::LessThan(3)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->distance_less_than(3)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereDistanceLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Distance(
-                                CountComparison::LessThanOrEqual(3)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->distance_less_than_or_equal(3)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereDistanceNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::Distance(
-                                CountComparison::NotEqual(3)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->distance_not_equal(3)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::GreaterThan(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_greater_than(2)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::GreaterThanOrEqual(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_greater_than_or_equal(2)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::LessThan(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_less_than(2)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::LessThanOrEqual(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_less_than_or_equal(2)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCount(
-                                CountComparison::NotEqual(2)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_not_equal(2)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountFromGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::GreaterThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_from_greater_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountFromGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::GreaterThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_from_greater_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountFromLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::LessThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_from_less_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountFromLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::LessThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_from_less_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountFromNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountFrom(
-                                CountComparison::NotEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_from_not_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountToGreaterThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::GreaterThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_to_greater_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountToGreaterThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::GreaterThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_to_greater_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountToLessThan(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::LessThan(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_to_less_than(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountToLessThanOrEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::LessThanOrEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_to_less_than_or_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereEdgeCountToNotEqual(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::EdgeCountTo(
-                                CountComparison::NotEqual(1)
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->edge_count_to_not_equal(1)
-                ->query()
-        );
-    }
-
-    public function testSearchFromWhereKeyRegex(): void
-    {
-        $this->assertEquals(
-            QueryType::Search(
-                new SearchQuery(
-                    algorithm: SearchQueryAlgorithm::BreadthFirst,
-                    origin: QueryId::Id(1),
-                    destination: QueryId::Id(0),
-                    limit: 0,
-                    offset: 0,
-                    order_by: [],
-                    conditions: [
-                        new QueryCondition(
-                            logic: QueryConditionLogic::And,
-                            modifier: QueryConditionModifier::None,
-                            data: QueryConditionData::KeyValue(
-                                new KeyValueComparison(
-                                    key: DbValue::String("k"),
-                                    value: Comparison::Regex(
-                                        DbValue::String("pattern")
-                                    )
-                                )
-                            )
-                        ),
-                    ],
-                    reverse: false
-                )
-            ),
-            QueryBuilder::search()
-                ->from(1)
-                ->where()
-                ->key("k")
-                ->regex("pattern")
                 ->query()
         );
     }

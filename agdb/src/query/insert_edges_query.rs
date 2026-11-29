@@ -26,6 +26,12 @@ use crate::query::query_values::QueryValues;
 /// have equal length to the `values` (or the `Single` variant must
 /// be used).
 ///
+/// If `from` or `to` resolves to no nodes (e.g. an empty list or a search
+/// that found nothing) and `ids` is empty the query succeeds and inserts
+/// nothing, so "search and insert if found" needs no transaction logic. Only
+/// `QueryValues::Multi` with values that do not match the (zero) count still
+/// fails.
+///
 /// The result will contain number of edges inserted or updated and elements
 /// with their ids, origin and destination, but no properties.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -200,7 +206,7 @@ impl InsertEdgesQuery {
 
     fn values(&self, count: usize) -> Result<Vec<&Vec<DbKeyValue>>, DbError> {
         let values = match &self.values {
-            QueryValues::Single(v) => vec![v; std::cmp::max(1, count)],
+            QueryValues::Single(v) => vec![v; count],
             QueryValues::Multi(v) => v.iter().collect(),
         };
 
@@ -212,5 +218,542 @@ impl InsertEdgesQuery {
         }
 
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DbKeyValue;
+    use crate::QueryBuilder;
+    use crate::query::test_helpers::*;
+
+    fn edges(
+        from: impl Into<QueryIds>,
+        to: impl Into<QueryIds>,
+        values: QueryValues,
+        each: bool,
+    ) -> InsertEdgesQuery {
+        InsertEdgesQuery {
+            from: from.into(),
+            to: to.into(),
+            ids: QueryIds::Ids(vec![]),
+            values,
+            each,
+        }
+    }
+
+    fn update(ids: impl Into<QueryIds>, values: QueryValues) -> InsertEdgesQuery {
+        InsertEdgesQuery {
+            from: QueryIds::Ids(vec![]),
+            to: QueryIds::Ids(vec![]),
+            ids: ids.into(),
+            values,
+            each: false,
+        }
+    }
+
+    fn none() -> QueryValues {
+        QueryValues::Single(vec![])
+    }
+
+    fn kv(key: &str, value: i64) -> DbKeyValue {
+        (key, value).into()
+    }
+
+    fn endpoints(result: &QueryResult) -> Vec<(i64, i64, i64)> {
+        result
+            .elements
+            .iter()
+            .map(|e| (e.id.0, e.from.0, e.to.0))
+            .collect()
+    }
+
+    fn edge_values(db: &TestDb, id: i64) -> Vec<DbKeyValue> {
+        db.exec(
+            QueryBuilder::select()
+                .values(Vec::<crate::DbValue>::new())
+                .ids(id)
+                .query(),
+        )
+        .unwrap()
+        .elements
+        .remove(0)
+        .values
+    }
+
+    fn edge_count(db: &TestDb) -> u64 {
+        db.exec(QueryBuilder::select().edge_count().query())
+            .unwrap()
+            .result
+    }
+
+    mod insert_edges_query {
+        use super::*;
+
+        #[test]
+        fn insert_edges_query_should_clone_compare_and_debug_print() {
+            derives(edges(1, 2, none(), false), edges(1, 2, none(), true));
+            derives(edges(1, 2, none(), false), edges(1, 3, none(), false));
+            derives(update(-1, none()), edges(1, 2, none(), false));
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn insert_edges_query_should_round_trip_through_agdb_serialize() {
+            agdb_round_trip(&edges(1, 2, none(), false));
+            agdb_round_trip(&edges(
+                vec![1, 2],
+                QueryBuilder::search().elements().query(),
+                QueryValues::Multi(vec![vec![kv("k", 1)], vec![]]),
+                true,
+            ));
+            agdb_round_trip(&update(-1, QueryValues::Single(vec![kv("k", 1)])));
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn insert_edges_query_should_round_trip_through_serde() {
+            serde_round_trip(&edges(1, 2, none(), false));
+            serde_round_trip(&update(-1, QueryValues::Single(vec![kv("k", 1)])));
+        }
+
+        mod query_mut {
+            use super::*;
+
+            mod process {
+                use super::*;
+
+                #[test]
+                fn process_pairs_with_too_few_values_should_fail() {
+                    let db = graph();
+                    let values = QueryValues::Multi(vec![vec![kv("k", 1)]]);
+
+                    assert_fails_cleanly(
+                        &db,
+                        edges(vec![1, 2], vec![2, 3], values, false),
+                        DbErrorType::NotEnoughData,
+                    );
+                }
+
+                #[test]
+                fn process_should_survive_read_faults() {
+                    let all = || QueryBuilder::search().elements().query();
+                    let multi = QueryValues::Multi(vec![vec![kv("k", 1)], vec![kv("k", 2)]]);
+                    let hit = QueryValues::Single(vec![kv("w", 9), kv("n", 1)]);
+
+                    for q in [
+                        edges(vec![1, 2], vec![3, 1], none(), false),
+                        edges(vec![1, 2], vec![2, 3], multi.clone(), false),
+                        edges(1, vec![2, 3], multi.clone(), false),
+                        edges(vec![1, 2], vec![2, 3], hit.clone(), true),
+                        edges(1, all(), none(), false),
+                        edges(all(), 1, none(), true),
+                        update(vec![-1, -3], hit.clone()),
+                        update(vec![-1, -2], multi),
+                        update(
+                            QueryBuilder::search().elements().where_().edge().query(),
+                            hit,
+                        ),
+                    ] {
+                        assert_exec_mut_survives_read_faults(q);
+                    }
+                }
+
+                #[test]
+                fn process_should_connect_pairs() {
+                    let db = graph();
+
+                    let result = db
+                        .exec_mut(edges(vec![1, 2], vec![3, 1], none(), false))
+                        .unwrap();
+
+                    assert_eq!(result.result, 2);
+                    assert_eq!(endpoints(&result), vec![(-4, 1, 3), (-5, 2, 1)]);
+                    assert!(result.elements.iter().all(|e| e.values.is_empty()));
+                    assert_eq!(edge_count(&db), 5);
+                }
+
+                #[test]
+                fn process_by_reference_should_connect_nodes() {
+                    let db = graph();
+                    let query = edges(1, 2, none(), false);
+
+                    let result = db.exec_mut(&query).unwrap();
+
+                    assert_eq!(endpoints(&result), vec![(-4, 1, 2)]);
+                }
+
+                #[test]
+                fn process_aliases_should_resolve_to_nodes() {
+                    let db = graph();
+
+                    let result = db.exec_mut(edges("c", "a", none(), false)).unwrap();
+
+                    assert_eq!(endpoints(&result), vec![(-4, 3, 1)]);
+                }
+
+                #[test]
+                fn process_each_should_connect_every_origin_to_every_destination() {
+                    let db = graph();
+
+                    let result = db
+                        .exec_mut(edges(vec![1, 2], vec![2, 3], none(), true))
+                        .unwrap();
+
+                    assert_eq!(
+                        endpoints(&result),
+                        vec![(-4, 1, 2), (-5, 1, 3), (-6, 2, 2), (-7, 2, 3)]
+                    );
+                }
+
+                #[test]
+                fn process_asymmetric_should_connect_every_origin_to_every_destination() {
+                    let db = graph();
+
+                    let result = db.exec_mut(edges(1, vec![2, 3], none(), false)).unwrap();
+
+                    assert_eq!(endpoints(&result), vec![(-4, 1, 2), (-5, 1, 3)]);
+                }
+
+                #[test]
+                fn process_self_loops_and_parallel_edges_should_be_allowed() {
+                    let db = graph();
+
+                    let result = db
+                        .exec_mut(edges(vec![1, 1], vec![1, 2], none(), false))
+                        .unwrap();
+
+                    assert_eq!(endpoints(&result), vec![(-4, 1, 1), (-5, 1, 2)]);
+                }
+
+                #[test]
+                fn process_single_values_should_apply_to_every_edge() {
+                    let db = graph();
+
+                    db.exec_mut(edges(
+                        vec![1, 2],
+                        vec![3, 3],
+                        QueryValues::Single(vec![kv("k", 1)]),
+                        false,
+                    ))
+                    .unwrap();
+
+                    assert_eq!(edge_values(&db, -4), vec![kv("k", 1)]);
+                    assert_eq!(edge_values(&db, -5), vec![kv("k", 1)]);
+                }
+
+                #[test]
+                fn process_single_values_with_each_should_apply_to_every_edge() {
+                    let db = graph();
+
+                    db.exec_mut(edges(
+                        vec![1, 2],
+                        vec![2, 3],
+                        QueryValues::Single(vec![kv("k", 1)]),
+                        true,
+                    ))
+                    .unwrap();
+
+                    for id in -7..=-4 {
+                        assert_eq!(edge_values(&db, id), vec![kv("k", 1)], "id: {id}");
+                    }
+                }
+
+                #[test]
+                fn process_multi_values_should_apply_per_edge() {
+                    let db = graph();
+
+                    db.exec_mut(edges(
+                        vec![1, 2],
+                        vec![3, 3],
+                        QueryValues::Multi(vec![vec![kv("k", 1)], vec![kv("k", 2), kv("l", 3)]]),
+                        false,
+                    ))
+                    .unwrap();
+
+                    assert_eq!(edge_values(&db, -4), vec![kv("k", 1)]);
+                    assert_eq!(edge_values(&db, -5), vec![kv("k", 2), kv("l", 3)]);
+                }
+
+                #[test]
+                fn process_multi_values_with_each_should_apply_in_origin_major_order() {
+                    let db = graph();
+
+                    db.exec_mut(edges(
+                        1,
+                        vec![2, 3],
+                        QueryValues::Multi(vec![vec![kv("k", 1)], vec![kv("k", 2)]]),
+                        false,
+                    ))
+                    .unwrap();
+
+                    assert_eq!(edge_values(&db, -4), vec![kv("k", 1)]);
+                    assert_eq!(edge_values(&db, -5), vec![kv("k", 2)]);
+                }
+
+                #[test]
+                fn process_search_origins_and_destinations_should_skip_edges() {
+                    let db = graph();
+                    let all = QueryBuilder::search().elements().query();
+
+                    let result = db.exec_mut(edges(1, all, none(), false)).unwrap();
+
+                    assert_eq!(endpoints(&result), vec![(-4, 1, 1), (-5, 1, 2), (-6, 1, 3)]);
+                }
+
+                #[test]
+                fn process_ids_should_update_existing_edges() {
+                    let db = graph();
+
+                    let result = db
+                        .exec_mut(update(
+                            vec![-1, -3],
+                            QueryValues::Single(vec![kv("w", 9), kv("n", 1)]),
+                        ))
+                        .unwrap();
+
+                    assert_eq!(endpoints(&result), vec![(-1, 1, 2), (-3, 1, 3)]);
+                    assert_eq!(edge_values(&db, -1), vec![kv("w", 9), kv("n", 1)]);
+                    assert_eq!(edge_values(&db, -3), vec![kv("w", 9), kv("n", 1)]);
+                    assert_eq!(edge_count(&db), 3);
+                }
+
+                #[test]
+                fn process_ids_with_multi_values_should_update_per_edge() {
+                    let db = graph();
+
+                    db.exec_mut(update(
+                        vec![-1, -2],
+                        QueryValues::Multi(vec![vec![kv("w", 10)], vec![kv("w", 20)]]),
+                    ))
+                    .unwrap();
+
+                    assert_eq!(edge_values(&db, -1), vec![kv("w", 10)]);
+                    assert_eq!(edge_values(&db, -2), vec![kv("w", 20)]);
+                }
+
+                #[test]
+                fn process_search_ids_should_update_the_found_edges() {
+                    let db = graph();
+                    let search = QueryBuilder::search()
+                        .elements()
+                        .where_()
+                        .edge()
+                        .and()
+                        .key("w")
+                        .value(crate::Comparison::GreaterThan(1.into()))
+                        .query();
+
+                    let result = db
+                        .exec_mut(update(search, QueryValues::Single(vec![kv("hit", 1)])))
+                        .unwrap();
+
+                    assert_eq!(endpoints(&result), vec![(-2, 2, 3)]);
+                    assert_eq!(edge_values(&db, -2), vec![kv("w", 2), kv("hit", 1)]);
+                }
+
+                #[test]
+                fn process_ids_with_node_should_fail() {
+                    let db = graph();
+
+                    let error = assert_fails_cleanly(
+                        &db,
+                        update(vec![-1, 1], none()),
+                        DbErrorType::NotAllowed,
+                    );
+
+                    assert_eq!(
+                        error.description,
+                        "The ids for insert or update must all refer to edges - node id '1' found"
+                    );
+                }
+
+                #[test]
+                fn process_missing_edge_ids_should_fail() {
+                    let db = graph();
+
+                    assert_fails_cleanly(&db, update(-99, none()), DbErrorType::NotFound);
+                    assert_fails_cleanly(&db, update("missing", none()), DbErrorType::NotFound);
+                }
+
+                #[test]
+                fn process_ids_with_wrong_number_of_values_should_fail() {
+                    let db = graph();
+
+                    let error = assert_fails_cleanly(
+                        &db,
+                        update(vec![-1, -2], QueryValues::Multi(vec![vec![]])),
+                        DbErrorType::NotEnoughData,
+                    );
+
+                    assert_eq!(error.description, "Values (1) must match count (2)");
+                }
+
+                #[test]
+                fn process_wrong_number_of_values_should_fail() {
+                    let db = graph();
+
+                    let pairs = assert_fails_cleanly(
+                        &db,
+                        edges(
+                            vec![1, 2],
+                            vec![2, 3],
+                            QueryValues::Multi(vec![vec![]]),
+                            false,
+                        ),
+                        DbErrorType::NotEnoughData,
+                    );
+                    let each = assert_fails_cleanly(
+                        &db,
+                        edges(
+                            vec![1, 2],
+                            vec![2, 3],
+                            QueryValues::Multi(vec![vec![]]),
+                            true,
+                        ),
+                        DbErrorType::NotEnoughData,
+                    );
+
+                    assert_eq!(pairs.description, "Values (1) must match count (2)");
+                    assert_eq!(each.description, "Values (1) must match count (4)");
+                }
+
+                #[test]
+                fn process_empty_origins_with_single_values_should_insert_nothing() {
+                    let db = graph();
+
+                    for each in [false, true] {
+                        let result = db
+                            .exec_mut(edges(Vec::<i64>::new(), 1, none(), each))
+                            .unwrap();
+
+                        assert_eq!(result.result, 0);
+                        assert!(result.elements.is_empty());
+                    }
+                }
+
+                #[test]
+                fn process_empty_destinations_with_single_values_should_insert_nothing() {
+                    let db = graph();
+
+                    let result = db
+                        .exec_mut(edges(
+                            vec![1, 2],
+                            Vec::<i64>::new(),
+                            QueryValues::Single(vec![kv("k", 1)]),
+                            false,
+                        ))
+                        .unwrap();
+
+                    assert_eq!(result.result, 0);
+                    assert!(result.elements.is_empty());
+                }
+
+                #[test]
+                fn process_empty_search_origins_should_insert_nothing() {
+                    let db = graph();
+                    let found = QueryBuilder::search()
+                        .from(1)
+                        .where_()
+                        .key("missing")
+                        .value(1)
+                        .query();
+
+                    let result = db.exec_mut(edges(found, 1, none(), false)).unwrap();
+
+                    assert_eq!(result.result, 0);
+                    assert!(result.elements.is_empty());
+                }
+
+                #[test]
+                fn process_empty_origins_with_mismatched_multi_values_should_fail() {
+                    let db = graph();
+
+                    let error = assert_fails_cleanly(
+                        &db,
+                        edges(
+                            Vec::<i64>::new(),
+                            1,
+                            QueryValues::Multi(vec![vec![]]),
+                            false,
+                        ),
+                        DbErrorType::NotEnoughData,
+                    );
+
+                    assert_eq!(error.description, "Values (1) must match count (0)");
+                }
+
+                #[test]
+                fn process_empty_origins_with_empty_multi_values_should_insert_nothing() {
+                    let db = graph();
+
+                    let result = db
+                        .exec_mut(edges(
+                            Vec::<i64>::new(),
+                            1,
+                            QueryValues::Multi(vec![]),
+                            false,
+                        ))
+                        .unwrap();
+
+                    assert_eq!(result.result, 0);
+                    assert!(result.elements.is_empty());
+                }
+
+                #[test]
+                fn process_missing_endpoints_should_fail_without_partial_insert() {
+                    let db = graph();
+
+                    assert_fails_cleanly(
+                        &db,
+                        edges(vec![1, 99], vec![2, 3], none(), false),
+                        DbErrorType::NotFound,
+                    );
+                    assert_fails_cleanly(
+                        &db,
+                        edges(1, "missing", none(), false),
+                        DbErrorType::NotFound,
+                    );
+                    assert_fails_cleanly(
+                        &db,
+                        edges("missing", 1, none(), false),
+                        DbErrorType::NotFound,
+                    );
+                }
+
+                #[test]
+                fn process_edge_as_endpoint_should_fail() {
+                    let db = graph();
+
+                    let error = assert_fails_cleanly(
+                        &db,
+                        edges(-1, 1, none(), false),
+                        DbErrorType::InvalidIndex,
+                    );
+
+                    assert_eq!(error.description, "'-1' is invalid index");
+                }
+
+                #[test]
+                fn process_should_roll_back() {
+                    let db = graph();
+
+                    assert_rolls_back(
+                        &db,
+                        edges(
+                            vec![1, 2],
+                            vec![2, 3],
+                            QueryValues::Single(vec![kv("k", 1)]),
+                            true,
+                        ),
+                    );
+                    assert_rolls_back(
+                        &db,
+                        update(vec![-1, -2], QueryValues::Single(vec![kv("w", 7)])),
+                    );
+                }
+            }
+        }
     }
 }

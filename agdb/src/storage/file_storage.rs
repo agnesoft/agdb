@@ -320,7 +320,7 @@ impl<P: Platform> FileStorageImpl<P> {
         if let (Some((start, end)), _) = records {
             let (shared, overlay, disk_end) = (&*self.shared, &self.overlay, self.disk_end());
 
-            let old = self.wal.stage_with(start, end - start, &|buffer| {
+            let old = self.wal.stage_with(start, end - start, |buffer| {
                 Self::read_into(shared, overlay, disk_end, start, buffer, false)
             })?;
 
@@ -694,6 +694,29 @@ mod tests {
             }
         }
 
+        #[test]
+        fn file_storage_impl_read_all_should_return_bytes_of_file_without_held_changes() {
+            let platform = platform();
+            let mut storage = open(&platform);
+            storage.write(1, &[1, 2]).unwrap();
+            storage.flush().unwrap();
+
+            storage.write(0, &[3]).unwrap();
+
+            assert_eq!(storage.read_all(), Ok(vec![0, 1, 2]));
+        }
+
+        #[test]
+        fn file_storage_impl_read_all_failure_should_fail() {
+            let platform = platform();
+            let storage = written(&platform);
+            platform
+                .fs()
+                .set_io_error(FsOp::Read, NAME, ErrorKind::Other);
+
+            assert!(storage.read_all().is_err());
+        }
+
         mod std_fmt_debug {
             use super::*;
 
@@ -737,6 +760,35 @@ mod tests {
 
                 assert_eq!(read(&storage), vec![1, 2, 3]);
                 assert!(storage.wal.is_empty());
+            }
+
+            #[test]
+            fn with_platform_torn_log_at_every_length_should_open_and_empty_log() {
+                // GIVEN a log of an unflushed write that was cut at every length
+                let platform = platform();
+                let mut storage = spilling(&platform);
+                storage.write(0, &[1, 2, 3]).unwrap();
+                storage.flush().unwrap();
+                storage.write(2, &[4, 5]).unwrap();
+                kill(&platform);
+                let log = platform.fs().read(WAL).unwrap();
+                let image = platform.fs().read(NAME).unwrap();
+                assert!(!log.is_empty());
+
+                for len in 0..=log.len() {
+                    platform.fs().write(WAL, &log[..len]).unwrap();
+                    platform.fs().write(NAME, &image).unwrap();
+
+                    // WHEN the storage is opened
+                    let storage = open(&platform);
+
+                    // THEN it opens, the log is empty and only the whole log rolls back
+                    assert!(storage.wal.is_empty(), "len: {len}");
+                    let expected = if len == log.len() { 3 } else { image.len() };
+                    assert_eq!(storage.len(), expected as u64, "len: {len}");
+                    drop(storage);
+                    assert!(platform.fs().read(WAL).unwrap().is_empty(), "len: {len}");
+                }
             }
 
             #[test]
@@ -964,33 +1016,6 @@ mod tests {
                 let storage = open(&platform);
 
                 assert!(Arc::ptr_eq(storage.platform(), &platform));
-            }
-        }
-
-        mod read_all {
-            use super::*;
-
-            #[test]
-            fn read_all_should_return_bytes_of_file_without_held_changes() {
-                let platform = platform();
-                let mut storage = open(&platform);
-                storage.write(1, &[1, 2]).unwrap();
-                storage.flush().unwrap();
-
-                storage.write(0, &[3]).unwrap();
-
-                assert_eq!(storage.read_all(), Ok(vec![0, 1, 2]));
-            }
-
-            #[test]
-            fn read_all_failure_should_fail() {
-                let platform = platform();
-                let storage = written(&platform);
-                platform
-                    .fs()
-                    .set_io_error(FsOp::Read, NAME, ErrorKind::Other);
-
-                assert!(storage.read_all().is_err());
             }
         }
 

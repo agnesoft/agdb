@@ -313,58 +313,62 @@ fn mark_top_level_comments(db: &Db) -> Result<(), DbError> {
     Ok(())
 }
 
-#[test]
-fn efficient_agdb() -> Result<(), DbError> {
-    let _test_file = TestFile::from("social.agdb");
-    let db = create_db()?;
+mod db_impl {
+    use super::*;
 
-    let user = User {
-        username: "john_doe".to_string(),
-        email: "john@doe.com".to_string(),
-        password: "password123".to_string(),
-    };
-    register_user(&db, &user)?;
-    let user_id = login(&db, "john_doe", "password123")?;
+    #[test]
+    fn db_impl_efficient_agdb_should_run_social_network_scenario() -> Result<(), DbError> {
+        let _test_file = TestFile::from("social.agdb");
+        let db = create_db()?;
 
-    let post = Post {
-        db_id: None,
-        title: "Awesome".to_string(),
-        body: "http://pictures.com/awesome.png".to_string(),
-    };
-    let post_id = create_post(&db, user_id, &post)?;
+        let user = User {
+            username: "john_doe".to_string(),
+            email: "john@doe.com".to_string(),
+            password: "password123".to_string(),
+        };
+        register_user(&db, &user)?;
+        let user_id = login(&db, "john_doe", "password123")?;
 
-    let comment = Comment {
-        body: "This is truly awesome".to_string(),
-    };
-    let comment_id = create_comment(&db, user_id, post_id, &comment)?;
+        let post = Post {
+            db_id: None,
+            title: "Awesome".to_string(),
+            body: "http://pictures.com/awesome.png".to_string(),
+        };
+        let post_id = create_post(&db, user_id, &post)?;
 
-    let reply_comment = Comment {
-        body: "Indeed it is".to_string(),
-    };
-    let reply_comment_id = create_comment(&db, user_id, comment_id, &reply_comment)?;
+        let comment = Comment {
+            body: "This is truly awesome".to_string(),
+        };
+        let comment_id = create_comment(&db, user_id, post_id, &comment)?;
 
-    like(&db, user_id, post_id)?;
-    like(&db, user_id, comment_id)?;
-    like(&db, user_id, reply_comment_id)?;
-    remove_like(&db, user_id, comment_id)?;
+        let reply_comment = Comment {
+            body: "Indeed it is".to_string(),
+        };
+        let reply_comment_id = create_comment(&db, user_id, comment_id, &reply_comment)?;
 
-    let posts = posts(&db, 0, 10)?;
-    assert_eq!(posts.len(), 1);
+        like(&db, user_id, post_id)?;
+        like(&db, user_id, comment_id)?;
+        like(&db, user_id, reply_comment_id)?;
+        remove_like(&db, user_id, comment_id)?;
 
-    let user_posts = user_posts_ids(&db, user_id)?;
-    assert_eq!(user_posts.len(), 1);
+        let posts = posts(&db, 0, 10)?;
+        assert_eq!(posts.len(), 1);
 
-    let user_post_titles = post_titles(&db, user_posts)?;
-    assert_eq!(user_post_titles, vec!["Awesome"]);
+        let user_posts = user_posts_ids(&db, user_id)?;
+        assert_eq!(user_posts.len(), 1);
 
-    let comments = comments(&db, post_id)?;
-    assert_eq!(comments.len(), 2);
+        let user_post_titles = post_titles(&db, user_posts)?;
+        assert_eq!(user_post_titles, vec!["Awesome"]);
 
-    add_likes_to_posts(&db)?;
-    mark_top_level_comments(&db)?;
+        let comments = comments(&db, post_id)?;
+        assert_eq!(comments.len(), 2);
 
-    let posts = liked_posts(&db, 0, 10)?;
-    assert_eq!(posts.len(), 1);
+        add_likes_to_posts(&db)?;
+        mark_top_level_comments(&db)?;
 
-    Ok(())
+        let posts = liked_posts(&db, 0, 10)?;
+        assert_eq!(posts.len(), 1);
+
+        Ok(())
+    }
 }

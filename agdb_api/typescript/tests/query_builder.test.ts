@@ -8,1007 +8,1281 @@ import { E_DbType, T_DbType } from "./query_builder_derived.ts";
 type QueryType = types.QueryType;
 
 describe("query_builder_test", () => {
-    it("insert_aliases_ids_alias_id", () => {
-        expect(QueryBuilder.insert().aliases("a").ids(1).query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Id: 1 }] }, aliases: ["a"] } });
-    });
+    describe("insert_aliases::ids", () => {
+        it("ids_alias_id_should_build_query", () => {
+            expect(QueryBuilder.insert().aliases("a").ids(1).query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Id: 1 }] }, aliases: ["a"] } });
+        });
 
-    it("insert_aliases_ids_alias_alias", () => {
-        expect(QueryBuilder.insert().aliases("a").ids("b").query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Alias: "b" }] }, aliases: ["a"] } });
-    });
+        it("ids_alias_alias_should_build_query", () => {
+            expect(QueryBuilder.insert().aliases("a").ids("b").query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Alias: "b" }] }, aliases: ["a"] } });
+        });
 
-    it("insert_aliases_ids_aliases_ids", () => {
-        expect(QueryBuilder.insert().aliases(["a", "b"]).ids([1, 2]).query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, aliases: ["a", "b"] } });
-    });
+        it("ids_aliases_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().aliases(["a", "b"]).ids([1, 2]).query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, aliases: ["a", "b"] } });
+        });
 
-    it("insert_aliases_ids_aliases_search", () => {
-        expect(QueryBuilder.insert().aliases(["a", "b"]).ids(QueryBuilder.search().from(1).where().node().query()).query()).toEqual<QueryType>({ InsertAlias: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, aliases: ["a", "b"] } });
+        it("ids_aliases_search_should_build_query", () => {
+            expect(QueryBuilder.insert().aliases(["a", "b"]).ids(QueryBuilder.search().from(1).where().node().query()).query()).toEqual<QueryType>({ InsertAlias: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, aliases: ["a", "b"] } });
+        });
     });
 
-    it("insert_aliases_search_from_where_node", () => {
-        expect(QueryBuilder.insert().aliases(["a", "b"]).search().from(1).where().node().query()).toEqual<QueryType>({ InsertAlias: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, aliases: ["a", "b"] } });
-    });
+    describe("where::node", () => {
+        it("node_insert_aliases_search_from_where_node_should_build_query", () => {
+            expect(QueryBuilder.insert().aliases(["a", "b"]).search().from(1).where().node().query()).toEqual<QueryType>({ InsertAlias: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, aliases: ["a", "b"] } });
+        });
 
-    it("insert_edges_from_to_id_id", () => {
-        expect(QueryBuilder.insert().edges().from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
-    });
+        it("node_select_search_from_where_node_should_build_query", () => {
+            expect(QueryBuilder.select().search().from("a").where().node().query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } } } });
+        });
 
-    it("insert_edges_from_to_alias_alias", () => {
-        expect(QueryBuilder.insert().edges().from("a").to("b").query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Alias: "b" }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
-    });
+        it("node_select_elements_search_from_where_node_should_build_query", () => {
+            expect(QueryBuilder.select().elements(E_DbType).search().from(1).where().node().query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } } } });
+        });
 
-    it("insert_edges_from_to_alias_ids", () => {
-        expect(QueryBuilder.insert().edges().from("a").to([1, 2]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
-    });
+        it("node_search_from_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_ids_ids", () => {
-        expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
-    });
+        it("node_search_from_order_by_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_each", () => {
-        expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).each().query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Single: [] }, each: true } });
-    });
+        it("node_search_from_limit_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).limit(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_each_values", () => {
-        expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).each().values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: true } });
-    });
+        it("node_search_from_offset_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).offset(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 1, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_each_values_uniform", () => {
-        expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).each().values_uniform([into_DbKeyValue(["k", 1]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: true } });
-    });
+        it("node_search_to_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().to(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_values_alias_ids", () => {
-        expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: false } });
+        it("node_search_to_order_by_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().to(1).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
     });
 
-    it("insert_edges_from_to_values_uniform_alias_ids", () => {
-        expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: false } });
-    });
+    describe("where::distance", () => {
+        it("distance_search_from_where_distance_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().distance(CountComparison.LessThan(3)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { LessThan: 3 } } }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_search_search", () => {
-        expect(QueryBuilder.insert().edges().from(QueryBuilder.search().from("a").where().node().query()).to(QueryBuilder.search().from("b").where().node().query()).query()).toEqual<QueryType>({ InsertEdges: { from: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, to: { Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
-    });
+        it("distance_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().distance(CountComparison.Equal(2)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { Equal: 2 } } }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_values_search_search", () => {
-        expect(QueryBuilder.insert().edges().from(QueryBuilder.search().from("a").where().node().query()).to(QueryBuilder.search().from("b").where().node().query()).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, to: { Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: false } });
-    });
+        it("distance_search_from_where_key_value_comparisons_distance_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").value(Comparison.GreaterThan(DbValue.I64(1))).and().key("k").value(Comparison.GreaterThanOrEqual(DbValue.I64(2))).and().key("k").value(Comparison.LessThan(DbValue.I64(3))).and().key("k").value(Comparison.LessThanOrEqual(DbValue.I64(4))).and().key("k").value(Comparison.NotEqual(DbValue.I64(5))).and().distance(CountComparison.LessThanOrEqual(2)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThan: { I64: 1 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThanOrEqual: { I64: 2 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThan: { I64: 3 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThanOrEqual: { I64: 4 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { NotEqual: { I64: 5 } } } } }, { logic: "And", modifier: "None", data: { Distance: { LessThanOrEqual: 2 } } }], reverse: false } });
+        });
 
-    it("insert_edges_from_to_values_uniform_search_search", () => {
-        expect(QueryBuilder.insert().edges().from(QueryBuilder.search().from("a").where().node().query()).to(QueryBuilder.search().from("b").where().node().query()).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, to: { Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: false } });
+        it("distance_search_from_where_node_and_distance_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().and().distance(CountComparison.GreaterThanOrEqual(3)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "And", modifier: "None", data: { Distance: { GreaterThanOrEqual: 3 } } }], reverse: false } });
+        });
     });
 
-    it("insert_edges_ids_from_to_edge", () => {
-        expect(QueryBuilder.insert().edges().ids(0 - 3).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [{ Id: 0 - 3 }] }, values: { Single: [] }, each: false } });
+    describe("where::neighbor", () => {
+        it("neighbor_search_from_where_neighbor_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().neighbor().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { Equal: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_edges_ids_from_to_ids", () => {
-        expect(QueryBuilder.insert().edges().ids([0 - 3, 0 - 4]).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [{ Id: 0 - 3 }, { Id: 0 - 4 }] }, values: { Single: [] }, each: false } });
-    });
+    describe("where::element", () => {
+        it("element_search_from_where_element_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().element(T_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Keys: [{ String: "value1" }, { String: "value2" }] } }], reverse: false } });
+        });
 
-    it("insert_edges_ids_from_to_search", () => {
-        expect(QueryBuilder.insert().edges().ids(QueryBuilder.search().from(1).where().edge().query()).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Edge" }], reverse: false } }, values: { Single: [] }, each: false } });
+        it("element_id_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().element(E_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } });
+        });
     });
 
-    it("insert_index", () => {
-        expect(QueryBuilder.insert().index("key").query()).toEqual<QueryType>({ InsertIndex: { String: "key" } });
-    });
+    describe("where::edge", () => {
+        it("edge_search_from_where_edge_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Edge" }], reverse: false } });
+        });
 
-    it("insert_nodes_count", () => {
-        expect(QueryBuilder.insert().nodes().count(2).query()).toEqual<QueryType>({ InsertNodes: { count: 2, values: { Single: [] }, aliases: [], ids: { Ids: [] } } });
+        it("edge_search_from_where_node_or_edge_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().or().edge().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: "Edge" }], reverse: false } });
+        });
     });
 
-    it("insert_nodes_count_values_uniform", () => {
-        expect(QueryBuilder.insert().nodes().count(2).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertNodes: { count: 2, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, aliases: [], ids: { Ids: [] } } });
-    });
+    describe("where::edge_count", () => {
+        it("edge_count_search_from_where_edge_count_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count(CountComparison.GreaterThan(2)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { GreaterThan: 2 } } }], reverse: false } });
+        });
 
-    it("insert_nodes_aliases", () => {
-        expect(QueryBuilder.insert().nodes().aliases(["a", "b"]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [] }, aliases: ["a", "b"], ids: { Ids: [] } } });
+        it("edge_count_u64_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { Equal: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_nodes_aliases_values", () => {
-        expect(QueryBuilder.insert().nodes().aliases(["a", "b"]).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, aliases: ["a", "b"], ids: { Ids: [] } } });
-    });
+    describe("where::edge_count_from", () => {
+        it("edge_count_from_search_from_where_edge_count_from_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_from(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { Equal: 1 } } }], reverse: false } });
+        });
 
-    it("insert_nodes_aliases_values_uniform", () => {
-        expect(QueryBuilder.insert().nodes().aliases(["a", "b"]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, aliases: ["a", "b"], ids: { Ids: [] } } });
+        it("edge_count_from_u64_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_from(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { Equal: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_nodes_values", () => {
-        expect(QueryBuilder.insert().nodes().values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, aliases: [], ids: { Ids: [] } } });
-    });
+    describe("where::edge_count_to", () => {
+        it("edge_count_to_u64_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_to(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { Equal: 2 } } }], reverse: false } });
+        });
 
-    it("insert_nodes_values_element", () => {
-        expect(QueryBuilder.insert().nodes().values({ db_id: undefined, value1: "", value2: 0 }).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] }, aliases: [], ids: { Ids: [] } } });
+        it("edge_count_to_search_from_where_edge_count_to_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_to(CountComparison.NotEqual(1)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { NotEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_nodes_values_elements", () => {
-        expect(QueryBuilder.insert().nodes().values([{ db_id: undefined, value1: "", value2: 0 }, { db_id: undefined, value1: "", value2: 0 }]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }], [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] }, aliases: [], ids: { Ids: [] } } });
-    });
+    describe("where::keys", () => {
+        it("keys_search_from_where_keys_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().keys(["k1", "k2"]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Keys: [{ String: "k1" }, { String: "k2" }] } }], reverse: false } });
+        });
 
-    it("insert_nodes_ids_count_id", () => {
-        expect(QueryBuilder.insert().nodes().ids(1).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Id: 1 }] } } });
-    });
+        it("keys_search_from_where_not_keys_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().not().keys(["k1", "k2"]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "Not", data: { Keys: [{ String: "k1" }, { String: "k2" }] } }], reverse: false } });
+        });
 
-    it("insert_nodes_ids_count_ids", () => {
-        expect(QueryBuilder.insert().nodes().ids([1, 2]).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        it("keys_search_from_where_beyond_keys_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().beyond().keys(["k"]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "Beyond", data: { Keys: [{ String: "k" }] } }], reverse: false } });
+        });
     });
 
-    it("insert_nodes_ids_count_alias", () => {
-        expect(QueryBuilder.insert().nodes().ids("a").count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Alias: "a" }] } } });
-    });
+    describe("where::ids", () => {
+        it("ids_search_from_where_ids_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().ids([1, 2]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Ids: [{ Id: 1 }, { Id: 2 }] } }], reverse: false } });
+        });
 
-    it("insert_nodes_ids_aliases", () => {
-        expect(QueryBuilder.insert().nodes().ids("a").aliases("a").query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [] }, aliases: ["a"], ids: { Ids: [{ Alias: "a" }] } } });
-    });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().ids(QueryBuilder.search().from(2).query()).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Ids: [] } }], reverse: false } });
+        });
 
-    it("insert_nodes_ids_count_aliases", () => {
-        expect(QueryBuilder.insert().nodes().ids(["a", "b"]).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Alias: "a" }, { Alias: "b" }] } } });
-    });
+        it("ids_search_from_where_not_ids_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().not().ids([1, 2]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "Not", data: { Ids: [{ Id: 1 }, { Id: 2 }] } }], reverse: false } });
+        });
 
-    it("insert_nodes_ids_values", () => {
-        expect(QueryBuilder.insert().nodes().ids([1, 2]).values([[into_DbKeyValue(["k", "v"])], [into_DbKeyValue([1, 10])]]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }], [{ key: { I64: 1 }, value: { I64: 10 } }]] }, aliases: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        it("ids_search_from_where_not_beyond_ids_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().not_beyond().ids("a").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "NotBeyond", data: { Ids: [{ Alias: "a" }] } }], reverse: false } });
+        });
     });
 
-    it("insert_nodes_ids_values_uniform", () => {
-        expect(QueryBuilder.insert().nodes().ids([1, 2]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, aliases: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+    describe("where::distance_greater_than", () => {
+        it("distance_greater_than_search_from_where_distance_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().distance_greater_than(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { GreaterThan: 3 } } }], reverse: false } });
+        });
     });
 
-    it("insert_nodes_ids_count_search", () => {
-        expect(QueryBuilder.insert().nodes().ids(QueryBuilder.search().from(1).query()).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+    describe("where::distance_greater_than_or_equal", () => {
+        it("distance_greater_than_or_equal_search_from_where_distance_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().distance_greater_than_or_equal(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { GreaterThanOrEqual: 3 } } }], reverse: false } });
+        });
     });
 
-    it("insert_element", () => {
-        expect(QueryBuilder.insert().element({ db_id: undefined, value1: "", value2: 0 }).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 0 }] }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] } } });
+    describe("where::distance_less_than", () => {
+        it("distance_less_than_search_from_where_distance_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().distance_less_than(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { LessThan: 3 } } }], reverse: false } });
+        });
     });
 
-    it("insert_elements", () => {
-        expect(QueryBuilder.insert().elements([{ db_id: undefined, value1: "", value2: 0 }, { db_id: undefined, value1: "", value2: 0 }]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 0 }, { Id: 0 }] }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }], [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] } } });
+    describe("where::distance_less_than_or_equal", () => {
+        it("distance_less_than_or_equal_search_from_where_distance_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().distance_less_than_or_equal(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { LessThanOrEqual: 3 } } }], reverse: false } });
+        });
     });
 
-    it("insert_elements_db_ids", () => {
-        expect(QueryBuilder.insert().elements([{ db_id: QueryId.Id(42), value1: "a", value2: 1 }, { db_id: QueryId.Alias("users"), value1: "b", value2: 2 }]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 42 }, { Alias: "users" }] }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "a" } }, { key: { String: "value2" }, value: { I64: 1 } }], [{ key: { String: "value1" }, value: { String: "b" } }, { key: { String: "value2" }, value: { I64: 2 } }]] } } });
+    describe("where::distance_not_equal", () => {
+        it("distance_not_equal_search_from_where_distance_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().distance_not_equal(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { NotEqual: 3 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_ids_ids", () => {
-        expect(QueryBuilder.insert().values([[into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] } } });
+    describe("where::edge_count_greater_than", () => {
+        it("edge_count_greater_than_search_from_where_edge_count_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_greater_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { GreaterThan: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_ids_search", () => {
-        expect(QueryBuilder.insert().values([[into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])], [into_DbKeyValue(["k", 2])]]).ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] } } });
+    describe("where::edge_count_greater_than_or_equal", () => {
+        it("edge_count_greater_than_or_equal_search_from_where_edge_count_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_greater_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { GreaterThanOrEqual: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_search_from", () => {
-        expect(QueryBuilder.insert().values([[into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])], [into_DbKeyValue(["k", 2])]]).search().from("a").query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] } } });
+    describe("where::edge_count_less_than", () => {
+        it("edge_count_less_than_search_from_where_edge_count_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_less_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { LessThan: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_uniform_ids_ids", () => {
-        expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] } } });
+    describe("where::edge_count_less_than_or_equal", () => {
+        it("edge_count_less_than_or_equal_search_from_where_edge_count_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_less_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { LessThanOrEqual: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_uniform_ids_search", () => {
-        expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] } } });
+    describe("where::edge_count_not_equal", () => {
+        it("edge_count_not_equal_search_from_where_edge_count_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_not_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { NotEqual: 2 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_uniform_search_from", () => {
-        expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).search().from("a").query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] } } });
+    describe("where::edge_count_from_greater_than", () => {
+        it("edge_count_from_greater_than_search_from_where_edge_count_from_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_from_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_uniform_element_ids", () => {
-        expect(QueryBuilder.insert().values_uniform({ db_id: undefined, value1: "", value2: 0 }).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }] } } });
+    describe("where::edge_count_from_greater_than_or_equal", () => {
+        it("edge_count_from_greater_than_or_equal_search_from_where_edge_count_from_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_from_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_uniform_converted_values_ids", () => {
-        expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bool", true]), into_DbKeyValue(["false", false]), into_DbKeyValue(["strs", ["a", "b"]]), into_DbKeyValue(["bools", [true, false]]), into_DbKeyValue(["ints", [1, 2]]), into_DbKeyValue(["floats", [1.5, 2.5]]), into_DbKeyValue(["value", DbValue.U64(1)]), into_DbKeyValue(["id", QueryId.Id(1)]), into_DbKeyValue(["alias", QueryId.Alias("a")])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "bool" }, value: { U64: 1 } }, { key: { String: "false" }, value: { U64: 0 } }, { key: { String: "strs" }, value: { VecString: ["a", "b"] } }, { key: { String: "bools" }, value: { VecU64: [1, 0] } }, { key: { String: "ints" }, value: { VecI64: [1, 2] } }, { key: { String: "floats" }, value: { VecF64: [1.5, 2.5] } }, { key: { String: "value" }, value: { U64: 1 } }, { key: { String: "id" }, value: { I64: 1 } }, { key: { String: "alias" }, value: { String: "a" } }] } } });
+    describe("where::edge_count_from_less_than", () => {
+        it("edge_count_from_less_than_search_from_where_edge_count_from_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_from_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_values_uniform_db_values_ids", () => {
-        expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bytes", DbValue.Bytes([1])]), into_DbKeyValue(["float", DbValue.F64(1.5)]), into_DbKeyValue(["u64s", DbValue.VecU64([1])]), into_DbKeyValue(["f64s", DbValue.VecF64([1.5])]), into_DbKeyValue(["strings", DbValue.VecString(["a"])]), into_DbKeyValue(["values", DbValue.VecDbValue([DbValue.I64(1)])])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "bytes" }, value: { Bytes: [1] } }, { key: { String: "float" }, value: { F64: 1.5 } }, { key: { String: "u64s" }, value: { VecU64: [1] } }, { key: { String: "f64s" }, value: { VecF64: [1.5] } }, { key: { String: "strings" }, value: { VecString: ["a"] } }, { key: { String: "values" }, value: { VecDbValue: [{ I64: 1 }] } }] } } });
+    describe("where::edge_count_from_less_than_or_equal", () => {
+        it("edge_count_from_less_than_or_equal_search_from_where_edge_count_from_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_from_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_amend_ids", () => {
-        expect(QueryBuilder.insert().amend([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: "Add" } });
+    describe("where::edge_count_from_not_equal", () => {
+        it("edge_count_from_not_equal_search_from_where_edge_count_from_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_from_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { NotEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_amend_uniform_ids", () => {
-        expect(QueryBuilder.insert().amend_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: "Add" } });
+    describe("where::edge_count_to_greater_than", () => {
+        it("edge_count_to_greater_than_search_from_where_edge_count_to_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_to_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_amend_or_ids", () => {
-        expect(QueryBuilder.insert().amend_or([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { AddBitwise: "Or" } } });
+    describe("where::edge_count_to_greater_than_or_equal", () => {
+        it("edge_count_to_greater_than_or_equal_search_from_where_edge_count_to_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_to_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_amend_or_uniform_ids", () => {
-        expect(QueryBuilder.insert().amend_or_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { AddBitwise: "Or" } } });
+    describe("where::edge_count_to_less_than", () => {
+        it("edge_count_to_less_than_search_from_where_edge_count_to_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_to_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { LessThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_amend_and_ids", () => {
-        expect(QueryBuilder.insert().amend_and([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { AddBitwise: "And" } } });
+    describe("where::edge_count_to_less_than_or_equal", () => {
+        it("edge_count_to_less_than_or_equal_search_from_where_edge_count_to_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_to_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { LessThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_amend_and_uniform_ids", () => {
-        expect(QueryBuilder.insert().amend_and_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { AddBitwise: "And" } } });
+    describe("where::edge_count_to_not_equal", () => {
+        it("edge_count_to_not_equal_search_from_where_edge_count_to_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().edge_count_to_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { NotEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("insert_amend_xor_ids", () => {
-        expect(QueryBuilder.insert().amend_xor([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { AddBitwise: "Xor" } } });
-    });
+    describe("insert_edges_from::to", () => {
+        it("to_id_id_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+        });
 
-    it("insert_amend_xor_uniform_ids", () => {
-        expect(QueryBuilder.insert().amend_xor_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { AddBitwise: "Xor" } } });
-    });
+        it("to_alias_alias_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from("a").to("b").query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Alias: "b" }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+        });
 
-    it("remove_aliases_alias", () => {
-        expect(QueryBuilder.remove().aliases("a").query()).toEqual<QueryType>({ RemoveAliases: ["a"] });
-    });
+        it("to_alias_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+        });
 
-    it("remove_aliases_aliases", () => {
-        expect(QueryBuilder.remove().aliases(["a", "b"]).query()).toEqual<QueryType>({ RemoveAliases: ["a", "b"] });
-    });
+        it("to_ids_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+        });
 
-    it("remove_ids_id", () => {
-        expect(QueryBuilder.remove().ids(1).query()).toEqual<QueryType>({ Remove: { Ids: [{ Id: 1 }] } });
-    });
+        it("to_search_search_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from(QueryBuilder.search().from("a").where().node().query()).to(QueryBuilder.search().from("b").where().node().query()).query()).toEqual<QueryType>({ InsertEdges: { from: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, to: { Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+        });
 
-    it("remove_ids_alias", () => {
-        expect(QueryBuilder.remove().ids("a").query()).toEqual<QueryType>({ Remove: { Ids: [{ Alias: "a" }] } });
-    });
+        it("to_edge_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().ids(0 - 3).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [{ Id: 0 - 3 }] }, values: { Single: [] }, each: false } });
+        });
 
-    it("remove_ids_ids", () => {
-        expect(QueryBuilder.remove().ids([1, 2]).query()).toEqual<QueryType>({ Remove: { Ids: [{ Id: 1 }, { Id: 2 }] } });
-    });
+        it("to_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().ids([0 - 3, 0 - 4]).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [{ Id: 0 - 3 }, { Id: 0 - 4 }] }, values: { Single: [] }, each: false } });
+        });
 
-    it("remove_ids_aliases", () => {
-        expect(QueryBuilder.remove().ids(["a", "b"]).query()).toEqual<QueryType>({ Remove: { Ids: [{ Alias: "a" }, { Alias: "b" }] } });
+        it("to_search_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().ids(QueryBuilder.search().from(1).where().edge().query()).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Edge" }], reverse: false } }, values: { Single: [] }, each: false } });
+        });
     });
 
-    it("remove_ids_search", () => {
-        expect(QueryBuilder.remove().ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ Remove: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+    describe("insert_edges_from_to::each", () => {
+        it("each_insert_edges_from_to_each_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).each().query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Single: [] }, each: true } });
+        });
     });
 
-    it("remove_search_from", () => {
-        expect(QueryBuilder.remove().search().from("a").query()).toEqual<QueryType>({ Remove: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
-    });
+    describe("insert_edges_from_to::values", () => {
+        it("values_alias_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: false } });
+        });
 
-    it("remove_index", () => {
-        expect(QueryBuilder.remove().index("key").query()).toEqual<QueryType>({ RemoveIndex: { String: "key" } });
+        it("values_search_search_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from(QueryBuilder.search().from("a").where().node().query()).to(QueryBuilder.search().from("b").where().node().query()).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, to: { Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: false } });
+        });
     });
 
-    it("remove_values_ids_ids", () => {
-        expect(QueryBuilder.remove().values(["k1", "k2"]).ids([1, 2]).query()).toEqual<QueryType>({ RemoveValues: { keys: [{ String: "k1" }, { String: "k2" }], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
-    });
+    describe("insert_edges_from_to::values_uniform", () => {
+        it("values_uniform_alias_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: false } });
+        });
 
-    it("remove_values_ids_search", () => {
-        expect(QueryBuilder.remove().values(["k1", "k2"]).ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ RemoveValues: { keys: [{ String: "k1" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        it("values_uniform_search_search_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from(QueryBuilder.search().from("a").where().node().query()).to(QueryBuilder.search().from("b").where().node().query()).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, to: { Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: false } });
+        });
     });
 
-    it("remove_values_search_from", () => {
-        expect(QueryBuilder.remove().values(["k1", "k2"]).search().from("a").query()).toEqual<QueryType>({ RemoveValues: { keys: [{ String: "k1" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+    describe("insert_edges_each::values", () => {
+        it("values_insert_edges_from_to_each_values_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).each().values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: true } });
+        });
     });
 
-    it("remove_amend_ids", () => {
-        expect(QueryBuilder.remove().amend([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: "Remove" } });
+    describe("insert_edges_each::values_uniform", () => {
+        it("values_uniform_insert_edges_from_to_each_values_uniform_should_build_query", () => {
+            expect(QueryBuilder.insert().edges().from([1, 2]).to([2, 3]).each().values_uniform([into_DbKeyValue(["k", 1]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }, { Id: 2 }] }, to: { Ids: [{ Id: 2 }, { Id: 3 }] }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: true } });
+        });
     });
 
-    it("remove_amend_uniform_ids", () => {
-        expect(QueryBuilder.remove().amend_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: "Remove" } });
+    describe("insert::index", () => {
+        it("index_insert_index_should_build_query", () => {
+            expect(QueryBuilder.insert().index("key").query()).toEqual<QueryType>({ InsertIndex: { String: "key" } });
+        });
     });
 
-    it("remove_amend_uniform_search_from", () => {
-        expect(QueryBuilder.remove().amend_uniform([into_DbKeyValue(["k", 1])]).search().from("a").query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: "Remove" } });
+    describe("insert::element", () => {
+        it("element_insert_element_should_build_query", () => {
+            expect(QueryBuilder.insert().element({ db_id: undefined, value1: "", value2: 0 }).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 0 }] }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] } } });
+        });
     });
 
-    it("remove_amend_or_ids", () => {
-        expect(QueryBuilder.remove().amend_or([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { RemoveBitwise: "Or" } } });
-    });
+    describe("insert::elements", () => {
+        it("elements_insert_elements_should_build_query", () => {
+            expect(QueryBuilder.insert().elements([{ db_id: undefined, value1: "", value2: 0 }, { db_id: undefined, value1: "", value2: 0 }]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 0 }, { Id: 0 }] }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }], [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] } } });
+        });
 
-    it("remove_amend_or_uniform_ids", () => {
-        expect(QueryBuilder.remove().amend_or_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { RemoveBitwise: "Or" } } });
+        it("elements_db_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().elements([{ db_id: QueryId.Id(42), value1: "a", value2: 1 }, { db_id: QueryId.Alias("users"), value1: "b", value2: 2 }]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 42 }, { Alias: "users" }] }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "a" } }, { key: { String: "value2" }, value: { I64: 1 } }], [{ key: { String: "value1" }, value: { String: "b" } }, { key: { String: "value2" }, value: { I64: 2 } }]] } } });
+        });
     });
 
-    it("remove_amend_and_ids", () => {
-        expect(QueryBuilder.remove().amend_and([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { RemoveBitwise: "And" } } });
+    describe("insert_nodes::count", () => {
+        it("count_insert_nodes_count_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().count(2).query()).toEqual<QueryType>({ InsertNodes: { count: 2, values: { Single: [] }, aliases: [], ids: { Ids: [] } } });
+        });
     });
 
-    it("remove_amend_and_uniform_ids", () => {
-        expect(QueryBuilder.remove().amend_and_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { RemoveBitwise: "And" } } });
+    describe("insert_nodes::aliases", () => {
+        it("aliases_insert_nodes_aliases_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().aliases(["a", "b"]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [] }, aliases: ["a", "b"], ids: { Ids: [] } } });
+        });
     });
 
-    it("remove_amend_xor_ids", () => {
-        expect(QueryBuilder.remove().amend_xor([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { RemoveBitwise: "Xor" } } });
-    });
+    describe("insert_nodes::values", () => {
+        it("values_insert_nodes_values_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, aliases: [], ids: { Ids: [] } } });
+        });
 
-    it("remove_amend_xor_uniform_ids", () => {
-        expect(QueryBuilder.remove().amend_xor_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { RemoveBitwise: "Xor" } } });
-    });
+        it("values_element_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().values({ db_id: undefined, value1: "", value2: 0 }).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] }, aliases: [], ids: { Ids: [] } } });
+        });
 
-    it("select_aliases_ids_ids", () => {
-        expect(QueryBuilder.select().aliases().ids([1, 2]).query()).toEqual<QueryType>({ SelectAliases: { Ids: [{ Id: 1 }, { Id: 2 }] } });
+        it("values_elements_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().values([{ db_id: undefined, value1: "", value2: 0 }, { db_id: undefined, value1: "", value2: 0 }]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }], [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] }, aliases: [], ids: { Ids: [] } } });
+        });
     });
 
-    it("select_aliases_ids_search", () => {
-        expect(QueryBuilder.select().aliases().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectAliases: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+    describe("insert_nodes_count::values_uniform", () => {
+        it("values_uniform_insert_nodes_count_values_uniform_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().count(2).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertNodes: { count: 2, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, aliases: [], ids: { Ids: [] } } });
+        });
     });
 
-    it("select_aliases_search_from", () => {
-        expect(QueryBuilder.select().aliases().search().from(1).query()).toEqual<QueryType>({ SelectAliases: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+    describe("insert_nodes_aliases::values", () => {
+        it("values_insert_nodes_aliases_values_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().aliases(["a", "b"]).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, aliases: ["a", "b"], ids: { Ids: [] } } });
+        });
     });
 
-    it("select_aliases", () => {
-        expect(QueryBuilder.select().aliases().query()).toEqual<QueryType>({ SelectAllAliases: {  } });
+    describe("insert_nodes_aliases::values_uniform", () => {
+        it("values_uniform_insert_nodes_aliases_values_uniform_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().aliases(["a", "b"]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, aliases: ["a", "b"], ids: { Ids: [] } } });
+        });
     });
 
-    it("select_edge_count", () => {
-        expect(QueryBuilder.select().edge_count().query()).toEqual<QueryType>({ SelectAllEdgeCount: {  } });
-    });
+    describe("insert_nodes_ids::count", () => {
+        it("count_id_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids(1).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Id: 1 }] } } });
+        });
 
-    it("select_edge_count_ids", () => {
-        expect(QueryBuilder.select().edge_count().ids([1, 2]).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, from: true, to: true } });
-    });
+        it("count_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids([1, 2]).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        });
 
-    it("select_edge_count_from_ids", () => {
-        expect(QueryBuilder.select().edge_count_from().ids([1, 2]).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, from: true, to: false } });
-    });
+        it("count_alias_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids("a").count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Alias: "a" }] } } });
+        });
 
-    it("select_edge_count_to_ids", () => {
-        expect(QueryBuilder.select().edge_count_to().ids([1, 2]).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, from: false, to: true } });
-    });
+        it("count_aliases_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids(["a", "b"]).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Alias: "a" }, { Alias: "b" }] } } });
+        });
 
-    it("select_edge_count_search_from", () => {
-        expect(QueryBuilder.select().edge_count().search().from(1).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, from: true, to: true } });
+        it("count_search_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids(QueryBuilder.search().from(1).query()).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
     });
 
-    it("select_ids_alias", () => {
-        expect(QueryBuilder.select().ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Alias: "a" }] } } });
+    describe("insert_nodes_ids::aliases", () => {
+        it("aliases_insert_nodes_ids_aliases_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids("a").aliases("a").query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [] }, aliases: ["a"], ids: { Ids: [{ Alias: "a" }] } } });
+        });
     });
 
-    it("select_ids_ids", () => {
-        expect(QueryBuilder.select().ids([1, 2]).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+    describe("insert_nodes_ids::values", () => {
+        it("values_insert_nodes_ids_values_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids([1, 2]).values([[into_DbKeyValue(["k", "v"])], [into_DbKeyValue([1, 10])]]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }], [{ key: { I64: 1 }, value: { I64: 10 } }]] }, aliases: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        });
     });
 
-    it("select_ids_search", () => {
-        expect(QueryBuilder.select().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+    describe("insert_nodes_ids::values_uniform", () => {
+        it("values_uniform_insert_nodes_ids_values_uniform_should_build_query", () => {
+            expect(QueryBuilder.insert().nodes().ids([1, 2]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, aliases: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        });
     });
 
-    it("select_ids_query_id", () => {
-        expect(QueryBuilder.select().ids(QueryId.Alias("a")).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Alias: "a" }] } } });
-    });
+    describe("insert_values::ids", () => {
+        it("ids_insert_values_ids_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().values([[into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] } } });
+        });
 
-    it("select_ids_query_ids", () => {
-        expect(QueryBuilder.select().ids(QueryIds.Ids([QueryId.Id(1), QueryId.Alias("a")])).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Id: 1 }, { Alias: "a" }] } } });
-    });
+        it("ids_insert_values_ids_search_should_build_query", () => {
+            expect(QueryBuilder.insert().values([[into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])], [into_DbKeyValue(["k", 2])]]).ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] } } });
+        });
 
-    it("select_ids_query_ids_search", () => {
-        expect(QueryBuilder.select().ids(QueryIds.Search({ algorithm: "BreadthFirst", origin: QueryId.Id(1), destination: QueryId.Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false })).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
-    });
+        it("ids_insert_values_uniform_ids_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] } } });
+        });
 
-    it("select_search_from", () => {
-        expect(QueryBuilder.select().search().from(1).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
-    });
+        it("ids_insert_values_uniform_ids_search_should_build_query", () => {
+            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] } } });
+        });
 
-    it("select_search_to", () => {
-        expect(QueryBuilder.select().search().to(1).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
-    });
+        it("ids_insert_values_uniform_element_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().values_uniform({ db_id: undefined, value1: "", value2: 0 }).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }] } } });
+        });
 
-    it("select_search_index_value", () => {
-        expect(QueryBuilder.select().search().index("age").value(20).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } } } });
-    });
+        it("ids_insert_values_uniform_converted_values_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bool", true]), into_DbKeyValue(["false", false]), into_DbKeyValue(["strs", ["a", "b"]]), into_DbKeyValue(["bools", [true, false]]), into_DbKeyValue(["ints", [1, 2]]), into_DbKeyValue(["floats", [1.5, 2.5]]), into_DbKeyValue(["value", DbValue.U64(1)]), into_DbKeyValue(["id", QueryId.Id(1)]), into_DbKeyValue(["alias", QueryId.Alias("a")])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "bool" }, value: { U64: 1 } }, { key: { String: "false" }, value: { U64: 0 } }, { key: { String: "strs" }, value: { VecString: ["a", "b"] } }, { key: { String: "bools" }, value: { VecU64: [1, 0] } }, { key: { String: "ints" }, value: { VecI64: [1, 2] } }, { key: { String: "floats" }, value: { VecF64: [1.5, 2.5] } }, { key: { String: "value" }, value: { U64: 1 } }, { key: { String: "id" }, value: { I64: 1 } }, { key: { String: "alias" }, value: { String: "a" } }] } } });
+        });
 
-    it("select_search_from_limit", () => {
-        expect(QueryBuilder.select().search().from("a").limit(10).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 10, offset: 0, order_by: [], conditions: [], reverse: false } } } });
-    });
+        it("ids_insert_values_uniform_db_values_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bytes", DbValue.Bytes([1])]), into_DbKeyValue(["float", DbValue.F64(1.5)]), into_DbKeyValue(["u64s", DbValue.VecU64([1])]), into_DbKeyValue(["f64s", DbValue.VecF64([1.5])]), into_DbKeyValue(["strings", DbValue.VecString(["a"])]), into_DbKeyValue(["values", DbValue.VecDbValue([DbValue.I64(1)])])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "bytes" }, value: { Bytes: [1] } }, { key: { String: "float" }, value: { F64: 1.5 } }, { key: { String: "u64s" }, value: { VecU64: [1] } }, { key: { String: "f64s" }, value: { VecF64: [1.5] } }, { key: { String: "strings" }, value: { VecString: ["a"] } }, { key: { String: "values" }, value: { VecDbValue: [{ I64: 1 }] } }] } } });
+        });
 
-    it("select_search_from_offset", () => {
-        expect(QueryBuilder.select().search().from("a").offset(10).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 10, order_by: [], conditions: [], reverse: false } } } });
-    });
+        it("ids_insert_amend_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: "Add" } });
+        });
 
-    it("select_search_from_order_by", () => {
-        expect(QueryBuilder.select().search().from("a").order_by(DbKeyOrder.Desc(DbValue.String("age"))).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Desc: { String: "age" } }], conditions: [], reverse: false } } } });
-    });
+        it("ids_insert_amend_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: "Add" } });
+        });
 
-    it("select_search_from_where_node", () => {
-        expect(QueryBuilder.select().search().from("a").where().node().query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } } } });
-    });
+        it("ids_insert_amend_or_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend_or([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { AddBitwise: "Or" } } });
+        });
 
-    it("select_indexes", () => {
-        expect(QueryBuilder.select().indexes().query()).toEqual<QueryType>({ SelectIndexes: {  } });
-    });
+        it("ids_insert_amend_or_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend_or_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { AddBitwise: "Or" } } });
+        });
 
-    it("select_keys_ids_alias", () => {
-        expect(QueryBuilder.select().keys().ids("a").query()).toEqual<QueryType>({ SelectKeys: { Ids: [{ Alias: "a" }] } });
-    });
+        it("ids_insert_amend_and_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend_and([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { AddBitwise: "And" } } });
+        });
 
-    it("select_keys_ids_ids", () => {
-        expect(QueryBuilder.select().keys().ids([1, 2]).query()).toEqual<QueryType>({ SelectKeys: { Ids: [{ Id: 1 }, { Id: 2 }] } });
-    });
+        it("ids_insert_amend_and_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend_and_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { AddBitwise: "And" } } });
+        });
 
-    it("select_keys_ids_search", () => {
-        expect(QueryBuilder.select().keys().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectKeys: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
-    });
+        it("ids_insert_amend_xor_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend_xor([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { AddBitwise: "Xor" } } });
+        });
 
-    it("select_keys_search_from", () => {
-        expect(QueryBuilder.select().keys().search().from(1).query()).toEqual<QueryType>({ SelectKeys: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
-    });
+        it("ids_insert_amend_xor_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.insert().amend_xor_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { AddBitwise: "Xor" } } });
+        });
 
-    it("select_key_count_ids_alias", () => {
-        expect(QueryBuilder.select().key_count().ids("a").query()).toEqual<QueryType>({ SelectKeyCount: { Ids: [{ Alias: "a" }] } });
-    });
+        it("ids_remove_amend_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: "Remove" } });
+        });
 
-    it("select_key_count_ids_ids", () => {
-        expect(QueryBuilder.select().key_count().ids([1, 2]).query()).toEqual<QueryType>({ SelectKeyCount: { Ids: [{ Id: 1 }, { Id: 2 }] } });
-    });
+        it("ids_remove_amend_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: "Remove" } });
+        });
 
-    it("select_key_count_ids_search", () => {
-        expect(QueryBuilder.select().key_count().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectKeyCount: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
-    });
+        it("ids_remove_amend_or_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_or([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { RemoveBitwise: "Or" } } });
+        });
 
-    it("select_key_count_search_from", () => {
-        expect(QueryBuilder.select().key_count().search().from(1).query()).toEqual<QueryType>({ SelectKeyCount: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
-    });
+        it("ids_remove_amend_or_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_or_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { RemoveBitwise: "Or" } } });
+        });
 
-    it("select_node_count", () => {
-        expect(QueryBuilder.select().node_count().query()).toEqual<QueryType>({ SelectNodeCount: {  } });
-    });
+        it("ids_remove_amend_and_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_and([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { RemoveBitwise: "And" } } });
+        });
 
-    it("select_values_ids_alias", () => {
-        expect(QueryBuilder.select().values(["k", "k2"]).ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Ids: [{ Alias: "a" }] } } });
-    });
+        it("ids_remove_amend_and_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_and_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { RemoveBitwise: "And" } } });
+        });
 
-    it("select_values_ids_ids", () => {
-        expect(QueryBuilder.select().values(["k", "k2"]).ids([1, 2]).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
-    });
+        it("ids_remove_amend_xor_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_xor([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, amend: { RemoveBitwise: "Xor" } } });
+        });
 
-    it("select_values_ids_search", () => {
-        expect(QueryBuilder.select().values(["k", "k2"]).ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        it("ids_remove_amend_xor_uniform_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_xor_uniform([into_DbKeyValue(["k", 1])]).ids([1, 2]).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: { RemoveBitwise: "Xor" } } });
+        });
     });
 
-    it("select_values_search_from", () => {
-        expect(QueryBuilder.select().values(["k", "k2"]).search().from(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
-    });
+    describe("search::from", () => {
+        it("from_insert_values_search_from_should_build_query", () => {
+            expect(QueryBuilder.insert().values([[into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])], [into_DbKeyValue(["k", 2])]]).search().from("a").query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Multi: [[{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] } } });
+        });
 
-    it("select_values_int_ids", () => {
-        expect(QueryBuilder.select().values(1).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ I64: 1 }], ids: { Ids: [{ Id: 1 }] } } });
-    });
+        it("from_insert_values_uniform_search_from_should_build_query", () => {
+            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).search().from("a").query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] } } });
+        });
 
-    it("select_values_float_ids", () => {
-        expect(QueryBuilder.select().values(1.5).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ F64: 1.5 }], ids: { Ids: [{ Id: 1 }] } } });
-    });
+        it("from_remove_search_from_should_build_query", () => {
+            expect(QueryBuilder.remove().search().from("a").query()).toEqual<QueryType>({ Remove: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
 
-    it("select_values_db_values_ids", () => {
-        expect(QueryBuilder.select().values([DbValue.String("k"), DbValue.I64(1)]).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { I64: 1 }], ids: { Ids: [{ Id: 1 }] } } });
-    });
+        it("from_remove_values_search_from_should_build_query", () => {
+            expect(QueryBuilder.remove().values(["k1", "k2"]).search().from("a").query()).toEqual<QueryType>({ RemoveValues: { keys: [{ String: "k1" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("select_element_ids", () => {
-        expect(QueryBuilder.select().element(T_DbType).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value1" }, { String: "value2" }], ids: { Ids: [{ Id: 1 }] } } });
-    });
+        it("from_remove_amend_uniform_search_from_should_build_query", () => {
+            expect(QueryBuilder.remove().amend_uniform([into_DbKeyValue(["k", 1])]).search().from("a").query()).toEqual<QueryType>({ InsertValues: { ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, values: { Single: [{ key: { String: "k" }, value: { I64: 1 } }] }, amend: "Remove" } });
+        });
 
-    it("select_elements_search_from", () => {
-        expect(QueryBuilder.select().elements(E_DbType).search().from(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } } } });
-    });
+        it("from_select_aliases_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().aliases().search().from(1).query()).toEqual<QueryType>({ SelectAliases: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
 
-    it("select_elements_search_from_where_node", () => {
-        expect(QueryBuilder.select().elements(E_DbType).search().from(1).where().node().query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } } } });
-    });
+        it("from_select_edge_count_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().edge_count().search().from(1).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, from: true, to: true } });
+        });
 
-    it("search_from", () => {
-        expect(QueryBuilder.search().from("a").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
-    });
+        it("from_select_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().search().from(1).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("search_to", () => {
-        expect(QueryBuilder.search().to(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
-    });
+        it("from_select_keys_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().keys().search().from(1).query()).toEqual<QueryType>({ SelectKeys: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
 
-    it("search_from_to", () => {
-        expect(QueryBuilder.search().from("a").to("b").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Alias: "b" }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
-    });
+        it("from_select_key_count_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().key_count().search().from(1).query()).toEqual<QueryType>({ SelectKeyCount: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
 
-    it("search_to_from", () => {
-        expect(QueryBuilder.search().to("a").from("b").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Alias: "a" }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: true } });
-    });
+        it("from_select_values_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().values(["k", "k2"]).search().from(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("search_breadth_first_from", () => {
-        expect(QueryBuilder.search().breadth_first().from("a").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
-    });
+        it("from_select_elements_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().elements(E_DbType).search().from(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } } } });
+        });
 
-    it("search_depth_first_to", () => {
-        expect(QueryBuilder.search().depth_first().to(1).query()).toEqual<QueryType>({ Search: { algorithm: "DepthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        it("from_search_from_should_build_query", () => {
+            expect(QueryBuilder.search().from("a").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_depth_first_from", () => {
-        expect(QueryBuilder.search().depth_first().from("a").query()).toEqual<QueryType>({ Search: { algorithm: "DepthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
-    });
+    describe("search::to", () => {
+        it("to_select_search_to_should_build_query", () => {
+            expect(QueryBuilder.select().search().to(1).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("search_elements", () => {
-        expect(QueryBuilder.search().elements().query()).toEqual<QueryType>({ Search: { algorithm: "Elements", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        it("to_search_to_should_build_query", () => {
+            expect(QueryBuilder.search().to(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_index_value", () => {
-        expect(QueryBuilder.search().index("age").value(20).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+    describe("search::elements", () => {
+        it("elements_search_elements_should_build_query", () => {
+            expect(QueryBuilder.search().elements().query()).toEqual<QueryType>({ Search: { algorithm: "Elements", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_index_value_limit", () => {
-        expect(QueryBuilder.search().index("age").value(20).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
-    });
+    describe("remove::aliases", () => {
+        it("aliases_alias_should_build_query", () => {
+            expect(QueryBuilder.remove().aliases("a").query()).toEqual<QueryType>({ RemoveAliases: ["a"] });
+        });
 
-    it("search_index_value_offset", () => {
-        expect(QueryBuilder.search().index("age").value(20).offset(5).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+        it("aliases_aliases_should_build_query", () => {
+            expect(QueryBuilder.remove().aliases(["a", "b"]).query()).toEqual<QueryType>({ RemoveAliases: ["a", "b"] });
+        });
     });
 
-    it("search_index_value_offset_limit", () => {
-        expect(QueryBuilder.search().index("age").value(20).offset(5).limit(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
-    });
+    describe("remove::ids", () => {
+        it("ids_id_should_build_query", () => {
+            expect(QueryBuilder.remove().ids(1).query()).toEqual<QueryType>({ Remove: { Ids: [{ Id: 1 }] } });
+        });
 
-    it("search_index_value_offset_limit_where_node", () => {
-        expect(QueryBuilder.search().index("age").value(20).offset(5).limit(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
-    });
+        it("ids_alias_should_build_query", () => {
+            expect(QueryBuilder.remove().ids("a").query()).toEqual<QueryType>({ Remove: { Ids: [{ Alias: "a" }] } });
+        });
 
-    it("search_index_value_limit_where_element", () => {
-        expect(QueryBuilder.search().index("age").value(20).limit(1).where().element(T_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { Keys: [{ String: "value1" }, { String: "value2" }] } }], reverse: false } });
-    });
+        it("ids_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().ids([1, 2]).query()).toEqual<QueryType>({ Remove: { Ids: [{ Id: 1 }, { Id: 2 }] } });
+        });
 
-    it("search_index_value_limit_where_element_id", () => {
-        expect(QueryBuilder.search().index("age").value(20).limit(1).where().element(E_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } });
-    });
+        it("ids_aliases_should_build_query", () => {
+            expect(QueryBuilder.remove().ids(["a", "b"]).query()).toEqual<QueryType>({ Remove: { Ids: [{ Alias: "a" }, { Alias: "b" }] } });
+        });
 
-    it("search_index_value_limit_where_edge", () => {
-        expect(QueryBuilder.search().index("age").value(20).limit(1).where().edge().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Edge" }], reverse: false } });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.remove().ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ Remove: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
     });
 
-    it("search_index_value_offset_where_keys", () => {
-        expect(QueryBuilder.search().index("age").value(20).offset(5).where().keys(["name", "age"]).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { Keys: [{ String: "name" }, { String: "age" }] } }], reverse: false } });
+    describe("remove::index", () => {
+        it("index_remove_index_should_build_query", () => {
+            expect(QueryBuilder.remove().index("key").query()).toEqual<QueryType>({ RemoveIndex: { String: "key" } });
+        });
     });
 
-    it("search_index_value_where_ids", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().ids([1, 2]).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { Ids: [{ Id: 1 }, { Id: 2 }] } }], reverse: false } });
-    });
+    describe("remove_values::ids", () => {
+        it("ids_ids_should_build_query", () => {
+            expect(QueryBuilder.remove().values(["k1", "k2"]).ids([1, 2]).query()).toEqual<QueryType>({ RemoveValues: { keys: [{ String: "k1" }, { String: "k2" }], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        });
 
-    it("search_index_value_where_not_keys", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().not().keys("name").query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "Not", data: { Keys: [{ String: "name" }] } }], reverse: false } });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.remove().values(["k1", "k2"]).ids(QueryBuilder.search().from("a").query()).query()).toEqual<QueryType>({ RemoveValues: { keys: [{ String: "k1" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
     });
 
-    it("search_index_value_where_key_greater_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThan: { I64: 1 } } } } }], reverse: false } });
-    });
+    describe("select_aliases::ids", () => {
+        it("ids_ids_should_build_query", () => {
+            expect(QueryBuilder.select().aliases().ids([1, 2]).query()).toEqual<QueryType>({ SelectAliases: { Ids: [{ Id: 1 }, { Id: 2 }] } });
+        });
 
-    it("search_index_value_where_key_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.select().aliases().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectAliases: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
     });
 
-    it("search_index_value_where_key_less_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThan: { I64: 1 } } } } }], reverse: false } });
+    describe("select::aliases", () => {
+        it("aliases_select_aliases_should_build_query", () => {
+            expect(QueryBuilder.select().aliases().query()).toEqual<QueryType>({ SelectAllAliases: {  } });
+        });
     });
 
-    it("search_index_value_where_key_less_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+    describe("select::edge_count", () => {
+        it("edge_count_select_edge_count_should_build_query", () => {
+            expect(QueryBuilder.select().edge_count().query()).toEqual<QueryType>({ SelectAllEdgeCount: {  } });
+        });
     });
 
-    it("search_index_value_where_key_not_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { NotEqual: { I64: 1 } } } } }], reverse: false } });
-    });
+    describe("select::ids", () => {
+        it("ids_alias_should_build_query", () => {
+            expect(QueryBuilder.select().ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Alias: "a" }] } } });
+        });
 
-    it("search_index_value_where_key_contains", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").contains(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { I64: 1 } } } } }], reverse: false } });
-    });
+        it("ids_ids_should_build_query", () => {
+            expect(QueryBuilder.select().ids([1, 2]).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        });
 
-    it("search_index_value_where_key_starts_with", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").starts_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { StartsWith: { I64: 1 } } } } }], reverse: false } });
-    });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.select().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("search_index_value_where_key_ends_with", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").ends_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { EndsWith: { I64: 1 } } } } }], reverse: false } });
-    });
+        it("ids_query_id_should_build_query", () => {
+            expect(QueryBuilder.select().ids(QueryId.Alias("a")).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Alias: "a" }] } } });
+        });
 
-    it("search_index_value_where_key_any", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").any(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Any: { I64: 1 } } } } }], reverse: false } });
-    });
+        it("ids_query_ids_should_build_query", () => {
+            expect(QueryBuilder.select().ids(QueryIds.Ids([QueryId.Id(1), QueryId.Alias("a")])).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Id: 1 }, { Alias: "a" }] } } });
+        });
 
-    it("search_index_value_where_edge_count", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { Equal: 2 } } }], reverse: false } });
+        it("ids_query_ids_search_should_build_query", () => {
+            expect(QueryBuilder.select().ids(QueryIds.Search({ algorithm: "BreadthFirst", origin: QueryId.Id(1), destination: QueryId.Id(0), limit: 0, offset: 0, order_by: [], conditions: [], reverse: false })).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
     });
 
-    it("search_index_value_where_edge_count_from", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_from(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { Equal: 1 } } }], reverse: false } });
+    describe("select::indexes", () => {
+        it("indexes_select_indexes_should_build_query", () => {
+            expect(QueryBuilder.select().indexes().query()).toEqual<QueryType>({ SelectIndexes: {  } });
+        });
     });
 
-    it("search_index_value_where_edge_count_to", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_to(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { Equal: 1 } } }], reverse: false } });
+    describe("select::node_count", () => {
+        it("node_count_select_node_count_should_build_query", () => {
+            expect(QueryBuilder.select().node_count().query()).toEqual<QueryType>({ SelectNodeCount: {  } });
+        });
     });
 
-    it("search_index_value_where_edge_count_greater_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_greater_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { GreaterThan: 2 } } }], reverse: false } });
+    describe("select_edge_count::ids", () => {
+        it("ids_select_edge_count_ids_should_build_query", () => {
+            expect(QueryBuilder.select().edge_count().ids([1, 2]).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, from: true, to: true } });
+        });
     });
 
-    it("search_index_value_where_edge_count_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_greater_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { GreaterThanOrEqual: 2 } } }], reverse: false } });
-    });
+    describe("select_directed_edge_count::ids", () => {
+        it("ids_select_edge_count_from_ids_should_build_query", () => {
+            expect(QueryBuilder.select().edge_count_from().ids([1, 2]).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, from: true, to: false } });
+        });
 
-    it("search_index_value_where_edge_count_less_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_less_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { LessThan: 2 } } }], reverse: false } });
+        it("ids_select_edge_count_to_ids_should_build_query", () => {
+            expect(QueryBuilder.select().edge_count_to().ids([1, 2]).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Ids: [{ Id: 1 }, { Id: 2 }] }, from: false, to: true } });
+        });
     });
 
-    it("search_index_value_where_edge_count_less_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_less_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { LessThanOrEqual: 2 } } }], reverse: false } });
-    });
+    describe("select_directed_edge_count::search", () => {
+        it("search_select_edge_count_from_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().edge_count_from().search().from(1).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, from: true, to: false } });
+        });
 
-    it("search_index_value_where_edge_count_not_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_not_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { NotEqual: 2 } } }], reverse: false } });
+        it("search_select_edge_count_to_search_from_should_build_query", () => {
+            expect(QueryBuilder.select().edge_count_to().search().from(1).query()).toEqual<QueryType>({ SelectEdgeCount: { ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } }, from: false, to: true } });
+        });
     });
 
-    it("search_index_value_where_edge_count_from_greater_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThan: 1 } } }], reverse: false } });
-    });
+    describe("search_index::value", () => {
+        it("value_select_search_index_value_should_build_query", () => {
+            expect(QueryBuilder.select().search().index("age").value(20).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } } } });
+        });
 
-    it("search_index_value_where_edge_count_from_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThanOrEqual: 1 } } }], reverse: false } });
+        it("value_search_index_value_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_index_value_where_edge_count_from_less_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThan: 1 } } }], reverse: false } });
-    });
+    describe("search_from::limit", () => {
+        it("limit_select_search_from_limit_should_build_query", () => {
+            expect(QueryBuilder.select().search().from("a").limit(10).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 10, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("search_index_value_where_edge_count_from_less_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThanOrEqual: 1 } } }], reverse: false } });
+        it("limit_search_from_limit_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_index_value_where_edge_count_from_not_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { NotEqual: 1 } } }], reverse: false } });
-    });
+    describe("search_from::offset", () => {
+        it("offset_select_search_from_offset_should_build_query", () => {
+            expect(QueryBuilder.select().search().from("a").offset(10).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 10, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("search_index_value_where_edge_count_to_greater_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThan: 1 } } }], reverse: false } });
+        it("offset_search_from_offset_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).offset(10).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 10, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_index_value_where_edge_count_to_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThanOrEqual: 1 } } }], reverse: false } });
-    });
+    describe("search_from::order_by", () => {
+        it("order_by_select_search_from_order_by_should_build_query", () => {
+            expect(QueryBuilder.select().search().from("a").order_by(DbKeyOrder.Desc(DbValue.String("age"))).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Desc: { String: "age" } }], conditions: [], reverse: false } } } });
+        });
 
-    it("search_index_value_where_edge_count_to_less_than", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { LessThan: 1 } } }], reverse: false } });
+        it("order_by_search_from_order_by_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("age")), DbKeyOrder.Asc(DbValue.String("name"))]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Desc: { String: "age" } }, { Asc: { String: "name" } }], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_index_value_where_edge_count_to_less_than_or_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { LessThanOrEqual: 1 } } }], reverse: false } });
+    describe("search_from::to", () => {
+        it("to_search_from_to_should_build_query", () => {
+            expect(QueryBuilder.search().from("a").to("b").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Alias: "b" }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_index_value_where_edge_count_to_not_equal", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { NotEqual: 1 } } }], reverse: false } });
-    });
+    describe("select_keys::ids", () => {
+        it("ids_alias_should_build_query", () => {
+            expect(QueryBuilder.select().keys().ids("a").query()).toEqual<QueryType>({ SelectKeys: { Ids: [{ Alias: "a" }] } });
+        });
 
-    it("search_index_value_where_node", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
-    });
+        it("ids_ids_should_build_query", () => {
+            expect(QueryBuilder.select().keys().ids([1, 2]).query()).toEqual<QueryType>({ SelectKeys: { Ids: [{ Id: 1 }, { Id: 2 }] } });
+        });
 
-    it("search_index_value_where_edge", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().edge().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Edge" }], reverse: false } });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.select().keys().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectKeys: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
     });
 
-    it("search_index_value_where_node_and_where_key_value_or_key_value_end_where", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().node().and().where().key("k").value(1).or().key("k").value(2).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }, { logic: "And", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }, { logic: "Or", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 2 } } } } }] } }], reverse: false } });
-    });
+    describe("select_key_count::ids", () => {
+        it("ids_alias_should_build_query", () => {
+            expect(QueryBuilder.select().key_count().ids("a").query()).toEqual<QueryType>({ SelectKeyCount: { Ids: [{ Alias: "a" }] } });
+        });
 
-    it("search_index_value_where_key_regex", () => {
-        expect(QueryBuilder.search().index("age").value(20).where().key("k").regex("pattern").query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Regex: { String: "pattern" } } } } }], reverse: false } });
-    });
+        it("ids_ids_should_build_query", () => {
+            expect(QueryBuilder.select().key_count().ids([1, 2]).query()).toEqual<QueryType>({ SelectKeyCount: { Ids: [{ Id: 1 }, { Id: 2 }] } });
+        });
 
-    it("search_index_value_order_by", () => {
-        expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.select().key_count().ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectKeyCount: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } });
+        });
     });
 
-    it("search_index_value_order_by_where_node", () => {
-        expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
-    });
+    describe("select_values::ids", () => {
+        it("ids_alias_should_build_query", () => {
+            expect(QueryBuilder.select().values(["k", "k2"]).ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Ids: [{ Alias: "a" }] } } });
+        });
 
-    it("search_index_value_order_by_offset_where_node", () => {
-        expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).offset(5).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 5, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
-    });
+        it("ids_ids_should_build_query", () => {
+            expect(QueryBuilder.select().values(["k", "k2"]).ids([1, 2]).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Ids: [{ Id: 1 }, { Id: 2 }] } } });
+        });
 
-    it("search_index_value_order_by_limit_where_node", () => {
-        expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).limit(5).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
-    });
+        it("ids_search_should_build_query", () => {
+            expect(QueryBuilder.select().values(["k", "k2"]).ids(QueryBuilder.search().from(1).query()).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } } } });
+        });
 
-    it("search_index_value_order_by_offset_limit_where_node", () => {
-        expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).offset(5).limit(5).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 5, offset: 5, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
-    });
+        it("ids_select_values_int_ids_should_build_query", () => {
+            expect(QueryBuilder.select().values(1).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ I64: 1 }], ids: { Ids: [{ Id: 1 }] } } });
+        });
 
-    it("search_from_order_by", () => {
-        expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("age")), DbKeyOrder.Asc(DbValue.String("name"))]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Desc: { String: "age" } }, { Asc: { String: "name" } }], conditions: [], reverse: false } });
-    });
+        it("ids_select_values_float_ids_should_build_query", () => {
+            expect(QueryBuilder.select().values(1.5).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ F64: 1.5 }], ids: { Ids: [{ Id: 1 }] } } });
+        });
 
-    it("search_from_offset", () => {
-        expect(QueryBuilder.search().from(1).offset(10).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 10, order_by: [], conditions: [], reverse: false } });
-    });
+        it("ids_select_values_db_values_ids_should_build_query", () => {
+            expect(QueryBuilder.select().values([DbValue.String("k"), DbValue.I64(1)]).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { I64: 1 }], ids: { Ids: [{ Id: 1 }] } } });
+        });
 
-    it("search_from_limit", () => {
-        expect(QueryBuilder.search().from(1).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [], conditions: [], reverse: false } });
+        it("ids_select_element_ids_should_build_query", () => {
+            expect(QueryBuilder.select().element(T_DbType).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value1" }, { String: "value2" }], ids: { Ids: [{ Id: 1 }] } } });
+        });
     });
 
-    it("search_from_order_by_offset", () => {
-        expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).offset(10).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 10, order_by: [{ Desc: { String: "k" } }], conditions: [], reverse: false } });
+    describe("search_to::from", () => {
+        it("from_search_to_from_should_build_query", () => {
+            expect(QueryBuilder.search().to("a").from("b").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "b" }, destination: { Alias: "a" }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: true } });
+        });
     });
 
-    it("search_from_order_by_limit", () => {
-        expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [{ Desc: { String: "k" } }], conditions: [], reverse: false } });
+    describe("search_to::offset", () => {
+        it("offset_search_to_offset_should_build_query", () => {
+            expect(QueryBuilder.search().to(1).offset(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 1, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_from_order_by_offset_limit", () => {
-        expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).offset(10).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 10, order_by: [{ Desc: { String: "k" } }], conditions: [], reverse: false } });
+    describe("search_to::limit", () => {
+        it("limit_search_to_limit_should_build_query", () => {
+            expect(QueryBuilder.search().to(1).limit(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 1, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_from_offset_limit", () => {
-        expect(QueryBuilder.search().from(1).offset(10).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 10, order_by: [], conditions: [], reverse: false } });
-    });
+    describe("search_algorithm::from", () => {
+        it("from_search_breadth_first_from_should_build_query", () => {
+            expect(QueryBuilder.search().breadth_first().from("a").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
 
-    it("search_from_where_distance", () => {
-        expect(QueryBuilder.search().from(1).where().distance(CountComparison.LessThan(3)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { LessThan: 3 } } }], reverse: false } });
+        it("from_search_depth_first_from_should_build_query", () => {
+            expect(QueryBuilder.search().depth_first().from("a").query()).toEqual<QueryType>({ Search: { algorithm: "DepthFirst", origin: { Alias: "a" }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_from_where_distance_equal", () => {
-        expect(QueryBuilder.search().from(1).where().distance(CountComparison.Equal(2)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { Equal: 2 } } }], reverse: false } });
+    describe("search_algorithm::to", () => {
+        it("to_search_depth_first_to_should_build_query", () => {
+            expect(QueryBuilder.search().depth_first().to(1).query()).toEqual<QueryType>({ Search: { algorithm: "DepthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_from_where_neighbor", () => {
-        expect(QueryBuilder.search().from(1).where().neighbor().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { Equal: 2 } } }], reverse: false } });
+    describe("search_index_value::limit", () => {
+        it("limit_search_index_value_limit_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_element", () => {
-        expect(QueryBuilder.search().from(1).where().element(T_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Keys: [{ String: "value1" }, { String: "value2" }] } }], reverse: false } });
+    describe("search_index_value::offset", () => {
+        it("offset_search_index_value_offset_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).offset(5).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_element_id", () => {
-        expect(QueryBuilder.search().from(1).where().element(E_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } });
+    describe("search_index_value::order_by", () => {
+        it("order_by_search_index_value_order_by_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge", () => {
-        expect(QueryBuilder.search().from(1).where().edge().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Edge" }], reverse: false } });
+    describe("select_index_offset::limit", () => {
+        it("limit_search_index_value_offset_limit_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).offset(5).limit(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count(CountComparison.GreaterThan(2)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { GreaterThan: 2 } } }], reverse: false } });
-    });
+    describe("where_filter::node", () => {
+        it("node_search_index_value_offset_limit_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).offset(5).limit(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_from", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_from(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { Equal: 1 } } }], reverse: false } });
-    });
+        it("node_search_index_value_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_u64", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { Equal: 2 } } }], reverse: false } });
-    });
+        it("node_search_index_value_order_by_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_from_u64", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_from(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { Equal: 2 } } }], reverse: false } });
-    });
+        it("node_search_index_value_order_by_offset_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).offset(5).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 5, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_to_u64", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_to(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { Equal: 2 } } }], reverse: false } });
-    });
+        it("node_search_index_value_order_by_limit_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).limit(5).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_to", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_to(CountComparison.NotEqual(1)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { NotEqual: 1 } } }], reverse: false } });
+        it("node_search_index_value_order_by_offset_limit_where_node_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).offset(5).limit(5).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 5, offset: 5, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node", () => {
-        expect(QueryBuilder.search().from(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
-    });
+    describe("where_filter::element", () => {
+        it("element_search_index_value_limit_where_element_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).limit(1).where().element(T_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { Keys: [{ String: "value1" }, { String: "value2" }] } }], reverse: false } });
+        });
 
-    it("search_from_where_key_value", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").value(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }], reverse: false } });
+        it("element_id_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).limit(1).where().element(E_DbType).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "db_element_id" }, value: { Equal: { String: "E" } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_value_equal", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").value(Comparison.Equal(DbValue.I64(1))).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }], reverse: false } });
-    });
+    describe("where_filter::edge", () => {
+        it("edge_search_index_value_limit_where_edge_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).limit(1).where().edge().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Edge" }], reverse: false } });
+        });
 
-    it("search_from_where_key_value_regex", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").value(Comparison.Regex(DbValue.String("^a"))).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Regex: { String: "^a" } } } } }], reverse: false } });
+        it("edge_search_index_value_where_edge_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Edge" }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_value_comparisons_distance", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").value(Comparison.GreaterThan(DbValue.I64(1))).and().key("k").value(Comparison.GreaterThanOrEqual(DbValue.I64(2))).and().key("k").value(Comparison.LessThan(DbValue.I64(3))).and().key("k").value(Comparison.LessThanOrEqual(DbValue.I64(4))).and().key("k").value(Comparison.NotEqual(DbValue.I64(5))).and().distance(CountComparison.LessThanOrEqual(2)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThan: { I64: 1 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThanOrEqual: { I64: 2 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThan: { I64: 3 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThanOrEqual: { I64: 4 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { NotEqual: { I64: 5 } } } } }, { logic: "And", modifier: "None", data: { Distance: { LessThanOrEqual: 2 } } }], reverse: false } });
-    });
+    describe("where_filter::keys", () => {
+        it("keys_search_index_value_offset_where_keys_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).offset(5).where().keys(["name", "age"]).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 5, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { Keys: [{ String: "name" }, { String: "age" }] } }], reverse: false } });
+        });
 
-    it("search_from_where_keys", () => {
-        expect(QueryBuilder.search().from(1).where().keys(["k1", "k2"]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Keys: [{ String: "k1" }, { String: "k2" }] } }], reverse: false } });
+        it("keys_search_index_value_where_not_keys_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().not().keys("name").query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "Not", data: { Keys: [{ String: "name" }] } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_not_keys", () => {
-        expect(QueryBuilder.search().from(1).where().not().keys(["k1", "k2"]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "Not", data: { Keys: [{ String: "k1" }, { String: "k2" }] } }], reverse: false } });
+    describe("where_filter::ids", () => {
+        it("ids_search_index_value_where_ids_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().ids([1, 2]).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { Ids: [{ Id: 1 }, { Id: 2 }] } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_ids", () => {
-        expect(QueryBuilder.search().from(1).where().ids([1, 2]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Ids: [{ Id: 1 }, { Id: 2 }] } }], reverse: false } });
+    describe("where_filter::edge_count", () => {
+        it("edge_count_search_index_value_where_edge_count_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { Equal: 2 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_ids_search", () => {
-        expect(QueryBuilder.search().from(1).where().ids(QueryBuilder.search().from(2).query()).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Ids: [] } }], reverse: false } });
+    describe("where_filter::edge_count_from", () => {
+        it("edge_count_from_search_index_value_where_edge_count_from_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_from(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { Equal: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_beyond_keys", () => {
-        expect(QueryBuilder.search().from(1).where().beyond().keys(["k"]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "Beyond", data: { Keys: [{ String: "k" }] } }], reverse: false } });
+    describe("where_filter::edge_count_to", () => {
+        it("edge_count_to_search_index_value_where_edge_count_to_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_to(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { Equal: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_not_ids", () => {
-        expect(QueryBuilder.search().from(1).where().not().ids([1, 2]).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "Not", data: { Ids: [{ Id: 1 }, { Id: 2 }] } }], reverse: false } });
+    describe("where_filter::edge_count_greater_than", () => {
+        it("edge_count_greater_than_search_index_value_where_edge_count_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_greater_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { GreaterThan: 2 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_not_beyond_ids", () => {
-        expect(QueryBuilder.search().from(1).where().not_beyond().ids("a").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "NotBeyond", data: { Ids: [{ Alias: "a" }] } }], reverse: false } });
+    describe("where_filter::edge_count_greater_than_or_equal", () => {
+        it("edge_count_greater_than_or_equal_search_index_value_where_edge_count_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_greater_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { GreaterThanOrEqual: 2 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_or_edge", () => {
-        expect(QueryBuilder.search().from(1).where().node().or().edge().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: "Edge" }], reverse: false } });
+    describe("where_filter::edge_count_less_than", () => {
+        it("edge_count_less_than_search_index_value_where_edge_count_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_less_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { LessThan: 2 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_and_distance", () => {
-        expect(QueryBuilder.search().from(1).where().node().and().distance(CountComparison.GreaterThanOrEqual(3)).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "And", modifier: "None", data: { Distance: { GreaterThanOrEqual: 3 } } }], reverse: false } });
+    describe("where_filter::edge_count_less_than_or_equal", () => {
+        it("edge_count_less_than_or_equal_search_index_value_where_edge_count_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_less_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { LessThanOrEqual: 2 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_or_where_edge_and_key_value_end_where_equal", () => {
-        expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(1).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }] } }], reverse: false } });
+    describe("where_filter::edge_count_not_equal", () => {
+        it("edge_count_not_equal_search_index_value_where_edge_count_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_not_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCount: { NotEqual: 2 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_or_where_edge_and_key_value_end_where_contains", () => {
-        expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.Contains(DbValue.I64(1))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { I64: 1 } } } } }] } }], reverse: false } });
+    describe("where_filter::edge_count_from_greater_than", () => {
+        it("edge_count_from_greater_than_search_index_value_where_edge_count_from_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_or_where_edge_and_key_value_end_where_contains_list", () => {
-        expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.Contains(DbValue.VecI64([1, 2]))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { VecI64: [1, 2] } } } } }] } }], reverse: false } });
+    describe("where_filter::edge_count_from_greater_than_or_equal", () => {
+        it("edge_count_from_greater_than_or_equal_search_index_value_where_edge_count_from_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_or_where_edge_and_key_value_end_where_starts_with", () => {
-        expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.StartsWith(DbValue.I64(1))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { StartsWith: { I64: 1 } } } } }] } }], reverse: false } });
+    describe("where_filter::edge_count_from_less_than", () => {
+        it("edge_count_from_less_than_search_index_value_where_edge_count_from_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_or_where_edge_and_key_value_end_where_ends_with_list", () => {
-        expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.EndsWith(DbValue.VecI64([1, 2]))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { EndsWith: { VecI64: [1, 2] } } } } }] } }], reverse: false } });
+    describe("where_filter::edge_count_from_less_than_or_equal", () => {
+        it("edge_count_from_less_than_or_equal_search_index_value_where_edge_count_from_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_node_or_where_edge_and_key_value_end_where_any_list", () => {
-        expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.Any(DbValue.VecI64([1, 2]))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Any: { VecI64: [1, 2] } } } } }] } }], reverse: false } });
+    describe("where_filter::edge_count_from_not_equal", () => {
+        it("edge_count_from_not_equal_search_index_value_where_edge_count_from_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_from_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountFrom: { NotEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_order_by_where_node", () => {
-        expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+    describe("where_filter::edge_count_to_greater_than", () => {
+        it("edge_count_to_greater_than_search_index_value_where_edge_count_to_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_limit_where_node", () => {
-        expect(QueryBuilder.search().from(1).limit(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 1, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+    describe("where_filter::edge_count_to_greater_than_or_equal", () => {
+        it("edge_count_to_greater_than_or_equal_search_index_value_where_edge_count_to_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_from_offset_where_node", () => {
-        expect(QueryBuilder.search().from(1).offset(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 1, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+    describe("where_filter::edge_count_to_less_than", () => {
+        it("edge_count_to_less_than_search_index_value_where_edge_count_to_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { LessThan: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_to_offset", () => {
-        expect(QueryBuilder.search().to(1).offset(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 1, order_by: [], conditions: [], reverse: false } });
+    describe("where_filter::edge_count_to_less_than_or_equal", () => {
+        it("edge_count_to_less_than_or_equal_search_index_value_where_edge_count_to_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { LessThanOrEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_to_limit", () => {
-        expect(QueryBuilder.search().to(1).limit(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 1, offset: 0, order_by: [], conditions: [], reverse: false } });
+    describe("where_filter::edge_count_to_not_equal", () => {
+        it("edge_count_to_not_equal_search_index_value_where_edge_count_to_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().edge_count_to_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { EdgeCountTo: { NotEqual: 1 } } }], reverse: false } });
+        });
     });
 
-    it("search_to_where_node", () => {
-        expect(QueryBuilder.search().to(1).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+    describe("where_filter_key::greater_than", () => {
+        it("greater_than_search_index_value_where_key_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThan: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_to_order_by_where_node", () => {
-        expect(QueryBuilder.search().to(1).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 0 }, destination: { Id: 1 }, limit: 0, offset: 0, order_by: [{ Asc: { String: "k" } }], conditions: [{ logic: "And", modifier: "None", data: "Node" }], reverse: false } });
+    describe("where_filter_key::greater_than_or_equal", () => {
+        it("greater_than_or_equal_search_index_value_where_key_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_greater_than", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThan: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::less_than", () => {
+        it("less_than_search_index_value_where_key_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThan: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::less_than_or_equal", () => {
+        it("less_than_or_equal_search_index_value_where_key_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_less_than", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThan: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::not_equal", () => {
+        it("not_equal_search_index_value_where_key_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { NotEqual: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_less_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::contains", () => {
+        it("contains_search_index_value_where_key_contains_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").contains(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_not_equal", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { NotEqual: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::starts_with", () => {
+        it("starts_with_search_index_value_where_key_starts_with_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").starts_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { StartsWith: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_contains", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").contains(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::ends_with", () => {
+        it("ends_with_search_index_value_where_key_ends_with_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").ends_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { EndsWith: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_starts_with", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").starts_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { StartsWith: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::any", () => {
+        it("any_search_index_value_where_key_any_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").any(1).query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Any: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_ends_with", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").ends_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { EndsWith: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_key::regex", () => {
+        it("regex_search_index_value_where_key_regex_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().key("k").regex("pattern").query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Regex: { String: "pattern" } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_key_any", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").any(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Any: { I64: 1 } } } } }], reverse: false } });
+    describe("where_filter_logic_operator::end_where", () => {
+        it("end_where_search_index_value_where_node_and_where_key_value_or_key_value_end_where_should_build_query", () => {
+            expect(QueryBuilder.search().index("age").value(20).where().node().and().where().key("k").value(1).or().key("k").value(2).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "Index", origin: { Id: 0 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "age" }, value: { Equal: { I64: 20 } } } } }, { logic: "And", modifier: "None", data: "Node" }, { logic: "And", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }, { logic: "Or", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 2 } } } } }] } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_distance_greater_than", () => {
-        expect(QueryBuilder.search().from(1).where().distance_greater_than(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { GreaterThan: 3 } } }], reverse: false } });
+    describe("search_order_by::offset", () => {
+        it("offset_search_from_order_by_offset_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).offset(10).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 10, order_by: [{ Desc: { String: "k" } }], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_from_where_distance_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().distance_greater_than_or_equal(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { GreaterThanOrEqual: 3 } } }], reverse: false } });
+    describe("search_order_by::limit", () => {
+        it("limit_search_from_order_by_limit_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 0, order_by: [{ Desc: { String: "k" } }], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_from_where_distance_less_than", () => {
-        expect(QueryBuilder.search().from(1).where().distance_less_than(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { LessThan: 3 } } }], reverse: false } });
-    });
+    describe("select_offset::limit", () => {
+        it("limit_search_from_order_by_offset_limit_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).offset(10).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 10, order_by: [{ Desc: { String: "k" } }], conditions: [], reverse: false } });
+        });
 
-    it("search_from_where_distance_less_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().distance_less_than_or_equal(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { LessThanOrEqual: 3 } } }], reverse: false } });
+        it("limit_search_from_offset_limit_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).offset(10).limit(5).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 5, offset: 10, order_by: [], conditions: [], reverse: false } });
+        });
     });
 
-    it("search_from_where_distance_not_equal", () => {
-        expect(QueryBuilder.search().from(1).where().distance_not_equal(3).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { Distance: { NotEqual: 3 } } }], reverse: false } });
-    });
+    describe("where_key::value", () => {
+        it("value_search_from_where_key_value_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").value(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_greater_than", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_greater_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { GreaterThan: 2 } } }], reverse: false } });
-    });
+        it("value_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").value(Comparison.Equal(DbValue.I64(1))).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_greater_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { GreaterThanOrEqual: 2 } } }], reverse: false } });
+        it("value_regex_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").value(Comparison.Regex(DbValue.String("^a"))).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Regex: { String: "^a" } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_less_than", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_less_than(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { LessThan: 2 } } }], reverse: false } });
+    describe("where_key::greater_than", () => {
+        it("greater_than_search_from_where_key_greater_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThan: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_less_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_less_than_or_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { LessThanOrEqual: 2 } } }], reverse: false } });
+    describe("where_key::greater_than_or_equal", () => {
+        it("greater_than_or_equal_search_from_where_key_greater_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { GreaterThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_not_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_not_equal(2).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCount: { NotEqual: 2 } } }], reverse: false } });
+    describe("where_key::less_than", () => {
+        it("less_than_search_from_where_key_less_than_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThan: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_from_greater_than", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_from_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThan: 1 } } }], reverse: false } });
+    describe("where_key::less_than_or_equal", () => {
+        it("less_than_or_equal_search_from_where_key_less_than_or_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { LessThanOrEqual: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_from_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_from_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { GreaterThanOrEqual: 1 } } }], reverse: false } });
+    describe("where_key::not_equal", () => {
+        it("not_equal_search_from_where_key_not_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { NotEqual: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_from_less_than", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_from_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThan: 1 } } }], reverse: false } });
+    describe("where_key::contains", () => {
+        it("contains_search_from_where_key_contains_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").contains(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_from_less_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_from_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { LessThanOrEqual: 1 } } }], reverse: false } });
+    describe("where_key::starts_with", () => {
+        it("starts_with_search_from_where_key_starts_with_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").starts_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { StartsWith: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_from_not_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_from_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountFrom: { NotEqual: 1 } } }], reverse: false } });
+    describe("where_key::ends_with", () => {
+        it("ends_with_search_from_where_key_ends_with_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").ends_with(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { EndsWith: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_to_greater_than", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_to_greater_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThan: 1 } } }], reverse: false } });
+    describe("where_key::any", () => {
+        it("any_search_from_where_key_any_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").any(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Any: { I64: 1 } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_to_greater_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_to_greater_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { GreaterThanOrEqual: 1 } } }], reverse: false } });
+    describe("where_key::regex", () => {
+        it("regex_search_from_where_key_regex_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().key("k").regex("pattern").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Regex: { String: "pattern" } } } } }], reverse: false } });
+        });
     });
 
-    it("search_from_where_edge_count_to_less_than", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_to_less_than(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { LessThan: 1 } } }], reverse: false } });
-    });
+    describe("where_logic_operator::end_where", () => {
+        it("end_where_equal_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(1).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Equal: { I64: 1 } } } } }] } }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_to_less_than_or_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_to_less_than_or_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { LessThanOrEqual: 1 } } }], reverse: false } });
-    });
+        it("end_where_contains_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.Contains(DbValue.I64(1))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { I64: 1 } } } } }] } }], reverse: false } });
+        });
 
-    it("search_from_where_edge_count_to_not_equal", () => {
-        expect(QueryBuilder.search().from(1).where().edge_count_to_not_equal(1).query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { EdgeCountTo: { NotEqual: 1 } } }], reverse: false } });
-    });
+        it("end_where_contains_list_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.Contains(DbValue.VecI64([1, 2]))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Contains: { VecI64: [1, 2] } } } } }] } }], reverse: false } });
+        });
+
+        it("end_where_starts_with_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.StartsWith(DbValue.I64(1))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { StartsWith: { I64: 1 } } } } }] } }], reverse: false } });
+        });
+
+        it("end_where_ends_with_list_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.EndsWith(DbValue.VecI64([1, 2]))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { EndsWith: { VecI64: [1, 2] } } } } }] } }], reverse: false } });
+        });
 
-    it("search_from_where_key_regex", () => {
-        expect(QueryBuilder.search().from(1).where().key("k").regex("pattern").query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Regex: { String: "pattern" } } } } }], reverse: false } });
+        it("end_where_any_list_should_build_query", () => {
+            expect(QueryBuilder.search().from(1).where().node().or().where().edge().and().key("k").value(Comparison.Any(DbValue.VecI64([1, 2]))).end_where().query()).toEqual<QueryType>({ Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Node" }, { logic: "Or", modifier: "None", data: { Where: [{ logic: "And", modifier: "None", data: "Edge" }, { logic: "And", modifier: "None", data: { KeyValue: { key: { String: "k" }, value: { Any: { VecI64: [1, 2] } } } } }] } }], reverse: false } });
+        });
     });
 });

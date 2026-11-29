@@ -10,3 +10,24 @@ impl RemoveIds {
         self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::QueryIds;
+
+    mod remove_ids {
+        use super::*;
+
+        mod query {
+            use super::*;
+
+            #[test]
+            fn query_should_return_the_inner_query() {
+                let inner = RemoveQuery(QueryIds::Ids(vec![1.into()]));
+
+                assert_eq!(RemoveIds(inner.clone()).query(), inner);
+            }
+        }
+    }
+}

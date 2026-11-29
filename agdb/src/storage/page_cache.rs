@@ -217,13 +217,13 @@ impl PageCaches {
 
             if last - first < SHARDS as u64 {
                 for page in first..=last {
-                    if let Some(cache) = write(&self.shards[shard(page, active)]).as_mut() {
+                    for cache in write(&self.shards[shard(page, active)]).iter_mut() {
                         cache.remove(page);
                     }
                 }
             } else {
                 for cache in &self.shards[..active] {
-                    if let Some(cache) = write(cache).as_mut() {
+                    for cache in write(cache).iter_mut() {
                         cache.invalidate(pos, end);
                     }
                 }
@@ -575,30 +575,61 @@ mod tests {
     mod page_caches {
         use super::*;
 
-        fn file(byte: u8) -> impl Fn(u64, &mut [u8]) -> Result<(), DbError> {
+        fn source(
+            byte: Option<u8>,
+            write_during: Option<&PageCaches>,
+        ) -> impl Fn(u64, &mut [u8]) -> Result<(), DbError> + '_ {
             move |_, buffer: &mut [u8]| {
-                buffer.fill(byte);
-                Ok(())
-            }
-        }
+                if let Some(caches) = write_during {
+                    write(caches, 0, 1, false);
+                }
 
-        fn failing(_: u64, _: &mut [u8]) -> Result<(), DbError> {
-            Err(DbError::storage(
-                crate::DbErrorType::OutOfBounds,
-                "read failed".to_string(),
-            ))
+                match byte {
+                    Some(byte) => {
+                        buffer.fill(byte);
+                        Ok(())
+                    }
+                    None => Err(DbError::storage(
+                        crate::DbErrorType::OutOfBounds,
+                        "read failed".to_string(),
+                    )),
+                }
+            }
         }
 
         fn read(caches: &PageCaches, pos: u64, len: usize, byte: u8) -> Result<Vec<u8>, DbError> {
             let mut buffer = vec![0; len];
-            caches.read(pos, &mut buffer, file(byte))?;
-            Ok(buffer)
+            caches
+                .read(pos, &mut buffer, source(Some(byte), None))
+                .map(|()| buffer)
         }
 
         fn read_cached(caches: &PageCaches, pos: u64, len: usize) -> Result<Vec<u8>, DbError> {
             let mut buffer = vec![0; len];
-            caches.read(pos, &mut buffer, failing)?;
-            Ok(buffer)
+            caches
+                .read(pos, &mut buffer, source(None, None))
+                .map(|()| buffer)
+        }
+
+        fn write(caches: &PageCaches, pos: u64, end: u64, read_during: bool) {
+            caches.write(pos, end, || {
+                if read_during {
+                    read(caches, 0, 1, 7).unwrap();
+                }
+            });
+        }
+
+        mod default {
+            use super::*;
+
+            #[test]
+            fn default_should_be_inactive_like_new() {
+                let caches = PageCaches::default();
+
+                assert!(!caches.is_active());
+                assert_eq!(caches.shards.len(), SHARDS);
+                assert_eq!(caches.seq.load(Ordering::Acquire), 0);
+            }
         }
 
         mod set {
@@ -642,6 +673,26 @@ mod tests {
 
                 assert!(!caches.is_active());
                 assert!(read_cached(&caches, 0, 1).is_err());
+            }
+
+            #[test]
+            fn set_should_recover_poisoned_inactive_shards() {
+                let caches = PageCaches::new();
+                let _ = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let _guards: Vec<_> =
+                                caches.shards.iter().map(|s| s.write().unwrap()).collect();
+                            panic!("poison");
+                        })
+                        .join()
+                });
+                assert!(caches.shards.iter().all(RwLock::is_poisoned));
+
+                caches.set(Some(2 * CACHE_PAGE_SIZE));
+
+                assert!(caches.shards.iter().all(|s| !s.is_poisoned()));
+                assert!(caches.is_active());
             }
 
             #[test]
@@ -692,11 +743,41 @@ mod tests {
                 let caches = PageCaches::new();
                 caches.set(Some(CACHE_PAGE_SIZE));
 
-                caches.write(PAGE as u64, PAGE as u64 + 1, || {
-                    read(&caches, 0, 1, 7).unwrap()
-                });
+                write(&caches, PAGE as u64, PAGE as u64 + 1, true);
 
                 assert!(read_cached(&caches, 0, 1).is_err());
+            }
+
+            #[test]
+            fn read_with_write_during_file_read_should_not_cache_page() {
+                let caches = PageCaches::new();
+                caches.set(Some(CACHE_PAGE_SIZE));
+                let mut buffer = [0; 1];
+
+                caches
+                    .read(0, &mut buffer, source(Some(7), Some(&caches)))
+                    .unwrap();
+
+                assert_eq!(buffer, [7]);
+                assert!(read_cached(&caches, 0, 1).is_err());
+            }
+
+            #[test]
+            fn read_range_over_cached_and_missing_pages_should_read_only_missing() {
+                let caches = PageCaches::new();
+                caches.set(Some(4 * CACHE_PAGE_SIZE));
+                read(&caches, 0, 1, 1).unwrap();
+                read(&caches, 2 * PAGE as u64, 1, 3).unwrap();
+
+                assert!(read_cached(&caches, 0, 3 * PAGE).is_err());
+
+                assert_eq!(
+                    read(&caches, 0, 3 * PAGE, 9).unwrap()[PAGE..PAGE + 2],
+                    [9, 9]
+                );
+                assert_eq!(read_cached(&caches, 0, 1).unwrap(), vec![1]);
+                assert_eq!(read_cached(&caches, PAGE as u64, 1).unwrap(), vec![9]);
+                assert_eq!(read_cached(&caches, 2 * PAGE as u64, 1).unwrap(), vec![3]);
             }
 
             #[test]
@@ -723,7 +804,7 @@ mod tests {
                 caches.set(Some(4 * CACHE_PAGE_SIZE));
                 read(&caches, 0, 3 * PAGE, 7).unwrap();
 
-                assert_eq!(caches.write(PAGE as u64, PAGE as u64 + 1, || 5), 5);
+                write(&caches, PAGE as u64, PAGE as u64 + 1, false);
 
                 assert!(read_cached(&caches, 0, 1).is_ok());
                 assert!(read_cached(&caches, PAGE as u64, 1).is_err());
@@ -737,10 +818,34 @@ mod tests {
                 read(&caches, 0, 1, 7).unwrap();
                 read(&caches, 1000 * PAGE as u64, 1, 7).unwrap();
 
-                caches.write(500 * PAGE as u64, u64::MAX, || ());
+                write(&caches, 500 * PAGE as u64, u64::MAX, false);
 
                 assert!(read_cached(&caches, 0, 1).is_ok());
                 assert!(read_cached(&caches, 1000 * PAGE as u64, 1).is_err());
+            }
+
+            #[test]
+            fn write_without_cache_should_only_run_closure() {
+                let caches = PageCaches::new();
+                let seq = caches.seq.load(Ordering::Acquire);
+
+                write(&caches, 0, 1, true);
+
+                assert_eq!(caches.seq.load(Ordering::Acquire), seq);
+                assert!(!caches.is_active());
+            }
+
+            #[test]
+            fn write_should_make_seq_even_and_different() {
+                let caches = PageCaches::new();
+                caches.set(Some(CACHE_PAGE_SIZE));
+                let seq = caches.seq.load(Ordering::Acquire);
+
+                write(&caches, 0, 1, false);
+
+                let after = caches.seq.load(Ordering::Acquire);
+                assert_eq!(after % 2, 0);
+                assert_ne!(after, seq);
             }
 
             #[test]
@@ -749,7 +854,7 @@ mod tests {
                 caches.set(Some(CACHE_PAGE_SIZE));
                 read(&caches, 0, 1, 7).unwrap();
 
-                caches.write(10, 10, || ());
+                write(&caches, 10, 10, false);
 
                 assert!(read_cached(&caches, 0, 1).is_ok());
             }

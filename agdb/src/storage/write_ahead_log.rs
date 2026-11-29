@@ -129,7 +129,7 @@ impl<P: Platform> WriteAheadLog<P> {
         &mut self,
         pos: u64,
         size: u64,
-        value: &dyn Fn(&mut [u8]) -> Result<(), DbError>,
+        value: impl FnOnce(&mut [u8]) -> Result<(), DbError>,
     ) -> Result<&[u8], DbError> {
         let staged_len = self.staged.len();
         let value_start = self.stage_record(pos, size);
@@ -794,16 +794,22 @@ mod tests {
         mod stage_with {
             use super::*;
 
+            type Fill = fn(&mut [u8]) -> Result<(), DbError>;
+
             #[test]
             fn stage_with_should_stage_value_written_into_buffer() {
                 let platform = test_platform();
                 let mut wal = open(&platform);
 
                 let staged = wal
-                    .stage_with(1, 3, &|buffer| {
-                        buffer.copy_from_slice(&[1, 2, 3]);
-                        Ok(())
-                    })
+                    .stage_with(
+                        1,
+                        3,
+                        (|buffer| {
+                            buffer.copy_from_slice(&[1, 2, 3]);
+                            Ok(())
+                        }) as Fill,
+                    )
                     .unwrap()
                     .to_vec();
 
@@ -818,12 +824,16 @@ mod tests {
                 let platform = test_platform();
                 let mut wal = open(&platform);
 
-                let result = wal.stage_with(1, 3, &|_| {
-                    Err(DbError::storage(
-                        crate::DbErrorType::NotFound,
-                        "read failed",
-                    ))
-                });
+                let result = wal.stage_with(
+                    1,
+                    3,
+                    (|_| {
+                        Err(DbError::storage(
+                            crate::DbErrorType::NotFound,
+                            "read failed",
+                        ))
+                    }) as Fill,
+                );
 
                 assert_eq!(
                     result,

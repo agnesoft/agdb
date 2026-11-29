@@ -26,6 +26,7 @@ use crate::query::query_condition::QueryConditionLogic;
 use crate::query::query_condition::QueryConditionModifier;
 use crate::query::query_id::QueryId;
 use crate::storage::StorageSlice;
+use crate::storage::concurrent_root::SnapshotView;
 use crate::storage::pages::Reader;
 use crate::storage::pages::View;
 use crate::storage::pages::Writer;
@@ -37,7 +38,7 @@ use std::borrow::Cow;
 pub(crate) enum ReadView<'a, S: StorageData> {
     Committed(Reader<'a, S>),
     Writing(&'a Writer<'a, S>),
-    Concurrent(&'a dyn View),
+    Concurrent(SnapshotView<'a>),
 }
 
 impl<S: StorageData> View for ReadView<'_, S> {
@@ -596,5 +597,609 @@ impl<S: StorageData> Source for Transaction<'_, S> {
         }
 
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Comparison;
+    use crate::CountComparison;
+    use crate::DbImpl;
+    use crate::QueryBuilder;
+    use crate::query::query_condition::KeyValueComparison;
+    use crate::storage::any_storage::AnyStorageImpl;
+    use crate::storage::file_storage::FileStorageImpl;
+    use crate::storage::file_storage_memory_mapped::FileStorageMemoryMappedImpl;
+    use crate::storage::memory_storage::MemoryStorageImpl;
+    use crate::storage::root::Layout;
+    use crate::storage::root::Root;
+    use agplatform::Platform;
+    use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_fs::FsOp;
+    use agplatform::test_platform::test_platform;
+    use std::io::ErrorKind;
+    use std::sync::Arc;
+
+    const NAME: &str = "/db";
+
+    type Any = AnyStorageImpl<TestPlatform>;
+    type TestDb = DbImpl<Any>;
+    type Backend = fn(&Arc<TestPlatform>) -> Any;
+
+    fn memory(platform: &Arc<TestPlatform>) -> Any {
+        AnyStorageImpl::Memory(MemoryStorageImpl::with_platform(platform.clone(), NAME).unwrap())
+    }
+
+    fn file(platform: &Arc<TestPlatform>) -> Any {
+        AnyStorageImpl::File(FileStorageImpl::with_platform(platform.clone(), NAME).unwrap())
+    }
+
+    fn mapped(platform: &Arc<TestPlatform>) -> Any {
+        AnyStorageImpl::MemoryMapped(
+            FileStorageMemoryMappedImpl::with_platform(platform.clone(), NAME).unwrap(),
+        )
+    }
+
+    const BACKENDS: [Backend; 3] = [memory, file, mapped];
+
+    /// The nodes a (1), b (2), c (3) and d (4) with ("k", 4), ("k", 3),
+    /// ("k", 2) and ("k", 1) and the edges a to b (-1), a to c (-2), b to d
+    /// (-3) and c to d (-4).
+    fn diamond(backend: Backend) -> TestDb {
+        diamond_on(&Arc::new(test_platform()), backend)
+    }
+
+    fn diamond_on(platform: &Arc<TestPlatform>, backend: Backend) -> TestDb {
+        let db = DbImpl::with_data(backend(platform)).unwrap();
+        db.exec_mut(
+            QueryBuilder::insert()
+                .nodes()
+                .aliases(["a", "b", "c", "d"])
+                .values(vec![
+                    vec![("k", 4_i64).into()],
+                    vec![("k", 3_i64).into()],
+                    vec![("k", 2_i64).into()],
+                    vec![("k", 1_i64).into()],
+                ])
+                .query(),
+        )
+        .unwrap();
+        db.exec_mut(
+            QueryBuilder::insert()
+                .edges()
+                .from(["a", "a", "b", "c"])
+                .to(["b", "c", "d", "d"])
+                .query(),
+        )
+        .unwrap();
+        db
+    }
+
+    /// The `diamond` with the node e (5) after d by the edge -5, so that
+    /// the two paths to d continue as one.
+    fn converging(backend: Backend) -> TestDb {
+        let db = diamond(backend);
+        db.exec_mut(QueryBuilder::insert().nodes().aliases("e").query())
+            .unwrap();
+        db.exec_mut(QueryBuilder::insert().edges().from("d").to("e").query())
+            .unwrap();
+        db
+    }
+
+    /// Fails each read the `action` does on the file database, one at a
+    /// time, and checks that the failure is returned until the `action`
+    /// runs out of reads and returns what it returns without failures.
+    fn assert_read_failures(action: impl Fn(&TestDb) -> Result<Vec<DbId>, DbError>) {
+        let expected = action(&diamond_on(&Arc::new(test_platform()), file)).unwrap();
+        let mut failures = 0;
+
+        for nth in 0.. {
+            let platform = Arc::new(test_platform());
+            let db = diamond_on(&platform, file);
+            let mut results = vec![None; nth];
+            results.push(Some(ErrorKind::Other));
+            platform.fs().set_io_errors(FsOp::Read, NAME, results);
+
+            let result = action(&db);
+
+            platform.fs().clear_faults();
+
+            if let Ok(result) = result {
+                assert_eq!(result, expected, "read {nth} failed silently");
+                break;
+            }
+
+            failures += 1;
+        }
+
+        assert!(failures > 0, "the action should read");
+    }
+
+    fn key_above(value: i64) -> QueryCondition {
+        QueryCondition {
+            logic: QueryConditionLogic::And,
+            modifier: QueryConditionModifier::None,
+            data: QueryConditionData::KeyValue(KeyValueComparison {
+                key: "k".into(),
+                value: Comparison::GreaterThan(value.into()),
+            }),
+        }
+    }
+
+    fn not_beyond_key_above(value: i64) -> QueryCondition {
+        QueryCondition {
+            modifier: QueryConditionModifier::NotBeyond,
+            ..key_above(value)
+        }
+    }
+
+    fn not_beyond_edge() -> QueryCondition {
+        QueryCondition {
+            logic: QueryConditionLogic::And,
+            modifier: QueryConditionModifier::NotBeyond,
+            data: QueryConditionData::Edge,
+        }
+    }
+
+    mod read_view {
+        use super::*;
+
+        mod view {
+            use super::*;
+
+            mod len {
+                use super::*;
+
+                #[test]
+                fn len_committed_should_be_the_length_of_the_storage() {
+                    let root =
+                        Root::open(memory(&Arc::new(test_platform())), Layout::default()).unwrap();
+                    let (reader, meta) = root.read().unwrap();
+
+                    let transaction = Transaction::new(ReadView::Committed(reader), meta);
+
+                    assert_eq!(transaction.view.len(), root.storage().len());
+                }
+
+                #[test]
+                fn len_should_be_the_length_of_the_pages_on_every_backend() {
+                    for backend in BACKENDS {
+                        let db = diamond(backend);
+
+                        let read = db.transaction(|t| Ok::<_, DbError>(t.view.len())).unwrap();
+                        let written = db
+                            .transaction_mut(|t| Ok::<_, DbError>(t.read().view.len()))
+                            .unwrap();
+
+                        assert!(0 < read);
+                        assert_eq!(read, written);
+                    }
+                }
+            }
+        }
+    }
+
+    mod transaction {
+        use super::*;
+
+        mod alias {
+            use super::*;
+
+            #[test]
+            fn alias_missing_should_fail() {
+                let db = diamond(file);
+
+                let err = db.transaction(|t| t.alias(DbId(-1))).unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::NotFound);
+            }
+        }
+
+        mod edge_count {
+            use super::*;
+
+            #[test]
+            fn edge_count_of_an_edge_should_be_zero() {
+                for backend in BACKENDS {
+                    let db = diamond(backend);
+
+                    let counts = db
+                        .transaction(|t| {
+                            Ok::<_, DbError>((
+                                t.edge_count(DbId(1), true, true).unwrap(),
+                                t.edge_count(DbId(4), false, true).unwrap(),
+                                t.edge_count(DbId(-1), true, true).unwrap(),
+                            ))
+                        })
+                        .unwrap();
+
+                    assert_eq!(counts, (2, 2, 0));
+                }
+            }
+        }
+
+        mod search_from {
+            use super::*;
+
+            #[test]
+            fn search_from_read_failure_should_return_error() {
+                for algorithm in [
+                    SearchQueryAlgorithm::BreadthFirst,
+                    SearchQueryAlgorithm::DepthFirst,
+                    SearchQueryAlgorithm::Index,
+                ] {
+                    for (limit, offset) in [(0, 0), (3, 0), (0, 2), (2, 1)] {
+                        for conditions in [
+                            vec![key_above(1)],
+                            vec![not_beyond_key_above(1)],
+                            vec![not_beyond_key_above(2)],
+                            vec![not_beyond_key_above(3)],
+                            vec![not_beyond_edge()],
+                        ] {
+                            assert_read_failures(|db| {
+                                db.transaction(|t| {
+                                    t.search_from(DbId(1), algorithm, limit, offset, &conditions)
+                                })
+                            });
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn search_from_limit_and_offset_should_slice_the_unlimited_result() {
+                for backend in BACKENDS {
+                    let db = diamond(backend);
+
+                    for algorithm in [
+                        SearchQueryAlgorithm::BreadthFirst,
+                        SearchQueryAlgorithm::DepthFirst,
+                        SearchQueryAlgorithm::Index,
+                    ] {
+                        let (all, sliced) = db
+                            .transaction(|t| {
+                                let all = t.search_from(DbId(1), algorithm, 0, 0, &vec![]).unwrap();
+                                let mut sliced = vec![];
+
+                                for (limit, offset) in [(0, 0), (3, 0), (0, 2), (2, 1)] {
+                                    sliced.push(
+                                        t.search_from(DbId(1), algorithm, limit, offset, &vec![])
+                                            .unwrap(),
+                                    );
+                                }
+
+                                Ok::<_, DbError>((all, sliced))
+                            })
+                            .unwrap();
+
+                        assert_eq!(all.len(), 8, "{algorithm:?}");
+                        assert_eq!(sliced[0], all);
+                        assert_eq!(sliced[1], all[..3]);
+                        assert_eq!(sliced[2], all[2..]);
+                        assert_eq!(sliced[3], all[1..3]);
+                    }
+                }
+            }
+        }
+
+        mod search_to {
+            use super::*;
+
+            #[test]
+            fn search_to_read_failure_should_return_error() {
+                for algorithm in [
+                    SearchQueryAlgorithm::BreadthFirst,
+                    SearchQueryAlgorithm::DepthFirst,
+                ] {
+                    for (limit, offset) in [(0, 0), (3, 0), (0, 2), (2, 1)] {
+                        for conditions in [
+                            vec![key_above(1)],
+                            vec![not_beyond_key_above(1)],
+                            vec![not_beyond_key_above(2)],
+                            vec![not_beyond_key_above(3)],
+                            vec![not_beyond_edge()],
+                        ] {
+                            assert_read_failures(|db| {
+                                db.transaction(|t| {
+                                    t.search_to(DbId(4), algorithm, limit, offset, &conditions)
+                                })
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        mod search_from_to {
+            use super::*;
+
+            #[test]
+            fn search_from_to_converging_paths_should_visit_each_node_once() {
+                for backend in BACKENDS {
+                    let db = converging(backend);
+
+                    let path = db
+                        .transaction(|t| t.search_from_to(DbId(1), DbId(5), &vec![]))
+                        .unwrap();
+
+                    assert_eq!(path.len(), 7);
+                    assert_eq!((path[0], path[6]), (DbId(1), DbId(5)));
+                }
+            }
+
+            #[test]
+            fn search_from_to_read_failure_should_return_error() {
+                for conditions in [vec![], vec![key_above(1)], vec![not_beyond_key_above(2)]] {
+                    assert_read_failures(|db| {
+                        db.transaction(|t| t.search_from_to(DbId(1), DbId(4), &conditions))
+                    });
+                }
+            }
+        }
+
+        mod search_to_from {
+            use super::*;
+
+            #[test]
+            fn search_to_from_converging_paths_should_run_from_origin_to_destination() {
+                for backend in BACKENDS {
+                    let db = converging(backend);
+
+                    let path = db
+                        .transaction(|t| t.search_to_from(DbId(1), DbId(5), &vec![]))
+                        .unwrap();
+
+                    assert_eq!(path.len(), 7);
+                    assert_eq!((path[0], path[6]), (DbId(1), DbId(5)));
+                }
+            }
+
+            #[test]
+            fn search_to_from_read_failure_should_return_error() {
+                for conditions in [vec![], vec![key_above(1)], vec![not_beyond_key_above(2)]] {
+                    assert_read_failures(|db| {
+                        db.transaction(|t| t.search_to_from(DbId(1), DbId(4), &conditions))
+                    });
+                }
+            }
+        }
+
+        mod evaluate_condition {
+            use super::*;
+
+            fn holds(db: &TestDb, id: i64, distance: u64, data: QueryConditionData) -> bool {
+                db.transaction(|t| t.evaluate_condition(DbId(id), distance, &data))
+                    .unwrap()
+                    .is_true()
+            }
+
+            fn condition(logic: QueryConditionLogic, data: QueryConditionData) -> QueryCondition {
+                QueryCondition {
+                    logic,
+                    modifier: QueryConditionModifier::None,
+                    data,
+                }
+            }
+
+            #[test]
+            fn evaluate_condition_should_match_the_element_kind_and_values() {
+                for backend in BACKENDS {
+                    let db = diamond(backend);
+
+                    for id in [1, 2, 3, 4, -1, -2, -3, -4] {
+                        let node = 0 < id;
+                        let out =
+                            u64::from(id == 1 || id == 2 || id == 3) * if id == 1 { 2 } else { 1 };
+                        let into = u64::from(id != 1) * if id == 4 { 2 } else { 1 };
+                        let key = 5 - id.max(0);
+                        let ids = [DbId(id), DbId(3)];
+
+                        assert_eq!(holds(&db, id, 0, QueryConditionData::Node), node);
+                        assert_eq!(holds(&db, id, 0, QueryConditionData::Edge), !node);
+                        assert_eq!(
+                            holds(
+                                &db,
+                                id,
+                                0,
+                                QueryConditionData::EdgeCount(CountComparison::Equal(out + into))
+                            ),
+                            node
+                        );
+                        assert_eq!(
+                            holds(
+                                &db,
+                                id,
+                                0,
+                                QueryConditionData::EdgeCountFrom(CountComparison::Equal(out))
+                            ),
+                            node
+                        );
+                        assert_eq!(
+                            holds(
+                                &db,
+                                id,
+                                0,
+                                QueryConditionData::EdgeCountTo(CountComparison::Equal(into))
+                            ),
+                            node
+                        );
+                        assert!(holds(
+                            &db,
+                            id,
+                            0,
+                            QueryConditionData::Ids(ids.iter().map(|id| (*id).into()).collect())
+                        ));
+                        assert_eq!(
+                            holds(&db, id, 0, QueryConditionData::Ids(vec!["c".into()])),
+                            id == 3
+                        );
+                        assert_eq!(
+                            holds(
+                                &db,
+                                id,
+                                0,
+                                QueryConditionData::KeyValue(KeyValueComparison {
+                                    key: "k".into(),
+                                    value: Comparison::Equal(key.into()),
+                                })
+                            ),
+                            node
+                        );
+                        assert_eq!(
+                            holds(&db, id, 0, QueryConditionData::Keys(vec!["k".into()])),
+                            node
+                        );
+                        assert!(!holds(
+                            &db,
+                            id,
+                            0,
+                            QueryConditionData::Ids(vec!["missing".into()])
+                        ));
+                    }
+                }
+            }
+
+            #[test]
+            fn evaluate_condition_nested_where_should_apply_the_group() {
+                let db = diamond(file);
+                let group = QueryConditionData::Where(vec![
+                    condition(QueryConditionLogic::And, QueryConditionData::Node),
+                    condition(
+                        QueryConditionLogic::And,
+                        QueryConditionData::KeyValue(KeyValueComparison {
+                            key: "k".into(),
+                            value: Comparison::GreaterThan(2_i64.into()),
+                        }),
+                    ),
+                ]);
+
+                let matching = [1, 2, 3, 4, -1]
+                    .into_iter()
+                    .filter(|id| holds(&db, *id, 0, group.clone()))
+                    .collect::<Vec<_>>();
+
+                assert_eq!(matching, vec![1, 2]);
+            }
+
+            #[test]
+            fn evaluate_condition_distance_should_compare_the_distance() {
+                let db = diamond(file);
+
+                let controls = (0..4)
+                    .map(|distance| {
+                        db.transaction(|t| {
+                            t.evaluate_condition(
+                                DbId(1),
+                                distance,
+                                &QueryConditionData::Distance(CountComparison::LessThanOrEqual(1)),
+                            )
+                        })
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+
+                assert_eq!(
+                    controls,
+                    vec![
+                        SearchControl::Continue(true),
+                        SearchControl::Continue(true),
+                        SearchControl::Stop(false),
+                        SearchControl::Stop(false)
+                    ]
+                );
+            }
+        }
+
+        mod evaluate_conditions {
+            use super::*;
+
+            #[test]
+            fn evaluate_conditions_should_combine_the_logic_and_modifiers() {
+                let db = diamond(file);
+                let node = QueryConditionData::Node;
+                let leaf = QueryConditionData::EdgeCountFrom(CountComparison::Equal(0));
+                let eval = |id: i64, distance: u64, conditions: Vec<QueryCondition>| {
+                    db.transaction(|t| t.evaluate_conditions(DbId(id), distance, &conditions))
+                        .unwrap()
+                };
+                let with = |logic, modifier, data: &QueryConditionData| QueryCondition {
+                    logic,
+                    modifier,
+                    data: data.clone(),
+                };
+
+                let node_and_not_leaf = vec![
+                    with(
+                        QueryConditionLogic::And,
+                        QueryConditionModifier::None,
+                        &node,
+                    ),
+                    with(QueryConditionLogic::And, QueryConditionModifier::Not, &leaf),
+                ];
+                let edge_or_leaf = vec![
+                    with(QueryConditionLogic::And, QueryConditionModifier::Not, &node),
+                    with(QueryConditionLogic::Or, QueryConditionModifier::None, &leaf),
+                ];
+                let not_beyond = vec![with(
+                    QueryConditionLogic::And,
+                    QueryConditionModifier::NotBeyond,
+                    &leaf,
+                )];
+                let beyond = vec![with(
+                    QueryConditionLogic::And,
+                    QueryConditionModifier::Beyond,
+                    &leaf,
+                )];
+
+                assert!(eval(1, 0, node_and_not_leaf.clone()).is_true());
+                assert!(!eval(4, 0, node_and_not_leaf).is_true());
+                assert!(eval(-1, 0, edge_or_leaf.clone()).is_true());
+                assert!(eval(4, 0, edge_or_leaf.clone()).is_true());
+                assert!(!eval(1, 0, edge_or_leaf).is_true());
+                assert_eq!(eval(4, 1, not_beyond.clone()), SearchControl::Stop(true));
+                assert_eq!(eval(1, 1, not_beyond), SearchControl::Continue(true));
+                assert_eq!(eval(1, 1, beyond.clone()), SearchControl::Stop(true));
+                assert_eq!(eval(1, 0, beyond.clone()), SearchControl::Continue(true));
+                assert_eq!(eval(4, 1, beyond), SearchControl::Continue(true));
+                assert!(eval(1, 0, vec![]).is_true());
+            }
+
+            #[test]
+            fn evaluate_conditions_should_combine_logic_left_to_right_without_precedence() {
+                // GIVEN node 1 that is a node and not a leaf
+                let db = diamond(file);
+                let node = QueryConditionData::Node;
+                let edge = QueryConditionData::Edge;
+                let with = |logic, data: &QueryConditionData| QueryCondition {
+                    logic,
+                    modifier: QueryConditionModifier::None,
+                    data: data.clone(),
+                };
+
+                // WHEN `node OR edge AND edge` is evaluated
+                let or_and = vec![
+                    with(QueryConditionLogic::And, &node),
+                    with(QueryConditionLogic::Or, &edge),
+                    with(QueryConditionLogic::And, &edge),
+                ];
+                // AND `node AND edge OR node` is evaluated
+                let and_or = vec![
+                    with(QueryConditionLogic::And, &node),
+                    with(QueryConditionLogic::And, &edge),
+                    with(QueryConditionLogic::Or, &node),
+                ];
+                let eval = |conditions: &[QueryCondition]| {
+                    db.transaction(|t| t.evaluate_conditions(DbId(1), 0, conditions))
+                        .unwrap()
+                        .is_true()
+                };
+
+                // THEN `(node OR edge) AND edge` is false, `AND` does not bind tighter
+                assert!(!eval(&or_and));
+                // AND `(node AND edge) OR node` is true
+                assert!(eval(&and_or));
+            }
+        }
     }
 }

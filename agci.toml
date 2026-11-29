@@ -36,6 +36,8 @@
 #   group = "<name>"              Check with the other projects of the group in one job per OS.
 #   coverage = false              cargo: the coverage check only runs the tests (named test),
 #                                 otherwise they must cover all lines, regions and functions.
+#   coverage_with = [...]         cargo: other packages whose sources count in the coverage and
+#                                 whose tests run with it (e.g. the proc-macro crate).
 #   feature_combinations = [...]  cargo: also lint each one with --no-default-features (the
 #                                 checks use --all-features).
 
@@ -71,6 +73,17 @@ dependencies = ["agdb_server", "composer.json"]
 [projects."agdb_api/typescript"]
 add_toolchains = ["rust"]
 dependencies = ["agdb_server"]
+
+[projects.agdb]
+os = ["linux", "windows"]
+coverage = true
+coverage_with = ["agdb_derive"]
+checks = ["format", "lint", "testcheck", "doc", "examples", "bench", "coverage"]
+
+[projects.agdb_derive]
+os = ["linux", "windows"]
+checks = ["format", "lint", "testcheck", "doc", "coverage"]
+coverage = false
 
 [projects.agdb_benchmark]
 dependencies = ["agdb_server"]

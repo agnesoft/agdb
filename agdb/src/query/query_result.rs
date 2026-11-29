@@ -45,65 +45,195 @@ impl<T: DbType<ValueType = T>> TryInto<Vec<T>> for QueryResult {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
+    use crate::DbKeyValue;
+    use crate::QueryId;
+    use crate::query::test_helpers::*;
 
-    #[test]
-    fn derived_from_debug() {
-        let _ = format!("{:?}", QueryResult::default());
+    struct S {
+        k: i64,
     }
 
-    #[cfg(feature = "derive")]
-    #[test]
-    fn serialize() {
-        use crate::utilities::serialize::Serialize;
+    impl DbType for S {
+        type ValueType = S;
 
-        let result = QueryResult {
+        fn db_id(&self) -> Option<QueryId> {
+            None
+        }
+
+        fn db_keys() -> Vec<crate::DbValue> {
+            vec!["k".into()]
+        }
+
+        fn from_db_element(element: &DbElement) -> Result<Self::ValueType, DbError> {
+            Ok(Self {
+                k: element.values[0].value.to_i64()?,
+            })
+        }
+
+        fn to_db_values(&self) -> Vec<DbKeyValue> {
+            vec![("k", self.k).into()]
+        }
+    }
+
+    fn element(id: i64, values: Vec<DbKeyValue>) -> DbElement {
+        DbElement {
+            id: DbId(id),
+            from: DbId(2),
+            to: DbId(3),
+            values,
+        }
+    }
+
+    fn result() -> QueryResult {
+        QueryResult {
             result: 2,
-            elements: vec![DbElement {
-                id: DbId(1),
-                from: DbId(2),
-                to: DbId(3),
-                values: vec![("key", vec![1_u8, 2]).into()],
-            }],
-        };
-        let bytes = result.serialize();
-
-        assert_eq!(bytes.len() as u64, result.serialized_size());
-        assert_eq!(QueryResult::deserialize(&bytes).unwrap(), result);
+            elements: vec![element(1, vec![("k", 5).into()]), element(-2, vec![])],
+        }
     }
 
-    #[test]
-    fn derived_from_clone() {
-        let result = QueryResult::default();
-        let other = result.clone();
-        assert_eq!(result, other);
-    }
+    mod query_result {
+        use super::*;
 
-    #[test]
-    fn derived_from_partial_eq() {
-        assert_eq!(QueryResult::default(), QueryResult::default());
-    }
+        #[test]
+        fn query_result_should_clone_compare_order_and_debug_print() {
+            let left = QueryResult::default();
+            let right = QueryResult {
+                result: 1,
+                elements: vec![],
+            };
 
-    #[test]
-    fn derived_from_partial_ord() {
-        let result = QueryResult {
-            result: 0,
-            elements: vec![],
-        };
-        let other = QueryResult {
-            result: 1,
-            elements: vec![],
-        };
+            derives(result(), left.clone());
+            assert!(left < right);
+            assert_eq!(left.cmp(&left), std::cmp::Ordering::Equal);
+            assert_eq!(left.cmp(&right), std::cmp::Ordering::Less);
+            assert_eq!(right.partial_cmp(&left), Some(std::cmp::Ordering::Greater));
+            assert!(format!("{left:?}").starts_with("QueryResult { result: 0"));
+        }
 
-        assert!(result < other);
-    }
+        #[test]
+        fn query_result_should_order_by_result_then_elements() {
+            let left = QueryResult {
+                result: 1,
+                elements: vec![element(1, vec![])],
+            };
+            let right = QueryResult {
+                result: 1,
+                elements: vec![element(2, vec![])],
+            };
 
-    #[test]
-    fn derived_from_ord() {
-        assert_eq!(
-            QueryResult::default().cmp(&QueryResult::default()),
-            std::cmp::Ordering::Equal
-        );
+            assert!(left < right);
+        }
+
+        #[test]
+        fn query_result_default_should_be_empty() {
+            let result = QueryResult::default();
+
+            assert_eq!(result.result, 0);
+            assert!(result.elements.is_empty());
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn query_result_should_round_trip_through_agdb_serialize() {
+            agdb_round_trip(&QueryResult::default());
+            agdb_round_trip(&result());
+            agdb_round_trip(&QueryResult {
+                result: u64::MAX,
+                elements: vec![element(i64::MIN, vec![("key", vec![1_u8, 2]).into()])],
+            });
+        }
+
+        #[cfg(feature = "derive")]
+        #[test]
+        fn query_result_deserialize_truncated_bytes_should_fail() {
+            let bytes = crate::AgdbSerialize::serialize(&result());
+
+            assert!(<QueryResult as crate::AgdbSerialize>::deserialize(&bytes[..4]).is_err());
+            assert!(<QueryResult as crate::AgdbSerialize>::deserialize(&[]).is_err());
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn query_result_should_round_trip_through_serde() {
+            serde_round_trip(&QueryResult::default());
+            serde_round_trip(&result());
+        }
+
+        #[test]
+        fn query_result_test_type_should_describe_itself() {
+            let value = S { k: 3 };
+
+            assert_eq!(value.db_id(), None);
+            assert_eq!(S::db_keys(), vec!["k".into()]);
+            assert_eq!(value.to_db_values(), vec![("k", 3).into()]);
+        }
+
+        mod ids {
+            use super::*;
+
+            #[test]
+            fn ids_should_list_element_ids_in_order() {
+                assert_eq!(result().ids(), vec![DbId(1), DbId(-2)]);
+            }
+
+            #[test]
+            fn ids_empty_should_be_empty() {
+                assert_eq!(QueryResult::default().ids(), vec![]);
+            }
+
+            #[test]
+            fn ids_should_ignore_result_count() {
+                let mut result = result();
+                result.result = 99;
+
+                assert_eq!(result.ids().len(), 2);
+            }
+        }
+
+        mod try_into {
+            use super::*;
+
+            #[test]
+            fn try_into_should_convert_each_element() {
+                let result = QueryResult {
+                    result: 2,
+                    elements: vec![
+                        element(1, vec![("k", 1).into()]),
+                        element(2, vec![("k", i64::MIN).into()]),
+                    ],
+                };
+
+                let values: Vec<S> = result.try_into().unwrap();
+
+                assert_eq!(
+                    values.iter().map(|s| s.k).collect::<Vec<_>>(),
+                    vec![1, i64::MIN]
+                );
+            }
+
+            #[test]
+            fn try_into_empty_should_be_empty() {
+                let values: Vec<S> = QueryResult::default().try_into().unwrap();
+
+                assert!(values.is_empty());
+            }
+
+            #[test]
+            fn try_into_failed_element_should_fail() {
+                let result = QueryResult {
+                    result: 2,
+                    elements: vec![
+                        element(1, vec![("k", 1).into()]),
+                        element(2, vec![("k", "text").into()]),
+                    ],
+                };
+
+                let values: Result<Vec<S>, DbError> = result.try_into();
+
+                assert!(values.is_err());
+            }
+        }
     }
 }

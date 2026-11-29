@@ -367,10 +367,17 @@ class ClusterStatus implements \JsonSerializable
  * by `key()` condition. Supports
  * the usual set of named comparisons: `==, !=, <, <=, >, >=`
  * plus `contains()`, `any()`, `starts_with()` and `ends_with()`.
- * The comparisons are type strict except for the `contains`
- * and `any` comparisons which allow vectorized version of the
- * base type. `contains` uses universal (AND) semantics while
- * `any` uses existential (OR) semantics.
+ * The type of the operand (the value in the query) decides the type
+ * of the comparison: the stored value is converted to it with the
+ * lossless conversions of `DbValue` (`i64` <-> `u64`, `i64`/`u64` to
+ * `f64` only within +-2^53, element by element for vectors) and then
+ * compared within that type. When the stored value cannot be converted
+ * (e.g. a negative `i64` to `u64`, an `f64` to an integer, a `string`
+ * to a number) every comparison is `false` except `!=` which is always
+ * the negation of `==` and so `true`. The key is never converted.
+ * The `contains`, `any`, `starts_with` and `ends_with` comparisons also
+ * allow the vectorized version of the base type. `contains` uses
+ * universal (AND) semantics while `any` uses existential (OR) semantics.
  *
  * @phpstan-sealed Comparison_Equal|Comparison_GreaterThan|Comparison_GreaterThanOrEqual|Comparison_LessThan|Comparison_LessThanOrEqual|Comparison_NotEqual|Comparison_Contains|Comparison_StartsWith|Comparison_EndsWith|Comparison_Any|Comparison_Regex
  */
@@ -1355,6 +1362,12 @@ class InsertAliasesQuery implements \JsonSerializable
  * of `values` still apply and the search yield or static list must
  * have equal length to the `values` (or the `Single` variant must
  * be used).
+ *
+ * If `from` or `to` resolves to no nodes (e.g. an empty list or a search
+ * that found nothing) and `ids` is empty the query succeeds and inserts
+ * nothing, so "search and insert if found" needs no transaction logic. Only
+ * `QueryValues::Multi` with values that do not match the (zero) count still
+ * fails.
  *
  * The result will contain number of edges inserted or updated and elements
  * with their ids, origin and destination, but no properties.
@@ -2639,7 +2652,12 @@ enum SearchQueryAlgorithm: string
     case DepthFirst = "DepthFirst";
     /**
      * Bypasses the graph traversal and inspects only the index specified
-     * as the first condition (key).
+     * as the first condition (key). That condition must be an equality
+     * (`Comparison::Equal`) of a key value, other comparisons are rejected.
+     * The lookup also finds the values that the equality converts to the
+     * type of the operand (e.g. a stored `u64` 5 for the `i64` 5), exactly
+     * as the scan with the same condition would. The remaining conditions
+     * filter the found elements.
      */
     case Index = "Index";
     /**

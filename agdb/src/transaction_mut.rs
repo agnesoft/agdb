@@ -485,3 +485,448 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BitwiseOp;
+    use crate::DbImpl;
+    use crate::QueryBuilder;
+    use crate::StorageConfig;
+    use crate::storage::DEFAULT_OVERLAY_LIMIT;
+    use crate::storage::any_storage::AnyStorageImpl;
+    use crate::storage::file_storage::FileStorageImpl;
+    use crate::storage::file_storage_memory_mapped::FileStorageMemoryMappedImpl;
+    use crate::storage::memory_storage::MemoryStorageImpl;
+    use agplatform::Platform;
+    use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_fs::FsOp;
+    use agplatform::test_platform::test_platform;
+    use std::io::ErrorKind;
+    use std::sync::Arc;
+
+    const NAME: &str = "/db";
+
+    type Any = AnyStorageImpl<TestPlatform>;
+    type TestDb = DbImpl<Any>;
+    type Backend = fn(&Arc<TestPlatform>) -> Any;
+
+    fn memory(platform: &Arc<TestPlatform>) -> Any {
+        AnyStorageImpl::Memory(MemoryStorageImpl::with_platform(platform.clone(), NAME).unwrap())
+    }
+
+    fn file(platform: &Arc<TestPlatform>) -> Any {
+        AnyStorageImpl::File(FileStorageImpl::with_platform(platform.clone(), NAME).unwrap())
+    }
+
+    fn mapped(platform: &Arc<TestPlatform>) -> Any {
+        AnyStorageImpl::MemoryMapped(
+            FileStorageMemoryMappedImpl::with_platform(platform.clone(), NAME).unwrap(),
+        )
+    }
+
+    const BACKENDS: [Backend; 3] = [memory, file, mapped];
+
+    fn config(overlay_limit: u64) -> StorageConfig {
+        StorageConfig {
+            sync_mode: SyncMode::None,
+            overlay_limit,
+            memory_limit: None,
+        }
+    }
+
+    /// The nodes "a" (1) with ("k", 1), ("s", "x"), ("l", [1, 2]) and "b"
+    /// (2), the edge -3 from "a" to "b" and the "k" index.
+    fn graph(platform: &Arc<TestPlatform>, backend: Backend) -> TestDb {
+        let db = DbImpl::with_data(backend(platform)).unwrap();
+        db.exec_mut(QueryBuilder::insert().index("k").query())
+            .unwrap();
+        db.exec_mut(
+            QueryBuilder::insert()
+                .nodes()
+                .aliases(["a", "b"])
+                .values(vec![
+                    vec![
+                        ("k", 1_i64).into(),
+                        ("s", "x").into(),
+                        ("l", vec![1_i64, 2]).into(),
+                    ],
+                    vec![],
+                ])
+                .query(),
+        )
+        .unwrap();
+        db.exec_mut(QueryBuilder::insert().edges().from("a").to("b").query())
+            .unwrap();
+        db
+    }
+
+    /// Everything the database holds: the elements with their values and
+    /// aliases, and the indexes.
+    fn dump(db: &TestDb) -> (Vec<DbElement>, Vec<DbElement>, QueryResult) {
+        let ids = db
+            .exec(QueryBuilder::search().elements().query())
+            .unwrap()
+            .ids();
+
+        (
+            db.exec(QueryBuilder::select().ids(ids.clone()).query())
+                .unwrap()
+                .elements,
+            db.exec(QueryBuilder::select().aliases().query())
+                .unwrap()
+                .elements,
+            db.exec(QueryBuilder::select().indexes().query()).unwrap(),
+        )
+    }
+
+    fn amend(
+        db: &TestDb,
+        key: &str,
+        value: impl Into<DbValue>,
+        amend: &Amend,
+    ) -> Result<bool, DbError> {
+        let key_value = DbKeyValue::from((key, value.into()));
+        db.transaction_mut(|t| t.amend_key_value(DbId(1), &key_value, amend))
+    }
+
+    fn value_of(db: &TestDb, key: &str) -> Option<DbValue> {
+        db.transaction(|t| t.value(DbId(1), &key.into())).unwrap()
+    }
+
+    /// Fails each read the `action` does, one at a time, and checks that
+    /// the failure is returned until the `action` runs out of reads.
+    fn assert_read_failures(action: impl Fn(&TestDb) -> Result<bool, DbError>) {
+        let mut failures = 0;
+
+        for nth in 0.. {
+            let platform = Arc::new(test_platform());
+            let db = graph(&platform, file);
+            let mut results = vec![None; nth];
+            results.push(Some(ErrorKind::Other));
+            platform.fs().set_io_errors(FsOp::Read, NAME, results);
+
+            let result = action(&db);
+
+            platform.fs().clear_faults();
+
+            if result.is_ok() {
+                break;
+            }
+
+            failures += 1;
+        }
+
+        assert!(failures > 0, "the action should read");
+    }
+
+    /// The node 2 with the alias 5 that is not a string.
+    fn corrupted(platform: &Arc<TestPlatform>, backend: Backend) -> TestDb {
+        let db = graph(platform, backend);
+        let alias = DbValue::from(5_i64);
+
+        db.transaction_mut(|t| {
+            let root = &mut t.root;
+            KeyValues(&root.meta.graph)
+                .set(
+                    &mut root.view,
+                    &mut root.meta.alloc,
+                    &mut root.meta.keys,
+                    DbId(2),
+                    ALIAS,
+                    &alias,
+                )
+                .unwrap();
+            root.meta
+                .indexes
+                .insert(&mut root.view, &mut root.meta.alloc, ALIAS, &alias, DbId(2))
+                .unwrap();
+            Ok::<(), DbError>(())
+        })
+        .unwrap();
+
+        db
+    }
+
+    mod transaction_mut {
+        use super::*;
+
+        mod read {
+            use super::*;
+
+            #[test]
+            fn read_alias_not_a_string_should_fail_every_alias_lookup() {
+                for backend in BACKENDS {
+                    let db = corrupted(&Arc::new(test_platform()), backend);
+
+                    assert!(db.transaction(|t| t.find_alias(DbId(2))).is_err());
+                    assert!(db.transaction(|t| t.alias(DbId(2))).is_err());
+                    assert!(db.transaction(|t| t.aliases()).is_err());
+                    assert_eq!(db.transaction(|t| t.alias(DbId(1))).unwrap(), "a");
+                }
+            }
+        }
+
+        mod amend_key_value {
+            use super::*;
+
+            #[test]
+            fn amend_key_value_add_should_merge_into_the_existing_value() {
+                for backend in BACKENDS {
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    assert!(amend(&db, "k", 4_i64, &Amend::Add).unwrap());
+                    assert!(amend(&db, "s", "yz", &Amend::Add).unwrap());
+
+                    assert_eq!(value_of(&db, "k"), Some(5_i64.into()));
+                    assert_eq!(value_of(&db, "s"), Some("xyz".into()));
+                }
+            }
+
+            #[test]
+            fn amend_key_value_remove_should_take_from_the_existing_value() {
+                for backend in BACKENDS {
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    assert!(amend(&db, "l", 2_i64, &Amend::Remove).unwrap());
+
+                    assert_eq!(value_of(&db, "l"), Some(vec![1_i64].into()));
+                }
+            }
+
+            #[test]
+            fn amend_key_value_bitwise_should_combine_with_the_existing_value() {
+                for backend in BACKENDS {
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    assert!(amend(&db, "k", 3_i64, &Amend::AddBitwise(BitwiseOp::Or)).unwrap());
+                    assert_eq!(value_of(&db, "k"), Some(3_i64.into()));
+
+                    assert!(amend(&db, "k", 1_i64, &Amend::RemoveBitwise(BitwiseOp::Xor)).unwrap());
+                    assert_eq!(value_of(&db, "k"), Some(2_i64.into()));
+                }
+            }
+
+            #[test]
+            fn amend_key_value_missing_key_should_insert_only_when_adding() {
+                for backend in BACKENDS {
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    assert!(!amend(&db, "new", 1_i64, &Amend::Remove).unwrap());
+                    assert!(
+                        !amend(&db, "new", 1_i64, &Amend::RemoveBitwise(BitwiseOp::And)).unwrap()
+                    );
+                    assert_eq!(value_of(&db, "new"), None);
+
+                    assert!(amend(&db, "new", 1_i64, &Amend::Add).unwrap());
+                    assert!(amend(&db, "other", 2_i64, &Amend::AddBitwise(BitwiseOp::Or)).unwrap());
+
+                    assert_eq!(value_of(&db, "new"), Some(1_i64.into()));
+                    assert_eq!(value_of(&db, "other"), Some(2_i64.into()));
+                }
+            }
+
+            #[test]
+            fn amend_key_value_mismatched_value_should_fail_and_keep_the_value() {
+                for backend in BACKENDS {
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    for (key, value, op) in [
+                        ("s", DbValue::from(1_i64), Amend::Add),
+                        ("k", "x".into(), Amend::Add),
+                        ("s", 1_i64.into(), Amend::Remove),
+                        ("k", "x".into(), Amend::Remove),
+                        ("s", 1_i64.into(), Amend::AddBitwise(BitwiseOp::And)),
+                        ("s", 1_i64.into(), Amend::RemoveBitwise(BitwiseOp::And)),
+                    ] {
+                        assert!(amend(&db, key, value, &op).is_err(), "{key} {op:?}");
+                    }
+
+                    assert_eq!(value_of(&db, "k"), Some(1_i64.into()));
+                    assert_eq!(value_of(&db, "s"), Some("x".into()));
+                }
+            }
+
+            #[test]
+            #[should_panic]
+            fn amend_key_value_none_existing_key_should_panic() {
+                let db = graph(&Arc::new(test_platform()), file);
+
+                let _ = amend(&db, "k", 1_i64, &Amend::None);
+            }
+
+            #[test]
+            #[should_panic]
+            fn amend_key_value_none_missing_key_should_panic() {
+                let db = graph(&Arc::new(test_platform()), file);
+
+                let _ = amend(&db, "new", 1_i64, &Amend::None);
+            }
+
+            #[test]
+            fn amend_key_value_read_failure_should_return_error() {
+                for op in [
+                    Amend::Add,
+                    Amend::Remove,
+                    Amend::AddBitwise(BitwiseOp::Or),
+                    Amend::RemoveBitwise(BitwiseOp::And),
+                ] {
+                    assert_read_failures(|db| amend(db, "k", 1_i64, &op));
+                }
+
+                assert_read_failures(|db| amend(db, "new", 1_i64, &Amend::Add));
+            }
+
+            #[test]
+            fn amend_key_value_write_failure_should_return_error() {
+                for (key, op) in [
+                    ("k", Amend::Add),
+                    ("new", Amend::Add),
+                    ("k", Amend::AddBitwise(BitwiseOp::Or)),
+                ] {
+                    let platform = Arc::new(test_platform());
+                    let db = graph(&platform, file);
+                    db.set_storage_config(config(0));
+                    let key_value = DbKeyValue::from((key, 1_i64));
+
+                    let result = db.transaction_mut(|t| {
+                        platform
+                            .fs()
+                            .set_io_error(FsOp::Write, NAME, ErrorKind::Other);
+                        t.amend_key_value(DbId(1), &key_value, &op)
+                    });
+
+                    platform.fs().clear_faults();
+                    assert!(result.is_err(), "{key} {op:?}");
+                }
+            }
+        }
+
+        mod insert_alias {
+            use super::*;
+
+            #[test]
+            fn insert_alias_empty_should_fail() {
+                let db = graph(&Arc::new(test_platform()), file);
+
+                let err = db
+                    .transaction_mut(|t| t.insert_alias(DbId(1), &String::new()))
+                    .unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::NotAllowed);
+            }
+
+            #[test]
+            fn insert_alias_of_an_edge_should_fail() {
+                let db = graph(&Arc::new(test_platform()), file);
+
+                let err = db
+                    .transaction_mut(|t| t.insert_alias(DbId(-3), &"e".to_string()))
+                    .unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::NotAllowed);
+            }
+
+            #[test]
+            fn insert_alias_should_replace_the_alias_and_take_it_from_its_node() {
+                for backend in BACKENDS {
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    db.transaction_mut(|t| t.insert_alias(DbId(1), &"b".to_string()))
+                        .unwrap();
+
+                    let aliases = db.transaction(|t| t.aliases()).unwrap();
+                    assert_eq!(aliases, vec![("b".to_string(), DbId(1))]);
+                    assert_eq!(db.transaction(|t| t.find_alias(DbId(2))).unwrap(), None);
+                }
+            }
+        }
+
+        mod remove {
+            use super::*;
+
+            #[test]
+            fn remove_missing_alias_should_return_false() {
+                let db = graph(&Arc::new(test_platform()), file);
+
+                let removed = db
+                    .transaction_mut(|t| t.remove(&QueryId::Alias("missing".to_string())))
+                    .unwrap();
+
+                assert!(!removed);
+            }
+
+            #[test]
+            fn remove_alias_read_failure_should_return_error() {
+                assert_read_failures(|db| {
+                    db.transaction_mut(|t| t.remove(&QueryId::Alias("a".to_string())))
+                });
+            }
+        }
+
+        mod exec_mut {
+            use super::*;
+
+            type Query = fn(&mut TransactionMut<Any>) -> Result<QueryResult, DbError>;
+
+            const QUERIES: [Query; 11] = [
+                |t| t.exec_mut(QueryBuilder::insert().nodes().count(2).query()),
+                |t| t.exec_mut(QueryBuilder::insert().nodes().aliases("c").query()),
+                |t| t.exec_mut(QueryBuilder::insert().edges().from("b").to("a").query()),
+                |t| {
+                    t.exec_mut(
+                        QueryBuilder::insert()
+                            .values(vec![vec![("k", 9_i64).into()]])
+                            .ids("b")
+                            .query(),
+                    )
+                },
+                |t| t.exec_mut(QueryBuilder::insert().aliases("z").ids("b").query()),
+                |t| t.exec_mut(QueryBuilder::insert().index("s").query()),
+                |t| t.exec_mut(QueryBuilder::remove().ids("a").query()),
+                |t| t.exec_mut(QueryBuilder::remove().ids(-3).query()),
+                |t| t.exec_mut(QueryBuilder::remove().values(["k", "s"]).ids("a").query()),
+                |t| t.exec_mut(QueryBuilder::remove().aliases("a").query()),
+                |t| t.exec_mut(QueryBuilder::remove().index("k").query()),
+            ];
+
+            #[test]
+            fn exec_mut_rolled_back_query_should_leave_the_database_unchanged() {
+                for backend in BACKENDS {
+                    for overlay_limit in [DEFAULT_OVERLAY_LIMIT, 0] {
+                        for query in QUERIES {
+                            let db = graph(&Arc::new(test_platform()), backend);
+                            db.set_storage_config(config(overlay_limit));
+                            let before = dump(&db);
+
+                            let result = db.transaction_mut(|t| -> Result<(), DbError> {
+                                query(t).unwrap();
+                                Err(DbError::db(DbErrorType::NotAllowed, "rollback"))
+                            });
+
+                            assert_eq!(result.unwrap_err().description, "rollback");
+                            assert_eq!(dump(&db), before);
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn exec_mut_failed_query_should_refuse_the_transaction() {
+                let db = graph(&Arc::new(test_platform()), file);
+
+                let result = db.transaction_mut(|t| -> Result<(), DbError> {
+                    let found = t.exec(QueryBuilder::search().from("a").query()).unwrap();
+                    assert_eq!(found.ids().len(), 3);
+                    let failed = t.exec_mut(QueryBuilder::insert().aliases("").ids("a").query());
+                    assert!(failed.is_err());
+                    assert!(t.exec(QueryBuilder::search().from("a").query()).is_err());
+                    Ok(())
+                });
+
+                assert!(result.is_err());
+                assert_eq!(db.transaction(|t| t.alias(DbId(1))).unwrap(), "a");
+            }
+        }
+    }
+}

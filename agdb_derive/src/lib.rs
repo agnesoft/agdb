@@ -13,9 +13,14 @@ mod db_value;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::ToTokens;
+use syn::DeriveInput;
 
 pub(crate) fn compile_error(span: impl ToTokens, message: impl AsRef<str>) -> TokenStream2 {
     syn::Error::new_spanned(span, message.as_ref()).to_compile_error()
+}
+
+pub(crate) fn parse_derive(item: TokenStream2) -> Result<DeriveInput, TokenStream2> {
+    syn::parse2(item).map_err(|error| error.to_compile_error())
 }
 
 /// The derive macro to add `agdb` compatibility
@@ -87,7 +92,7 @@ pub(crate) fn compile_error(span: impl ToTokens, message: impl AsRef<str>) -> To
 /// ```
 #[proc_macro_derive(DbType, attributes(agdb))]
 pub fn user_db_type_derive(item: TokenStream) -> TokenStream {
-    db_type::db_type_derive(item)
+    db_type::db_type_derive(item.into()).into()
 }
 
 /// The same as DbType but additionally implements `DbType::db_element_id()` allowing
@@ -96,7 +101,7 @@ pub fn user_db_type_derive(item: TokenStream) -> TokenStream {
 /// `(String, String)`, i.e. `("db_element_id", <usertypename>.to_string())`.
 #[proc_macro_derive(DbElement, attributes(agdb))]
 pub fn user_db_element_derive(item: TokenStream) -> TokenStream {
-    db_type::db_element_derive(item)
+    db_type::db_element_derive(item.into()).into()
 }
 
 /// The helper derive macro to add `agdb` compatibility to
@@ -118,7 +123,7 @@ pub fn user_db_element_derive(item: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro_derive(DbTypeMarker)]
 pub fn user_db_type_marker_derive(item: TokenStream) -> TokenStream {
-    db_type::db_type_marker_derive(item)
+    db_type::db_type_marker_derive(item.into()).into()
 }
 
 /// The derive macro to add `agdb` platform agnostic serialization
@@ -128,7 +133,7 @@ pub fn user_db_type_marker_derive(item: TokenStream) -> TokenStream {
 /// structures.
 #[proc_macro_derive(DbSerialize)]
 pub fn agdb_de_serialize(item: TokenStream) -> TokenStream {
-    db_serialize::db_serialize(item)
+    db_serialize::db_serialize(item.into()).into()
 }
 
 /// The derive macro to allow automatically serializing user types
@@ -141,5 +146,87 @@ pub fn agdb_de_serialize(item: TokenStream) -> TokenStream {
 /// to be implemented. You can derive them with `#[derive(DbTypeMarker, DbSerialize)]`.
 #[proc_macro_derive(DbValue)]
 pub fn user_db_value_derive(item: TokenStream) -> TokenStream {
-    db_value::user_db_value_derive(item)
+    db_value::user_db_value_derive(item.into()).into()
+}
+
+#[cfg(test)]
+pub(crate) fn has_tokens(output: &TokenStream2, expected: TokenStream2) -> bool {
+    output.to_string().contains(&expected.to_string())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use quote::quote;
+
+    pub(crate) fn struct_data(item: TokenStream2) -> (DeriveInput, syn::DataStruct) {
+        let input = parse_derive(item).ok().unwrap();
+        let data = match input.data.clone() {
+            syn::Data::Struct(data) => data,
+            _ => panic!("expected a struct"),
+        };
+
+        (input, data)
+    }
+
+    pub(crate) fn enum_data(item: TokenStream2) -> (DeriveInput, syn::DataEnum) {
+        let input = parse_derive(item).ok().unwrap();
+        let data = match input.data.clone() {
+            syn::Data::Enum(data) => data,
+            _ => panic!("expected an enum"),
+        };
+
+        (input, data)
+    }
+
+    mod compile_error {
+        use super::*;
+
+        #[test]
+        fn compile_error_should_emit_the_message_as_compile_error() {
+            let output = compile_error(quote! { Foo }, "not supported");
+
+            assert!(has_tokens(
+                &output,
+                quote! { :: core :: compile_error! { "not supported" } }
+            ));
+        }
+
+        #[test]
+        fn compile_error_should_accept_an_owned_message() {
+            let output = compile_error(quote! { Foo }, String::from("owned"));
+
+            assert!(output.to_string().contains("\"owned\""));
+        }
+    }
+
+    mod parse_derive {
+        use super::*;
+
+        #[test]
+        fn parse_derive_with_enum_for_struct_data_should_panic() {
+            assert!(std::panic::catch_unwind(|| struct_data(quote! { enum Foo { A } })).is_err());
+        }
+
+        #[test]
+        fn parse_derive_with_struct_for_enum_data_should_panic() {
+            assert!(std::panic::catch_unwind(|| enum_data(quote! { struct Foo; })).is_err());
+        }
+
+        #[test]
+        fn parse_derive_should_parse_a_struct_and_an_enum() {
+            let item = parse_derive(quote! { struct Foo { a: i64 } }).unwrap();
+            let other = parse_derive(quote! { enum Bar { A } }).unwrap();
+
+            assert_eq!(item.ident, "Foo");
+            assert_eq!(other.ident, "Bar");
+        }
+
+        #[test]
+        fn parse_derive_invalid_input_should_return_compile_error() {
+            let error = parse_derive(quote! { fn }).err().unwrap();
+
+            assert!(error.to_string().contains("compile_error"));
+        }
+    }
 }

@@ -1,30 +1,126 @@
 #[path = "../../src/test_utilities/test_file.rs"]
 pub mod test_file;
 
-use agdb::Db;
 use agdb::DbElement;
 use agdb::DbError;
-use agdb::DbTransactionMut;
+use agdb::DbImpl;
+use agdb::FileStorageMemoryMapped;
 use agdb::Query;
 use agdb::QueryMut;
 use agdb::QueryResult;
+use agdb::StorageData;
+use agdb::TransactionMut;
 
 pub use test_file::TestFile;
 
-pub struct TestDb {
-    #[allow(dead_code)]
+/// Runs the body once per storage backend (`DbMemory`, `Db` and `DbFile`)
+/// with `$db` bound to a fresh `TestDb` of that backend.
+#[allow(unused_macros)]
+macro_rules! each_db {
+    (|$db:ident| $body:block) => {{
+        eprintln!("backend: DbMemory");
+        {
+            let $db = test_db::TestDb::<agdb::MemoryStorage>::on_backend();
+            $body
+        }
+        eprintln!("backend: Db");
+        {
+            let $db = test_db::TestDb::<agdb::FileStorageMemoryMapped>::on_backend();
+            $body
+        }
+        eprintln!("backend: DbFile");
+        {
+            let $db = test_db::TestDb::<agdb::FileStorage>::on_backend();
+            $body
+        }
+    }};
+}
+
+/// Same as `each_db!` but only for the backends that persist (`Db` and `DbFile`)
+/// so the body may call `TestDb::reopen()`.
+#[allow(unused_macros)]
+macro_rules! each_persistent_db {
+    (|$db:ident| $body:block) => {{
+        eprintln!("backend: Db");
+        {
+            let $db = test_db::TestDb::<agdb::FileStorageMemoryMapped>::on_backend();
+            $body
+        }
+        eprintln!("backend: DbFile");
+        {
+            let $db = test_db::TestDb::<agdb::FileStorage>::on_backend();
+            $body
+        }
+    }};
+}
+
+pub struct TestDb<S: StorageData> {
+    // WHY: declared first so the database is closed before its files are removed (Windows).
+    pub db: DbImpl<S>,
     test_file: TestFile,
-    pub db: Db,
 }
 
 #[allow(dead_code)]
-impl TestDb {
+impl TestDb<FileStorageMemoryMapped> {
     #[track_caller]
     pub fn new() -> Self {
-        let test_file = TestFile::new();
-        let db = Db::new(test_file.file_name()).unwrap();
+        Self::on_backend()
+    }
+}
 
-        Self { test_file, db }
+#[allow(dead_code)]
+impl<S: StorageData> TestDb<S> {
+    #[track_caller]
+    pub fn on_backend() -> Self {
+        let test_file = TestFile::new();
+        let db = DbImpl::<S>::new(test_file.file_name()).unwrap();
+
+        Self { db, test_file }
+    }
+
+    pub fn file_name(&self) -> &String {
+        self.test_file.file_name()
+    }
+
+    #[track_caller]
+    pub fn reopen(self) -> Self {
+        let Self { db, test_file } = self;
+        drop(db);
+        let db = DbImpl::<S>::new(test_file.file_name()).unwrap();
+
+        Self { db, test_file }
+    }
+
+    #[track_caller]
+    pub fn all_aliases(&self) -> Vec<(i64, String)> {
+        let mut aliases: Vec<(i64, String)> = self
+            .db
+            .exec(agdb::QueryBuilder::select().aliases().query())
+            .unwrap()
+            .elements
+            .into_iter()
+            .map(|e| (e.id.0, e.values[0].value.string().unwrap().clone()))
+            .collect();
+        aliases.sort();
+        aliases
+    }
+
+    #[track_caller]
+    pub fn count_elements(&self) -> u64 {
+        self.db
+            .exec(agdb::QueryBuilder::search().elements().query())
+            .unwrap()
+            .result
+    }
+
+    #[track_caller]
+    pub fn exec_mut_db_error<T: QueryMut>(&self, query: T) -> DbError {
+        self.db.exec_mut(query).unwrap_err()
+    }
+
+    #[track_caller]
+    pub fn exec_db_error<T: Query>(&self, query: T) -> DbError {
+        self.db.exec(query).unwrap_err()
     }
 
     #[track_caller]
@@ -102,7 +198,7 @@ impl TestDb {
     #[track_caller]
     pub fn transaction_mut<T, E: From<DbError> + std::fmt::Debug>(
         &self,
-        f: impl FnMut(&mut DbTransactionMut) -> Result<T, E>,
+        f: impl FnOnce(&mut TransactionMut<S>) -> Result<T, E>,
     ) {
         self.db.transaction_mut(f).unwrap();
     }
@@ -113,7 +209,7 @@ impl TestDb {
         E: From<DbError> + std::fmt::Debug + PartialEq,
     >(
         &self,
-        f: impl FnMut(&mut DbTransactionMut) -> Result<T, E>,
+        f: impl FnOnce(&mut TransactionMut<S>) -> Result<T, E>,
         error: E,
     ) {
         assert_eq!(self.db.transaction_mut(f).unwrap_err(), error);

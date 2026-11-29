@@ -480,307 +480,7 @@ mod tests {
     use super::*;
     use crate::QueryBuilder;
     use crate::test_utilities::test_file::TestFile;
-    use std::borrow::Cow;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn derived_from_debug() {
-        let test_file = TestFile::new();
-        let db = Db::new(test_file.file_name()).unwrap();
-        let _ = format!("{db:?}");
-    }
-
-    #[derive(Debug)]
-    struct FailableFileStorage {
-        inner: FileStorage,
-        fail_writes: Arc<AtomicBool>,
-        fail_reads: Arc<AtomicBool>,
-    }
-
-    impl StorageData for FailableFileStorage {
-        fn backup(&self, name: &str) -> Result<(), DbError> {
-            self.inner.backup(name)
-        }
-        fn copy(&self, name: &str) -> Result<Self, DbError> {
-            Ok(Self {
-                inner: self.inner.copy(name)?,
-                fail_writes: Arc::new(AtomicBool::new(false)),
-                fail_reads: Arc::new(AtomicBool::new(false)),
-            })
-        }
-        fn flush(&mut self) -> Result<(), DbError> {
-            self.inner.flush()
-        }
-        fn len(&self) -> u64 {
-            self.inner.len()
-        }
-        fn name(&self) -> &str {
-            self.inner.name()
-        }
-        fn new(name: &str) -> Result<Self, DbError> {
-            Ok(Self {
-                inner: FileStorage::new(name)?,
-                fail_writes: Arc::new(AtomicBool::new(false)),
-                fail_reads: Arc::new(AtomicBool::new(false)),
-            })
-        }
-        fn read(&self, pos: u64, value_len: u64) -> Result<Cow<'_, [u8]>, DbError> {
-            if self.fail_reads.load(Ordering::Relaxed) {
-                return Err(DbError::storage(
-                    DbErrorType::NotAllowed,
-                    "injected read failure",
-                ));
-            }
-            self.inner.read(pos, value_len)
-        }
-        fn rename(&mut self, new_name: &str) -> Result<(), DbError> {
-            self.inner.rename(new_name)
-        }
-        fn resize(&mut self, new_len: u64) -> Result<(), DbError> {
-            if self.fail_writes.load(Ordering::Relaxed) {
-                return Err(DbError::storage(
-                    DbErrorType::NotAllowed,
-                    "injected write failure",
-                ));
-            }
-            self.inner.resize(new_len)
-        }
-        fn write(&mut self, pos: u64, bytes: &[u8]) -> Result<(), DbError> {
-            if self.fail_writes.load(Ordering::Relaxed) {
-                return Err(DbError::storage(
-                    DbErrorType::NotAllowed,
-                    "injected write failure",
-                ));
-            }
-            self.inner.write(pos, bytes)
-        }
-        fn recover_from_wal(&mut self) -> Result<(), DbError> {
-            if self.fail_writes.load(Ordering::Relaxed) {
-                return Err(DbError::storage(
-                    DbErrorType::NotAllowed,
-                    "injected write failure",
-                ));
-            }
-            self.inner.recover_from_wal()
-        }
-        fn set_sync_mode(&mut self, mode: SyncMode) {
-            self.inner.set_sync_mode(mode);
-        }
-        fn sync_mode(&self) -> SyncMode {
-            self.inner.sync_mode()
-        }
-        fn sync(&mut self) -> Result<(), DbError> {
-            self.inner.sync()
-        }
-    }
-
-    struct FailFlags {
-        writes: Arc<AtomicBool>,
-        reads: Arc<AtomicBool>,
-    }
-
-    fn failable_db(name: &str) -> (DbImpl<FailableFileStorage>, FailFlags) {
-        let fail_writes = Arc::new(AtomicBool::new(false));
-        let fail_reads = Arc::new(AtomicBool::new(false));
-        let inner = FileStorage::new(name).unwrap();
-        let data = FailableFileStorage {
-            inner,
-            fail_writes: fail_writes.clone(),
-            fail_reads: fail_reads.clone(),
-        };
-        let db = DbImpl::with_data(data).unwrap();
-        (
-            db,
-            FailFlags {
-                writes: fail_writes,
-                reads: fail_reads,
-            },
-        )
-    }
-
-    /// Fails the commit of a write transaction and its restore.
-    fn poison(db: &DbImpl<FailableFileStorage>, flags: &FailFlags) {
-        let fail = flags.writes.clone();
-        let _ = db.transaction_mut(|t| -> Result<(), DbError> {
-            t.exec_mut(
-                QueryBuilder::insert()
-                    .values(vec![vec![("k", "modified").into()]])
-                    .ids("n")
-                    .query(),
-            )?;
-            fail.store(true, Ordering::Relaxed);
-            Ok(())
-        });
-        flags.writes.store(false, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn rollback_failure_with_successful_recovery() {
-        let test_file = TestFile::new();
-        let (db, flags) = failable_db(test_file.file_name());
-
-        db.exec_mut(
-            QueryBuilder::insert()
-                .nodes()
-                .aliases("n")
-                .values(vec![vec![("k", "original").into()]])
-                .query(),
-        )
-        .unwrap();
-
-        let fail = flags.writes.clone();
-        let err = db
-            .transaction_mut(|t| -> Result<(), DbError> {
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .values(vec![vec![("k", "modified").into()]])
-                        .ids("n")
-                        .query(),
-                )?;
-                fail.store(true, Ordering::Relaxed);
-                Err(DbError::db(DbErrorType::NotAllowed, "user error"))
-            })
-            .unwrap_err();
-
-        assert_eq!(err.ty, DbErrorType::NotAllowed);
-        assert_eq!(err.description, "user error");
-
-        flags.writes.store(false, Ordering::Relaxed);
-        let r = db.exec(QueryBuilder::select().ids("n").query()).unwrap();
-        assert_eq!(r.elements[0].values, vec![("k", "original").into()]);
-    }
-
-    #[test]
-    fn rollback_with_failing_storage_should_return_the_closure_error() {
-        let test_file = TestFile::new();
-        let (db, flags) = failable_db(test_file.file_name());
-
-        db.exec_mut(
-            QueryBuilder::insert()
-                .nodes()
-                .aliases("n")
-                .values(vec![vec![("k", "original").into()]])
-                .query(),
-        )
-        .unwrap();
-
-        let fail_w = flags.writes.clone();
-        let fail_r = flags.reads.clone();
-        let err = db
-            .transaction_mut(|t| -> Result<(), DbError> {
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .values(vec![vec![("k", "modified").into()]])
-                        .ids("n")
-                        .query(),
-                )?;
-
-                fail_w.store(true, Ordering::Relaxed);
-                fail_r.store(true, Ordering::Relaxed);
-                Err(DbError::db(DbErrorType::NotAllowed, "user error"))
-            })
-            .unwrap_err();
-
-        assert_eq!(err.description, "user error");
-        flags.writes.store(false, Ordering::Relaxed);
-        flags.reads.store(false, Ordering::Relaxed);
-        let r = db.exec(QueryBuilder::select().ids("n").query()).unwrap();
-        assert_eq!(r.elements[0].values, vec![("k", "original").into()]);
-    }
-
-    #[test]
-    fn poisoned_db_should_refuse_reads_until_a_write_restores_it() {
-        let test_file = TestFile::new();
-        let (db, flags) = failable_db(test_file.file_name());
-
-        db.exec_mut(
-            QueryBuilder::insert()
-                .nodes()
-                .aliases("n")
-                .values(vec![vec![("k", "original").into()]])
-                .query(),
-        )
-        .unwrap();
-
-        poison(&db, &flags);
-
-        let err = db
-            .exec(QueryBuilder::select().ids("n").query())
-            .unwrap_err();
-        assert_eq!(err.ty, DbErrorType::Poisoned);
-
-        db.exec_mut(
-            QueryBuilder::insert()
-                .values(vec![vec![("k", "v").into()]])
-                .ids("n")
-                .query(),
-        )
-        .unwrap();
-        let r = db.exec(QueryBuilder::select().ids("n").query()).unwrap();
-        assert_eq!(r.elements[0].values, vec![("k", "v").into()]);
-    }
-
-    #[test]
-    fn reopening_after_recovered_transaction_restores_data() {
-        let test_file = TestFile::new();
-        let db_path = test_file.file_name().clone();
-
-        {
-            let (db, flags) = failable_db(&db_path);
-            db.exec_mut(
-                QueryBuilder::insert()
-                    .nodes()
-                    .aliases("n")
-                    .values(vec![vec![("k", "original").into()]])
-                    .query(),
-            )
-            .unwrap();
-
-            let fail_w = flags.writes.clone();
-
-            let _ = db.transaction_mut(|t| -> Result<(), DbError> {
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .values(vec![vec![("k", "modified").into()]])
-                        .ids("n")
-                        .query(),
-                )?;
-                fail_w.store(true, Ordering::Relaxed);
-                Err(DbError::db(DbErrorType::NotAllowed, "user error"))
-            });
-
-            flags.writes.store(false, Ordering::Relaxed);
-        }
-
-        let (db, _) = failable_db(&db_path);
-        let r = db.exec(QueryBuilder::select().ids("n").query()).unwrap();
-        assert_eq!(r.elements[0].values, vec![("k", "original").into()]);
-    }
-
-    #[test]
-    fn reopening_after_poisoned_transaction_restores_data() {
-        let test_file = TestFile::new();
-        let db_path = test_file.file_name().clone();
-
-        {
-            let (db, flags) = failable_db(&db_path);
-            db.exec_mut(
-                QueryBuilder::insert()
-                    .nodes()
-                    .aliases("n")
-                    .values(vec![vec![("k", "original").into()]])
-                    .query(),
-            )
-            .unwrap();
-
-            poison(&db, &flags);
-        }
-
-        let (db, _) = failable_db(&db_path);
-        let r = db.exec(QueryBuilder::select().ids("n").query()).unwrap();
-        assert_eq!(r.elements[0].values, vec![("k", "original").into()]);
-    }
 
     mod db_impl {
         use super::test_model::Dump;
@@ -788,6 +488,8 @@ mod tests {
         use super::*;
         use crate::DbId;
         use crate::DbValue;
+        use crate::db::legacy::tests::File;
+        use crate::db::legacy::tests::database;
         use crate::storage::DEFAULT_OVERLAY_LIMIT;
         use crate::storage::any_storage::AnyStorageImpl;
         use crate::storage::file_storage::FileStorageImpl;
@@ -807,12 +509,16 @@ mod tests {
         const FAULT_STEPS: u64 = 100;
         const CRASH_STEPS: u64 = 60;
 
-        fn file(platform: &Arc<TestPlatform>) -> FileStorageImpl<TestPlatform> {
-            FileStorageImpl::with_platform(platform.clone(), NAME).unwrap()
+        type Any = AnyStorageImpl<TestPlatform>;
+
+        fn file(platform: &Arc<TestPlatform>) -> Any {
+            AnyStorageImpl::File(FileStorageImpl::with_platform(platform.clone(), NAME).unwrap())
         }
 
-        fn mapped(platform: &Arc<TestPlatform>) -> FileStorageMemoryMappedImpl<TestPlatform> {
-            FileStorageMemoryMappedImpl::with_platform(platform.clone(), NAME).unwrap()
+        fn mapped(platform: &Arc<TestPlatform>) -> Any {
+            AnyStorageImpl::MemoryMapped(
+                FileStorageMemoryMappedImpl::with_platform(platform.clone(), NAME).unwrap(),
+            )
         }
 
         fn config(sync_mode: SyncMode, overlay_limit: u64) -> StorageConfig {
@@ -825,33 +531,29 @@ mod tests {
 
         /// The nodes 1..=3 with the label "label" and ("k", 1), ("k", 2)
         /// and ("label", 3), the "label" indexed, on each storage kind.
-        fn labelled() -> Vec<DbImpl<AnyStorageImpl<TestPlatform>>> {
+        fn labelled() -> Vec<DbImpl<Any>> {
             let platform = || Arc::new(test_platform());
 
-            [
-                AnyStorageImpl::Memory(memory(&platform())),
-                AnyStorageImpl::File(file(&platform())),
-                AnyStorageImpl::MemoryMapped(mapped(&platform())),
-            ]
-            .into_iter()
-            .map(|storage| {
-                let db = open(storage, StorageConfig::default());
-                db.exec_mut(QueryBuilder::insert().index("label").query())
+            [memory(&platform()), file(&platform()), mapped(&platform())]
+                .into_iter()
+                .map(|storage| {
+                    let db = open(storage, StorageConfig::default());
+                    db.exec_mut(QueryBuilder::insert().index("label").query())
+                        .unwrap();
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .nodes()
+                            .values([
+                                vec!["label".into(), ("k", 1).into()],
+                                vec![("k", 2).into()],
+                                vec![("label", 3).into()],
+                            ])
+                            .query(),
+                    )
                     .unwrap();
-                db.exec_mut(
-                    QueryBuilder::insert()
-                        .nodes()
-                        .values([
-                            vec!["label".into(), ("k", 1).into()],
-                            vec![("k", 2).into()],
-                            vec![("label", 3).into()],
-                        ])
-                        .query(),
-                )
-                .unwrap();
-                db
-            })
-            .collect()
+                    db
+                })
+                .collect()
         }
 
         fn open<D: StorageData>(data: D, config: StorageConfig) -> DbImpl<D> {
@@ -943,8 +645,10 @@ mod tests {
             assert!(failures > 0, "the action should read");
         }
 
-        fn memory(platform: &Arc<TestPlatform>) -> MemoryStorageImpl<TestPlatform> {
-            MemoryStorageImpl::with_platform(platform.clone(), NAME).unwrap()
+        fn memory(platform: &Arc<TestPlatform>) -> Any {
+            AnyStorageImpl::Memory(
+                MemoryStorageImpl::with_platform(platform.clone(), NAME).unwrap(),
+            )
         }
 
         /// The storage kinds with the overlay limit of each: the default
@@ -1105,6 +809,14 @@ mod tests {
                 .set_io_errors(op, path, [Some(ErrorKind::Other), None]);
         }
 
+        fn fail_always(platform: &Arc<TestPlatform>, op: FsOp, path: &str) {
+            platform.fs().set_io_error(op, path, ErrorKind::Other);
+        }
+
+        fn poisoned_by<D: StorageData>(db: &DbImpl<D>) -> bool {
+            modify(db).is_err() && poisoned(db)
+        }
+
         fn failed_commit<D: StorageData>(
             storage: fn(&Arc<TestPlatform>) -> D,
             config: StorageConfig,
@@ -1129,8 +841,81 @@ mod tests {
             )
         }
 
+        mod std_fmt_debug {
+            use super::*;
+
+            #[test]
+            fn fmt_should_name_the_type_only() {
+                let test_file = TestFile::new();
+                let db = Db::new(test_file.file_name()).unwrap();
+
+                assert_eq!(format!("{db:?}"), "agdb::Db { .. }");
+            }
+        }
+
         mod transaction_mut {
             use super::*;
+
+            #[test]
+            fn transaction_mut_closure_error_with_failing_writes_unspilled_should_not_poison() {
+                let platform = Arc::new(test_platform());
+                let db = inserted(file(&platform), StorageConfig::default());
+
+                let err = db
+                    .transaction_mut(|t| -> Result<(), DbError> {
+                        modify_in(t).unwrap();
+                        fail_always(&platform, FsOp::Write, "");
+                        Err(DbError::db(DbErrorType::NotAllowed, "user error"))
+                    })
+                    .unwrap_err();
+
+                platform.fs().clear_faults();
+                assert_eq!(err.ty, DbErrorType::NotAllowed);
+                assert_eq!(err.description, "user error");
+                assert!(!poisoned(&db));
+                assert_eq!(value(&db), "original".into());
+            }
+
+            #[test]
+            fn transaction_mut_closure_error_with_failing_writes_should_poison_until_a_write() {
+                let platform = Arc::new(test_platform());
+                let db = inserted(file(&platform), config(SyncMode::None, 0));
+
+                let err = db
+                    .transaction_mut(|t| -> Result<(), DbError> {
+                        modify_in(t).unwrap();
+                        fail_always(&platform, FsOp::Write, "");
+                        Err(DbError::db(DbErrorType::NotAllowed, "user error"))
+                    })
+                    .unwrap_err();
+
+                platform.fs().clear_faults();
+                assert_eq!(err.description, "user error");
+                assert!(poisoned(&db));
+                modify(&db).unwrap();
+                assert_eq!(value(&db), "modified".into());
+            }
+
+            #[test]
+            fn transaction_mut_closure_error_with_failing_storage_should_poison_until_a_write() {
+                let platform = Arc::new(test_platform());
+                let db = inserted(file(&platform), config(SyncMode::None, 0));
+
+                let err = db
+                    .transaction_mut(|t| -> Result<(), DbError> {
+                        modify_in(t).unwrap();
+                        fail_always(&platform, FsOp::Write, "");
+                        fail_always(&platform, FsOp::Read, "");
+                        Err(DbError::db(DbErrorType::NotAllowed, "user error"))
+                    })
+                    .unwrap_err();
+
+                platform.fs().clear_faults();
+                assert_eq!(err.description, "user error");
+                assert!(poisoned(&db));
+                modify(&db).unwrap();
+                assert_eq!(value(&db), "modified".into());
+            }
 
             #[test]
             fn transaction_mut_should_roll_back_failed_commit() {
@@ -1173,23 +958,29 @@ mod tests {
                 mut commit: impl FnMut() -> Result<QueryResult, DbError>,
             ) {
                 const COMMITS: usize = 300;
+                const READERS: usize = 2;
                 let running = std::sync::atomic::AtomicBool::new(true);
+                // WHY: the commits could all finish before a reader is first scheduled (seen on Windows).
+                let started = std::sync::Barrier::new(READERS + 1);
 
                 std::thread::scope(|scope| {
-                    let readers: Vec<_> = (0..2)
+                    let readers: Vec<_> = (0..READERS)
                         .map(|_| {
                             scope.spawn(|| {
-                                let mut reads = 0_u64;
+                                started.wait();
 
-                                while running.load(std::sync::atomic::Ordering::Relaxed) {
+                                loop {
                                     assert_eq!(value(db), "original".into());
-                                    reads += 1;
-                                }
 
-                                reads
+                                    if !running.load(std::sync::atomic::Ordering::Relaxed) {
+                                        break;
+                                    }
+                                }
                             })
                         })
                         .collect();
+
+                    started.wait();
 
                     for _ in 0..COMMITS {
                         assert!(commit().is_err());
@@ -1198,7 +989,7 @@ mod tests {
                     running.store(false, std::sync::atomic::Ordering::Relaxed);
 
                     for reader in readers {
-                        assert_ne!(reader.join().unwrap(), 0);
+                        reader.join().unwrap();
                     }
                 });
             }
@@ -1242,7 +1033,7 @@ mod tests {
 
                 let err = db
                     .transaction_mut(|t| -> Result<(), DbError> {
-                        modify_in(t)?;
+                        modify_in(t).unwrap();
                         let failed = t
                             .exec_mut(QueryBuilder::insert().aliases("a").ids(100).query())
                             .unwrap_err();
@@ -1284,7 +1075,13 @@ mod tests {
 
                 let err = modify(&db).unwrap_err();
 
-                assert_eq!(err.description, "[Fs] simulated Write failure: /db");
+                assert_eq!(
+                    err.description,
+                    format!(
+                        "[Fs] simulated Write failure: {}",
+                        platform.fs.canonicalize(NAME).unwrap().display()
+                    )
+                );
                 assert!(!poisoned(&db));
                 assert_eq!(value(&db), "original".into());
                 modify(&db).unwrap();
@@ -1386,7 +1183,17 @@ mod tests {
         /// and the edges a -> b (-1), a -> c (-2), b -> d (-3), c -> d (-4).
         const LONG: &str = "longer than the 15 inline bytes";
 
-        fn searched(platform: &Arc<TestPlatform>) -> DbImpl<FileStorageImpl<TestPlatform>> {
+        fn legacy_platform() -> Arc<TestPlatform> {
+            let platform = Arc::new(test_platform());
+            write_legacy(&platform);
+            platform
+        }
+
+        fn write_legacy(platform: &Arc<TestPlatform>) {
+            platform.fs().write(NAME, &database().0.bytes).unwrap();
+        }
+
+        fn searched(platform: &Arc<TestPlatform>) -> DbImpl<Any> {
             let db = open(file(platform), StorageConfig::default());
             db.exec_mut(
                 QueryBuilder::insert()
@@ -1418,6 +1225,62 @@ mod tests {
             use super::*;
             use crate::Comparison;
             use crate::DbKeyOrder;
+
+            #[test]
+            fn exec_poisoned_should_refuse_reads_until_a_write_restores_it() {
+                let platform = Arc::new(test_platform());
+                let db = inserted(file(&platform), StorageConfig::default());
+                fail_always(&platform, FsOp::Write, NAME);
+                assert!(poisoned_by(&db));
+                platform.fs().clear_faults();
+
+                let err = db
+                    .exec(QueryBuilder::select().ids("n").query())
+                    .unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::Poisoned);
+                modify(&db).unwrap();
+                assert!(!poisoned(&db));
+                assert_eq!(value(&db), "modified".into());
+            }
+
+            #[test]
+            fn exec_index_search_without_key_value_should_fail() {
+                let db = searched(&Arc::new(test_platform()));
+                let mut query = QueryBuilder::search().from("a").where_().node().query();
+                query.algorithm = crate::SearchQueryAlgorithm::Index;
+
+                let err = db.exec(&query).unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::NotAllowed);
+            }
+
+            #[test]
+            fn exec_index_search_with_non_equal_comparison_should_fail() {
+                let db = searched(&Arc::new(test_platform()));
+                let mut query = QueryBuilder::search()
+                    .from("a")
+                    .where_()
+                    .key("k")
+                    .value(Comparison::GreaterThan(1.into()))
+                    .query();
+                query.algorithm = crate::SearchQueryAlgorithm::Index;
+
+                let err = db.exec(&query).unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::NotAllowed);
+            }
+
+            #[test]
+            fn exec_index_search_without_conditions_should_fail() {
+                let db = searched(&Arc::new(test_platform()));
+                let mut query = QueryBuilder::search().from("a").query();
+                query.algorithm = crate::SearchQueryAlgorithm::Index;
+
+                let err = db.exec(&query).unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::NotEnoughData);
+            }
 
             #[test]
             fn exec_read_failure_should_return_error() {
@@ -1477,6 +1340,10 @@ mod tests {
                         .order_by(DbKeyOrder::Asc("k".into()))
                         .query(),
                     QueryBuilder::search()
+                        .elements()
+                        .order_by(DbKeyOrder::Desc("k".into()))
+                        .query(),
+                    QueryBuilder::search()
                         .to("d")
                         .order_by(DbKeyOrder::Asc("k".into()))
                         .query(),
@@ -1526,6 +1393,138 @@ mod tests {
                         .offset(1)
                         .limit(2)
                         .query(),
+                    QueryBuilder::search()
+                        .elements()
+                        .offset(1)
+                        .limit(1)
+                        .where_()
+                        .key("k")
+                        .value(Comparison::GreaterThan(1.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .from("a")
+                        .to("d")
+                        .where_()
+                        .key("k")
+                        .value(Comparison::GreaterThan(1.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .to("d")
+                        .from("a")
+                        .where_()
+                        .key("k")
+                        .value(Comparison::GreaterThan(1.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .from("a")
+                        .where_()
+                        .not_beyond()
+                        .key("k")
+                        .value(Comparison::Equal(4.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .depth_first()
+                        .from("a")
+                        .where_()
+                        .not_beyond()
+                        .key("k")
+                        .value(Comparison::Equal(4.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .to("d")
+                        .where_()
+                        .not_beyond()
+                        .key("k")
+                        .value(Comparison::Equal(1.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .depth_first()
+                        .to("d")
+                        .where_()
+                        .not_beyond()
+                        .key("k")
+                        .value(Comparison::Equal(1.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .from("a")
+                        .limit(3)
+                        .where_()
+                        .not_beyond()
+                        .key("k")
+                        .value(Comparison::GreaterThan(1.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .depth_first()
+                        .from("a")
+                        .offset(1)
+                        .where_()
+                        .not_beyond()
+                        .key("k")
+                        .value(Comparison::GreaterThan(1.into()))
+                        .query(),
+                    QueryBuilder::search().index("k").value(3).query(),
+                    QueryBuilder::search()
+                        .index("k")
+                        .value(4)
+                        .where_()
+                        .key(LONG)
+                        .value(Comparison::Equal(LONG.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .index("k")
+                        .value(4)
+                        .where_()
+                        .not()
+                        .key(LONG)
+                        .value(Comparison::Equal(1.into()))
+                        .and()
+                        .keys(LONG)
+                        .query(),
+                    QueryBuilder::search()
+                        .index("k")
+                        .value(3)
+                        .limit(1)
+                        .where_()
+                        .key("k")
+                        .value(Comparison::GreaterThan(1.into()))
+                        .or()
+                        .keys("k")
+                        .or()
+                        .ids("b")
+                        .query(),
+                    QueryBuilder::search()
+                        .index("k")
+                        .value(3)
+                        .order_by(DbKeyOrder::Desc("k".into()))
+                        .offset(0)
+                        .where_()
+                        .node()
+                        .and()
+                        .key(LONG)
+                        .value(Comparison::NotEqual(1.into()))
+                        .query(),
+                    QueryBuilder::search()
+                        .from("a")
+                        .where_()
+                        .node()
+                        .and()
+                        .where_()
+                        .key("k")
+                        .value(Comparison::Equal(3.into()))
+                        .or()
+                        .ids(["c", "d"])
+                        .end_where()
+                        .query(),
+                    QueryBuilder::search()
+                        .elements()
+                        .where_()
+                        .beyond()
+                        .ids(["c", "d"])
+                        .and()
+                        .where_()
+                        .keys("k")
+                        .end_where()
+                        .query(),
                 ] {
                     assert_read_failures_on(searched, |db| db.exec(&query));
                 }
@@ -1547,6 +1546,21 @@ mod tests {
                 });
                 assert_read_failures_on(searched, |db| {
                     db.exec(QueryBuilder::select().aliases().search().from("a").query())
+                });
+                assert_read_failures_on(searched, |db| {
+                    db.exec(QueryBuilder::select().aliases().ids([1, 4]).query())
+                });
+                assert_read_failures_on(searched, |db| {
+                    db.exec(QueryBuilder::select().aliases().ids(["a", "d"]).query())
+                });
+                assert_read_failures_on(searched, |db| {
+                    db.exec(QueryBuilder::select().aliases().query())
+                });
+                assert_read_failures_on(searched, |db| {
+                    db.exec(QueryBuilder::select().key_count().ids(["a", "d"]).query())
+                });
+                assert_read_failures_on(searched, |db| {
+                    db.exec(QueryBuilder::select().values(["k", LONG]).ids("a").query())
                 });
             }
 
@@ -1769,6 +1783,118 @@ mod tests {
             use super::*;
 
             #[test]
+            fn with_data_recovered_transaction_should_restore_the_data() {
+                let platform = Arc::new(test_platform());
+                let db = inserted(file(&platform), config(SyncMode::None, 0));
+                let _ = db.transaction_mut(|t| -> Result<(), DbError> {
+                    modify_in(t).unwrap();
+                    fail_always(&platform, FsOp::Write, "");
+                    Err(DbError::db(DbErrorType::NotAllowed, "user error"))
+                });
+                platform.fs().clear_faults();
+                drop(db);
+
+                assert_eq!(
+                    value(&open(file(&platform), StorageConfig::default())),
+                    "original".into()
+                );
+            }
+
+            #[test]
+            fn with_data_poisoned_transaction_should_restore_the_data() {
+                let platform = Arc::new(test_platform());
+                let db = inserted(file(&platform), StorageConfig::default());
+                fail_always(&platform, FsOp::Write, NAME);
+                assert!(poisoned_by(&db));
+                platform.fs().clear_faults();
+                drop(db);
+
+                assert_eq!(
+                    value(&open(file(&platform), StorageConfig::default())),
+                    "original".into()
+                );
+            }
+
+            #[test]
+            fn with_data_legacy_should_migrate_on_every_storage() {
+                for storage in [memory, file, mapped] {
+                    let platform = legacy_platform();
+
+                    let db = DbImpl::with_data(storage(&platform)).unwrap();
+
+                    assert_eq!(
+                        db.migration()
+                            .map(|migration| (migration.from, migration.to)),
+                        Some((1, DB_VERSION))
+                    );
+                    assert_eq!(
+                        db.exec(QueryBuilder::search().from(1).query())
+                            .unwrap()
+                            .ids()[..2],
+                        [DbId(1), DbId(-1)]
+                    );
+                }
+            }
+
+            #[test]
+            fn with_data_migrated_should_reopen_without_migration() {
+                for storage in [file, mapped] {
+                    let platform = legacy_platform();
+                    drop(DbImpl::with_data(storage(&platform)).unwrap());
+
+                    let db = DbImpl::with_data(storage(&platform)).unwrap();
+
+                    assert_eq!(db.migration(), None);
+                    assert_eq!(
+                        db.exec(QueryBuilder::search().from(1).query())
+                            .unwrap()
+                            .ids()[..2],
+                        [DbId(1), DbId(-1)]
+                    );
+                }
+            }
+
+            #[test]
+            fn with_data_legacy_invalid_should_fail_and_keep_the_file() {
+                for storage in [memory, file, mapped] {
+                    let platform = Arc::new(test_platform());
+                    let mut invalid = File::new(1);
+                    invalid.put(1, &[0; 4]);
+                    platform.fs().write(NAME, &invalid.bytes).unwrap();
+
+                    assert!(DbImpl::with_data(storage(&platform)).is_err());
+
+                    assert_eq!(platform.fs().read(NAME).unwrap(), invalid.bytes);
+                }
+            }
+
+            #[test]
+            fn with_data_legacy_read_failure_should_return_error() {
+                assert_read_failures_on(
+                    |platform| {
+                        write_legacy(platform);
+                        platform.clone()
+                    },
+                    |platform| {
+                        let db = DbImpl::with_data(file(platform))?;
+                        db.exec(QueryBuilder::search().from(1).query())
+                            .map(|result| result.ids())
+                    },
+                );
+            }
+
+            #[test]
+            fn with_data_newer_version_should_fail_and_keep_the_file() {
+                let platform = Arc::new(test_platform());
+                let bytes = crate::db::legacy::tests::words(&[0, 8, DB_VERSION + 1]);
+                platform.fs().write(NAME, &bytes).unwrap();
+
+                assert!(DbImpl::with_data(file(&platform)).is_err());
+
+                assert_eq!(platform.fs().read(NAME).unwrap(), bytes);
+            }
+
+            #[test]
             fn with_data_read_failure_should_return_error() {
                 assert_read_failures_on(
                     |platform| {
@@ -1776,7 +1902,7 @@ mod tests {
                         platform.clone()
                     },
                     |platform| {
-                        let data = FileStorageImpl::with_platform(platform.clone(), NAME)?;
+                        let data = file(platform);
                         let db = DbImpl::with_data(data)?;
                         db.exec(QueryBuilder::select().indexes().query())
                     },
@@ -1803,6 +1929,207 @@ mod tests {
                         });
                     }
                 }
+            }
+        }
+
+        mod copy {
+            use super::*;
+
+            const ALL: [fn(&Arc<TestPlatform>) -> Any; 3] = [memory, file, mapped];
+
+            #[test]
+            fn copy_should_keep_the_data_and_the_storage_config() {
+                let config = StorageConfig {
+                    sync_mode: SyncMode::Commit,
+                    overlay_limit: 1024,
+                    memory_limit: Some(1 << 30),
+                };
+
+                for storage in ALL {
+                    let platform = Arc::new(test_platform());
+                    let db = inserted(storage(&platform), config);
+
+                    let copy = db.copy("/copy").unwrap();
+                    assert_eq!(
+                        copy.storage_config().overlay_limit,
+                        db.storage_config().overlay_limit
+                    );
+
+                    assert_eq!(copy.sync_mode(), db.sync_mode());
+                    assert_eq!(
+                        copy.storage_config().memory_limit,
+                        db.storage_config().memory_limit
+                    );
+                    assert_eq!(value(&copy), "original".into());
+                }
+            }
+
+            #[test]
+            fn copy_should_be_independent_of_the_original() {
+                for storage in ALL {
+                    let platform = Arc::new(test_platform());
+                    let db = inserted(storage(&platform), StorageConfig::default());
+                    let copy = db.copy("/copy").unwrap();
+
+                    modify(&copy).unwrap();
+
+                    assert_eq!(value(&copy), "modified".into());
+                    assert_eq!(value(&db), "original".into());
+                }
+            }
+
+            #[test]
+            fn copy_to_missing_directory_should_fail_and_keep_the_database() {
+                for storage in [file, mapped] {
+                    let platform = Arc::new(test_platform());
+                    let db = inserted(storage(&platform), StorageConfig::default());
+
+                    assert!(db.copy("/missing/copy").is_err());
+
+                    assert_eq!(value(&db), "original".into());
+                    modify(&db).unwrap();
+                    assert_eq!(value(&db), "modified".into());
+                }
+            }
+        }
+
+        mod restore {
+            use super::*;
+
+            fn missing() -> String {
+                "./db_rs-restore-missing-dir/restore.agdb".to_string()
+            }
+
+            fn garbage(name: &str) -> TestFile {
+                let test_file = TestFile::from(format!("./db_rs-restore-garbage-{name}.testfile"));
+                std::fs::write(test_file.file_name(), [1_u8, 2, 3]).unwrap();
+                test_file
+            }
+
+            fn node_ids<D: StorageData>(db: &DbImpl<D>) -> Vec<DbId> {
+                db.exec(QueryBuilder::select().ids("n").query())
+                    .unwrap()
+                    .ids()
+            }
+
+            #[test]
+            fn restore_should_replace_the_data_of_each_database_kind() {
+                let backup = TestFile::from("./db_rs-restore-backup.testfile");
+                {
+                    let source = TestFile::from("./db_rs-restore-source.testfile");
+                    let db = Db::new(source.file_name()).unwrap();
+                    db.exec_mut(QueryBuilder::insert().nodes().aliases("n").query())
+                        .unwrap();
+                    db.backup(backup.file_name()).unwrap();
+                }
+                let mapped_file = TestFile::from("./db_rs-restore-mapped.testfile");
+                let file_file = TestFile::from("./db_rs-restore-file-kind.testfile");
+                let memory_file = TestFile::from("./db_rs-restore-memory-kind.testfile");
+                let mapped = Db::new(mapped_file.file_name()).unwrap();
+                let file = DbFile::new(file_file.file_name()).unwrap();
+                let memory = DbMemory::new(memory_file.file_name()).unwrap();
+
+                mapped.restore(backup.file_name()).unwrap();
+                file.restore(backup.file_name()).unwrap();
+                memory.restore(backup.file_name()).unwrap();
+
+                assert_eq!(node_ids(&mapped), vec![DbId(1)]);
+                assert_eq!(node_ids(&file), vec![DbId(1)]);
+                assert_eq!(node_ids(&memory), vec![DbId(1)]);
+            }
+
+            #[test]
+            fn restore_missing_directory_should_fail_and_keep_the_database() {
+                let test_file = TestFile::from("./db_rs-restore-missing.testfile");
+                let db = Db::new(test_file.file_name()).unwrap();
+                db.exec_mut(QueryBuilder::insert().nodes().aliases("n").query())
+                    .unwrap();
+
+                assert!(db.restore(&missing()).is_err());
+
+                assert_eq!(node_ids(&db), vec![DbId(1)]);
+            }
+
+            #[test]
+            fn restore_invalid_file_should_fail_and_keep_the_database() {
+                let invalid = garbage("invalid");
+                let test_file = TestFile::from("./db_rs-restore-invalid.testfile");
+                let db = Db::new(test_file.file_name()).unwrap();
+                db.exec_mut(QueryBuilder::insert().nodes().aliases("n").query())
+                    .unwrap();
+
+                assert!(db.restore(invalid.file_name()).is_err());
+
+                assert_eq!(node_ids(&db), vec![DbId(1)]);
+            }
+
+            #[test]
+            fn restore_invalid_file_of_memory_database_should_fail() {
+                let invalid = garbage("memory");
+                let db = DbMemory::new("db_rs-restore-memory").unwrap();
+
+                assert!(db.restore(invalid.file_name()).is_err());
+            }
+
+            #[test]
+            fn restore_invalid_file_of_file_database_should_fail() {
+                let invalid = garbage("file");
+                let test_file = TestFile::from("./db_rs-restore-file.testfile");
+                let db = DbFile::new(test_file.file_name()).unwrap();
+
+                assert!(db.restore(invalid.file_name()).is_err());
+            }
+        }
+    }
+
+    mod db_any {
+        use super::*;
+
+        fn garbage(name: &str) -> TestFile {
+            let test_file = TestFile::from(format!("./db_rs-any-{name}.testfile"));
+            std::fs::write(test_file.file_name(), [1_u8, 2, 3]).unwrap();
+            test_file
+        }
+
+        mod new_file {
+            use super::*;
+
+            #[test]
+            fn new_file_invalid_should_fail_with_the_file_name() {
+                let invalid = garbage("file");
+
+                let err = DbAny::new_file(invalid.file_name()).unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::DbCreate);
+                assert!(err.description.contains(invalid.file_name()));
+            }
+        }
+
+        mod new_mapped {
+            use super::*;
+
+            #[test]
+            fn new_mapped_invalid_should_fail_with_the_file_name() {
+                let invalid = garbage("mapped");
+
+                let err = DbAny::new_mapped(invalid.file_name()).unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::DbCreate);
+                assert!(err.description.contains(invalid.file_name()));
+            }
+        }
+
+        mod new_memory {
+            use super::*;
+
+            #[test]
+            fn new_memory_invalid_should_fail_with_the_file_name() {
+                let invalid = garbage("memory");
+
+                let err = DbAny::new_memory(invalid.file_name()).unwrap_err();
+
+                assert_eq!(err.ty, DbErrorType::DbCreate);
+                assert!(err.description.contains(invalid.file_name()));
             }
         }
     }

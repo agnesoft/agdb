@@ -15,3 +15,72 @@ pub struct DbMigration {
     /// The inconsistencies of the data the conversion found and fixed.
     pub fixed: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod db_migration {
+        use super::*;
+
+        #[test]
+        fn db_migration_default_should_be_empty() {
+            let migration = DbMigration::default();
+
+            assert_eq!(migration.from, 0);
+            assert_eq!(migration.to, 0);
+            assert!(migration.fixed.is_empty());
+        }
+
+        #[test]
+        #[allow(clippy::redundant_clone)]
+        fn db_migration_clone_should_equal_original() {
+            let migration = DbMigration {
+                from: 1,
+                to: 2,
+                fixed: vec!["a".to_string()],
+            };
+
+            assert_eq!(migration.clone(), migration);
+        }
+
+        #[test]
+        fn db_migration_eq_should_compare_every_field() {
+            let base = DbMigration {
+                from: 1,
+                to: 2,
+                fixed: vec![],
+            };
+
+            assert_ne!(
+                base,
+                DbMigration {
+                    from: 0,
+                    ..base.clone()
+                }
+            );
+            assert_ne!(
+                base,
+                DbMigration {
+                    to: 0,
+                    ..base.clone()
+                }
+            );
+            assert_ne!(
+                base,
+                DbMigration {
+                    fixed: vec!["x".to_string()],
+                    ..base.clone()
+                }
+            );
+        }
+
+        #[test]
+        fn db_migration_debug_should_show_fields() {
+            assert_eq!(
+                format!("{:?}", DbMigration::default()),
+                "DbMigration { from: 0, to: 0, fixed: [] }"
+            );
+        }
+    }
+}

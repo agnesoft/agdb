@@ -155,7 +155,7 @@ impl ProjectType for Shell {
         self.checks.iter().map(|c| c.name.clone()).collect()
     }
 
-    fn checks(&self, project: &Project, _projects: &[Project], _root: &str) -> Vec<Check> {
+    fn checks(&self, project: &Project) -> Vec<Check> {
         self.checks.iter().map(|c| c.check(&project.dir)).collect()
     }
 

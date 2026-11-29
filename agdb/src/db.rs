@@ -958,23 +958,29 @@ mod tests {
                 mut commit: impl FnMut() -> Result<QueryResult, DbError>,
             ) {
                 const COMMITS: usize = 300;
+                const READERS: usize = 2;
                 let running = std::sync::atomic::AtomicBool::new(true);
+                // WHY: the commits could all finish before a reader is first scheduled (seen on Windows).
+                let started = std::sync::Barrier::new(READERS + 1);
 
                 std::thread::scope(|scope| {
-                    let readers: Vec<_> = (0..2)
+                    let readers: Vec<_> = (0..READERS)
                         .map(|_| {
                             scope.spawn(|| {
-                                let mut reads = 0_u64;
+                                started.wait();
 
-                                while running.load(std::sync::atomic::Ordering::Relaxed) {
+                                loop {
                                     assert_eq!(value(db), "original".into());
-                                    reads += 1;
-                                }
 
-                                reads
+                                    if !running.load(std::sync::atomic::Ordering::Relaxed) {
+                                        break;
+                                    }
+                                }
                             })
                         })
                         .collect();
+
+                    started.wait();
 
                     for _ in 0..COMMITS {
                         assert!(commit().is_err());
@@ -983,7 +989,7 @@ mod tests {
                     running.store(false, std::sync::atomic::Ordering::Relaxed);
 
                     for reader in readers {
-                        assert_ne!(reader.join().unwrap(), 0);
+                        reader.join().unwrap();
                     }
                 });
             }

@@ -240,7 +240,6 @@ impl<P: Platform + Default + 'static> StorageData for StorageSimulator<P> {
     }
 }
 
-#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::storage::alloc::Allocator;

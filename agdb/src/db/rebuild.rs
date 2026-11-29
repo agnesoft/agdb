@@ -595,7 +595,7 @@ mod tests {
     fn exec_mut<S: StorageData>(root: &mut Root<S>, query: impl QueryMut) -> QueryResult {
         let mut transaction = TransactionMut::new(root.begin().unwrap());
         let result = transaction.exec_mut(query).unwrap();
-        transaction.commit(1).unwrap();
+        transaction.commit().unwrap();
         result
     }
 

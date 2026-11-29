@@ -73,8 +73,8 @@ fn record_bytes(key: &DbValueIndex, refs: u64, hash: u64) -> [u8; RECORD] {
 #[derive(Debug, Default)]
 struct Memo {
     ids: Arc<Mutex<Ids>>,
-    // WHY: read-only ids shared by the copies, memoized by the root when its snapshot
-    // was published; valid for a copy until it removes a key and takes them as its own.
+    // WHY: read-only ids of a snapshot, frozen by the root when it was published;
+    // only the snapshots have one and they never remove a key.
     base: Option<Arc<KeyIds>>,
 }
 
@@ -89,7 +89,6 @@ struct Ids {
 
 #[derive(Debug)]
 struct Frozen {
-    base: Option<Arc<KeyIds>>,
     ids: Arc<KeyIds>,
     own: usize,
 }
@@ -162,42 +161,9 @@ impl Memo {
     fn remove(&mut self, key: &DbValueIndex) {
         let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
 
-        if let Some(base) = self.base.take() {
-            let own = ids.ids.get_or_insert_with(HashMap::new);
-
-            for (key, id) in base.iter() {
-                if own.len() == MEMO_LIMIT {
-                    break;
-                }
-
-                own.entry(*key).or_insert(*id);
-            }
-        }
-
         if let Some(ids) = ids.changed() {
             ids.remove(&key.data());
         }
-    }
-
-    fn merge(&self, memo: &Memo) -> bool {
-        if Arc::ptr_eq(&self.ids, &memo.ids) {
-            return true;
-        }
-
-        let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-
-        if !matches!((&ids.frozen, &memo.base), (Some(frozen), Some(base)) if Arc::ptr_eq(&frozen.ids, base))
-        {
-            return false;
-        }
-
-        let other = memo.ids.lock().unwrap_or_else(PoisonError::into_inner);
-
-        for (key, id) in other.ids.iter().flatten() {
-            self.memoize(&mut ids, *key, *id);
-        }
-
-        true
     }
 
     fn share(&self) -> Self {
@@ -217,35 +183,19 @@ impl Memo {
         let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
         let Ids { ids: own, frozen } = &mut *ids;
 
-        let Some(own) = own.as_ref().filter(|own| !own.is_empty()) else {
-            return self.base.clone();
-        };
+        let own = own.as_ref().filter(|own| !own.is_empty())?;
 
         // WHY: refreeze only after a change or growth by a quarter, so that a
         // filling memo is not copied on every commit
         if let Some(frozen) = frozen
-            && match (&frozen.base, &self.base) {
-                (Some(base), Some(own_base)) => Arc::ptr_eq(base, own_base),
-                (None, None) => true,
-                _ => false,
-            }
             && (own.len() == frozen.own
                 || (own.len() < frozen.own + frozen.own / 4 && own.len() < MEMO_LIMIT))
         {
             return Some(Arc::clone(&frozen.ids));
         }
 
-        let ids = match &self.base {
-            Some(base) if MEMO_LIMIT <= base.len() => Arc::clone(base),
-            base => {
-                let mut ids = base.as_deref().cloned().unwrap_or_default();
-                let room = MEMO_LIMIT - ids.len();
-                ids.extend(own.iter().take(room).map(|(key, id)| (*key, *id)));
-                Arc::new(ids)
-            }
-        };
+        let ids = Arc::new(own.clone());
         *frozen = Some(Frozen {
-            base: self.base.clone(),
             ids: Arc::clone(&ids),
             own: own.len(),
         });
@@ -297,6 +247,7 @@ impl Keys {
         bytes
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> u64 {
         self.table.len()
     }
@@ -310,16 +261,6 @@ impl Keys {
         self.memo = keys.memo.share();
     }
 
-    pub(crate) fn adopt(&mut self, keys: &Keys) {
-        if self.memo.merge(&keys.memo) {
-            let memo = std::mem::take(&mut self.memo);
-            self.share(keys);
-            self.memo = memo;
-        } else {
-            self.share(keys);
-        }
-    }
-
     pub(crate) fn copy_detached(&mut self, keys: &Keys) {
         self.array.clone_from(&keys.array);
         self.len = keys.len;
@@ -327,14 +268,6 @@ impl Keys {
         self.table = keys.table;
         self.memo.clear();
         self.memo.base = keys.memo.freeze();
-    }
-
-    pub(crate) fn copy_private(&mut self, keys: &Keys) {
-        self.array.clone_from(&keys.array);
-        self.len = keys.len;
-        self.free = keys.free;
-        self.table = keys.table;
-        self.memo = keys.memo.clone();
     }
 
     pub(crate) fn detached(&self) -> Self {
@@ -770,41 +703,6 @@ pub(crate) mod tests {
             use super::*;
 
             #[test]
-            fn remove_should_take_base_as_own_ids() {
-                // GIVEN a base of the keys a and b
-                let mut memo = with_base(&[("a", 1), ("b", 2)]);
-
-                // WHEN removing the key a
-                memo.remove(&short("a").unwrap());
-
-                // THEN the key b is an own id and the base is gone
-                assert!(memo.base.is_none());
-                assert_eq!(own(&memo), 1);
-                assert_eq!(memo.get(short("a")), None);
-                assert_eq!(memo.get(short("b")), Some(KeyId(2)));
-            }
-
-            #[test]
-            fn remove_with_base_past_memo_limit_should_take_limit() {
-                // GIVEN a base of more keys than the memo holds
-                let keys = (0..=MEMO_LIMIT)
-                    .map(|i| format!("k{i}"))
-                    .collect::<Vec<_>>();
-                let ids = keys
-                    .iter()
-                    .zip(1..)
-                    .map(|(key, id)| (key.as_str(), id))
-                    .collect::<Vec<_>>();
-                let mut memo = with_base(&ids);
-
-                // WHEN removing another key
-                memo.remove(&short("a").unwrap());
-
-                // THEN the memo holds as many as it can
-                assert_eq!(own(&memo), MEMO_LIMIT);
-            }
-
-            #[test]
             fn remove_without_ids_should_do_nothing() {
                 let mut memo = Memo::default();
                 memo.remove(&short("a").unwrap());
@@ -849,88 +747,27 @@ pub(crate) mod tests {
             }
 
             #[test]
-            fn freeze_past_limit_should_keep_ids_of_base() {
-                // GIVEN own ids over a full base and over one with room for
-                // one of them
-                let full = Memo::default();
-                fill(&full, 0..MEMO_LIMIT as u32);
-                let memo = Memo {
-                    ids: Arc::default(),
-                    base: full.freeze(),
-                };
-                fill(&memo, MEMO_LIMIT as u32..MEMO_LIMIT as u32 + 2);
-                let almost = Memo::default();
-                fill(&almost, 0..MEMO_LIMIT as u32 - 1);
-                let other = Memo {
-                    ids: Arc::default(),
-                    base: almost.freeze(),
-                };
-                fill(&other, MEMO_LIMIT as u32..MEMO_LIMIT as u32 + 2);
-
-                // WHEN freezing them
-                let frozen = memo.freeze().unwrap();
-                let other = other.freeze().unwrap();
-
-                // THEN they hold at most the limit, the full base as it is
-                assert!(Arc::ptr_eq(&frozen, memo.base.as_ref().unwrap()));
-                assert_eq!(other.len(), MEMO_LIMIT);
-            }
-
-            #[test]
-            fn freeze_without_own_ids_should_be_base() {
-                // GIVEN a memo over a base and an empty one
-                let memo = with_base(&[("a", 1)]);
-
-                // WHEN freezing them
-                // THEN they are the base
-                assert!(Arc::ptr_eq(
-                    &memo.freeze().unwrap(),
-                    memo.base.as_ref().unwrap()
-                ));
+            fn freeze_without_own_ids_should_be_none() {
                 assert!(Memo::default().freeze().is_none());
             }
 
             #[test]
             fn freeze_should_make_ids_again_only_once_changed() {
-                // GIVEN own ids over a base
-                let memo = with_base(&[("a", 1)]);
+                // GIVEN own ids
+                let mut memo = Memo::default();
+                memo.insert(short("a"), KeyId(1));
                 memo.insert(short("b"), KeyId(2));
 
                 // WHEN freezing them twice, and again after a change
                 let frozen = memo.freeze().unwrap();
                 assert!(Arc::ptr_eq(&frozen, &memo.freeze().unwrap()));
-                memo.insert(short("c"), KeyId(3));
+                memo.remove(&short("a").unwrap());
                 let changed = memo.freeze().unwrap();
 
-                // THEN the change makes them again with the base
+                // THEN the change makes them again
                 assert!(!Arc::ptr_eq(&frozen, &changed));
-                assert_eq!(changed.len(), 3);
-                assert_eq!(changed.get(&short("a").unwrap().data()), Some(&KeyId(1)));
-            }
-
-            #[test]
-            fn freeze_over_other_base_should_make_ids_again() {
-                // GIVEN own ids frozen over a base, shared with a memo
-                // without one and one with another base
-                let memo = with_base(&[("a", 1)]);
-                memo.insert(short("b"), KeyId(2));
-                let frozen = memo.freeze().unwrap();
-                let mut shared = memo.share();
-                shared.base = None;
-                let mut other = memo.share();
-                other.base = with_base(&[("a", 1)]).base;
-
-                // WHEN freezing the shared ones
-                let without = shared.freeze().unwrap();
-                let again = shared.freeze().unwrap();
-                let over_other = other.freeze().unwrap();
-
-                // THEN each makes its own, kept until another is made
-                assert!(!Arc::ptr_eq(&frozen, &without));
-                assert_eq!(without.len(), 1);
-                assert!(Arc::ptr_eq(&without, &again));
-                assert!(!Arc::ptr_eq(&frozen, &over_other));
-                assert_eq!(over_other.len(), 2);
+                assert_eq!(changed.len(), 1);
+                assert_eq!(changed.get(&short("b").unwrap().data()), Some(&KeyId(2)));
             }
         }
 
@@ -1233,94 +1070,6 @@ pub(crate) mod tests {
                     assert_eq!(calls, view.calls.get());
                     assert_eq!(memoized(&detached), 0);
                 });
-            }
-        }
-
-        mod copy_private {
-            use super::*;
-
-            #[test]
-            fn copy_private_should_find_base_keys_and_keep_own_memo() {
-                with_view(|view, alloc| {
-                    // GIVEN detached keys with a memoized key
-                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
-                    let id = keys.insert(view, alloc, &"a".into()).unwrap();
-                    let detached = keys.detached();
-                    let mut copy = Keys::new(DEFAULT_PAGE_SHIFT);
-
-                    // WHEN copying them privately and memoizing in the copy
-                    copy.copy_private(&detached);
-                    copy.memo.insert(short("b"), KeyId(5));
-
-                    // THEN the copy finds the key without reading and its
-                    // memo is its own
-                    let calls = view.calls.get();
-                    assert_eq!(copy.id(view, &"a".into()).unwrap(), Some(id));
-                    assert_eq!(calls, view.calls.get());
-                    assert_eq!(copy, detached);
-                    assert_eq!(memoized(&copy), 1);
-                    assert_eq!(memoized(&detached), 0);
-                });
-            }
-        }
-
-        mod adopt {
-            use super::*;
-
-            #[test]
-            fn adopt_over_frozen_ids_should_memoize_them_in_own_memo() {
-                with_view(|view, alloc| {
-                    // GIVEN keys with a memoized key and a transaction over
-                    // their snapshot adding another
-                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
-                    keys.insert(view, alloc, &"a".into()).unwrap();
-                    let mut transaction = Keys::new(DEFAULT_PAGE_SHIFT);
-                    transaction.copy_private(&keys.detached());
-                    let id = transaction.insert(view, alloc, &"b".into()).unwrap();
-
-                    // WHEN adopting the transaction
-                    let shared = keys.memo.share();
-                    keys.adopt(&transaction);
-
-                    // THEN the keys keep their memo with both keys
-                    assert!(Arc::ptr_eq(&keys.memo.ids, &shared.ids));
-                    assert_eq!(memoized(&keys), 2);
-                    assert_eq!(keys.memo.get(short("b")), Some(id));
-                    assert_eq!(keys, transaction);
-                });
-            }
-
-            #[test]
-            fn adopt_over_other_ids_should_share_its_memo() {
-                with_view(|view, alloc| {
-                    // GIVEN keys and a transaction over other ids
-                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
-                    keys.insert(view, alloc, &"a".into()).unwrap();
-                    let mut transaction = Keys::new(DEFAULT_PAGE_SHIFT);
-                    transaction.insert(view, alloc, &"b".into()).unwrap();
-
-                    // WHEN adopting it
-                    keys.adopt(&transaction);
-
-                    // THEN the keys share its memo
-                    assert!(Arc::ptr_eq(&keys.memo.ids, &transaction.memo.ids));
-                });
-            }
-
-            #[test]
-            fn adopt_of_shared_memo_should_keep_it() {
-                // GIVEN keys sharing a memo
-                let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
-                keys.memo.insert(short("a"), KeyId(1));
-                let mut shared = Keys::new(DEFAULT_PAGE_SHIFT);
-                shared.share(&keys);
-
-                // WHEN adopting one into the other
-                keys.adopt(&shared);
-
-                // THEN the memo is the same
-                assert!(Arc::ptr_eq(&keys.memo.ids, &shared.memo.ids));
-                assert_eq!(memoized(&keys), 1);
             }
         }
 

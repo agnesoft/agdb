@@ -10,7 +10,6 @@ pub mod db_value;
 
 pub(crate) mod db_search_handlers;
 pub(crate) mod db_value_index;
-pub(crate) mod id_pool;
 pub(crate) mod legacy;
 pub(crate) mod rebuild;
 
@@ -116,16 +115,21 @@ pub const DB_VERSION: u64 = 2;
 /// ```
 ///
 /// Reads (`exec()` and read-only [`transaction()`](Self::transaction)) run concurrently
-/// on a consistent snapshot of the last commit and never wait for the writers.
+/// on a consistent snapshot of the last commit. They never block the writer and wait
+/// for it only briefly while it publishes a small commit.
 ///
-/// Writes come in two kinds:
+/// Writes are serial: [`transaction_mut()`](Self::transaction_mut) (and `exec_mut()`)
+/// holds the exclusive writer lock for the whole closure, so there is one writer at a
+/// time and the result of a write never depends on the timing of another one.
 ///
-/// - [`transaction_mut()`](Self::transaction_mut) (and `exec_mut()`) writes exclusively:
-///   one at a time, so it never conflicts.
-/// - [`transaction()`](Self::transaction) with mutable queries runs concurrently with
-///   other transactions and applies its writes when it commits (last writer wins, see
-///   its documentation), failing with [`DbErrorType::Conflict`] only if an element it
-///   writes was removed meanwhile.
+/// To write from several threads read and compute in [`transaction()`](Self::transaction)
+/// and then run a short [`transaction_mut()`](Self::transaction_mut) that only writes.
+/// The ids read from a snapshot are not stable across commits (the ids of removed
+/// elements are reused), so the write must resolve its targets again (by alias, index or
+/// search condition) or check them. The same applies to the values: if a value read in
+/// the [`transaction()`](Self::transaction) decides what gets written, read it again in
+/// the [`transaction_mut()`](Self::transaction_mut), otherwise a write committed in
+/// between is silently overwritten.
 ///
 /// The transactions are functions taking a closure rather than objects to keep them
 /// as short as possible.
@@ -330,40 +334,22 @@ impl<Store: StorageData> DbImpl<Store> {
         self.root.with_storage_mut(|s| s.rename(filename))
     }
 
-    /// Executes a concurrent transaction. The transaction is running a closure `f`
-    /// that will receive `&Transaction` object to run `exec` and `exec_mut` queries
-    /// as if run on the main database object. You shall specify the return type `T`
+    /// Executes immutable transaction. The transaction is running a closure `f`
+    /// that will receive `&Transaction` object to run `exec` queries as if run
+    /// on the main database object. You shall specify the return type `T`
     /// (can be `()`) and the error type `E` that must be constructible from the `DbError`
     /// (`E` can be `DbError`).
     ///
-    /// The transaction reads the database as it was when it started (a snapshot),
-    /// with its own writes, and does not wait for the other transactions nor block
-    /// them. A transaction that only reads cannot be committed or rolled back. A
-    /// transaction that wrote is committed after the closure returns `Ok` and rolled
-    /// back if the closure returns `Err` or if any of its mutable queries failed.
-    /// The closure runs once.
+    /// Read transactions cannot be committed or rolled back but their main function is to ensure
+    /// that the database data does not change during their duration: they read a consistent
+    /// snapshot of the last commit, never block the writer and wait for it only briefly while it
+    /// publishes a small commit. Through its generic parameters it also allows transforming the
+    /// query results into a type `T`.
     ///
-    /// If the database changed since the transaction started, its writes are applied
-    /// again to the current state when it commits:
-    ///
-    /// - The last transaction to commit a value of a key or an alias wins.
-    /// - Amends of values (e.g. [`Amend::Add`](crate::Amend::Add)) apply to the
-    ///   current value, so concurrent amends all count.
-    /// - Removing an element, value or alias that is already gone does nothing.
-    ///
-    /// The commit fails with [`DbErrorType::Conflict`] (and has no effect) if an
-    /// element it writes or connects with an edge was removed meanwhile, if it
-    /// creates an index that was created meanwhile or if the storage was optimized
-    /// or restored meanwhile. Use [`transaction_mut`](Self::transaction_mut) to
-    /// write exclusively instead, which never conflicts.
-    ///
-    /// The writes are held in memory until the commit: unlike those of
-    /// [`transaction_mut`](Self::transaction_mut) they are not spilled to the
-    /// storage nor bounded by its memory limit, so very large ones (e.g. imports)
-    /// are better written exclusively.
-    ///
-    /// Through its generic parameters it also allows transforming the query results
-    /// into a type `T`.
+    /// To write after reading run a short [`transaction_mut`](Self::transaction_mut) that only
+    /// writes. It must resolve its targets again (by alias, index or search condition) or check
+    /// them: the ids read here are not stable across commits. It must also read again the values
+    /// that decide what it writes, otherwise a write committed in between is silently overwritten.
     pub fn transaction<T, E: From<DbError>>(
         &self,
         f: impl FnOnce(&Transaction<Store>) -> Result<T, E>,
@@ -627,56 +613,6 @@ mod tests {
             Ok(())
         });
         flags.writes.store(false, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn transaction_should_write_without_a_snapshot() {
-        let test_file = TestFile::new();
-        let (db, _flags) = failable_db(test_file.file_name());
-
-        let id = db
-            .transaction(|t| -> Result<crate::DbId, DbError> {
-                let id = t
-                    .exec_mut(QueryBuilder::insert().nodes().aliases("n").query())?
-                    .ids()[0];
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .values([[("k", 1).into()]])
-                        .ids("n")
-                        .query(),
-                )?;
-                let result = t.exec(QueryBuilder::select().ids("n").query())?;
-                assert_eq!(result.elements[0].values, vec![("k", 1).into()]);
-                Ok(id)
-            })
-            .unwrap();
-
-        let result = db.exec(QueryBuilder::select().ids("n").query()).unwrap();
-        assert_eq!(result.elements[0].id, id);
-        assert_eq!(result.elements[0].values, vec![("k", 1).into()]);
-    }
-
-    #[test]
-    fn transaction_without_a_snapshot_should_drop_failed_writes() {
-        let test_file = TestFile::new();
-        let (db, _flags) = failable_db(test_file.file_name());
-
-        let error = db
-            .transaction(|t| -> Result<(), DbError> {
-                t.exec_mut(QueryBuilder::insert().nodes().aliases("n").query())?;
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .edges()
-                        .from("n")
-                        .to("missing")
-                        .query(),
-                )?;
-                Ok(())
-            })
-            .unwrap_err();
-
-        assert_eq!(error.description, "Alias 'missing' not found");
-        assert!(db.exec(QueryBuilder::select().ids("n").query()).is_err());
     }
 
     #[test]

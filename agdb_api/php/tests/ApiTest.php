@@ -2897,6 +2897,29 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         );
     }
 
+    public function testClusterTestClusterLogoutSessionOfAnotherUser(): void
+    {
+        $cluster = TestCluster::new();
+        $user = next_user_name();
+        $other = next_user_name();
+        $admin = $cluster->follower();
+        $admin->cluster_user_login("admin", "admin");
+        $admin->admin_user_add($user, $user);
+        $admin->admin_user_add($other, $other);
+        $address = $admin->address();
+        $client = api_with_agent($address, "cluster-session-attacker");
+        $victim = api_with_agent($address, "cluster-session-victim");
+        $client->cluster_user_login($user, $user);
+        $victim->cluster_user_login($other, $other);
+        $session_id = $victim->user_status()[1]->sessions[0]->session;
+        $status = unwrap_err(
+            fn() => $client->cluster_user_logout_session($session_id),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(404, $status);
+        $this->assertTrue($victim->user_status()[1]->login);
+    }
+
     public function testClusterTestAdminClusterLogoutSelectedSession(): void
     {
         $cluster = TestCluster::new();
@@ -6444,6 +6467,27 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
             unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
                 ->status
         );
+    }
+
+    public function testUserLogoutTestLogoutSessionOfAnotherUser(): void
+    {
+        $server = TestServer::new();
+        $user = next_user_name();
+        $other = next_user_name();
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($user, $user);
+        $server->api->admin_user_add($other, $other);
+        $client = api_with_agent($server->api->address(), "session-attacker");
+        $victim = api_with_agent($server->api->address(), "session-victim");
+        $client->user_login($user, $user);
+        $victim->user_login($other, $other);
+        $session_id = $victim->user_status()[1]->sessions[0]->session;
+        $status = unwrap_err(
+            fn() => $client->user_logout_session($session_id),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(404, $status);
+        $this->assertTrue($victim->user_status()[1]->login);
     }
 
     public function testUserStatusUser(): void

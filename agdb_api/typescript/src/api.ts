@@ -29,6 +29,8 @@ export const DEFAULT_CLUSTER_MAX_CHUNK_SIZE: number = 65536;
 
 export const DEFAULT_CLUSTER_MAX_LOG_ENTRIES: number = 1000;
 
+export const DEFAULT_CLUSTER_MAX_PARALLEL_LOGS: number = 64;
+
 export const DEFAULT_LOG_BODY_LIMIT: number = 10 * 1024;
 
 export const DEFAULT_REQUEST_BODY_LIMIT: number = 10 * 1024 * 1024;

@@ -154,7 +154,9 @@ pub(crate) async fn logout(
             server_db.remove_tokens(user_id).await?;
         }
         Some(session) => {
-            server_db.remove_session(session.to_string()).await?;
+            server_db
+                .remove_session(Some(user_id), session.to_string())
+                .await?;
         }
     }
 

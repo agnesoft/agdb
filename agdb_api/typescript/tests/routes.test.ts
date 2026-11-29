@@ -2004,6 +2004,25 @@ describe("routes", () => {
             expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
         });
 
+        it("cluster_logout_session_of_another_user", async () => {
+            const cluster = (await TestCluster.new());
+            const user = next_user_name();
+            const other = next_user_name();
+            const admin = cluster.follower();
+            (await admin.cluster_user_login({ username: "admin", password: "admin" }));
+            (await admin.admin_user_add({ username: user, password: user }));
+            (await admin.admin_user_add({ username: other, password: other }));
+            const address = admin.address();
+            const client = api_with_agent(address, "cluster-session-attacker");
+            const victim = api_with_agent(address, "cluster-session-victim");
+            (await client.cluster_user_login({ username: user, password: user }));
+            (await victim.cluster_user_login({ username: other, password: other }));
+            const session_id = (await victim.user_status())[1].sessions[0].session;
+            const status = (await unwrap_err<AgdbApiError>(client.cluster_user_logout_session({ session: session_id }))).status;
+            expect(status).toEqual<number>(404);
+            expect((await victim.user_status())[1].login).toBe(true);
+        });
+
         it("admin_cluster_logout_selected_session", async () => {
             const cluster = (await TestCluster.new());
             const user = next_user_name();
@@ -4315,6 +4334,23 @@ describe("routes", () => {
             expect(status_2.login).toBe(true);
             expect(!status_2.admin).toBe(true);
             expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+        });
+
+        it("logout_session_of_another_user", async () => {
+            const server = (await TestServer.new());
+            const user = next_user_name();
+            const other = next_user_name();
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            (await server.api.admin_user_add({ username: user, password: user }));
+            (await server.api.admin_user_add({ username: other, password: other }));
+            const client = api_with_agent(server.api.address(), "session-attacker");
+            const victim = api_with_agent(server.api.address(), "session-victim");
+            (await client.user_login({ username: user, password: user }));
+            (await victim.user_login({ username: other, password: other }));
+            const session_id = (await victim.user_status())[1].sessions[0].session;
+            const status = (await unwrap_err<AgdbApiError>(client.user_logout_session({ session: session_id }))).status;
+            expect(status).toEqual<number>(404);
+            expect((await victim.user_status())[1].login).toBe(true);
         });
     });
 

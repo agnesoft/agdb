@@ -23,14 +23,14 @@ use std::time::UNIX_EPOCH;
 use tokio::sync::RwLock;
 use user_db::UserDb;
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct DbName {
     pub(crate) owner: String,
     pub(crate) db: String,
 }
 
 impl DbName {
-    fn new(owner: &str, db: &str) -> Self {
+    pub(crate) fn new(owner: &str, db: &str) -> Self {
         Self {
             owner: owner.to_string(),
             db: db.to_string(),
@@ -221,7 +221,6 @@ impl DbPool {
         db: &str,
         database: &Database,
     ) -> Result<(), ServerError> {
-        let mut pool = self.pool.write().await;
         let name = database.name();
         let db_path = Path::new(&self.config.data_dir)
             .join(owner)
@@ -229,12 +228,28 @@ impl DbPool {
             .to_str()
             .ok_or(ErrorCode::DbInvalid)?
             .to_string();
-        let user_db = pool.get_mut(&name).ok_or(db_not_found(owner, db))?;
-        *user_db = UserDb::new(&db_path, DbKind::Memory, self.config.storage)?;
+        let empty = UserDb::new(&db_path, DbKind::Memory, self.config.storage)?;
+        // WHY: the pool lock is held only for the swaps, the file I/O would stall the logs of other databases.
+        let cleared = std::mem::replace(
+            self.pool
+                .write()
+                .await
+                .get_mut(&name)
+                .ok_or(db_not_found(owner, db))?,
+            empty,
+        );
+        drop(cleared);
+
         if database.db_type != DbKind::Memory {
             remove_file_if_exists(db_file(owner, db, &self.config))?;
             remove_file_if_exists(db_file(owner, &format!(".{db}"), &self.config))?;
-            *user_db = UserDb::new(&db_path, database.db_type, self.config.storage)?;
+            let user_db = UserDb::new(&db_path, database.db_type, self.config.storage)?;
+            *self
+                .pool
+                .write()
+                .await
+                .get_mut(&name)
+                .ok_or(db_not_found(owner, db))? = user_db;
         }
 
         Ok(())

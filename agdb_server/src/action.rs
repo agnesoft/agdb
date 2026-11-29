@@ -61,6 +61,7 @@ use crate::action::remove_user_tokens_except::RemoveUserTokensExcept;
 use crate::action::save_user_token::SaveUserToken;
 use crate::action::user_add::UserAdd;
 use crate::action::user_delete::UserDelete;
+use crate::db_pool::DbName;
 use crate::db_pool::DbPool;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResult;
@@ -68,6 +69,26 @@ use agdb::DbSerialize;
 use agdb::QueryResult;
 use serde::Deserialize;
 use serde::Serialize;
+
+/// A part of the server state a committed log reads or writes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Resource {
+    User(String),
+    Db(DbName),
+    Dashboard(String, String),
+}
+
+/// What a committed log touches. A log waits for the earlier logs that write
+/// a resource it reads or writes, or that read a resource it writes. A barrier
+/// waits for all earlier logs and all later logs wait for it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Access {
+    Resources {
+        read: Vec<Resource>,
+        write: Vec<Resource>,
+    },
+    Barrier,
+}
 
 pub(crate) enum ResyncTarget<'a> {
     UserDb(&'a str, &'a str),
@@ -120,6 +141,16 @@ impl ClusterActionResult {
             Self::None => String::new(),
             Self::QueryResults(r) => format!("{} result(s)", r.len()),
         }
+    }
+}
+
+/// Decodes a string appended to an action after its logs were already stored:
+/// empty when the stored log ends before it.
+pub(crate) fn optional_trailing_string(bytes: &[u8]) -> Result<String, agdb::DbError> {
+    if bytes.is_empty() {
+        Ok(String::new())
+    } else {
+        <String as agdb::AgdbSerialize>::deserialize(bytes)
     }
 }
 
@@ -203,6 +234,90 @@ impl ClusterAction {
             | Self::DashboardUserRemove(_)
             | Self::DashboardHomeSet(_)
             | Self::DashboardPublicSet(_) => vec![ResyncTarget::ServerDb],
+        }
+    }
+
+    pub(crate) fn access(&self) -> Access {
+        let user = |name: &str| Resource::User(name.to_string());
+        let db = |owner: &str, db: &str| Resource::Db(DbName::new(owner, db));
+        let dashboard =
+            |owner: &str, name: &str| Resource::Dashboard(owner.to_string(), name.to_string());
+        let access = |read: Vec<Resource>, write: Vec<Resource>| Access::Resources { read, write };
+        // WHY: the logouts stored before the user was recorded do not name it.
+        let logout = |name: &str| {
+            if name.is_empty() {
+                Access::Barrier
+            } else {
+                access(vec![], vec![user(name)])
+            }
+        };
+
+        // WHY: logs that share no written resource run in any order, so every state a log reads or
+        // writes must belong to a listed resource, otherwise the nodes could end up different. A user
+        // is read only where it might not exist yet: a log on an existing database or dashboard runs
+        // after the log that created it and the user cannot be deleted in between (barrier).
+        match self {
+            Self::UserAdd(a) => access(vec![], vec![user(&a.user)]),
+            Self::SaveUserToken(a) => access(vec![], vec![user(&a.user)]),
+            Self::RemoveUserToken(a) => logout(&a.user),
+            Self::RemoveUserTokens(a) => access(vec![], vec![user(&a.user)]),
+            Self::RemoveUserTokensExcept(a) => access(vec![], vec![user(&a.user)]),
+            Self::RemoveUserSession(a) => logout(&a.user),
+            Self::ChangePassword(a) => access(vec![], vec![user(&a.user)]),
+            Self::DbAdd(a) => access(vec![user(&a.owner)], vec![db(&a.owner, &a.db)]),
+            Self::DbAuditTrim(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbBackup(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbClear(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbConvert(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbCopy(a) => access(
+                vec![db(&a.owner, &a.db), user(&a.new_owner)],
+                vec![db(&a.new_owner, &a.new_db)],
+            ),
+            Self::DbDelete(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbRemove(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbExec(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbOptimize(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbRollback(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbRestore(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbRename(a) => access(
+                vec![user(&a.new_owner)],
+                vec![db(&a.owner, &a.db), db(&a.new_owner, &a.new_db)],
+            ),
+            Self::DbUserAdd(a) => access(vec![user(&a.user)], vec![db(&a.owner, &a.db)]),
+            Self::DbUserRemove(a) => access(vec![user(&a.user)], vec![db(&a.owner, &a.db)]),
+            Self::DashboardSave(a) => access(
+                if a.create {
+                    vec![user(&a.owner)]
+                } else {
+                    vec![]
+                },
+                vec![dashboard(&a.owner, &a.name)],
+            ),
+            Self::DashboardRename(a) => access(
+                vec![],
+                vec![
+                    dashboard(&a.owner, &a.name),
+                    dashboard(&a.owner, &a.new_name),
+                ],
+            ),
+            // WHY: removing a dashboard also removes the home edges of its users, removals of an
+            // edge commute and the only log adding one (DashboardHomeSet) reads the dashboard.
+            Self::DashboardRemove(a) => access(vec![], vec![dashboard(&a.owner, &a.name)]),
+            Self::DashboardUserAdd(a) => {
+                access(vec![user(&a.user)], vec![dashboard(&a.owner, &a.name)])
+            }
+            Self::DashboardUserRemove(a) => {
+                access(vec![user(&a.user)], vec![dashboard(&a.owner, &a.name)])
+            }
+            Self::DashboardHomeSet(a) => access(
+                a.dashboard
+                    .iter()
+                    .map(|(owner, name)| dashboard(owner, name))
+                    .collect(),
+                vec![user(&a.user)],
+            ),
+            Self::DashboardPublicSet(a) => access(vec![], vec![dashboard(&a.owner, &a.name)]),
+            Self::RemoveAllTokens(_) | Self::UserDelete(_) => Access::Barrier,
         }
     }
 
@@ -532,6 +647,11 @@ mod test {
             }),
             ClusterAction::RemoveUserToken(RemoveUserToken {
                 token: "tok".into(),
+                user: "u".into(),
+            }),
+            ClusterAction::RemoveUserSession(RemoveUserSession {
+                session: "ses".into(),
+                user: "u".into(),
             }),
             ClusterAction::RemoveAllTokens(RemoveAllTokens {}),
             ClusterAction::UserDelete(UserDelete { user: "u".into() }),
@@ -581,5 +701,388 @@ mod test {
                 "case {i}: expected ServerDb"
             );
         }
+    }
+    fn resources(read: &[Resource], write: &[Resource]) -> Access {
+        Access::Resources {
+            read: read.to_vec(),
+            write: write.to_vec(),
+        }
+    }
+
+    #[test]
+    fn access_of_every_action() {
+        // GIVEN
+        let user = |name: &str| Resource::User(name.into());
+        let db = |owner: &str, db: &str| Resource::Db(DbName::new(owner, db));
+        let dash = |owner: &str, name: &str| Resource::Dashboard(owner.into(), name.into());
+        let (o, n) = ("alice".to_string(), "mydb".to_string());
+        let cases: Vec<(ClusterAction, Access)> = vec![
+            (
+                UserAdd {
+                    user: o.clone(),
+                    password: vec![],
+                    salt: vec![],
+                }
+                .into(),
+                resources(&[], &[user("alice")]),
+            ),
+            (
+                SaveUserToken {
+                    user: o.clone(),
+                    new_token: "t".into(),
+                    agent: String::new(),
+                    session: "s".into(),
+                }
+                .into(),
+                resources(&[], &[user("alice")]),
+            ),
+            (
+                RemoveUserToken {
+                    token: "t".into(),
+                    user: o.clone(),
+                }
+                .into(),
+                resources(&[], &[user("alice")]),
+            ),
+            (
+                RemoveUserTokens { user: o.clone() }.into(),
+                resources(&[], &[user("alice")]),
+            ),
+            (
+                RemoveUserTokensExcept {
+                    user: o.clone(),
+                    token: "t".into(),
+                }
+                .into(),
+                resources(&[], &[user("alice")]),
+            ),
+            (
+                RemoveUserSession {
+                    session: "s".into(),
+                    user: o.clone(),
+                }
+                .into(),
+                resources(&[], &[user("alice")]),
+            ),
+            (
+                ChangePassword {
+                    user: o.clone(),
+                    new_password: vec![],
+                    new_salt: vec![],
+                }
+                .into(),
+                resources(&[], &[user("alice")]),
+            ),
+            (
+                DbAdd {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    db_type: agdb_api::DbKind::Memory,
+                }
+                .into(),
+                resources(&[user("alice")], &[db("alice", "mydb")]),
+            ),
+            (
+                DbAuditTrim {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    first_day: 0,
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbBackup {
+                    owner: o.clone(),
+                    db: n.clone(),
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbClear {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    resource: agdb_api::DbResource::All,
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbConvert {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    db_type: agdb_api::DbKind::Memory,
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbCopy {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    new_owner: "bob".into(),
+                    new_db: "copy".into(),
+                    db_type: agdb_api::DbKind::Memory,
+                }
+                .into(),
+                resources(&[db("alice", "mydb"), user("bob")], &[db("bob", "copy")]),
+            ),
+            (
+                DbDelete {
+                    owner: o.clone(),
+                    db: n.clone(),
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbRemove {
+                    owner: o.clone(),
+                    db: n.clone(),
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbExec {
+                    user: "bob".into(),
+                    owner: o.clone(),
+                    db: n.clone(),
+                    queries: agdb_api::Queries(vec![]),
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbOptimize {
+                    owner: o.clone(),
+                    db: n.clone(),
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbRollback {
+                    owner: o.clone(),
+                    db: n.clone(),
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbRestore {
+                    owner: o.clone(),
+                    db: n.clone(),
+                }
+                .into(),
+                resources(&[], &[db("alice", "mydb")]),
+            ),
+            (
+                DbRename {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    new_owner: "bob".into(),
+                    new_db: "other".into(),
+                }
+                .into(),
+                resources(&[user("bob")], &[db("alice", "mydb"), db("bob", "other")]),
+            ),
+            (
+                DbUserAdd {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    user: "bob".into(),
+                    db_role: DbUserRole::Read,
+                }
+                .into(),
+                resources(&[user("bob")], &[db("alice", "mydb")]),
+            ),
+            (
+                DbUserRemove {
+                    owner: o.clone(),
+                    db: n.clone(),
+                    user: "bob".into(),
+                }
+                .into(),
+                resources(&[user("bob")], &[db("alice", "mydb")]),
+            ),
+            (
+                DashboardSave {
+                    owner: o.clone(),
+                    name: "dash".into(),
+                    config: "{}".into(),
+                    create: true,
+                    updated: 0,
+                }
+                .into(),
+                resources(&[user("alice")], &[dash("alice", "dash")]),
+            ),
+            (
+                DashboardSave {
+                    owner: o.clone(),
+                    name: "dash".into(),
+                    config: "{}".into(),
+                    create: false,
+                    updated: 0,
+                }
+                .into(),
+                resources(&[], &[dash("alice", "dash")]),
+            ),
+            (
+                DashboardRename {
+                    owner: o.clone(),
+                    name: "dash".into(),
+                    new_name: "new".into(),
+                    updated: 0,
+                }
+                .into(),
+                resources(&[], &[dash("alice", "dash"), dash("alice", "new")]),
+            ),
+            (
+                DashboardRemove {
+                    owner: o.clone(),
+                    name: "dash".into(),
+                }
+                .into(),
+                resources(&[], &[dash("alice", "dash")]),
+            ),
+            (
+                DashboardUserAdd {
+                    owner: o.clone(),
+                    name: "dash".into(),
+                    user: "bob".into(),
+                    role: DbUserRole::Read,
+                }
+                .into(),
+                resources(&[user("bob")], &[dash("alice", "dash")]),
+            ),
+            (
+                DashboardUserRemove {
+                    owner: o.clone(),
+                    name: "dash".into(),
+                    user: "bob".into(),
+                }
+                .into(),
+                resources(&[user("bob")], &[dash("alice", "dash")]),
+            ),
+            (
+                DashboardHomeSet {
+                    user: "bob".into(),
+                    dashboard: Some((o.clone(), "dash".into())),
+                }
+                .into(),
+                resources(&[dash("alice", "dash")], &[user("bob")]),
+            ),
+            (
+                DashboardHomeSet {
+                    user: "bob".into(),
+                    dashboard: None,
+                }
+                .into(),
+                resources(&[], &[user("bob")]),
+            ),
+            (
+                DashboardPublicSet {
+                    owner: o.clone(),
+                    name: "dash".into(),
+                    public: false,
+                }
+                .into(),
+                resources(&[], &[dash("alice", "dash")]),
+            ),
+            (RemoveAllTokens {}.into(), Access::Barrier),
+            (UserDelete { user: o.clone() }.into(), Access::Barrier),
+            (
+                RemoveUserToken {
+                    token: "t".into(),
+                    user: String::new(),
+                }
+                .into(),
+                Access::Barrier,
+            ),
+            (
+                RemoveUserSession {
+                    session: "s".into(),
+                    user: String::new(),
+                }
+                .into(),
+                Access::Barrier,
+            ),
+        ];
+
+        for (action, expected) in cases {
+            // WHEN
+            let access = action.access();
+
+            // THEN
+            assert_eq!(access, expected, "{}", action.name());
+        }
+    }
+
+    // WHY: a logout stored before the user was recorded is its variant index and its only string.
+    fn stored_logout(variant: u8, value: &str) -> Vec<u8> {
+        let mut bytes = vec![variant];
+        bytes.extend(agdb::AgdbSerialize::serialize(&value.to_string()));
+        bytes
+    }
+
+    #[test]
+    fn stored_logouts_without_user_decode_as_barriers() {
+        // GIVEN
+        let token = stored_logout(2, "tok");
+        let session = stored_logout(5, "ses");
+
+        // WHEN
+        let token = <ClusterAction as agdb::AgdbSerialize>::deserialize(&token).unwrap();
+        let session = <ClusterAction as agdb::AgdbSerialize>::deserialize(&session).unwrap();
+
+        // THEN
+        assert!(
+            matches!(&token, ClusterAction::RemoveUserToken(a) if a.token == "tok" && a.user.is_empty())
+        );
+        assert!(
+            matches!(&session, ClusterAction::RemoveUserSession(a) if a.session == "ses" && a.user.is_empty())
+        );
+        assert_eq!(token.access(), Access::Barrier);
+        assert_eq!(session.access(), Access::Barrier);
+    }
+
+    #[test]
+    fn logouts_in_a_batch_roundtrip() {
+        // GIVEN
+        let actions: Vec<ClusterAction> = vec![
+            RemoveUserToken {
+                token: "a".into(),
+                user: "alice".into(),
+            }
+            .into(),
+            RemoveUserSession {
+                session: "b".into(),
+                user: "alice".into(),
+            }
+            .into(),
+            RemoveUserToken {
+                token: "c".into(),
+                user: String::new(),
+            }
+            .into(),
+            RemoveUserTokens { user: "bob".into() }.into(),
+        ];
+        let bytes = agdb::AgdbSerialize::serialize(&actions);
+
+        // WHEN
+        let decoded = <Vec<ClusterAction> as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
+
+        // THEN
+        assert_eq!(
+            decoded.iter().map(|a| a.name()).collect::<Vec<_>>(),
+            actions.iter().map(|a| a.name()).collect::<Vec<_>>()
+        );
+        assert_eq!(agdb::AgdbSerialize::serialize(&decoded), bytes);
+        assert_eq!(
+            bytes.len() as u64,
+            agdb::AgdbSerialize::serialized_size(&actions)
+        );
     }
 }

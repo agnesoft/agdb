@@ -1,6 +1,8 @@
+use crate::action::Access;
 use crate::action::Action;
 use crate::action::ClusterAction;
 use crate::action::ClusterActionResult;
+use crate::action::Resource;
 use crate::action::ResyncTarget;
 use crate::cluster_log::CLUSTER_LOG_FILE;
 use crate::cluster_log::ClusterLog;
@@ -24,9 +26,10 @@ use axum::body::Body;
 use axum::extract::Request as AxumRequest;
 use axum::http::HeaderMap;
 use axum::response::Response as AxumResponse;
-use futures::FutureExt;
 use reqwest::StatusCode;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -92,7 +95,7 @@ pub(crate) struct ClusterImpl {
     pub(crate) snapshot_in_flight: Arc<AtomicUsize>,
     pub(crate) poisoned: Arc<AtomicBool>,
     pub(crate) resync_in_progress: Arc<Mutex<std::collections::HashSet<(String, String)>>>,
-    pub(crate) executed: watch::Receiver<u64>,
+    pub(crate) executed: watch::Receiver<Executed>,
 }
 
 impl ClusterImpl {
@@ -393,6 +396,7 @@ pub(crate) async fn new(
         cluster_log.clone(),
         db_pool.clone(),
         config.cluster_max_log_entries,
+        config.cluster_max_parallel_logs,
         snapshot_in_flight.clone(),
         poisoned.clone(),
     )
@@ -620,14 +624,188 @@ pub(crate) async fn start_with_shutdown(
 
 type ExecTask = (Log<ClusterAction>, Option<ResultNotifier>);
 
+/// The logs executed so far: every index up to `high` except the `pending` ones.
+#[derive(Debug, Default)]
+pub(crate) struct Executed {
+    high: u64,
+    pending: BTreeSet<u64>,
+}
+
+impl Executed {
+    fn new(commit: u64, unexecuted: &[Log<ClusterAction>]) -> Self {
+        Self {
+            high: commit,
+            pending: unexecuted.iter().map(|log| log.index).collect(),
+        }
+    }
+
+    /// The highest index up to which all logs were executed.
+    pub(crate) fn prefix(&self) -> u64 {
+        self.pending
+            .first()
+            .map_or(self.high, |index| index.saturating_sub(1))
+    }
+
+    pub(crate) fn is_executed(&self, index: u64) -> bool {
+        index <= self.high && !self.pending.contains(&index)
+    }
+
+    fn dispatch(&mut self, index: u64) {
+        self.pending.insert(index);
+        self.high = self.high.max(index);
+    }
+
+    fn complete(&mut self, index: u64) {
+        self.pending.remove(&index);
+        self.high = self.high.max(index);
+    }
+
+    fn reset(&mut self, commit: u64, unexecuted: &[Log<ClusterAction>]) {
+        self.pending = unexecuted.iter().map(|log| log.index).collect();
+        self.high = self.high.max(commit);
+    }
+}
+
+/// The order constraints between the committed logs not finished yet: a log runs
+/// once the earlier logs it conflicts with (see [`Access`]) finished.
+struct Schedule<T> {
+    resources: HashMap<Resource, Holders>,
+    unfinished: HashMap<u64, Unfinished<T>>,
+    barrier: Option<u64>,
+}
+
+impl<T> Default for Schedule<T> {
+    fn default() -> Self {
+        Self {
+            resources: HashMap::new(),
+            unfinished: HashMap::new(),
+            barrier: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Holders {
+    writer: Option<u64>,
+    readers: Vec<u64>,
+}
+
+struct Unfinished<T> {
+    waiting_for: usize,
+    dependents: Vec<u64>,
+    resources: Vec<Resource>,
+    task: Option<T>,
+}
+
+impl<T> Schedule<T> {
+    /// Adds the log, returns its task when it can run now and keeps it otherwise.
+    fn admit(&mut self, index: u64, access: Access, task: T) -> Option<T> {
+        let mut earlier = BTreeSet::new();
+
+        let resources = match access {
+            Access::Barrier => {
+                earlier.extend(self.unfinished.keys().copied());
+                // WHY: every later log waits for the barrier that waits for every earlier log.
+                self.resources.clear();
+                self.barrier = Some(index);
+                Vec::new()
+            }
+            Access::Resources { read, write } => {
+                earlier.extend(self.barrier);
+
+                for resource in &write {
+                    let holders = self.resources.entry(resource.clone()).or_default();
+                    earlier.extend(holders.writer);
+                    earlier.extend(holders.readers.iter().copied());
+                    holders.writer = Some(index);
+                    holders.readers.clear();
+                }
+
+                let read: Vec<Resource> = read.into_iter().filter(|r| !write.contains(r)).collect();
+
+                for resource in &read {
+                    let holders = self.resources.entry(resource.clone()).or_default();
+                    earlier.extend(holders.writer);
+                    holders.readers.push(index);
+                }
+
+                write.into_iter().chain(read).collect()
+            }
+        };
+
+        earlier.retain(|i| *i != index && self.unfinished.contains_key(i));
+
+        for i in &earlier {
+            if let Some(unfinished) = self.unfinished.get_mut(i) {
+                unfinished.dependents.push(index);
+            }
+        }
+
+        let (ready, waiting) = if earlier.is_empty() {
+            (Some(task), None)
+        } else {
+            (None, Some(task))
+        };
+        self.unfinished.insert(
+            index,
+            Unfinished {
+                waiting_for: earlier.len(),
+                dependents: Vec::new(),
+                resources,
+                task: waiting,
+            },
+        );
+
+        ready
+    }
+
+    /// Removes the finished log, returns the tasks of the logs that can run now in commit order.
+    fn complete(&mut self, index: u64) -> Vec<T> {
+        let Some(finished) = self.unfinished.remove(&index) else {
+            return Vec::new();
+        };
+
+        if self.barrier == Some(index) {
+            self.barrier = None;
+        }
+
+        for resource in finished.resources {
+            if let Some(holders) = self.resources.get_mut(&resource) {
+                if holders.writer == Some(index) {
+                    holders.writer = None;
+                }
+                holders.readers.retain(|i| *i != index);
+                if holders.writer.is_none() && holders.readers.is_empty() {
+                    self.resources.remove(&resource);
+                }
+            }
+        }
+
+        finished
+            .dependents
+            .into_iter()
+            .filter_map(|i| {
+                let unfinished = self.unfinished.get_mut(&i)?;
+                unfinished.waiting_for -= 1;
+                if unfinished.waiting_for == 0 {
+                    unfinished.task.take()
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
 pub(crate) struct ClusterStorage {
     result_notifiers: HashMap<DbId, ResultNotifier>,
 
     exec_sender: tokio::sync::mpsc::UnboundedSender<ExecTask>,
     exec_worker: Option<tokio::task::JoinHandle<()>>,
+    exec_parallelism: usize,
     node: usize,
     log_body_limit: usize,
-    pub(crate) executed: watch::Sender<u64>,
+    pub(crate) executed: watch::Sender<Executed>,
     pub(crate) index: u64,
     pub(crate) term: u64,
     pub(crate) commit: u64,
@@ -651,6 +829,7 @@ impl ClusterStorage {
         cluster_log: ClusterLog,
         db_pool: DbPool,
         max_log_entries: u64,
+        exec_parallelism: u64,
         snapshot_in_flight: Arc<AtomicUsize>,
         poisoned: Arc<AtomicBool>,
     ) -> ServerResult<Self> {
@@ -658,7 +837,7 @@ impl ClusterStorage {
         let logs = cluster_log.logs_unexecuted(commit).await?;
         let (exec_sender, exec_rx) = tokio::sync::mpsc::unbounded_channel();
         let snapshot_lock = Arc::new(RwLock::new(()));
-        let executed = watch::Sender::new(executed_before(&logs, commit));
+        let executed = watch::Sender::new(Executed::new(commit, &logs));
         let failed = cluster_log.failed_indices().await?;
 
         let mut storage = Self {
@@ -666,6 +845,7 @@ impl ClusterStorage {
             executed,
             exec_sender,
             exec_worker: None,
+            exec_parallelism: exec_parallelism as usize,
             node,
             log_body_limit: log_body_limit as usize,
             index,
@@ -693,25 +873,62 @@ impl ClusterStorage {
 
     fn spawn_exec_worker(
         mut exec_rx: UnboundedReceiver<ExecTask>,
-        ctx: ExecContext,
-        poisoned: Arc<AtomicBool>,
+        ctx: Arc<ExecContext>,
+        parallelism: usize,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            while let Some((log, result_notifier)) = exec_rx.recv().await {
-                if let Err(e) = std::panic::AssertUnwindSafe(ctx.run(log, result_notifier))
-                    .catch_unwind()
-                    .await
+            let runtime = tokio::runtime::Handle::current();
+            let mut schedule = Schedule::default();
+            let mut ready = VecDeque::new();
+            let mut running = tokio::task::JoinSet::new();
+            let mut open = true;
+
+            while !ctx.poisoned.load(Ordering::Relaxed) {
+                tokio::select! {
+                    task = exec_rx.recv(), if open => {
+                        let Some((log, notifier)) = task else {
+                            open = false;
+                            continue;
+                        };
+                        let index = log.index;
+                        ctx.executed.send_if_modified(|e| {
+                            e.dispatch(index);
+                            false
+                        });
+                        let access = log.data.access();
+                        ready.extend(schedule.admit(index, access, (log, notifier)));
+                    }
+                    Some(done) = running.join_next() => match done {
+                        Ok(index) => ready.extend(schedule.complete(index)),
+                        Err(e) => {
+                            crate::error!("Log execution panicked, stopping worker: {e}");
+                            ctx.poisoned.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    },
+                    else => break,
+                }
+
+                while running.len() < parallelism
+                    && let Some((log, notifier)) = ready.pop_front()
                 {
-                    crate::error!("Log execution panicked, stopping worker: {e:?}");
-                    poisoned.store(true, Ordering::Relaxed);
-                    break;
+                    let ctx = ctx.clone();
+                    let runtime = runtime.clone();
+                    // WHY: the database calls block, on the async workers they would starve the raft heartbeats.
+                    running.spawn_blocking(move || {
+                        let index = log.index;
+                        runtime.block_on(ctx.run(log, notifier));
+                        index
+                    });
                 }
             }
+
+            while running.join_next().await.is_some() {}
         })
     }
 
     fn start_exec_worker(&mut self, exec_rx: UnboundedReceiver<ExecTask>) {
-        let ctx = ExecContext {
+        let ctx = Arc::new(ExecContext {
             node: self.node,
             log_body_limit: self.log_body_limit,
             snapshot_lock: self.snapshot_lock.clone(),
@@ -720,8 +937,9 @@ impl ClusterStorage {
             cluster_log: self.cluster_log.clone(),
             executed: self.executed.clone(),
             failed_indices: self.failed_indices.clone(),
-        };
-        self.exec_worker = Some(Self::spawn_exec_worker(exec_rx, ctx, self.poisoned.clone()));
+            poisoned: self.poisoned.clone(),
+        });
+        self.exec_worker = Some(Self::spawn_exec_worker(exec_rx, ctx, self.exec_parallelism));
     }
 
     pub(crate) async fn reinit(&mut self, config: &Config) -> ServerResult<()> {
@@ -751,7 +969,7 @@ impl ClusterStorage {
         self.commit = commit;
         self.prune_index = commit.saturating_sub(self.max_log_entries);
         // Indices covered by the snapshot are never executed locally, so waiters must be released here.
-        advance_executed(&self.executed, executed_before(&logs, commit));
+        self.executed.send_modify(|e| e.reset(commit, &logs));
         self.result_notifiers.clear();
         *self
             .failed_indices
@@ -807,23 +1025,6 @@ fn error_chain(error: &dyn std::error::Error) -> String {
     message
 }
 
-fn executed_before(unexecuted: &[Log<ClusterAction>], commit: u64) -> u64 {
-    unexecuted
-        .first()
-        .map_or(commit, |log| log.index.saturating_sub(1))
-}
-
-fn advance_executed(executed: &watch::Sender<u64>, index: u64) {
-    executed.send_if_modified(|current| {
-        if index > *current {
-            *current = index;
-            true
-        } else {
-            false
-        }
-    });
-}
-
 fn truncate(s: String, limit: usize) -> String {
     if s.len() <= limit {
         s
@@ -846,8 +1047,9 @@ struct ExecContext {
     db: ServerDb,
     db_pool: DbPool,
     cluster_log: ClusterLog,
-    executed: watch::Sender<u64>,
+    executed: watch::Sender<Executed>,
     failed_indices: Arc<StdRwLock<Vec<u64>>>,
+    poisoned: Arc<AtomicBool>,
 }
 
 impl ExecContext {
@@ -882,8 +1084,6 @@ impl ExecContext {
         } else {
             None
         };
-
-        advance_executed(&self.executed, log_index);
 
         let mut notes: Vec<String> = Vec::new();
 
@@ -921,6 +1121,9 @@ impl ExecContext {
             error_detail,
             &notes,
         );
+
+        // WHY: the prune is capped at the executed prefix, the log must keep its flags until here.
+        self.executed.send_modify(|e| e.complete(log_index));
     }
 }
 
@@ -954,7 +1157,10 @@ impl Storage<ClusterAction, ResultNotifier> for ClusterStorage {
     }
 
     async fn prune(&mut self, up_to_index: u64) -> ServerResult<()> {
-        let up_to_index = std::cmp::min(up_to_index, self.index.saturating_sub(1));
+        // WHY: a log not executed yet must survive a restart.
+        let up_to_index = up_to_index
+            .min(self.index.saturating_sub(1))
+            .min(self.executed.borrow().prefix());
         let ceiling = up_to_index.max(self.prune_index);
         if ceiling > 0 && self.snapshot_in_flight.load(Ordering::Acquire) == 0 {
             self.cluster_log.prune(ceiling).await?;
@@ -981,6 +1187,10 @@ impl Storage<ClusterAction, ResultNotifier> for ClusterStorage {
 
     fn prune_index(&self) -> u64 {
         self.prune_index
+    }
+
+    fn executed_index(&self) -> u64 {
+        self.executed.borrow().prefix()
     }
 
     async fn logs(&self, from_index: u64) -> ServerResult<Vec<Log<ClusterAction>>> {
@@ -1121,6 +1331,7 @@ pub(crate) fn reqwest_client(_config: &Config) -> ServerResult<reqwest::Client> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_pool::DbName;
     use axum::response::IntoResponse;
     use tokio::io::AsyncReadExt;
 
@@ -1284,37 +1495,622 @@ mod tests {
     }
 
     #[test]
-    fn executed_index_only_advances() {
+    fn executed_prefix_waits_for_pending_logs() {
         // GIVEN
-        let executed = watch::Sender::new(5);
-        let receiver = executed.subscribe();
+        let mut executed = Executed::new(5, &[]);
 
         // WHEN
-        advance_executed(&executed, 3);
-        let after_lower = *receiver.borrow();
-        advance_executed(&executed, 9);
+        executed.dispatch(6);
+        executed.dispatch(7);
+        executed.complete(7);
 
         // THEN
-        assert_eq!(after_lower, 5, "lower index is ignored");
-        assert_eq!(*receiver.borrow(), 9, "higher index is applied");
+        assert_eq!(executed.prefix(), 5);
+        assert!(executed.is_executed(5));
+        assert!(!executed.is_executed(6), "pending");
+        assert!(executed.is_executed(7), "completed out of order");
+        assert!(!executed.is_executed(8), "not dispatched");
+
+        executed.complete(6);
+        assert_eq!(executed.prefix(), 7);
+        assert!(executed.is_executed(6));
     }
 
     #[test]
-    fn executed_before_first_unexecuted_log() {
-        let log = |index| Log {
+    fn logs_executed_before_restart_count_as_executed() {
+        // GIVEN
+        let mut executed = Executed::new(10, &[log(7), log(9)]);
+
+        // WHEN
+        executed.dispatch(7);
+        executed.complete(7);
+
+        // THEN
+        assert_eq!(executed.prefix(), 8);
+        assert!(executed.is_executed(8));
+        assert!(!executed.is_executed(9), "not replayed yet");
+        assert!(executed.is_executed(10));
+
+        executed.complete(9);
+        assert_eq!(executed.prefix(), 10);
+    }
+
+    #[test]
+    fn executed_reset_replaces_pending_and_keeps_high() {
+        // GIVEN
+        let mut executed = Executed::new(5, &[]);
+        executed.dispatch(9);
+
+        // WHEN
+        executed.reset(3, &[log(4)]);
+
+        // THEN
+        assert_eq!(executed.prefix(), 3);
+        assert!(executed.is_executed(9), "waiters are released");
+        assert!(!executed.is_executed(4));
+    }
+
+    struct TestDir(std::path::PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct TestStorage {
+        storage: ClusterStorage,
+        _shutdown: broadcast::Sender<()>,
+        _dir: TestDir,
+    }
+
+    type Notified = tokio::sync::oneshot::Receiver<ServerResult<(u64, ClusterActionResult)>>;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    async fn test_storage(name: &str) -> TestStorage {
+        restarted_storage(name, Vec::new()).await
+    }
+
+    // WHY: the logs are committed and those flagged as executed were executed before the restart.
+    async fn restarted_storage(name: &str, logs: Vec<(ClusterAction, bool)>) -> TestStorage {
+        crate::password::init(None);
+        let dir = std::env::temp_dir().join(format!(
+            "agdb_cluster_{name}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config = Config::new(agdb_api::config_impl::ConfigImpl {
+            data_dir: dir.to_string_lossy().to_string(),
+            ..crate::config::default_config()
+        });
+        let (shutdown, shutdown_receiver) = broadcast::channel(1);
+        let db = crate::server_db::new(&config, shutdown_receiver)
+            .await
+            .unwrap();
+        let cluster_log = crate::cluster_log::new(&config).await.unwrap();
+        for (i, (action, executed)) in logs.into_iter().enumerate() {
+            let log = Log {
+                db_id: None,
+                index: i as u64 + 1,
+                term: 1,
+                data: action,
+            };
+            let log_id = cluster_log.append_log(&log).await.unwrap();
+            cluster_log.log_committed(log_id).await.unwrap();
+            if executed {
+                cluster_log.log_executed(log_id).await.unwrap();
+            }
+        }
+        let db_pool = crate::db_pool::new(config.clone(), &db).await.unwrap();
+        let storage = ClusterStorage::new(
+            0,
+            0,
+            db,
+            cluster_log,
+            db_pool,
+            config.cluster_max_log_entries,
+            config.cluster_max_parallel_logs,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+
+        TestStorage {
+            storage,
+            _shutdown: shutdown,
+            _dir: TestDir(dir),
+        }
+    }
+
+    async fn commit(storage: &mut ClusterStorage, action: impl Into<ClusterAction>) -> Notified {
+        let index = storage.index + 1;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let log = Log {
+            db_id: None,
+            index,
+            term: 1,
+            data: action.into(),
+        };
+        storage.append(log, Some(sender)).await.unwrap();
+        storage.commit(index).await.unwrap();
+        receiver
+    }
+
+    async fn finished(receiver: Notified) -> (u64, ClusterActionResult) {
+        tokio::time::timeout(WAIT, receiver)
+            .await
+            .expect("log should finish")
+            .expect("notifier should be kept")
+            .expect("log should succeed")
+    }
+
+    async fn still_running(receiver: &mut Notified) -> bool {
+        tokio::time::timeout(Duration::from_millis(200), receiver)
+            .await
+            .is_err()
+    }
+
+    fn db_add(db: &str) -> crate::action::db_add::DbAdd {
+        crate::action::db_add::DbAdd {
+            owner: "admin".to_string(),
+            db: db.to_string(),
+            db_type: agdb_api::DbKind::Memory,
+        }
+    }
+
+    fn insert_node(db: &str, k: u64) -> crate::action::db_exec::DbExec {
+        crate::action::db_exec::DbExec {
+            user: "admin".to_string(),
+            owner: "admin".to_string(),
+            db: db.to_string(),
+            queries: agdb_api::Queries(vec![
+                agdb::QueryBuilder::insert()
+                    .nodes()
+                    .values([[("k", k).into()]])
+                    .query()
+                    .into(),
+            ]),
+        }
+    }
+
+    fn remove_all_tokens() -> ClusterAction {
+        ClusterAction::RemoveAllTokens(crate::action::remove_all_tokens::RemoveAllTokens {})
+    }
+
+    fn user_add(user: &str) -> crate::action::user_add::UserAdd {
+        crate::action::user_add::UserAdd {
+            user: user.to_string(),
+            password: vec![],
+            salt: vec![],
+        }
+    }
+
+    fn inserted_id(result: ClusterActionResult) -> i64 {
+        match result {
+            ClusterActionResult::QueryResults(results) => results[0].elements[0].id.0,
+            ClusterActionResult::None => panic!("query results expected"),
+        }
+    }
+
+    // WHY: holds the writer of the database, a log on it blocks until the returned sender is dropped.
+    async fn block_db(storage: &ClusterStorage, db: &str) -> std::sync::mpsc::Sender<()> {
+        let user_db = storage.db_pool.pool.read().await[&DbName::new("admin", db)].clone();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            user_db
+                .0
+                .transaction_mut(|_| -> Result<(), agdb::DbError> {
+                    locked.send(()).unwrap();
+                    let _ = released.recv();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        is_locked.recv().unwrap();
+        release
+    }
+
+    // WHY: replaces the worker the way reinit does, with the given number of logs running at once.
+    async fn restart_worker(storage: &mut ClusterStorage, parallelism: usize) {
+        let (exec_sender, exec_rx) = tokio::sync::mpsc::unbounded_channel();
+        storage.exec_sender = exec_sender;
+        if let Some(handle) = storage.exec_worker.take() {
+            handle.await.unwrap();
+        }
+        storage.exec_parallelism = parallelism;
+        storage.start_exec_worker(exec_rx);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn logs_beyond_the_parallelism_wait_for_a_running_one() {
+        // GIVEN
+        let mut test = test_storage("parallelism").await;
+        let storage = &mut test.storage;
+        let add_a = commit(storage, db_add("a")).await;
+        let add_b = commit(storage, db_add("b")).await;
+        finished(add_a).await;
+        finished(add_b).await;
+        restart_worker(storage, 1).await;
+        let release = block_db(storage, "a").await;
+        let exec_a = commit(storage, insert_node("a", 0)).await;
+
+        // WHEN
+        let mut exec_b = commit(storage, insert_node("b", 0)).await;
+
+        // THEN
+        assert!(
+            still_running(&mut exec_b).await,
+            "the blocked log takes the only slot"
+        );
+        drop(release);
+        finished(exec_a).await;
+        finished(exec_b).await;
+        assert_eq!(storage.executed.borrow().prefix(), storage.index);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn logs_of_other_dbs_do_not_wait_for_a_blocked_db() {
+        // GIVEN
+        let mut test = test_storage("other_dbs").await;
+        let storage = &mut test.storage;
+        let add_a = commit(storage, db_add("a")).await;
+        let add_b = commit(storage, db_add("b")).await;
+        finished(add_a).await;
+        finished(add_b).await;
+        let release = block_db(storage, "a").await;
+
+        // WHEN
+        let mut exec_a = commit(storage, insert_node("a", 0)).await;
+        let a_index = storage.index;
+        let exec_b = commit(storage, insert_node("b", 0)).await;
+        let add_c = commit(storage, db_add("c")).await;
+        let mut barrier = commit(storage, remove_all_tokens()).await;
+        let barrier_index = storage.index;
+        let (b_index, _) = finished(exec_b).await;
+        finished(add_c).await;
+
+        // THEN
+        assert!(still_running(&mut exec_a).await);
+        assert!(
+            still_running(&mut barrier).await,
+            "a barrier waits for all earlier logs"
+        );
+        {
+            let executed = storage.executed.borrow();
+            assert_eq!(executed.prefix(), a_index - 1);
+            assert!(executed.is_executed(b_index));
+            assert!(!executed.is_executed(a_index));
+        }
+        storage.prune(u64::MAX).await.unwrap();
+        assert_eq!(
+            storage.prune_index(),
+            a_index - 1,
+            "a log not executed yet is not pruned"
+        );
+
+        drop(release);
+        finished(exec_a).await;
+        finished(barrier).await;
+        assert_eq!(storage.executed.borrow().prefix(), barrier_index);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn more_blocked_dbs_than_workers_do_not_stall_other_dbs() {
+        // GIVEN
+        let mut test = test_storage("blocked_dbs").await;
+        let storage = &mut test.storage;
+        let dbs = ["a", "b", "c", "d"];
+        for db in dbs {
+            let add = commit(storage, db_add(db)).await;
+            finished(add).await;
+        }
+        let mut releases = Vec::new();
+        for db in &dbs[..3] {
+            releases.push(block_db(storage, db).await);
+        }
+        let mut blocked = Vec::new();
+        for db in &dbs[..3] {
+            blocked.push(commit(storage, insert_node(db, 0)).await);
+        }
+
+        // WHEN
+        let exec_d = commit(storage, insert_node("d", 0)).await;
+        let (_, result) = finished(exec_d).await;
+
+        // THEN
+        assert_eq!(inserted_id(result), 1);
+        for exec in &mut blocked {
+            assert!(still_running(exec).await);
+        }
+        drop(releases);
+        for exec in blocked {
+            finished(exec).await;
+        }
+        assert_eq!(storage.executed.borrow().prefix(), storage.index);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn logs_of_one_db_run_in_commit_order() {
+        // GIVEN
+        let mut test = test_storage("db_order").await;
+        let storage = &mut test.storage;
+        let add_a = commit(storage, db_add("a")).await;
+        let add_b = commit(storage, db_add("b")).await;
+        finished(add_a).await;
+        finished(add_b).await;
+        let mut execs = Vec::new();
+
+        // WHEN
+        for k in 0..30 {
+            execs.push(("a", k, commit(storage, insert_node("a", k)).await));
+            execs.push(("b", k, commit(storage, insert_node("b", k)).await));
+        }
+
+        // THEN
+        for (db, k, exec) in execs {
+            let (_, result) = finished(exec).await;
+            assert_eq!(inserted_id(result), k as i64 + 1, "{db}: {k}");
+        }
+        assert_eq!(storage.executed.borrow().prefix(), storage.index);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unexecuted_logs_are_replayed_after_restart() {
+        // GIVEN
+        let logs = vec![
+            (db_add("a").into(), false),
+            (insert_node("a", 0).into(), false),
+            (
+                ClusterAction::RemoveAllTokens(
+                    crate::action::remove_all_tokens::RemoveAllTokens {},
+                ),
+                true,
+            ),
+        ];
+
+        // WHEN
+        let test = restarted_storage("restart", logs).await;
+        let mut executed = test.storage.executed.subscribe();
+        let replayed = tokio::time::timeout(WAIT, executed.wait_for(|e| e.prefix() == 3)).await;
+
+        // THEN
+        assert!(replayed.is_ok(), "{:?}", test.storage.executed.borrow());
+        let user_db = test.storage.db_pool.pool.read().await[&DbName::new("admin", "a")].clone();
+        let inserted = user_db
+            .0
+            .transaction(|t| t.exec(agdb::QueryBuilder::select().ids(1).query()));
+        assert_eq!(
+            inserted.unwrap().elements[0].values[0]
+                .value
+                .to_u64()
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn user_logs_do_not_wait_for_a_blocked_db() {
+        // GIVEN
+        let mut test = test_storage("keys_users").await;
+        let storage = &mut test.storage;
+        let add_a = commit(storage, db_add("a")).await;
+        finished(add_a).await;
+        let release = block_db(storage, "a").await;
+        let mut exec_a = commit(storage, insert_node("a", 0)).await;
+
+        // WHEN
+        let add_bob = commit(storage, user_add("bob")).await;
+        let logout_bob = commit(
+            storage,
+            crate::action::remove_user_tokens::RemoveUserTokens {
+                user: "bob".to_string(),
+            },
+        )
+        .await;
+
+        // THEN
+        finished(add_bob).await;
+        finished(logout_bob).await;
+        assert!(still_running(&mut exec_a).await);
+        drop(release);
+        finished(exec_a).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn copy_waits_for_the_writes_to_its_source() {
+        // GIVEN
+        let mut test = test_storage("keys_copy").await;
+        let storage = &mut test.storage;
+        let add_a = commit(storage, db_add("a")).await;
+        let add_b = commit(storage, db_add("b")).await;
+        finished(add_a).await;
+        finished(add_b).await;
+        let release = block_db(storage, "a").await;
+        let exec_a = commit(storage, insert_node("a", 7)).await;
+
+        // WHEN
+        let mut copy = commit(
+            storage,
+            crate::action::db_copy::DbCopy {
+                owner: "admin".to_string(),
+                db: "a".to_string(),
+                new_owner: "admin".to_string(),
+                new_db: "c".to_string(),
+                db_type: agdb_api::DbKind::Memory,
+            },
+        )
+        .await;
+        let exec_b = commit(storage, insert_node("b", 0)).await;
+
+        // THEN
+        finished(exec_b).await;
+        assert!(still_running(&mut copy).await);
+        drop(release);
+        finished(exec_a).await;
+        finished(copy).await;
+        let copied = storage.db_pool.pool.read().await[&DbName::new("admin", "c")].clone();
+        let node = copied
+            .0
+            .transaction(|t| t.exec(agdb::QueryBuilder::select().ids(1).query()))
+            .unwrap();
+        assert_eq!(node.elements[0].values[0].value.to_u64().unwrap(), 7);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn logs_after_a_barrier_wait_for_it() {
+        // GIVEN
+        let mut test = test_storage("keys_barrier").await;
+        let storage = &mut test.storage;
+        let add_a = commit(storage, db_add("a")).await;
+        let add_b = commit(storage, db_add("b")).await;
+        finished(add_a).await;
+        finished(add_b).await;
+        let release = block_db(storage, "a").await;
+        let exec_a = commit(storage, insert_node("a", 0)).await;
+        let mut barrier = commit(storage, remove_all_tokens()).await;
+
+        // WHEN
+        let mut exec_b = commit(storage, insert_node("b", 0)).await;
+        let mut add_bob = commit(storage, user_add("bob")).await;
+
+        // THEN
+        assert!(still_running(&mut barrier).await);
+        assert!(still_running(&mut exec_b).await);
+        assert!(still_running(&mut add_bob).await);
+        drop(release);
+        finished(exec_a).await;
+        finished(barrier).await;
+        finished(exec_b).await;
+        finished(add_bob).await;
+        assert_eq!(storage.executed.borrow().prefix(), storage.index);
+    }
+
+    fn user(name: &str) -> Resource {
+        Resource::User(name.to_string())
+    }
+
+    fn admit(schedule: &mut Schedule<u64>, index: u64, access: Access) -> bool {
+        schedule.admit(index, access, index).is_some()
+    }
+
+    fn access(read: &[Resource], write: &[Resource]) -> Access {
+        Access::Resources {
+            read: read.to_vec(),
+            write: write.to_vec(),
+        }
+    }
+
+    #[test]
+    fn schedule_runs_logs_of_other_resources_at_once() {
+        // GIVEN
+        let mut schedule = Schedule::<u64>::default();
+
+        // WHEN
+        let first = admit(&mut schedule, 1, access(&[], &[user("a")]));
+        let second = admit(&mut schedule, 2, access(&[], &[user("b")]));
+
+        // THEN
+        assert!(first);
+        assert!(second);
+    }
+
+    #[test]
+    fn schedule_runs_readers_together_and_a_writer_after_them() {
+        // GIVEN
+        let mut schedule = Schedule::<u64>::default();
+        assert!(admit(&mut schedule, 1, access(&[user("a")], &[user("x")])));
+        assert!(admit(&mut schedule, 2, access(&[user("a")], &[user("y")])));
+
+        // WHEN
+        let writer = admit(&mut schedule, 3, access(&[], &[user("a")]));
+        let reader = admit(&mut schedule, 4, access(&[user("a")], &[]));
+
+        // THEN
+        assert!(!writer);
+        assert!(!reader, "a reader waits for the earlier writer");
+        assert_eq!(schedule.complete(2), Vec::<u64>::new());
+        assert_eq!(schedule.complete(1), vec![3]);
+        assert_eq!(schedule.complete(3), vec![4]);
+    }
+
+    #[test]
+    fn schedule_barrier_waits_for_all_and_all_wait_for_it() {
+        // GIVEN
+        let mut schedule = Schedule::<u64>::default();
+        assert!(admit(&mut schedule, 1, access(&[], &[user("a")])));
+        assert!(admit(&mut schedule, 2, access(&[], &[user("b")])));
+
+        // WHEN
+        let barrier = admit(&mut schedule, 3, Access::Barrier);
+        let after = admit(&mut schedule, 4, access(&[], &[user("c")]));
+        let after_too = admit(&mut schedule, 5, access(&[user("d")], &[]));
+
+        // THEN
+        assert!(!barrier);
+        assert!(!after);
+        assert!(!after_too);
+        assert_eq!(schedule.complete(1), Vec::<u64>::new());
+        assert_eq!(schedule.complete(2), vec![3]);
+        assert_eq!(schedule.complete(3), vec![4, 5]);
+    }
+
+    #[test]
+    fn schedule_ignores_finished_logs() {
+        // GIVEN
+        let mut schedule = Schedule::<u64>::default();
+        assert!(admit(&mut schedule, 1, access(&[], &[user("a")])));
+        schedule.complete(1);
+
+        // WHEN
+        let writer = admit(&mut schedule, 2, access(&[], &[user("a")]));
+        let barrier = admit(&mut schedule, 3, Access::Barrier);
+
+        // THEN
+        assert!(writer);
+        assert!(!barrier);
+        assert_eq!(schedule.complete(2), vec![3]);
+        assert!(
+            !admit(&mut schedule, 4, access(&[], &[user("a")])),
+            "it waits for the barrier"
+        );
+        assert_eq!(schedule.complete(3), vec![4]);
+    }
+
+    #[test]
+    fn schedule_forgets_resources_of_finished_logs() {
+        // GIVEN
+        let mut schedule = Schedule::<u64>::default();
+        admit(
+            &mut schedule,
+            1,
+            access(&[user("a")], &[user("b"), user("b")]),
+        );
+        admit(&mut schedule, 2, access(&[user("a"), user("c")], &[]));
+
+        // WHEN
+        schedule.complete(1);
+        schedule.complete(2);
+
+        // THEN
+        assert!(schedule.resources.is_empty());
+        assert!(schedule.unfinished.is_empty());
+        assert_eq!(schedule.barrier, None);
+    }
+
+    fn log(index: u64) -> Log<ClusterAction> {
+        Log {
             db_id: None,
             index,
             term: 1,
             data: ClusterAction::RemoveAllTokens(
                 crate::action::remove_all_tokens::RemoveAllTokens {},
             ),
-        };
-
-        assert_eq!(executed_before(&[], 10), 10, "all committed logs executed");
-        assert_eq!(
-            executed_before(&[log(7), log(8)], 10),
-            6,
-            "first unexecuted is pending"
-        );
+        }
     }
 }

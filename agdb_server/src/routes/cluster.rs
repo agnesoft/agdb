@@ -234,6 +234,7 @@ pub(crate) async fn admin_logout(
             cluster
                 .exec(RemoveUserSession {
                     session: session.to_string(),
+                    user: username,
                 })
                 .await?
         }
@@ -321,7 +322,14 @@ pub(crate) async fn logout(
     State(cluster): State<Cluster>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let (commit_index, _result) = match request.session.as_deref() {
-        None => cluster.exec(RemoveUserToken { token: token.0 }).await?,
+        None => {
+            cluster
+                .exec(RemoveUserToken {
+                    token: token.0,
+                    user: username.0,
+                })
+                .await?
+        }
         Some(LOGOUT_ALL_SESSIONS) => cluster.exec(RemoveUserTokens { user: username.0 }).await?,
         Some(LOGOUT_OTHER_SESSIONS) => {
             cluster
@@ -335,6 +343,7 @@ pub(crate) async fn logout(
             cluster
                 .exec(RemoveUserSession {
                     session: session.to_string(),
+                    user: username.0,
                 })
                 .await?
         }
@@ -359,7 +368,7 @@ fn reply(response: Response, binary: bool) -> axum::response::Response {
 }
 
 fn with_node_state(mut response: Response, cluster: &Cluster) -> Response {
-    response.executed_index = *cluster.executed.borrow();
+    response.executed_index = cluster.executed.borrow().prefix();
     response
 }
 
@@ -381,7 +390,7 @@ pub(crate) async fn status(
             address: config.server_url(),
             status: true,
             leader: true,
-            executed_index: *cluster.executed.borrow(),
+            executed_index: cluster.executed.borrow().prefix(),
             resync: false,
         };
         return Ok((StatusCode::OK, Json(vec![status])));
@@ -421,7 +430,7 @@ fn leader_view(config: &Config, cluster: &Cluster) -> Vec<ClusterStatus> {
                     address: address.as_str().to_string(),
                     status: true,
                     leader: true,
-                    executed_index: *cluster.executed.borrow(),
+                    executed_index: cluster.executed.borrow().prefix(),
                     resync: false,
                 }
             } else {
@@ -493,7 +502,7 @@ async fn probe_view(
                 address: node.as_str().to_string(),
                 status: true,
                 leader: Some(index as u64) == leader,
-                executed_index: *cluster.executed.borrow(),
+                executed_index: cluster.executed.borrow().prefix(),
                 resync: cluster.resync.load(Ordering::Relaxed),
             };
         }

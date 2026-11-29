@@ -268,6 +268,7 @@ The server reads a YAML-like config file (default: `agdb_server.yaml`). First ru
 | `cluster_max_log_entries`      | `1000`                  | Max Raft log entries before pruning                                                               |
 | `cluster_max_chunk_size`       | `65536`                 | Max bytes per resync chunk                                                                        |
 | `cluster_max_append_size`      | `4194304`               | Max bytes of log entries per catch-up append (≤ request limit)                                    |
+| `cluster_max_parallel_logs`    | `64`                    | Max committed logs executing at once                                                              |
 | `token_expiry_seconds`         | `3600`                  | Auth token TTL (range: 60–86400)                                                                  |
 | `sync_mode`                    | `none`                  | `none` (OS-managed flush), `commit` (fsync every commit) or `strict` (also fsync the cleared WAL) |
 | `overlay_limit`                | `67108864`              | Bytes of a transaction held in memory before written ahead of its commit                          |

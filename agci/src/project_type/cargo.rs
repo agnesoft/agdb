@@ -9,7 +9,6 @@ use crate::project::Package;
 use crate::project::Project;
 use crate::project_type::Details;
 use crate::project_type::Hook;
-use crate::project_type::Kind;
 use crate::project_type::ProjectType;
 use crate::project_type::Publish;
 use crate::project_type::Registry;
@@ -149,13 +148,7 @@ impl Cargo {
         }
     }
 
-    fn steps(
-        &self,
-        check: Builtin,
-        project: &Project,
-        projects: &[Project],
-        root: &str,
-    ) -> Vec<Step> {
+    fn steps(&self, check: Builtin, project: &Project) -> Vec<Step> {
         let name = project.packages[0].as_str();
         let features = ["--all-features"];
         let cargo = |args: &[&str], extra: &[&str]| {
@@ -207,7 +200,6 @@ impl Cargo {
                 vec![cargo(&[&["test", "-p", name], &features[..]].concat(), &[])]
             }
             Builtin::Coverage => {
-                let ignore = coverage_ignore(project, &self.coverage_with, projects, root);
                 let mut args = vec!["llvm-cov", "-p", name];
 
                 for package in &self.coverage_with {
@@ -220,8 +212,6 @@ impl Cargo {
                         &[&args[..], &features[..]].concat(),
                         &[
                             "--show-missing-lines",
-                            "--ignore-filename-regex",
-                            &ignore,
                             "--fail-uncovered-lines",
                             "0",
                             "--fail-uncovered-regions",
@@ -346,12 +336,12 @@ impl ProjectType for Cargo {
             .collect()
     }
 
-    fn checks(&self, project: &Project, projects: &[Project], root: &str) -> Vec<Check> {
+    fn checks(&self, project: &Project) -> Vec<Check> {
         self.builtins
             .iter()
             .map(|b| Check {
                 name: self.name(*b).to_string(),
-                steps: self.steps(*b, project, projects, root),
+                steps: self.steps(*b, project),
             })
             .chain(self.scripts.iter().map(|s| s.check(&project.dir)))
             .collect()
@@ -384,43 +374,6 @@ pub(crate) fn build_release(
     Ok(metadata::target_dir(platform)?.join("release").join(exe))
 }
 
-/// Coverage counts only the project's own sources and those of the `with` packages: other Cargo
-/// projects and its examples are ignored.
-fn coverage_ignore(project: &Project, with: &[String], projects: &[Project], root: &str) -> String {
-    let sep = r"[/\\]";
-    let path = |p: &str| p.split('/').map(regex_escape).collect::<Vec<_>>().join(sep);
-    let mut ignored: Vec<String> = projects
-        .iter()
-        .filter(|p| {
-            p.kind == Kind::Cargo
-                && p.dir != project.dir
-                && !project.owns(&p.dir)
-                && !p.owns(&project.dir)
-                && !p.packages.iter().any(|package| with.contains(package))
-        })
-        .map(|p| path(&p.dir))
-        .collect();
-    ignored.push(format!("{}{sep}examples", path(&project.dir)));
-
-    format!(
-        "^{}{sep}({}){sep}",
-        path(&root.replace('\\', "/")),
-        ignored.join("|")
-    )
-}
-
-fn regex_escape(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            if r"\.+*?()|[]{}^$".contains(c) {
-                vec!['\\', c]
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -431,6 +384,7 @@ pub(crate) mod tests {
     use crate::project::tests::command_lines;
     use crate::project::tests::config;
     use crate::project::tests::manifest;
+    use crate::project_type::Kind;
     use crate::utilities;
 
     /// `agdb_server` depends on `agdb`, the server has a `smoke.sh` script.
@@ -548,24 +502,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn full_coverage_ignores_other_projects() {
-        let sep = r"[/\\]";
-
+    fn coverage_counts_only_the_selected_packages() {
         assert_eq!(
             lines("agdb", |c| c.checks = checks(&["coverage"])),
             vec![
-                "> cargo llvm-cov clean --workspace".to_string(),
-                format!(
-                    "> cargo llvm-cov -p agdb --all-features --show-missing-lines --ignore-filename-regex ^{sep}repo{sep}(agdb_server|agdb{sep}examples){sep} --fail-uncovered-lines 0 --fail-uncovered-regions 0 --fail-uncovered-functions 0"
-                ),
+                "> cargo llvm-cov clean --workspace",
+                "> cargo llvm-cov -p agdb --all-features --show-missing-lines --fail-uncovered-lines 0 --fail-uncovered-regions 0 --fail-uncovered-functions 0",
             ]
         );
     }
 
     #[test]
     fn coverage_with_runs_and_counts_the_other_packages() {
-        let sep = r"[/\\]";
-
         assert_eq!(
             lines("agdb", |c| {
                 c.checks = checks(&["coverage"]);
@@ -573,17 +521,10 @@ pub(crate) mod tests {
                     .insert("coverage_with".to_string(), vec!["agdb_server"].into());
             }),
             vec![
-                "> cargo llvm-cov clean --workspace".to_string(),
-                format!(
-                    "> cargo llvm-cov -p agdb -p agdb_server --all-features --show-missing-lines --ignore-filename-regex ^{sep}repo{sep}(agdb{sep}examples){sep} --fail-uncovered-lines 0 --fail-uncovered-regions 0 --fail-uncovered-functions 0"
-                ),
+                "> cargo llvm-cov clean --workspace",
+                "> cargo llvm-cov -p agdb -p agdb_server --all-features --show-missing-lines --fail-uncovered-lines 0 --fail-uncovered-regions 0 --fail-uncovered-functions 0",
             ]
         );
-    }
-
-    #[test]
-    fn regex_escape_special_characters() {
-        assert_eq!(regex_escape("a.b-c(d)"), r"a\.b-c\(d\)");
     }
 
     #[test]

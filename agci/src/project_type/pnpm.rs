@@ -161,7 +161,7 @@ impl ProjectType for Pnpm {
         self.checks.iter().map(|c| c.0.clone()).collect()
     }
 
-    fn checks(&self, project: &Project, _projects: &[Project], _root: &str) -> Vec<Check> {
+    fn checks(&self, project: &Project) -> Vec<Check> {
         self.checks
             .iter()
             .map(|c| Check {

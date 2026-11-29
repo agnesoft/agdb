@@ -91,7 +91,7 @@ pub(crate) fn check(
     let mut setup = Some(project.kind.setup()).filter(|steps| !steps.is_empty());
     let mut passed = true;
 
-    for check in project.project_type.checks(project, projects, root) {
+    for check in project.project_type.checks(project) {
         if !passed {
             report.skip(&project.dir, Task::Check(&check.name));
             continue;

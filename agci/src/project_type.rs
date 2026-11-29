@@ -82,7 +82,7 @@ pub(crate) trait ProjectType: std::fmt::Debug {
     fn check_names(&self) -> Vec<String>;
 
     /// The checks in the order they run.
-    fn checks(&self, project: &Project, projects: &[Project], root: &str) -> Vec<Check>;
+    fn checks(&self, project: &Project) -> Vec<Check>;
 
     /// None if the project does not have the hook.
     fn hook(&self, project: &Project, hook: Hook) -> Vec<Step>;

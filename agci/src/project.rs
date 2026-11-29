@@ -300,7 +300,7 @@ pub(crate) mod tests {
         let project = projects.iter().find(|p| p.dir == dir).unwrap();
         project
             .project_type
-            .checks(project, projects, "/repo")
+            .checks(project)
             .into_iter()
             .flat_map(|c| c.steps)
             .map(|s| format!("{}> {} {}", s.dir, s.program, s.args.join(" ")))

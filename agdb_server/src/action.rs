@@ -128,6 +128,8 @@ pub(crate) enum ClusterAction {
     DashboardUserRemove(DashboardUserRemove),
     DashboardHomeSet(DashboardHomeSet),
     DashboardPublicSet(DashboardPublicSet),
+    /// Appended by a new leader to commit the earlier-term logs, executes as nothing.
+    Noop,
 }
 
 pub(crate) enum ClusterActionResult {
@@ -192,6 +194,7 @@ impl ClusterAction {
             Self::DashboardHomeSet(_) => "DashboardHomeSet",
             Self::DashboardPublicSet(_) => "DashboardPublicSet",
             Self::DbAuditTrim(_) => "DbAuditTrim",
+            Self::Noop => "Noop",
         }
     }
 
@@ -234,6 +237,7 @@ impl ClusterAction {
             | Self::DashboardUserRemove(_)
             | Self::DashboardHomeSet(_)
             | Self::DashboardPublicSet(_) => vec![ResyncTarget::ServerDb],
+            Self::Noop => vec![],
         }
     }
 
@@ -318,6 +322,7 @@ impl ClusterAction {
             ),
             Self::DashboardPublicSet(a) => access(vec![], vec![dashboard(&a.owner, &a.name)]),
             Self::RemoveAllTokens(_) | Self::UserDelete(_) => Access::Barrier,
+            Self::Noop => access(vec![], vec![]),
         }
     }
 
@@ -358,6 +363,7 @@ impl ClusterAction {
             ClusterAction::DashboardHomeSet(action) => action.exec(db, db_pool).await,
             ClusterAction::DashboardPublicSet(action) => action.exec(db, db_pool).await,
             ClusterAction::DbAuditTrim(action) => action.exec(db, db_pool).await,
+            ClusterAction::Noop => Ok(ClusterActionResult::None),
         }
     }
 }
@@ -710,15 +716,15 @@ mod tests {
             }
         }
 
+        fn resources(read: &[Resource], write: &[Resource]) -> Access {
+            Access::Resources {
+                read: read.to_vec(),
+                write: write.to_vec(),
+            }
+        }
+
         mod access {
             use super::*;
-
-            fn resources(read: &[Resource], write: &[Resource]) -> Access {
-                Access::Resources {
-                    read: read.to_vec(),
-                    write: write.to_vec(),
-                }
-            }
 
             #[test]
             fn access_every_action_should_declare_its_resources() {
@@ -1030,6 +1036,23 @@ mod tests {
                     assert_eq!(access, expected, "{}", action.name());
                 }
             }
+        }
+
+        #[test]
+        fn noop_is_the_last_variant_and_touches_nothing() {
+            // GIVEN
+            let noop = ClusterAction::Noop;
+
+            // WHEN
+            let bytes = agdb::AgdbSerialize::serialize(&noop);
+            let decoded = <ClusterAction as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
+
+            // THEN
+            assert_eq!(bytes, vec![31]);
+            assert!(matches!(decoded, ClusterAction::Noop));
+            assert_eq!(decoded.name(), "Noop");
+            assert!(decoded.resync_targets().is_empty());
+            assert_eq!(decoded.access(), resources(&[], &[]));
         }
 
         mod serialize {

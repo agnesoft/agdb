@@ -12,6 +12,8 @@ use crate::utilities::get_size;
 use crate::utilities::process_memory as get_process_memory;
 use agdb_api::AdminStatus;
 use agdb_api::LogLevelFilter;
+#[cfg(target_os = "windows")]
+use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
 use axum::Json;

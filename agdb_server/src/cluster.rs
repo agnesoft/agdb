@@ -808,6 +808,7 @@ pub(crate) struct ClusterStorage {
     pub(crate) executed: watch::Sender<Executed>,
     pub(crate) index: u64,
     pub(crate) term: u64,
+    current_term: u64,
     pub(crate) commit: u64,
     pub(crate) prune_index: u64,
     pub(crate) max_log_entries: u64,
@@ -839,6 +840,7 @@ impl ClusterStorage {
         let snapshot_lock = Arc::new(RwLock::new(()));
         let executed = watch::Sender::new(Executed::new(commit, &logs));
         let failed = cluster_log.failed_indices().await?;
+        let current_term = cluster_log.current_term().await?;
 
         let mut storage = Self {
             result_notifiers: HashMap::new(),
@@ -850,6 +852,7 @@ impl ClusterStorage {
             log_body_limit: log_body_limit as usize,
             index,
             term,
+            current_term,
             commit,
             prune_index: commit.saturating_sub(max_log_entries),
             max_log_entries,
@@ -966,6 +969,13 @@ impl ClusterStorage {
 
         self.index = index;
         self.term = term;
+        // WHY: the restored log carries the term of the node it came from, this node must not go back.
+        let restored_term = self.cluster_log.current_term().await?;
+        if self.current_term > restored_term {
+            self.cluster_log.set_current_term(self.current_term).await?;
+        } else {
+            self.current_term = restored_term;
+        }
         self.commit = commit;
         self.prune_index = commit.saturating_sub(self.max_log_entries);
         // Indices covered by the snapshot are never executed locally, so waiters must be released here.
@@ -1202,6 +1212,30 @@ impl Storage<ClusterAction, ResultNotifier> for ClusterStorage {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    fn current_term(&self) -> u64 {
+        self.current_term
+    }
+
+    async fn set_current_term(&mut self, term: u64) -> ServerResult<()> {
+        self.cluster_log.set_current_term(term).await?;
+        self.current_term = term;
+        Ok(())
+    }
+
+    fn noop(&self) -> ClusterAction {
+        ClusterAction::Noop
+    }
+
+    // WHY: a notifier is removed when its log commits, so those left belong to uncommitted logs.
+    fn abandon_pending(&mut self) {
+        for (_, notifier) in self.result_notifiers.drain() {
+            let _ = notifier.send(Err(ServerError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "leadership lost before the write was committed, its outcome is unknown",
+            )));
+        }
     }
 
     async fn clear_failed_up_to(&mut self, up_to: u64) {
@@ -2107,6 +2141,55 @@ mod tests {
         assert!(schedule.resources.is_empty());
         assert!(schedule.unfinished.is_empty());
         assert_eq!(schedule.barrier, None);
+    }
+
+    #[tokio::test]
+    async fn noop_should_execute_as_nothing_and_advance_the_executed_prefix() {
+        // GIVEN
+        let mut test = test_storage("noop_executes").await;
+        let storage = &mut test.storage;
+
+        // WHEN
+        let receiver = commit(storage, ClusterAction::Noop).await;
+        let (index, result) = finished(receiver).await;
+
+        // THEN
+        assert_eq!(index, 1);
+        assert!(matches!(result, ClusterActionResult::None));
+    }
+
+    #[tokio::test]
+    async fn abandon_pending_should_fail_uncommitted_notifiers_with_service_unavailable() {
+        // GIVEN
+        let mut test = test_storage("abandon_pending").await;
+        let storage = &mut test.storage;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        storage.append(log(1), Some(sender)).await.unwrap();
+
+        // WHEN
+        storage.abandon_pending();
+
+        // THEN
+        let error = receiver.await.unwrap().err().unwrap();
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+
+        // AND
+        assert!(storage.result_notifiers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn current_term_should_persist_in_the_cluster_log() {
+        // GIVEN
+        let mut test = test_storage("current_term").await;
+        let storage = &mut test.storage;
+        assert_eq!(storage.current_term(), 0);
+
+        // WHEN
+        storage.set_current_term(5).await.unwrap();
+
+        // THEN
+        assert_eq!(storage.current_term(), 5);
+        assert_eq!(storage.cluster_log.current_term().await.unwrap(), 5);
     }
 
     fn log(index: u64) -> Log<ClusterAction> {

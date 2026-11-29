@@ -822,8 +822,9 @@ impl ServerDb {
         })
     }
 
+    /// All databases sorted by owner and name.
     pub(crate) async fn dbs(&self) -> ServerResult<Vec<Database>> {
-        Ok(self
+        let mut dbs: Vec<Database> = self
             .db
             .exec(
                 QueryBuilder::select()
@@ -834,7 +835,10 @@ impl ServerDb {
                     .neighbor()
                     .query(),
             )?
-            .try_into()?)
+            .try_into()?;
+        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
+        dbs.sort_by(|a, b| (&a.owner, &a.db).cmp(&(&b.owner, &b.db)));
+        Ok(dbs)
     }
 
     pub(crate) async fn find_user_db_id(
@@ -1259,6 +1263,8 @@ impl ServerDb {
             }
         }
 
+        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
+        dbs.sort_by(|(_, a), (_, b)| (&a.owner, &a.db).cmp(&(&b.owner, &b.db)));
         Ok(dbs)
     }
 
@@ -1333,8 +1339,9 @@ impl ServerDb {
         Ok(self.db.exec(user_sessions_query(user_id))?.try_into()?)
     }
 
+    /// All users sorted by name.
     pub(crate) async fn user_statuses(&self) -> ServerResult<Vec<UserStatus>> {
-        self.db.transaction(|t| -> ServerResult<Vec<UserStatus>> {
+        let mut users = self.db.transaction(|t| -> ServerResult<Vec<UserStatus>> {
             let admin_id = t
                 .exec(QueryBuilder::select().aliases().ids(ADMIN).query())?
                 .elements[0]
@@ -1361,7 +1368,10 @@ impl ServerDb {
                 })
             })
             .collect::<ServerResult<Vec<UserStatus>>>()
-        })
+        })?;
+        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
+        users.sort_by(|a, b| a.username.cmp(&b.username));
+        Ok(users)
     }
 
     pub(crate) async fn remove_expired_tokens(&self) -> ServerResult<()> {
@@ -1399,14 +1409,28 @@ impl ServerDb {
         })
     }
 
-    pub(crate) async fn remove_token(&self, token: &str) -> ServerResult<()> {
-        self.db.exec_mut(
-            QueryBuilder::remove()
-                .search()
-                .index(TOKEN)
-                .value(token)
-                .query(),
-        )?;
+    /// Removes the token, only if it belongs to `user` when given.
+    pub(crate) async fn remove_token(&self, user: Option<DbId>, token: &str) -> ServerResult<()> {
+        match user {
+            Some(user) => self.db.exec_mut(
+                QueryBuilder::remove()
+                    .search()
+                    .to(user)
+                    .where_()
+                    .neighbor()
+                    .and()
+                    .key(TOKEN)
+                    .value(token)
+                    .query(),
+            )?,
+            None => self.db.exec_mut(
+                QueryBuilder::remove()
+                    .search()
+                    .index(TOKEN)
+                    .value(token)
+                    .query(),
+            )?,
+        };
         Ok(())
     }
 
@@ -1432,15 +1456,33 @@ impl ServerDb {
         })
     }
 
-    pub(crate) async fn remove_session(&self, session: String) -> ServerResult<()> {
+    /// Removes the session, only if it belongs to `user` when given.
+    pub(crate) async fn remove_session(
+        &self,
+        user: Option<DbId>,
+        session: String,
+    ) -> ServerResult<()> {
         self.db.transaction_mut(|t| {
-            let removed = t.exec_mut(
-                QueryBuilder::remove()
-                    .search()
-                    .index(SESSION)
-                    .value(&session)
-                    .query(),
-            )?;
+            let removed = match user {
+                Some(user) => t.exec_mut(
+                    QueryBuilder::remove()
+                        .search()
+                        .to(user)
+                        .where_()
+                        .neighbor()
+                        .and()
+                        .key(SESSION)
+                        .value(&session)
+                        .query(),
+                )?,
+                None => t.exec_mut(
+                    QueryBuilder::remove()
+                        .search()
+                        .index(SESSION)
+                        .value(&session)
+                        .query(),
+                )?,
+            };
 
             if removed.result == 0 {
                 return Err(session_not_found(&session));
@@ -2146,6 +2188,88 @@ mod tests {
 
         db.remove_expired_tokens().await?;
         assert_eq!(db.users_with_token().await?, 1);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn token_and_session_of_another_user_are_kept() -> ServerResult<()> {
+        // GIVEN
+        let test_file = TestFile::new();
+        let db = ServerDb::new(test_file.file_name(), 3600)?;
+        let alice = test_user(&db, "alice").await?;
+        let bob = test_user(&db, "bob").await?;
+        db.save_token(alice, "token", "agent".to_string(), "session".to_string())
+            .await?;
+        db.save_token(
+            alice,
+            "other",
+            "agent".to_string(),
+            "other_session".to_string(),
+        )
+        .await?;
+
+        // WHEN
+        db.remove_token(Some(bob), "token").await?;
+        let session = db
+            .remove_session(Some(bob), "other_session".to_string())
+            .await;
+
+        // THEN
+        assert_eq!(db.user_id_from_token("token").await?, alice);
+        assert_eq!(session.unwrap_err().status, StatusCode::NOT_FOUND);
+        assert_eq!(db.user_id_from_token("other").await?, alice);
+        db.remove_token(Some(alice), "token").await?;
+        db.remove_session(Some(alice), "other_session".to_string())
+            .await?;
+        assert_eq!(db.user_sessions(alice).await?.len(), 0);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lists_are_sorted_by_name() -> ServerResult<()> {
+        // GIVEN
+        let test_file = TestFile::new();
+        let db = ServerDb::new(test_file.file_name(), 3600)?;
+        let zed = test_user(&db, "zed").await?;
+        let amy = test_user(&db, "amy").await?;
+        db.db
+            .exec_mut(QueryBuilder::insert().aliases(ADMIN).ids(amy).query())?;
+        for (owner, name) in [(zed, "b"), (zed, "a")] {
+            db.insert_db(
+                owner,
+                Database {
+                    db_id: None,
+                    db: name.to_string(),
+                    owner: "zed".to_string(),
+                    db_type: DbKind::Memory,
+                    backup: 0,
+                    created: 0,
+                },
+            )
+            .await?;
+        }
+
+        // WHEN
+        let users: Vec<String> = db
+            .user_statuses()
+            .await?
+            .into_iter()
+            .map(|u| u.username)
+            .collect();
+        let dbs: Vec<String> = db.dbs().await?.into_iter().map(|d| d.db).collect();
+        let user_dbs: Vec<String> = db
+            .user_dbs(zed)
+            .await?
+            .into_iter()
+            .map(|(_, d)| d.db)
+            .collect();
+
+        // THEN
+        assert_eq!(users, ["amy", "zed"]);
+        assert_eq!(dbs, ["a", "b"]);
+        assert_eq!(user_dbs, ["a", "b"]);
 
         Ok(())
     }

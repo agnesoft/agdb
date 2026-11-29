@@ -170,6 +170,8 @@ pub(crate) trait Storage<T, N> {
     fn log_term(&self) -> u64;
     fn log_commit(&self) -> u64;
     fn prune_index(&self) -> u64;
+    /// The highest index up to which all logs were executed.
+    fn executed_index(&self) -> u64;
     async fn logs(&self, from_index: u64) -> ServerResult<Vec<Log<T>>>;
     fn local_failed_indices(&self) -> Vec<u64>;
     async fn resolve_resync_targets(&self, _indices: &[u64]) -> Vec<(String, String)>;
@@ -445,12 +447,22 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                 // Compare follower's reported failures against our own
                 let leader_failed = self.storage.local_failed_indices();
                 let node_reconciled = self.node(request.target).exec_reconciled;
-                let follower_commit = self.node(request.target).log_commit;
+                // WHY: independent logs complete out of order, a log is compared
+                // only once both nodes executed it and all logs before it.
+                let reconciled = self
+                    .node(request.target)
+                    .log_commit
+                    .min(response.executed_index)
+                    .min(self.storage.executed_index());
 
                 // Follower-failed, leader-succeeded → per-DB resync
                 let need_resync: Vec<u64> = follower_failed
                     .iter()
-                    .filter(|idx| **idx > node_reconciled && !leader_failed.contains(idx))
+                    .filter(|idx| {
+                        **idx > node_reconciled
+                            && **idx <= reconciled
+                            && !leader_failed.contains(idx)
+                    })
                     .copied()
                     .collect();
 
@@ -479,13 +491,10 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                 }
 
                 // Leader-failed, follower-succeeded → force_resync
-                // Only check indices above the reconciled watermark and up to
-                // what the follower had committed in the previous cycle (giving
-                // the exec worker time to process).
                 let follower_set: std::collections::HashSet<u64> =
                     follower_failed.iter().copied().collect();
                 let need_force = leader_failed.iter().any(|&idx| {
-                    idx > node_reconciled && idx <= follower_commit && !follower_set.contains(&idx)
+                    idx > node_reconciled && idx <= reconciled && !follower_set.contains(&idx)
                 });
 
                 if need_force {
@@ -501,7 +510,8 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                 {
                     let node = self.node(request.target);
                     if node.pending_resync_dbs.is_empty() && !node.force_resync {
-                        self.node_mut(request.target).exec_reconciled = follower_commit;
+                        self.node_mut(request.target).exec_reconciled =
+                            node_reconciled.max(reconciled);
                     }
                 }
 
@@ -1362,6 +1372,7 @@ mod test {
         failed: Vec<u64>,
         resolve_result: Vec<(String, String)>,
         cleared_up_to: u64,
+        executed: Option<u64>,
     }
 
     struct TestNodeImpl {
@@ -1409,6 +1420,10 @@ mod test {
 
         fn prune_index(&self) -> u64 {
             self.prune_index
+        }
+
+        fn executed_index(&self) -> u64 {
+            self.executed.unwrap_or(self.commit)
         }
 
         async fn logs(&self, index: u64) -> ServerResult<Vec<Log<u64>>> {
@@ -2598,7 +2613,10 @@ mod test {
     }
 
     fn ok_response_with_failed(failed: Vec<u64>) -> Response {
-        Response::new(0, ResponseType::OkReport(failed))
+        Response {
+            executed_index: u64::MAX,
+            ..Response::new(0, ResponseType::OkReport(failed))
+        }
     }
 
     fn test_leader(storage: TestStorage) -> Cluster<u64, (), TestStorage> {
@@ -3277,6 +3295,83 @@ mod test {
             leader.node(1).exec_reconciled,
             0,
             "watermark must NOT advance when pending work exists"
+        );
+        Ok(())
+    }
+
+    fn ten_logs() -> Vec<Log<u64>> {
+        (1..=10)
+            .map(|i| Log {
+                db_id: None,
+                index: i,
+                term: 1,
+                data: i,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn follower_failed_not_executed_by_leader_waits() -> anyhow::Result<()> {
+        // GIVEN
+        let storage = TestStorage {
+            logs: ten_logs(),
+            commit: 10,
+            executed: Some(7),
+            resolve_result: vec![("alice".into(), "mydb".into())],
+            ..Default::default()
+        };
+        let mut leader = test_leader(storage);
+        leader.node_mut(1).log_commit = 10;
+        let response = ok_response_with_failed(vec![8]);
+
+        // WHEN
+        leader
+            .response(&heartbeat_request(0), &response)
+            .await
+            .map_err(|e| anyhow!(e.description))?;
+
+        // THEN
+        assert!(
+            leader.node(1).pending_resync_dbs.is_empty(),
+            "the leader may still fail the log itself"
+        );
+        assert_eq!(leader.node(1).exec_reconciled, 7);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn leader_failed_not_executed_by_follower_waits() -> anyhow::Result<()> {
+        // GIVEN
+        let storage = TestStorage {
+            logs: ten_logs(),
+            commit: 10,
+            failed: vec![8],
+            ..Default::default()
+        };
+        let mut leader = test_leader(storage);
+        leader.node_mut(1).log_commit = 10;
+        let mut response = ok_response_with_failed(vec![]);
+        response.executed_index = 7;
+
+        // WHEN
+        leader
+            .response(&heartbeat_request(0), &response)
+            .await
+            .map_err(|e| anyhow!(e.description))?;
+        let waited = leader.node(1).force_resync;
+        let reconciled = leader.node(1).exec_reconciled;
+        response.executed_index = 10;
+        leader
+            .response(&heartbeat_request(reconciled), &response)
+            .await
+            .map_err(|e| anyhow!(e.description))?;
+
+        // THEN
+        assert!(!waited, "the follower may still fail the log");
+        assert_eq!(reconciled, 7);
+        assert!(
+            leader.node(1).force_resync,
+            "the follower executed the log without failing it"
         );
         Ok(())
     }

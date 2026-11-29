@@ -114,7 +114,7 @@ pub(crate) async fn logout(
 ) -> ServerResponse {
     match request.session.as_deref() {
         None => {
-            server_db.remove_token(&token.0).await?;
+            server_db.remove_token(Some(user.0), &token.0).await?;
         }
         Some(LOGOUT_ALL_SESSIONS) => {
             server_db.remove_tokens(user.0).await?;
@@ -123,7 +123,9 @@ pub(crate) async fn logout(
             server_db.remove_tokens_except(user.0, &token.0).await?;
         }
         Some(session) => {
-            server_db.remove_session(session.to_string()).await?;
+            server_db
+                .remove_session(Some(user.0), session.to_string())
+                .await?;
         }
     }
 

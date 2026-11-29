@@ -5,6 +5,7 @@ use agdb_api::config_impl::ConfigImpl;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_APPEND_SIZE;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_CHUNK_SIZE;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
+use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
@@ -202,6 +203,14 @@ pub(crate) fn from_str(content: &str) -> Result<ConfigImpl, String> {
                         config.cluster_max_append_size = DEFAULT_CLUSTER_MAX_APPEND_SIZE;
                     }
                 }
+                "cluster_max_parallel_logs" => {
+                    config.cluster_max_parallel_logs = value
+                        .parse()
+                        .map_err(|e| format!("Invalid cluster_max_parallel_logs: {e:?}"))?;
+                    if config.cluster_max_parallel_logs == 0 {
+                        config.cluster_max_parallel_logs = DEFAULT_CLUSTER_MAX_PARALLEL_LOGS;
+                    }
+                }
                 "token_expiry_seconds" => {
                     config.token_expiry_seconds = value
                         .parse()
@@ -298,6 +307,7 @@ pub(crate) fn default_config() -> ConfigImpl {
         cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
         cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
         cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
+        cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
         cluster_node_id: 0,
         start_time: 0,
         token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
@@ -365,6 +375,7 @@ mod tests {
             cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
             cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
             cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
+            cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
             cluster_node_id: 0,
             start_time: 0,
             token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
@@ -408,6 +419,7 @@ mod tests {
             cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
             cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
             cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
+            cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
             cluster_node_id: 0,
             start_time: 0,
             token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
@@ -450,6 +462,7 @@ mod tests {
             cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
             cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
             cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
+            cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
             cluster_node_id: 0,
             start_time: 0,
             token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
@@ -463,6 +476,23 @@ mod tests {
         .unwrap();
 
         config::new(test_file.filename).unwrap_err();
+    }
+
+    #[test]
+    fn cluster_max_parallel_logs() {
+        // GIVEN
+        let unset = "";
+        let zero = "cluster_max_parallel_logs: 0";
+        let set = "cluster_max_parallel_logs: 8";
+
+        // WHEN
+        let parallel_logs = |content| from_str(content).unwrap().cluster_max_parallel_logs;
+
+        // THEN
+        assert_eq!(parallel_logs(unset), DEFAULT_CLUSTER_MAX_PARALLEL_LOGS);
+        assert_eq!(parallel_logs(zero), DEFAULT_CLUSTER_MAX_PARALLEL_LOGS);
+        assert_eq!(parallel_logs(set), 8);
+        from_str("cluster_max_parallel_logs: x").unwrap_err();
     }
 
     #[test]

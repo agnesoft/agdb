@@ -674,6 +674,35 @@ async fn cluster_logout_selected_session() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn cluster_logout_session_of_another_user() -> Result<(), TestError> {
+    let cluster = TestCluster::new().await?;
+    let user = &next_user_name();
+    let other = &next_user_name();
+
+    let mut admin = cluster.follower();
+    admin.cluster_user_login(ADMIN, ADMIN).await?;
+    admin.admin_user_add(user, user).await?;
+    admin.admin_user_add(other, other).await?;
+
+    let address = admin.address().to_string();
+    let mut client = api_with_agent(&address, "cluster-session-attacker");
+    let mut victim = api_with_agent(&address, "cluster-session-victim");
+    client.cluster_user_login(user, user).await?;
+    victim.cluster_user_login(other, other).await?;
+    let session_id = victim.user_status().await?.1.sessions[0].session.clone();
+
+    let status = client
+        .cluster_user_logout_session(&session_id)
+        .await
+        .unwrap_err()
+        .status;
+
+    assert_eq!(status, 404);
+    assert!(victim.user_status().await?.1.login);
+
+    Ok(())
+}
+
 async fn admin_cluster_logout_selected_session() -> Result<(), TestError> {
     let cluster = TestCluster::new().await?;
     let user = &next_user_name();
@@ -793,6 +822,7 @@ pub(super) const TESTS: &[Test] = tests![
     cluster_logout_all,
     cluster_logout_all_keep_self,
     cluster_logout_selected_session,
+    cluster_logout_session_of_another_user,
     admin_cluster_logout_selected_session,
     dashboard,
 ];

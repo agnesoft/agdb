@@ -88,7 +88,7 @@ pub(crate) async fn forward_to_leader(
                     // The write is committed either way; on timeout only read-your-writes on this node is lost.
                     match tokio::time::timeout(
                         EXECUTED_WAIT_TIMEOUT,
-                        executed.wait_for(|index| *index >= commit_index),
+                        executed.wait_for(|executed| executed.is_executed(commit_index)),
                     )
                     .await
                     {
@@ -100,7 +100,7 @@ pub(crate) async fn forward_to_leader(
                         Err(_) => crate::warn!(
                             "[{}] Timed out waiting for local execution of {commit_index} (executed: {})",
                             state.cluster.index,
-                            *state.cluster.executed.borrow()
+                            state.cluster.executed.borrow().prefix()
                         ),
                     }
                 }

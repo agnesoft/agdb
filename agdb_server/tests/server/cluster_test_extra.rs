@@ -1010,6 +1010,114 @@ async fn cluster_endpoint_negotiates_encoding() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn concurrent_writes_to_many_dbs_converge() -> Result<(), TestError> {
+    // GIVEN
+    let servers = create_cluster(3, false).await?;
+    let mut leader = AgdbApi::new(
+        ReqwestClient::with_client(reqwest_client()),
+        &servers[0].address,
+    );
+    leader.cluster_user_login(ADMIN, ADMIN).await?;
+    let dbs: Vec<String> = (0..4).map(|i| format!("concurrent_{i}")).collect();
+    for db in &dbs {
+        leader.db_add(ADMIN, db, DbKind::Memory).await?;
+    }
+
+    // WHEN
+    let mut writers = Vec::new();
+    for task in 0..8_u64 {
+        let address = servers[task as usize % servers.len()].address.clone();
+        let db = dbs[task as usize % dbs.len()].clone();
+        writers.push(tokio::spawn(async move {
+            let mut client = AgdbApi::new(ReqwestClient::with_client(reqwest_client()), &address);
+            client.cluster_user_login(ADMIN, ADMIN).await?;
+
+            for k in 0..10_u64 {
+                client
+                    .db_exec_mut(
+                        ADMIN,
+                        &db,
+                        &[QueryBuilder::insert()
+                            .nodes()
+                            .values([[("task", task).into(), ("k", k).into()]])
+                            .query()
+                            .into()],
+                    )
+                    .await?;
+
+                if k == 5 {
+                    let user = format!("concurrent_user_{task}");
+                    client.admin_user_add(&user, &user).await?;
+                }
+
+                let own = client
+                    .db_exec(
+                        ADMIN,
+                        &db,
+                        &[QueryBuilder::search()
+                            .elements()
+                            .where_()
+                            .key("task")
+                            .value(task)
+                            .query()
+                            .into()],
+                    )
+                    .await?
+                    .1[0]
+                    .result;
+                assert_eq!(own, k + 1, "read your writes on {address}");
+            }
+
+            Ok::<(), TestError>(())
+        }));
+    }
+    for writer in writers {
+        writer.await??;
+    }
+    let statuses = wait_for_converged_executed_index(&leader).await?;
+
+    // THEN
+    assert!(
+        statuses
+            .iter()
+            .all(|s| s.executed_index == statuses[0].executed_index)
+    );
+    let mut states = Vec::new();
+    for server in &servers {
+        let mut client = AgdbApi::new(
+            ReqwestClient::with_client(reqwest_client()),
+            &server.address,
+        );
+        client.cluster_user_login(ADMIN, ADMIN).await?;
+        let mut users: Vec<String> = client
+            .admin_user_list()
+            .await?
+            .1
+            .into_iter()
+            .map(|u| u.username)
+            .collect();
+        users.sort();
+        let mut contents = Vec::new();
+        for db in &dbs {
+            contents.push(
+                client
+                    .db_exec(
+                        ADMIN,
+                        db,
+                        &[QueryBuilder::select().search().elements().query().into()],
+                    )
+                    .await?
+                    .1,
+            );
+        }
+        states.push((users, contents));
+    }
+    assert_eq!(states[0].1.iter().map(|r| r[0].result).sum::<u64>(), 80);
+    assert_eq!(states[0], states[1]);
+    assert_eq!(states[0], states[2]);
+    Ok(())
+}
+
 pub(super) const TESTS: &[Test] = tests![
     snapshot_transfer,
     rebalance,
@@ -1023,4 +1131,5 @@ pub(super) const TESTS: &[Test] = tests![
     executed_index_advances_after_snapshot_resync,
     cluster_status_reports_stopped_follower_as_down,
     cluster_endpoint_negotiates_encoding,
+    concurrent_writes_to_many_dbs_converge,
 ];

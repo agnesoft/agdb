@@ -120,6 +120,7 @@ pub async fn start_cluster(
             cluster_max_log_entries: max_log_entries,
             cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
             cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
+            cluster_max_parallel_logs: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
             cluster_node_id: 0,
             start_time: 0,
             token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,

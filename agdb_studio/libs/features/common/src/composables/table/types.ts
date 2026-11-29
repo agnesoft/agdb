@@ -1,5 +1,6 @@
 import type { Action } from "../content/types";
 import type { Component } from "vue";
+import type { CsvCell } from "../../utils/export/csv";
 
 export type TCellType = string | number | Date | boolean;
 
@@ -20,6 +21,8 @@ export type Column<T extends TRow> = {
   iconClassResolver?: (row: T) => string | undefined;
   actions?: Action<T>[];
   type?: "string" | "number" | "boolean";
+  /** The value in exported files; by default the value itself. */
+  exportFormatter?: (value: TCellType) => CsvCell;
 
   // TODO: possibly add these later
   // width?: string;
@@ -39,4 +42,6 @@ export type Table<T extends TRow> = {
   uniqueKey?: string | ((row: T) => string);
   fetchData: () => Promise<void>;
   onRowClick?: (row: T) => void;
+  /** The columns of exported files, when other than the ones shown. */
+  exportColumns?: Column<T>[];
 };

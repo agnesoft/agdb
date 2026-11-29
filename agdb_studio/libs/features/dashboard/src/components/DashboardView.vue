@@ -1,8 +1,26 @@
 <script lang="ts" setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  computed,
+  onMounted,
+  onUnmounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from "vue-router";
 import { useEventListener } from "@vueuse/core";
-import { ChPlus, MdRefresh } from "@kalimahapps/vue-icons";
+import {
+  ChPlus,
+  LuFileCode,
+  LuFileJson,
+  LuPrinter,
+  MdRefresh,
+} from "@kalimahapps/vue-icons";
+import ExportMenu from "@agdb-studio/common/src/components/export/ExportMenu.vue";
+import { printElement } from "@agdb-studio/common/src/composables/print/print";
+import { downloadJson } from "@agdb-studio/common/src/utils/export/download";
+import { exportFileName } from "@agdb-studio/common/src/utils/export/fileName";
+import type { ExportItem } from "@agdb-studio/common/src/utils/export/types";
 import SpinnerIcon from "@agdb-studio/design/src/components/icons/SpinnerIcon.vue";
 import { useDbStore } from "@agdb-studio/db/src/composables/dbStore";
 import {
@@ -17,6 +35,8 @@ import {
   createWidget,
   orderedWidgets,
 } from "../utils/dashboardDocument";
+import { dashboardData, dashboardFile } from "../utils/dashboardExport";
+import { getWidgetResults } from "../composables/widgetQuery";
 import type { Widget } from "../types";
 import DashboardWidget from "./DashboardWidget.vue";
 import WidgetEditor from "./WidgetEditor.vue";
@@ -142,10 +162,55 @@ const undoRemove = (widget: RemovedWidget) => {
   store.restoreWidget(widget);
   clearUndo();
 };
+
+const view = useTemplateRef<HTMLElement>("view");
+const fileParts = () => [props.owner, props.name];
+
+const exportItems = computed<ExportItem[]>(() => {
+  const open = current.value;
+  const disabled = !open;
+  return [
+    {
+      key: "file",
+      label: "Dashboard file",
+      title: "The widgets and layout, to import as a new dashboard",
+      icon: LuFileCode,
+      disabled,
+      run: () =>
+        /* v8 ignore next -- @preserve: disabled without a dashboard */
+        open &&
+        downloadJson(
+          exportFileName([...fileParts(), "dashboard"], "json"),
+          dashboardFile(open, open.document),
+        ),
+    },
+    {
+      key: "data",
+      label: "All data (JSON)",
+      title: "The results each widget shows",
+      icon: LuFileJson,
+      disabled,
+      run: () =>
+        /* v8 ignore next -- @preserve: disabled without a dashboard */
+        open &&
+        downloadJson(
+          exportFileName([...fileParts(), "data"], "json"),
+          dashboardData(open, open.document, getWidgetResults),
+        ),
+    },
+    {
+      key: "print",
+      label: "Print…",
+      icon: LuPrinter,
+      disabled,
+      run: () => void printElement(view.value),
+    },
+  ];
+});
 </script>
 
 <template>
-  <div class="dashboard-view">
+  <div ref="view" class="dashboard-view">
     <header class="toolbar">
       <h2>{{ dashboardLabel({ owner, name }) }}</h2>
       <span
@@ -213,7 +278,8 @@ const undoRemove = (widget: RemovedWidget) => {
       >
         Saving…
       </span>
-      <div class="buttons">
+      <div class="buttons no-print">
+        <ExportMenu :items="exportItems" test-id="dashboard-export" />
         <button
           type="button"
           class="button"
@@ -339,7 +405,15 @@ const undoRemove = (widget: RemovedWidget) => {
   grid-auto-rows: 16rem;
   gap: 0.5rem;
 }
-@media (max-width: 900px) {
+@media print {
+  .status {
+    display: none;
+  }
+  .grid {
+    gap: 0.25rem;
+  }
+}
+@media screen and (max-width: 900px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
     :deep(.dashboard-widget) {

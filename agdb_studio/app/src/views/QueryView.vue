@@ -4,6 +4,7 @@ import { computed, useTemplateRef } from "vue";
 import { useRoute } from "vue-router";
 
 import QueryViewComponent from "@agdb-studio/query/src/components/view/QueryView.vue";
+import QueryExportMenu from "@agdb-studio/query/src/components/view/QueryExportMenu.vue";
 import PinToDashboardButton from "@agdb-studio/dashboard/src/components/PinToDashboardButton.vue";
 
 const { getDbName } = useDbStore();
@@ -23,12 +24,15 @@ const queryId = computed(() => queryView.value?.queryId);
   <div class="query-view">
     <div class="heading">
       <h1>Database {{ dbName }} query</h1>
-      <PinToDashboardButton
-        v-if="route.name === 'query'"
-        :owner="owner"
-        :db="db"
-        :query-id="queryId"
-      />
+      <div class="heading-actions no-print">
+        <QueryExportMenu :owner="owner" :db="db" :query-id="queryId" />
+        <PinToDashboardButton
+          v-if="route.name === 'query'"
+          :owner="owner"
+          :db="db"
+          :query-id="queryId"
+        />
+      </div>
     </div>
     <QueryViewComponent ref="queryView" />
   </div>
@@ -51,5 +55,10 @@ const queryId = computed(() => queryView.value?.queryId);
   h1 {
     margin: 0;
   }
+}
+.heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 </style>

@@ -1,4 +1,4 @@
-import { vi, describe, it, beforeEach, expect } from "vitest";
+import { vi, describe, it, beforeEach, afterEach, expect } from "vitest";
 import UserTable from "./UserTable.vue";
 import { mount, shallowMount } from "@vue/test-utils";
 import { ref, nextTick } from "vue";
@@ -27,7 +27,17 @@ vi.mock("../composables/userStore", () => {
   };
 });
 
+const objectUrls = {
+  createObjectURL: URL.createObjectURL,
+  revokeObjectURL: URL.revokeObjectURL,
+};
+
 describe("UserTable", () => {
+  afterEach(() => {
+    // jsdom has no object URLs: the stubs go after each test.
+    Object.assign(URL, objectUrls);
+    vi.restoreAllMocks();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -76,5 +86,26 @@ describe("UserTable", () => {
 
     expect(usernameCells[1]?.text()).toContain("test_user");
     expect(usernameCells[1]?.find(".crown-icon").exists()).toBe(false);
+  });
+
+  it("exports the users with whether each is an admin", async () => {
+    users.value = [
+      { username: "admin_user", admin: true, login: false, sessions: [] },
+    ];
+    URL.createObjectURL = vi.fn(() => "blob:test");
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
+    );
+    const wrapper = mount(UserTable);
+    await nextTick();
+
+    await wrapper.find('[data-testid="table-export-menu"]').trigger("click");
+    await wrapper.find('[data-testid="table-export-json"]').trigger("click");
+
+    const blob = vi.mocked(URL.createObjectURL).mock.calls[0]?.[0] as Blob;
+    expect(JSON.parse(await blob.text())).toEqual([
+      { username: "admin_user", admin: true, sessionCount: 0 },
+    ]);
   });
 });

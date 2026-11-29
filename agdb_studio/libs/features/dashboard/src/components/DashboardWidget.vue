@@ -17,6 +17,7 @@ import {
   MdRefresh,
 } from "@kalimahapps/vue-icons";
 import SpinnerIcon from "@agdb-studio/design/src/components/icons/SpinnerIcon.vue";
+import { isPrinted } from "@agdb-studio/common/src/composables/print/print";
 import QueryResults from "@agdb-studio/query/src/components/results/QueryResults.vue";
 import { useWidgetQuery } from "../composables/widgetQuery";
 import { adminMode } from "../composables/dashboardStore";
@@ -102,7 +103,12 @@ const visible = ref(false);
 useIntersectionObserver(body, ([entry]) => {
   visible.value = !!entry?.isIntersecting;
 });
-const showResults = computed(() => visible.value || maximized.value);
+const frameElement = useTemplateRef<HTMLElement>("frame");
+// A print that has the widget (the dashboard, or the widget alone) shows them.
+const printed = computed(() => isPrinted(frameElement.value));
+const showResults = computed(
+  () => visible.value || maximized.value || printed.value,
+);
 const firstLoad = computed(() => loading.value && !query.value?.lastRun);
 
 /** The results' summary, views and colours, shown in the header. */
@@ -110,8 +116,12 @@ const controls = useTemplateRef<HTMLElement>("controls");
 
 /** Below this width the views are in a menu (and the header leaves more out). */
 const NARROW_WIDTH = 480;
-const { width } = useElementSize(useTemplateRef<HTMLElement>("frame"));
-const narrow = computed(() => width.value > 0 && width.value < NARROW_WIDTH);
+const { width } = useElementSize(frameElement);
+// Printed, the controls are left out: the header has room for the database
+// and the summary.
+const narrow = computed(
+  () => !printed.value && width.value > 0 && width.value < NARROW_WIDTH,
+);
 
 const dbName = computed(() => `${props.widget.owner}/${props.widget.db}`);
 const title = computed(() => props.widget.title || "Untitled");
@@ -136,7 +146,7 @@ const showDb = computed(() => title.value !== dbName.value);
       </span>
       <div
         v-if="displayChanged"
-        class="view-note"
+        class="view-note no-print"
         data-testid="widget-view-changed"
       >
         <span
@@ -162,7 +172,7 @@ const showDb = computed(() => title.value !== dbName.value);
         </button>
       </div>
       <div ref="controls" class="results-controls"></div>
-      <div class="actions">
+      <div class="actions no-print">
         <button
           type="button"
           title="Refresh"
@@ -255,6 +265,7 @@ const showDb = computed(() => title.value !== dbName.value);
         compact
         :toolbar-to="controls"
         :collapse-views="narrow"
+        :print-target="frameElement"
       />
     </div>
   </section>
@@ -262,6 +273,9 @@ const showDb = computed(() => title.value !== dbName.value);
 
 <style lang="less" scoped>
 .dashboard-widget {
+  break-inside: avoid;
+  // Printed alone (its print button) it keeps its place on screen, so the
+  // dashboard does not move behind the dialog; the printout has it alone.
   display: flex;
   flex-direction: column;
   min-width: 0;

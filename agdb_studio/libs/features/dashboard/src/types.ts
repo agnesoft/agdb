@@ -1,3 +1,4 @@
+import type { QueryResult } from "@agnesoft/agdb_api";
 import type { ResultView } from "@agdb-studio/query/src/utils/resultShape";
 import type { ColorConfig } from "@agdb-studio/query/src/utils/graphColorRules";
 import type { SizeConfig } from "@agdb-studio/query/src/utils/graphSizeRules";
@@ -68,4 +69,11 @@ export type DashboardDocument = {
   widgets: Record<string, Widget>;
   /** Grid order and sizes; every widget has exactly one entry. */
   layout: WidgetLayout[];
+};
+
+/** What a widget shows: the results of its last run. */
+export type WidgetResults = {
+  view?: ResultView;
+  results: QueryResult[];
+  context: QueryResult[];
 };

@@ -25,6 +25,7 @@ import {
 import { useAdmin } from "@agdb-studio/router/src/admin";
 import type {
   Column,
+  TCellType,
   TRow,
 } from "@agdb-studio/common/src/composables/table/types";
 import type {
@@ -462,6 +463,12 @@ const dbActions: Action<ServerDatabase>[] = [
   },
 ];
 
+/** A time in seconds as ISO text in exported files; none for no time. */
+const timestampExport = (value: TCellType): string =>
+  typeof value === "number" && value
+    ? new Date(value * 1000).toISOString()
+    : "";
+
 const dbColumns: Column<TRow>[] = [
   { key: "role", title: "Role" },
   { key: "owner", title: "Owner" },
@@ -472,6 +479,7 @@ const dbColumns: Column<TRow>[] = [
     key: "backup",
     title: "Backup",
     valueFormatter: dateFormatter,
+    exportFormatter: timestampExport,
   },
   {
     key: "actions",
@@ -480,4 +488,4 @@ const dbColumns: Column<TRow>[] = [
   },
 ];
 
-export { dbActions, dbColumns, getConfirmationHeaderFn };
+export { dbActions, dbColumns, getConfirmationHeaderFn, timestampExport };

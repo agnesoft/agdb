@@ -46,6 +46,23 @@ describe("useGraphPalette", () => {
     expect(removed).toHaveBeenCalled();
   });
 
+  it("follows the print colours set on the document", async () => {
+    vi.stubGlobal("matchMedia", undefined);
+    document.documentElement.style.setProperty("--graph-palette-1", "#010101");
+    const { wrapper, palette } = mountPalette(useGraphPalette);
+
+    document.documentElement.style.setProperty("--graph-palette-1", "#040404");
+    document.documentElement.classList.add("print-theme");
+    await Promise.resolve();
+    expect(palette()[0]).toBe("#040404");
+
+    wrapper.unmount();
+    document.documentElement.style.setProperty("--graph-palette-1", "#050505");
+    document.documentElement.classList.remove("print-theme");
+    await Promise.resolve();
+    expect(palette()[0]).toBe("#040404");
+  });
+
   it("works without matchMedia", () => {
     vi.stubGlobal("matchMedia", undefined);
     const { wrapper, palette } = mountPalette(useGraphPalette);

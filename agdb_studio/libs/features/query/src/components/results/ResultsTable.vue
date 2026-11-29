@@ -1,10 +1,8 @@
 <script lang="ts" setup>
 import type { DbElement, QueryResult } from "@agnesoft/agdb_api";
 import { computed } from "vue";
-import {
-  dbValueToString,
-  dedupeResultElements,
-} from "../../utils/graphDataUtils";
+import { dbValueToString } from "../../utils/graphDataUtils";
+import { resultsTableData } from "../../utils/resultsTableData";
 
 const props = defineProps<{
   results: QueryResult[];
@@ -16,48 +14,20 @@ const emit = defineEmits<{
   menu: [element: DbElement, x: number, y: number];
 }>();
 
-// An element several queries returned is one row; the JSON view keeps them all.
-const deduped = computed(() => dedupeResultElements(props.results));
-const elements = computed(() => deduped.value.map((d) => d.element));
-
-const aliases = computed(
-  () => new Map(elements.value.map((el) => [el.id, props.aliasOf?.(el.id)])),
-);
-const hasAliases = computed(() =>
-  [...aliases.value.values()].some((alias) => alias !== undefined),
-);
-// Which queries returned a row matters only for batches.
-const showOrigin = computed(() => props.results.length > 1);
-
-const hasEdges = computed(() => elements.value.some((el) => el.id < 0));
-
-/** Union of all keys in order of first appearance. */
-const keys = computed(() => {
-  const seen = new Set<string>();
-  for (const el of elements.value) {
-    for (const kv of el.values) seen.add(dbValueToString(kv.key));
-  }
-
-  return [...seen];
-});
+const table = computed(() => resultsTableData(props.results, props.aliasOf));
+const hasAliases = computed(() => table.value.hasAliases);
+const showOrigin = computed(() => table.value.showOrigin);
+const hasEdges = computed(() => table.value.hasEdges);
+const keys = computed(() => table.value.keys);
 
 const rows = computed(() =>
-  deduped.value.map(({ element: el, resultIndexes }, index) => {
-    const values = new Map(
-      el.values.map((kv) => [
-        dbValueToString(kv.key),
-        dbValueToString(kv.value),
-      ]),
-    );
-    return {
-      // Id 0 rows (not elements) can repeat.
-      key: el.id === 0 ? `0:${index}` : el.id,
-      element: el,
-      alias: aliases.value.get(el.id) ?? "",
-      origin: resultIndexes.map((i) => `#${i}`).join(", "),
-      cells: keys.value.map((k) => values.get(k) ?? ""),
-    };
-  }),
+  table.value.rows.map((row) => ({
+    ...row,
+    cells: keys.value.map((k) => {
+      const value = row.values.get(k);
+      return value === undefined ? "" : dbValueToString(value);
+    }),
+  })),
 );
 
 const openMenu = (element: DbElement, event: MouseEvent) => {
@@ -66,11 +36,11 @@ const openMenu = (element: DbElement, event: MouseEvent) => {
 </script>
 
 <template>
-  <div class="results-table" data-testid="results-table">
+  <div class="results-table print-expand" data-testid="results-table">
     <table v-if="rows.length">
       <thead>
         <tr>
-          <th class="actions-col"></th>
+          <th class="actions-col no-print"></th>
           <th>id</th>
           <th v-if="hasAliases">alias</th>
           <th v-if="showOrigin" title="Queries of the batch that returned it">
@@ -93,7 +63,7 @@ const openMenu = (element: DbElement, event: MouseEvent) => {
               row.element.id !== 0 && openMenu(row.element, event)
           "
         >
-          <td class="actions-col">
+          <td class="actions-col no-print">
             <button
               v-if="row.element.id !== 0"
               type="button"

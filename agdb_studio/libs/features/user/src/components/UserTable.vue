@@ -1,9 +1,10 @@
 <script lang="ts" setup>
+import AgdbTableExport from "@agdb-studio/common/src/components/table/AgdbTableExport.vue";
 import { addTable } from "@agdb-studio/common/src/composables/table/tableConfig";
 import { setTableData } from "@agdb-studio/common/src/composables/table/tableData";
-import { userColumns } from "../composables/userConfig";
+import { userColumns, userExportColumns } from "../composables/userConfig";
 import { useUserStore } from "../composables/userStore";
-import { watchEffect } from "vue";
+import { useTemplateRef, watchEffect } from "vue";
 import AgdbTable from "@agdb-studio/common/src/components/table/AgdbTable.vue";
 
 const { users, fetchUsers } = useUserStore();
@@ -15,6 +16,7 @@ addTable({
   columns: userColumns,
   uniqueKey: "username",
   fetchData: fetchUsers,
+  exportColumns: userExportColumns,
 });
 
 watchEffect(() => {
@@ -27,11 +29,20 @@ watchEffect(() => {
     })),
   );
 });
+
+const printArea = useTemplateRef<HTMLElement>("printArea");
 </script>
 
 <template>
-  <div class="table-wrap">
-    <div v-if="users.length" class="user-table">
+  <div class="table-wrap print-expand">
+    <div v-if="users.length" ref="printArea" class="user-table">
+      <div class="table-tools no-print">
+        <AgdbTableExport
+          :table="TABLE_KEY"
+          :file-name="['users']"
+          :print-target="printArea"
+        />
+      </div>
       <AgdbTable :name="TABLE_KEY" />
     </div>
 
@@ -46,6 +57,11 @@ watchEffect(() => {
 .user-table {
   width: 600px;
   margin: 0 auto;
+}
+.table-tools {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.25rem;
 }
 
 .user-table :deep(.crown-icon) {

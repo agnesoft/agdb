@@ -9,6 +9,7 @@ import { useAuth } from "@agdb-studio/auth/src/auth";
 import { createWebHistory } from "vue-router";
 import { createRoutes } from "./router/routes";
 import { setupApiNotifications } from "./composables/apiNotifications";
+import { setupPrintTheme } from "@agdb-studio/common/src/composables/print/print";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -34,6 +35,7 @@ setOnUnauthorized(() => {
 });
 
 setupApiNotifications();
+setupPrintTheme();
 
 router.onError((error) => {
   console.error("Navigation error:", error);

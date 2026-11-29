@@ -56,6 +56,20 @@ export const testIds = createTestIds({
   PANEL_VALUE_INPUT: "panel-value-input",
   PANEL_SAVE: "panel-save",
 
+  // Export
+  TABLE_EXPORT_MENU: "table-export-menu",
+  TABLE_EXPORT_CSV: "table-export-csv",
+  TABLE_EXPORT_JSON: "table-export-json",
+  TABLE_EXPORT_PRINT: "table-export-print",
+  RESULTS_EXPORT_MENU: "results-export-menu",
+  RESULTS_EXPORT_JSON: "results-export-json",
+  RESULTS_EXPORT_CSV: "results-export-csv",
+  QUERY_EXPORT_MENU: "query-export-menu",
+  QUERY_EXPORT_RUST: "query-export-rust",
+  DASHBOARD_EXPORT_MENU: "dashboard-export-menu",
+  DASHBOARD_EXPORT_FILE: "dashboard-export-file",
+  DASHBOARD_IMPORT: "dashboard-import",
+
   // Cluster
   CROWN_ICON: "crown-icon",
   ACTIVE_SERVER_CROWN_ICON: "active-server-crown-icon",

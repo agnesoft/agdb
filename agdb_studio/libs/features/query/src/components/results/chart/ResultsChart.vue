@@ -33,6 +33,7 @@ import ChartSettings from "./ChartSettings.vue";
 import ChartStyleDialog from "./ChartStyleDialog.vue";
 import ChartBar from "./ChartBar.vue";
 import ChartLine, { type LineSeries } from "./ChartLine.vue";
+import type { CsvCell } from "@agdb-studio/common/src/utils/export/csv";
 import ChartDonut from "./ChartDonut.vue";
 import ChartStat from "./ChartStat.vue";
 
@@ -292,6 +293,26 @@ const popover = useTemplateRef<HTMLElement>("popover");
 onClickOutside(popover, () => (settingsOpen.value = false));
 
 const update = (next: ChartConfig) => emit("update:config", next);
+
+/** The chart's numbers, as in its data table, e.g. for a CSV file. */
+const exportTable = (): { headers: string[]; rows: CsvCell[][] } => {
+  const { groupBy, kind } = chart.value;
+  const first = groupBy.by === "query" ? "query" : groupBy.key;
+  if (series.value) {
+    const { xs, series: shownLines } = lines.value;
+    return {
+      headers: [first, ...shownLines.map((s) => s.label)],
+      rows: xs.map((x, i) => [x.label, ...shownLines.map((s) => s.values[i])]),
+    };
+  }
+  const points = kind === "line" ? positive.value : shown.value;
+  return {
+    headers: [first, label.value],
+    rows: empty.value ? [] : points.map((p) => [p.label, p.value]),
+  };
+};
+
+defineExpose({ exportTable });
 </script>
 
 <template>
@@ -303,7 +324,7 @@ const update = (next: ChartConfig) => emit("update:config", next);
   >
     <ChartSettings
       v-if="!compact"
-      class="strip"
+      class="strip no-print"
       :config="chart"
       :saved="saved"
       :keys="keys"
@@ -321,7 +342,7 @@ const update = (next: ChartConfig) => emit("update:config", next);
       >
         <button
           type="button"
-          class="settings-toggle"
+          class="settings-toggle no-print"
           title="Chart settings"
           aria-label="Chart settings"
           :aria-expanded="settingsOpen"
@@ -553,5 +574,13 @@ const update = (next: ChartConfig) => emit("update:config", next);
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+/* Printed from the browser (Ctrl+P), the chart keeps its screen size:
+   it shrinks to fit the page instead of being cut off. */
+@media print {
+  .area :deep(svg) {
+    max-width: 100%;
+    height: auto;
+  }
 }
 </style>

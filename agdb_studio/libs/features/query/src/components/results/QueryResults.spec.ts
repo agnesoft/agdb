@@ -11,15 +11,36 @@ import {
   type QueryType,
 } from "@agnesoft/agdb_api";
 
-const { exec, execMut, captured } = vi.hoisted(() => ({
-  exec: vi.fn(),
-  execMut: vi.fn(),
-  captured: { actions: undefined as unknown },
-}));
+const { exec, execMut, captured, downloadFile, downloadJson, printElement } =
+  vi.hoisted(() => ({
+    downloadFile: vi.fn(),
+    downloadJson: vi.fn(),
+    printElement: vi.fn(),
+    exec: vi.fn(),
+    execMut: vi.fn(),
+    captured: { actions: undefined as unknown },
+  }));
 
 vi.mock("../../composables/dbExec", () => ({
   useDbExec: () => ({ exec, execMut, route: { params: {} } }),
+  useMinimalRoute: () => ({ params: { owner: "ann", db: "mydb" } }),
 }));
+vi.mock("@agdb-studio/common/src/utils/export/download", async (original) => ({
+  ...(await original<
+    typeof import("@agdb-studio/common/src/utils/export/download")
+  >()),
+  downloadFile,
+  downloadJson,
+}));
+vi.mock(
+  "@agdb-studio/common/src/composables/print/print",
+  async (original) => ({
+    ...(await original<
+      typeof import("@agdb-studio/common/src/composables/print/print")
+    >()),
+    printElement,
+  }),
+);
 
 vi.mock("../graph/QueryGraph.vue", async () => {
   const { useGraphActions } = await import("../../composables/graphActions");
@@ -743,6 +764,93 @@ describe("QueryResults", () => {
     expect(document.activeElement).toBe(toggle.element);
     wrapper.unmount();
   });
+  const exportItem = async (wrapper: VueWrapper, key: string) => {
+    await wrapper.get("[data-testid=results-export-menu]").trigger("click");
+    await wrapper.get(`[data-testid=results-export-${key}]`).trigger("click");
+  };
+
+  it("offers only the print before the first run", async () => {
+    const wrapper = mountResults();
+    await wrapper.get("[data-testid=results-export-menu]").trigger("click");
+    for (const key of ["csv", "json"])
+      expect(
+        wrapper
+          .get(`[data-testid=results-export-${key}]`)
+          .attributes("disabled"),
+      ).toBeDefined();
+    expect(
+      wrapper.find("[data-testid=results-export-chart-csv]").exists(),
+    ).toBe(false);
+    await wrapper.get("[data-testid=results-export-print]").trigger("click");
+    expect(printElement).toHaveBeenCalledWith(
+      wrapper.get("[data-testid=query-results]").element,
+    );
+    wrapper.unmount();
+  });
+
+  it("exports the results as a table and as JSON", async () => {
+    const wrapper = mountResults();
+    const results = [
+      {
+        result: 1,
+        elements: [
+          {
+            id: 1,
+            from: 0,
+            to: 0,
+            values: [{ key: { String: "name" }, value: { String: "=x" } }],
+          },
+        ],
+      },
+    ];
+    await run(results);
+    const query = store.getQuery("q1")!;
+    query.value.results.context = [{ result: 1, elements: [el(2)] }];
+
+    await exportItem(wrapper, "csv");
+    expect(downloadFile.mock.calls[0]![0]).toMatch(
+      /^ann-mydb-results-.*\.csv$/,
+    );
+    expect(downloadFile.mock.calls[0]![1]).toBe("\uFEFFid,name\r\n1,'=x\r\n");
+    expect(downloadFile.mock.calls[0]![2]).toBe("text/csv;charset=utf-8");
+
+    await exportItem(wrapper, "json");
+    expect(downloadJson.mock.calls[0]![0]).toMatch(
+      /^ann-mydb-results-.*\.json$/,
+    );
+    expect(downloadJson.mock.calls[0]![1]).toEqual({
+      results,
+      context: [{ result: 1, elements: [el(2)] }],
+    });
+    wrapper.unmount();
+  });
+
+  it("exports the chart's numbers in the chart view", async () => {
+    const wrapper = mountResults();
+    const query = store.getQuery("q1")!;
+    query.value.rows.exec = ["a", "b"].map((id) => ({
+      id,
+      steps: [{ id: `s${id}`, type: "select" as const }],
+    }));
+    store.setQueryResults(
+      "q1",
+      "exec",
+      [
+        { result: 3, elements: [] },
+        { result: 5, elements: [] },
+      ],
+      { stepTypes: ["select"], rowIds: ["a", "b"] },
+    );
+    await nextTick();
+    await wrapper.get("[data-testid=view-chart]").trigger("click");
+    await exportItem(wrapper, "chart-csv");
+    expect(downloadFile.mock.calls[0]![0]).toMatch(/^ann-mydb-chart-.*\.csv$/);
+    expect(downloadFile.mock.calls[0]![1]).toBe(
+      "\uFEFFquery,Count by query\r\n#1 select,3\r\n#2 select,5\r\n",
+    );
+    wrapper.unmount();
+  });
+
   it("charts the results, starting from a suggested chart kept in the store", async () => {
     const wrapper = mountResults();
     const query = store.getQuery("q1")!;

@@ -11,6 +11,7 @@ type AddTableProps<T extends TRow> = {
   uniqueKey?: string | ((row: T) => string);
   fetchData: () => Promise<void>;
   onRowClick?: (row: T) => void;
+  exportColumns?: Column<T>[];
 };
 
 const addTable = ({
@@ -19,6 +20,7 @@ const addTable = ({
   uniqueKey,
   fetchData,
   onRowClick,
+  exportColumns,
 }: AddTableProps<TRow>): void => {
   const columnMap = new Map<string, Column<TRow>>();
   columns.forEach((column) => {
@@ -31,6 +33,7 @@ const addTable = ({
     uniqueKey,
     fetchData,
     onRowClick,
+    exportColumns,
   });
 };
 

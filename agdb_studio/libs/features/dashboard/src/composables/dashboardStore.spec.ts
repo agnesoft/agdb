@@ -247,6 +247,22 @@ describe("dashboardStore", () => {
     expect(client.value.dashboard_list).toHaveBeenCalled();
   });
 
+  it("creates a dashboard with the content of an imported one", async () => {
+    const document = emptyDocument();
+    addToDocument(document, [widget("x")]);
+    expect(await store.createDashboard("copy", undefined, document)).toEqual({
+      owner: "me",
+      name: "copy",
+    });
+    expect(client.value.dashboard_add).toHaveBeenCalledWith({
+      owner: "me",
+      name: "copy",
+      config: serializeDocument(document),
+    });
+    // Created in one call: a failed import leaves no empty dashboard.
+    expect(client.value.dashboard_save).not.toHaveBeenCalled();
+  });
+
   it("edits widgets and saves", async () => {
     await store.loadDashboard(ops);
     // Edits that change nothing leave the dashboard saved.

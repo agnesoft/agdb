@@ -3,33 +3,49 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { ref, type Ref } from "vue";
 import { useAdmin } from "@agdb-studio/router/src/admin";
 
-const { store, fetchDatabases, leaveGuard } = vi.hoisted(() => ({
-  store: {
-    current: undefined as unknown as import("vue").Ref<unknown>,
-    dirty: undefined as unknown as import("vue").Ref<boolean>,
-    saving: undefined as unknown as import("vue").Ref<boolean>,
-    saveFailed: undefined as unknown as import("vue").Ref<boolean>,
-    loadDashboard: vi.fn(),
-    saveDashboard: vi.fn(),
-    closeDashboard: vi.fn(),
-    settleSaves: vi.fn(),
-    addWidget: vi.fn(),
-    updateWidget: vi.fn(),
-    removeWidget: vi.fn(),
-    restoreWidget: vi.fn(),
-    moveWidget: vi.fn(),
-    resizeWidget: vi.fn(),
-  },
-  fetchDatabases: vi.fn(),
-  leaveGuard: {
-    fn: undefined as undefined | (() => Promise<boolean>),
-    update: undefined as
-      | undefined
-      | ((
-          to: { params: { owner?: string; name?: string } },
-          from: { params: { owner?: string; name?: string } },
-        ) => boolean | Promise<boolean>),
-  },
+const { store, fetchDatabases, leaveGuard, downloadJson, printElement } =
+  vi.hoisted(() => ({
+    downloadJson: vi.fn(),
+    printElement: vi.fn(),
+    store: {
+      current: undefined as unknown as import("vue").Ref<unknown>,
+      dirty: undefined as unknown as import("vue").Ref<boolean>,
+      saving: undefined as unknown as import("vue").Ref<boolean>,
+      saveFailed: undefined as unknown as import("vue").Ref<boolean>,
+      loadDashboard: vi.fn(),
+      saveDashboard: vi.fn(),
+      closeDashboard: vi.fn(),
+      settleSaves: vi.fn(),
+      addWidget: vi.fn(),
+      updateWidget: vi.fn(),
+      removeWidget: vi.fn(),
+      restoreWidget: vi.fn(),
+      moveWidget: vi.fn(),
+      resizeWidget: vi.fn(),
+    },
+    fetchDatabases: vi.fn(),
+    leaveGuard: {
+      fn: undefined as undefined | (() => Promise<boolean>),
+      update: undefined as
+        | undefined
+        | ((
+            to: { params: { owner?: string; name?: string } },
+            from: { params: { owner?: string; name?: string } },
+          ) => boolean | Promise<boolean>),
+    },
+  }));
+
+vi.mock("@agdb-studio/common/src/utils/export/download", () => ({
+  downloadJson,
+}));
+vi.mock("@agdb-studio/common/src/composables/print/print", () => ({
+  printElement,
+}));
+vi.mock("../composables/widgetQuery", () => ({
+  getWidgetResults: (id: string) =>
+    id === widgets[0]!.id
+      ? { view: "table", results: [{ result: 1, elements: [] }], context: [] }
+      : undefined,
 }));
 
 vi.mock("../composables/dashboardStore", async (importOriginal) => ({
@@ -143,6 +159,50 @@ describe("DashboardView", () => {
     expect(items[0]!.props("first")).toBe(true);
     expect(items[1]!.props("last")).toBe(true);
     expect(items[1]!.props("size")).toMatchObject({ cols: 4, rows: 1 });
+  });
+
+  it("exports the dashboard file, the widgets' data and prints", async () => {
+    const wrapper = await mountView();
+    const exportItem = async (key: string) => {
+      await click(wrapper, "dashboard-export-menu");
+      await click(wrapper, `dashboard-export-${key}`);
+    };
+
+    await exportItem("file");
+    expect(downloadJson.mock.calls[0]![0]).toMatch(
+      /^me-ops-dashboard-.*\.json$/,
+    );
+    expect(downloadJson.mock.calls[0]![1]).toMatchObject({
+      kind: "agdb-studio-dashboard",
+      owner: "me",
+      name: "ops",
+      document: (store.current.value as { document: unknown }).document,
+    });
+
+    await exportItem("data");
+    expect(downloadJson.mock.calls[1]![0]).toMatch(/^me-ops-data-.*\.json$/);
+    const data = downloadJson.mock.calls[1]![1];
+    expect(data.widgets.map((w: { results: unknown }) => w.results)).toEqual([
+      [{ result: 1, elements: [] }],
+      null,
+    ]);
+
+    await exportItem("print");
+    expect(printElement).toHaveBeenCalledWith(
+      wrapper.find(".dashboard-view").element,
+    );
+  });
+
+  it("offers no export before the dashboard is loaded", async () => {
+    store.current.value = undefined;
+    const wrapper = await mountView();
+    await click(wrapper, "dashboard-export-menu");
+    for (const key of ["file", "data", "print"])
+      expect(
+        wrapper
+          .find(`[data-testid="dashboard-export-${key}"]`)
+          .attributes("disabled"),
+      ).toBeDefined();
   });
 
   it("shows only the latest load when the name changes quickly", async () => {

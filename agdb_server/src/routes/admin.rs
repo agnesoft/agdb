@@ -8,13 +8,19 @@ use crate::server_db::ServerDb;
 use crate::server_error::ServerResponse;
 use crate::user_id::AdminId;
 use crate::utilities::get_size;
+#[cfg(target_os = "linux")]
+use crate::utilities::process_memory as get_process_memory;
 use agdb_api::AdminStatus;
 use agdb_api::LogLevelFilter;
+use agplatform::Platform;
+use agplatform::PlatformImpl;
 use axum::Json;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use tokio::sync::broadcast::Sender;
@@ -61,15 +67,24 @@ pub(crate) async fn status(
     _admin_id: AdminId,
     State(server_db): State<ServerDb>,
     State(config): State<Config>,
+    State(platform): State<Arc<PlatformImpl>>,
 ) -> ServerResponse<(StatusCode, Json<AdminStatus>)> {
+    let data_dir = config.data_dir.clone();
+    let blocking_platform = platform.clone();
+    let (memory, size) = tokio::task::spawn_blocking(move || {
+        let fs = blocking_platform.fs();
+        (get_process_memory(fs), get_size(fs, Path::new(&data_dir)))
+    })
+    .await?;
+
     Ok((
         StatusCode::OK,
         Json(AdminStatus {
             dbs: server_db.db_count().await?,
             log_level: logger::current_level(),
             logged_in_users: server_db.users_with_token().await?,
-            memory: get_process_memory().await,
-            size: get_size(&config.data_dir).await?,
+            memory,
+            size: size?,
             uptime: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() - config.start_time,
             users: server_db.user_count().await?,
         }),
@@ -99,20 +114,8 @@ pub(crate) async fn set_log_level(
     StatusCode::OK
 }
 
-#[cfg(target_os = "linux")]
-async fn get_process_memory() -> u64 {
-    if let Ok(status_content) = tokio::fs::read_to_string("/proc/self/status").await
-        && let Some((_, vmrss)) = status_content.split_once("VmRSS:")
-        && let Some(vmrss_value) = vmrss.split_whitespace().next()
-    {
-        return vmrss_value.trim().parse::<u64>().unwrap_or_default() * 1024;
-    }
-
-    0
-}
-
 #[cfg(target_os = "windows")]
-async fn get_process_memory() -> u64 {
+fn get_process_memory(_fs: &impl Fs) -> u64 {
     use windows_sys::Win32::System::ProcessStatus::K32GetProcessMemoryInfo;
     use windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -131,31 +134,67 @@ async fn get_process_memory() -> u64 {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-async fn get_process_memory() -> u64 {
+fn get_process_memory(_fs: &impl Fs) -> u64 {
     0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agdb_api::config_impl::ConfigImpl;
+    use agplatform::TestDir;
 
-    #[tokio::test]
-    async fn shutdown_test() -> anyhow::Result<()> {
-        let (shutdown_sender, _shutdown_receiver) = tokio::sync::broadcast::channel::<()>(1);
+    mod shutdown {
+        use super::*;
 
-        let status = shutdown(AdminId(), State(shutdown_sender)).await;
+        #[tokio::test]
+        async fn shutdown_should_accept_when_a_receiver_exists() {
+            let (shutdown_sender, _shutdown_receiver) = tokio::sync::broadcast::channel::<()>(1);
 
-        assert_eq!(status, StatusCode::ACCEPTED);
-        Ok(())
+            let status = shutdown(AdminId(), State(shutdown_sender)).await;
+
+            assert_eq!(status, StatusCode::ACCEPTED);
+        }
+
+        #[tokio::test]
+        async fn shutdown_without_receivers_should_fail() {
+            let shutdown_sender = Sender::<()>::new(1);
+
+            let status = shutdown(AdminId(), State(shutdown_sender)).await;
+
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
     }
 
-    #[tokio::test]
-    async fn bad_shutdown() -> anyhow::Result<()> {
-        let shutdown_sender = Sender::<()>::new(1);
+    mod status {
+        use super::*;
 
-        let status = shutdown(AdminId(), State(shutdown_sender)).await;
+        #[tokio::test]
+        async fn status_should_report_the_server_state() {
+            crate::password::init(None);
+            let dir = TestDir::temp();
+            let config: Config = Arc::new(ConfigImpl {
+                data_dir: dir.path().to_string_lossy().to_string(),
+                ..crate::config::default_config()
+            });
+            let server_db =
+                crate::server_db::new(&config, tokio::sync::broadcast::channel(1).0.subscribe())
+                    .await
+                    .unwrap();
 
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        Ok(())
+            let (code, Json(status)) = status(
+                AdminId(),
+                State(server_db),
+                State(config),
+                State(Arc::new(agplatform::platform())),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(code, StatusCode::OK);
+            assert_eq!(status.dbs, 0);
+            assert_eq!(status.users, 1);
+            assert!(status.size > 0);
+        }
     }
 }

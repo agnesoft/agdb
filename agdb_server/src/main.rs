@@ -29,7 +29,10 @@ mod user_id;
 mod utilities;
 mod wire;
 
+use agplatform::Env;
+use agplatform::Platform;
 use server_error::ServerResult;
+use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
@@ -37,7 +40,8 @@ const CONFIG_FILE: &str = "agdb_server.yaml";
 
 #[tokio::main]
 async fn main() -> ServerResult {
-    let config = config::new(CONFIG_FILE)?;
+    let platform = Arc::new(agplatform::platform());
+    let config = config::new(&platform, CONFIG_FILE)?;
     logger::init(config.log_level);
 
     password::init(config.pepper);
@@ -49,7 +53,7 @@ async fn main() -> ServerResult {
 
     cluster_log::migrate_from_server_db(&server_db, &cluster_log).await?;
 
-    let db_pool = db_pool::new(config.clone(), &server_db).await?;
+    let db_pool = db_pool::new(platform.clone(), config.clone(), &server_db).await?;
     let cluster = cluster::new(&config, &server_db, &cluster_log, &db_pool).await?;
     let app = app::app(
         cluster.clone(),
@@ -57,6 +61,7 @@ async fn main() -> ServerResult {
         db_pool,
         server_db,
         shutdown_sender.clone(),
+        platform.clone(),
     )?;
     let cluster_handle = cluster::start_with_shutdown(cluster, config.clone(), shutdown_receiver);
 
@@ -64,7 +69,11 @@ async fn main() -> ServerResult {
     crate::info!("Log level: {}", config.log_level);
     crate::info!(
         "Data directory: {}",
-        std::env::current_dir()?.join(&config.data_dir).display()
+        platform
+            .env()
+            .current_dir()
+            .join(&config.data_dir)
+            .display()
     );
     crate::info!("Server sync_mode: {}", config.storage.sync_mode);
     crate::info!("Server overlay_limit: {}", config.storage.overlay_limit);

@@ -494,63 +494,101 @@ fn map_error(error: AxumError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
-    #[test]
-    fn level_ordering() {
-        assert!(Level::Error < Level::Warn);
-        assert!(Level::Warn < Level::Info);
-        assert!(Level::Info < Level::Debug);
+    static LEVEL_LOCK: Mutex<()> = Mutex::new(());
+
+    mod level {
+        use super::*;
+
+        #[test]
+        fn level_should_order_by_verbosity() {
+            assert!(Level::Error < Level::Warn);
+            assert!(Level::Warn < Level::Info);
+            assert!(Level::Info < Level::Debug);
+        }
     }
 
-    #[test]
-    fn set_and_get_level() {
-        set_level(LogLevelFilter::Warn);
-        assert_eq!(current_level(), LogLevelFilter::Warn);
-        set_level(LogLevelFilter::Info);
-        assert_eq!(current_level(), LogLevelFilter::Info);
+    mod set_level {
+        use super::*;
+
+        #[test]
+        fn set_level_should_change_the_current_level() {
+            let _guard = LEVEL_LOCK.lock().unwrap();
+
+            set_level(LogLevelFilter::Warn);
+            assert_eq!(current_level(), LogLevelFilter::Warn);
+            set_level(LogLevelFilter::Info);
+            assert_eq!(current_level(), LogLevelFilter::Info);
+        }
+
+        #[test]
+        fn set_level_trace_should_map_to_debug() {
+            let _guard = LEVEL_LOCK.lock().unwrap();
+
+            set_level(LogLevelFilter::Trace);
+
+            assert_eq!(current_level(), LogLevelFilter::Debug);
+            set_level(LogLevelFilter::Info);
+        }
+
+        #[test]
+        fn set_level_off_should_disable_logging() {
+            let _guard = LEVEL_LOCK.lock().unwrap();
+
+            set_level(LogLevelFilter::Off);
+
+            assert_eq!(current_level(), LogLevelFilter::Off);
+            assert!(!enabled(Level::Error));
+            set_level(LogLevelFilter::Info);
+        }
     }
 
-    #[test]
-    fn trace_maps_to_debug() {
-        set_level(LogLevelFilter::Trace);
-        assert_eq!(current_level(), LogLevelFilter::Debug);
+    mod map_error {
+        use super::*;
+
+        #[tokio::test]
+        async fn map_error_should_respond_with_the_error_text() -> anyhow::Result<()> {
+            let error = AxumError::new(anyhow::Error::msg("error"));
+
+            let response = map_error(error);
+
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = response.into_body().collect().await?.to_bytes();
+            assert_eq!(&body[..], b"error");
+            Ok(())
+        }
     }
 
-    #[test]
-    fn off_level() {
-        set_level(LogLevelFilter::Off);
-        assert_eq!(current_level(), LogLevelFilter::Off);
-        assert!(!enabled(Level::Error));
-    }
+    mod mask_password {
+        use super::*;
 
-    #[tokio::test]
-    async fn map_error_test() -> anyhow::Result<()> {
-        let error = AxumError::new(anyhow::Error::msg("error"));
-        let response = map_error(error);
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = response.into_body().collect().await?.to_bytes();
-        assert_eq!(&body[..], b"error");
-        Ok(())
-    }
+        #[test]
+        fn mask_password_should_hide_the_login_password() {
+            let mut body = r#"{ "username": "user", "password": "password" }"#.to_string();
 
-    #[test]
-    fn mask_password_login() {
-        let mut body = r#"{ "username": "user", "password": "password" }"#.to_string();
-        mask_password(&mut body);
-        assert_eq!(body, r#"{ "username": "user", "password": "***" }"#);
-    }
+            mask_password(&mut body);
 
-    #[test]
-    fn mask_password_user_credentials() {
-        let mut body = r#"{ "password": "password" }"#.to_string();
-        mask_password(&mut body);
-        assert_eq!(body, r#"{ "password": "***" }"#);
-    }
+            assert_eq!(body, r#"{ "username": "user", "password": "***" }"#);
+        }
 
-    #[test]
-    fn mask_password_change_password() {
-        let mut body = r#"{ "password": "password", "new_password": "new_password" }"#.to_string();
-        mask_password(&mut body);
-        assert_eq!(body, r#"{ "password": "***", "new_password": "***" }"#);
+        #[test]
+        fn mask_password_should_hide_the_user_credentials_password() {
+            let mut body = r#"{ "password": "password" }"#.to_string();
+
+            mask_password(&mut body);
+
+            assert_eq!(body, r#"{ "password": "***" }"#);
+        }
+
+        #[test]
+        fn mask_password_should_hide_both_passwords_of_a_password_change() {
+            let mut body =
+                r#"{ "password": "password", "new_password": "new_password" }"#.to_string();
+
+            mask_password(&mut body);
+
+            assert_eq!(body, r#"{ "password": "***", "new_password": "***" }"#);
+        }
     }
 }

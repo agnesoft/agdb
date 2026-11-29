@@ -115,6 +115,8 @@ pub enum FsOp {
     Remove,
     /// [`Fs::rename`].
     Rename,
+    /// [`Fs::sync_dir`].
+    SyncDir,
     /// [`Fs::set_readonly`], `Fs::set_executable` and `Fs::set_mode`.
     SetPermissions,
     /// [`Fs::set_modified`].
@@ -277,6 +279,7 @@ enum BorrowState {
 
 /// An in-memory directory holding its metadata and the names of its
 /// children.
+#[derive(Clone)]
 struct TestFsDir {
     created: SystemTime,
     modified: SystemTime,
@@ -393,6 +396,7 @@ fn unix_attributes(mode: u32) -> NativeAttributes {
 }
 
 /// An entry of the [`TestFs`] tree.
+#[derive(Clone)]
 enum TestFsEntry {
     /// A file, shared by all paths that are hard links to it.
     File(Arc<RwLock<TestFsFile>>),
@@ -407,6 +411,94 @@ struct Tree {
     /// The number of symlinks among the `entries`, kept by [`insert_entry`]
     /// and [`remove_entry`].
     symlinks: usize,
+    /// The `entries` that survive a crash, `None` while all of them do, see
+    /// [`TestFs::set_entries_durable`].
+    durable: Option<BTreeMap<PathBuf, TestFsEntry>>,
+}
+
+impl Tree {
+    /// Makes the entries of the directory `dir` durable as they are now:
+    /// the names added, removed or replaced in it. A directory not durable
+    /// itself yet is left alone. A directory that is new to the durable
+    /// entries is taken with everything below it, as it may have been moved
+    /// there with its content.
+    fn sync_dir(&mut self, dir: &Path) {
+        let Some(durable) = self.durable.as_mut() else {
+            return;
+        };
+        let (Some(TestFsEntry::Dir(current)), Some(TestFsEntry::Dir(old))) =
+            (self.entries.get(dir), durable.get_mut(dir))
+        else {
+            return;
+        };
+        let children = current.children.clone();
+        let old_children = std::mem::replace(&mut old.children, children.clone());
+        let removed: Vec<PathBuf> = old_children
+            .difference(&children)
+            .map(|(_, name)| dir.join(name))
+            .collect();
+
+        for path in &removed {
+            remove_subtree(durable, path);
+        }
+
+        for (_, name) in &children {
+            let path = dir.join(name);
+            let known_dir = matches!(durable.get(&path), Some(TestFsEntry::Dir(_)))
+                && matches!(self.entries.get(&path), Some(TestFsEntry::Dir(_)));
+
+            if !known_dir {
+                remove_subtree(durable, &path);
+                copy_subtree(&self.entries, durable, &path);
+            }
+        }
+    }
+
+    /// Makes all entries durable, if they are tracked.
+    fn sync_entries(&mut self) {
+        if self.durable.is_some() {
+            self.durable = Some(self.entries.clone());
+        }
+    }
+
+    /// Reverts the entries to the durable ones, if they are tracked.
+    fn revert_entries(&mut self) {
+        if let Some(durable) = &self.durable {
+            self.entries.clone_from(durable);
+            self.symlinks = self
+                .entries
+                .values()
+                .filter(|entry| matches!(entry, TestFsEntry::Symlink(_)))
+                .count();
+        }
+    }
+}
+
+/// Removes `path` and everything below it from `entries`.
+fn remove_subtree(entries: &mut BTreeMap<PathBuf, TestFsEntry>, path: &Path) {
+    let paths: Vec<PathBuf> = entries
+        .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
+        .take_while(|(entry, _)| entry.starts_with(path))
+        .map(|(entry, _)| entry.clone())
+        .collect();
+
+    for path in paths {
+        entries.remove(&path);
+    }
+}
+
+/// Copies `path` and everything below it from `from` to `to`.
+fn copy_subtree(
+    from: &BTreeMap<PathBuf, TestFsEntry>,
+    to: &mut BTreeMap<PathBuf, TestFsEntry>,
+    path: &Path,
+) {
+    for (entry, value) in from
+        .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
+        .take_while(|(entry, _)| entry.starts_with(path))
+    {
+        to.insert(entry.clone(), value.clone());
+    }
 }
 
 impl Deref for Tree {
@@ -582,6 +674,7 @@ impl TestFs {
                 tree: Mutex::new(Tree {
                     entries: BTreeMap::from([(PathBuf::from(ROOT), root)]),
                     symlinks: 0,
+                    durable: None,
                 }),
                 faults: Mutex::new(Faults::default()),
                 has_faults: AtomicBool::new(false),
@@ -742,9 +835,11 @@ impl TestFs {
     /// All open handles are closed: their calls fail and the files can be
     /// opened again.
     ///
-    /// Directory entries are durable right away: files and directories
-    /// created, renamed or removed stay so, as on filesystems journaling
-    /// their metadata.
+    /// Directory entries are durable right away by default: files and
+    /// directories created, renamed or removed stay so, as on filesystems
+    /// journaling their metadata. With
+    /// [`set_entries_durable`](Self::set_entries_durable) they are lost
+    /// unless [`Fs::sync_dir`] was called.
     ///
     /// # Examples
     ///
@@ -765,8 +860,9 @@ impl TestFs {
     /// assert_eq!(fs.read_to_string("/wal").unwrap(), "commit 1;");
     /// ```
     pub fn crash(&self) {
-        let tree = lock(&self.shared.tree);
+        let mut tree = lock(&self.shared.tree);
         self.shared.epoch.fetch_add(1, Ordering::SeqCst);
+        tree.revert_entries();
 
         for entry in tree.values() {
             if let TestFsEntry::File(file) = entry {
@@ -796,11 +892,51 @@ impl TestFs {
     /// assert_eq!(fs.read_to_string("/config.toml").unwrap(), "a = 1");
     /// ```
     pub fn sync(&self) {
-        for entry in lock(&self.shared.tree).values() {
+        let mut tree = lock(&self.shared.tree);
+
+        for entry in tree.values() {
             if let TestFsEntry::File(file) = entry {
                 lock_file_write(file).sync();
             }
         }
+
+        tree.sync_entries();
+    }
+
+    /// Sets whether the directory entries survive a [`crash`](Self::crash)
+    /// right away, which is the default, or only after [`Fs::sync_dir`] of
+    /// their parent directory, as POSIX guarantees. With `false` the entries
+    /// that exist now are durable, the files and directories created,
+    /// renamed, linked or removed from then on are reverted by a crash
+    /// unless the parent directory was synced afterwards, or
+    /// [`sync`](Self::sync) made everything durable. A directory created or
+    /// renamed is durable with all it contains once its parent is synced.
+    ///
+    /// The old name of a file renamed across directories stays until both
+    /// are synced, a file replaced by a rename returns with its last synced
+    /// content.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::Fs;
+    /// use agplatform::test_platform::test_fs::TestFs;
+    ///
+    /// let fs = TestFs::new();
+    /// fs.set_entries_durable(false);
+    /// fs.write("/a.txt", "a").unwrap();
+    /// fs.sync();
+    /// fs.write("/b.txt.tmp", "b").unwrap();
+    /// fs.rename("/b.txt.tmp", "/b.txt").unwrap();
+    ///
+    /// fs.crash();
+    ///
+    /// assert!(fs.exists("/a.txt").unwrap());
+    /// assert!(!fs.exists("/b.txt").unwrap());
+    /// ```
+    pub fn set_entries_durable(&self, durable: bool) {
+        let mut tree = lock(&self.shared.tree);
+        tree.durable = (!durable).then(|| tree.entries.clone());
     }
 
     /// Sets the creation time of a file or directory as reported by
@@ -2880,6 +3016,34 @@ impl Fs for TestFs {
         Ok(())
     }
 
+    fn sync_dir<P: AsRef<Path>>(&self, path: P) -> Result {
+        let (mut tree, normalized_path, resolved_path) = self.lock_resolve(path.as_ref(), true)?;
+        self.inject(FsOp::SyncDir, &resolved_path, &normalized_path)?;
+
+        match tree.get(&resolved_path) {
+            Some(TestFsEntry::Dir(_)) => {}
+            Some(_) => {
+                return Err(fs_error!(
+                    NotADirectory;
+                    "Directory could not be synced, path is not a directory: {}",
+                    normalized_path.display()
+                ));
+            }
+            None => {
+                return Err(missing_error(
+                    &tree,
+                    &resolved_path,
+                    "Directory could not be synced, path not found",
+                    &normalized_path,
+                ));
+            }
+        }
+
+        tree.sync_dir(&resolved_path);
+
+        Ok(())
+    }
+
     fn set_readonly<P: AsRef<Path>>(&self, path: P, readonly: bool) -> Result {
         self.set_permissions(path.as_ref(), |attributes| {
             #[cfg(unix)]
@@ -3813,6 +3977,113 @@ mod tests {
                 fs.crash();
 
                 assert_eq!(fs.read_to_string("/a.txt").unwrap(), "a");
+            }
+
+            #[test]
+            fn sync_should_make_entries_durable_when_they_need_sync_dir() {
+                // GIVEN: entries that need sync_dir
+                let fs = TestFs::new();
+                fs.set_entries_durable(false);
+                fs.create_dir("/dir").unwrap();
+                fs.write("/dir/a", "a").unwrap();
+
+                // WHEN
+                fs.sync();
+                fs.crash();
+
+                // THEN
+                assert_eq!(fs.read_to_string("/dir/a").unwrap(), "a");
+            }
+        }
+
+        mod set_entries_durable {
+            use super::*;
+
+            /// Returns a filesystem whose entries need `sync_dir` with the
+            /// file `/dir/a` (content `old`) synced.
+            fn strict() -> TestFs {
+                let fs = TestFs::new();
+                fs.create_dir("/dir").unwrap();
+                fs.write("/dir/a", "old").unwrap();
+                fs.sync();
+                fs.set_entries_durable(false);
+                fs
+            }
+
+            #[test]
+            fn set_entries_durable_true_should_keep_entries_on_crash() {
+                // GIVEN: entries that are durable right away, the default
+                let fs = TestFs::new();
+                fs.set_entries_durable(false);
+                fs.set_entries_durable(true);
+                fs.create_dir("/dir").unwrap();
+                fs.write("/dir/a", "a").unwrap();
+                fs.sync();
+                fs.write("/dir/b", "b").unwrap();
+                fs.rename("/dir/a", "/dir/c").unwrap();
+
+                // WHEN
+                fs.crash();
+
+                // THEN: only the content of /dir/b is lost
+                assert!(!fs.exists("/dir/a").unwrap());
+                assert_eq!(fs.read_to_string("/dir/c").unwrap(), "a");
+                assert_eq!(fs.read_to_string("/dir/b").unwrap(), "");
+            }
+
+            #[test]
+            fn set_entries_durable_false_should_lose_unsynced_entries_on_crash() {
+                // GIVEN: a synced file, then a new file, a rename and a removal
+                let fs = strict();
+                fs.write("/dir/new", "new").unwrap();
+                fs.sync_dir("/dir").unwrap();
+                fs.write("/dir/lost", "lost").unwrap();
+                fs.create_dir("/lost_dir").unwrap();
+                fs.create_symlink_file("/lost_link", "/dir/a").unwrap();
+                fs.rename("/dir/a", "/dir/renamed").unwrap();
+                fs.remove_file("/dir/new").unwrap();
+
+                // WHEN
+                fs.crash();
+
+                // THEN: the entries are as of the last sync_dir
+                assert_eq!(fs.read_to_string("/dir/a").unwrap(), "old");
+                assert_eq!(fs.read_to_string("/dir/new").unwrap(), "");
+                for path in ["/dir/lost", "/lost_dir", "/lost_link", "/dir/renamed"] {
+                    assert!(!fs.exists(path).unwrap(), "path: {path}");
+                }
+                assert_eq!(lock(&fs.shared.tree).symlinks, 0);
+            }
+
+            #[test]
+            fn set_entries_durable_false_should_keep_symlinks_synced() {
+                // GIVEN: a symlink synced with its directory
+                let fs = strict();
+                fs.create_symlink_file("/dir/link", "/dir/a").unwrap();
+                fs.sync_dir("/dir").unwrap();
+
+                // WHEN
+                fs.crash();
+
+                // THEN
+                assert_eq!(fs.read_to_string("/dir/link").unwrap(), "old");
+                assert_eq!(lock(&fs.shared.tree).symlinks, 1);
+            }
+
+            #[test]
+            fn set_entries_durable_false_should_make_entries_at_that_time_durable() {
+                // GIVEN: entries created before the setting
+                let fs = TestFs::new();
+                fs.create_dir("/dir").unwrap();
+                fs.write("/dir/a", "a").unwrap();
+                fs.sync();
+
+                // WHEN
+                fs.set_entries_durable(false);
+                fs.crash();
+
+                // THEN
+                assert_eq!(fs.read_to_string("/dir/a").unwrap(), "a");
             }
         }
 
@@ -5440,6 +5711,256 @@ mod tests {
                             shown("/b.txt")
                         )
                     );
+                }
+            }
+
+            mod sync_dir {
+                use super::*;
+
+                /// A filesystem whose entries need `sync_dir` with the synced
+                /// file `/dir/a` holding `old`, `/gone/f` and the directory
+                /// `/other`.
+                fn strict() -> TestFs {
+                    let fs = TestFs::new();
+                    fs.create_dir("/dir").unwrap();
+                    fs.create_dir("/other").unwrap();
+                    fs.create_dir("/gone").unwrap();
+                    fs.write("/dir/a", "old").unwrap();
+                    fs.write("/gone/f", "f").unwrap();
+                    fs.sync();
+                    fs.set_entries_durable(false);
+                    fs
+                }
+
+                /// Writes and syncs the content of the file at `path`.
+                fn write_synced(fs: &TestFs, path: &str, content: &str) {
+                    let mut file = fs.open_write(path).unwrap();
+                    file.write_all(content.as_bytes()).unwrap();
+                    file.sync_all().unwrap();
+                }
+
+                #[test]
+                fn sync_dir_should_succeed_for_dir() {
+                    crate::fs::tests::fs::sync_dir::sync_dir_should_succeed_for_dir(&TestFs::new());
+                }
+
+                #[test]
+                fn sync_dir_invalid_path_should_fail() {
+                    crate::fs::tests::fs::sync_dir::sync_dir_invalid_path_should_fail(
+                        &TestFs::new(),
+                        Path::new(ROOT),
+                    );
+                }
+
+                #[test]
+                fn sync_dir_unresolvable_path_should_fail() {
+                    let fs = looped();
+
+                    assert_eq!(kind(fs.sync_dir("")), ErrorKind::NotFound);
+                }
+
+                #[test]
+                fn sync_dir_fault_should_fail() {
+                    let fs = TestFs::new();
+                    fs.create_dir("/fault").unwrap();
+                    fs.set_io_error(FsOp::SyncDir, "/fault", ErrorKind::Other);
+
+                    assert_eq!(kind(fs.sync_dir("/fault")), ErrorKind::Other);
+                    assert!(fs.sync_dir("/").is_ok());
+                }
+
+                #[test]
+                fn sync_dir_symlink_should_sync_target() {
+                    // GIVEN: a new file in a directory reached through a symlink
+                    let fs = strict();
+                    fs.create_symlink_dir("/link", "/dir").unwrap();
+                    fs.write("/dir/b", "b").unwrap();
+
+                    // WHEN
+                    fs.sync_dir("/link").unwrap();
+                    fs.crash();
+
+                    // THEN: the symlink itself was not synced
+                    assert!(fs.exists("/dir/b").unwrap());
+                    assert!(fs.symlink_metadata("/link").is_err());
+                }
+
+                #[test]
+                fn sync_dir_should_make_created_file_survive_crash() {
+                    // GIVEN: a file written, synced and created in a directory
+                    let fs = strict();
+                    write_synced(&fs, "/dir/b", "b");
+
+                    // WHEN: it crashes before and after the sync_dir
+                    let lost = {
+                        fs.crash();
+                        fs.exists("/dir/b").unwrap()
+                    };
+                    write_synced(&fs, "/dir/b", "b");
+                    fs.sync_dir("/dir").unwrap();
+                    fs.crash();
+
+                    // THEN: the entry needs the sync_dir, its content the sync
+                    assert!(!lost);
+                    assert_eq!(fs.read_to_string("/dir/b").unwrap(), "b");
+                }
+
+                #[test]
+                fn sync_dir_should_make_rename_over_target_survive_crash() {
+                    // GIVEN: a synced replacement renamed over a synced file
+                    let fs = strict();
+                    write_synced(&fs, "/dir/a.tmp", "new");
+                    fs.sync_dir("/dir").unwrap();
+                    fs.rename("/dir/a.tmp", "/dir/a").unwrap();
+
+                    // WHEN: it crashes before the sync_dir
+                    fs.crash();
+
+                    // THEN: the old file is back and the temporary one too
+                    assert_eq!(fs.read_to_string("/dir/a").unwrap(), "old");
+                    assert_eq!(fs.read_to_string("/dir/a.tmp").unwrap(), "new");
+
+                    // WHEN: it is renamed again, synced and crashes
+                    fs.rename("/dir/a.tmp", "/dir/a").unwrap();
+                    fs.sync_dir("/dir").unwrap();
+                    fs.crash();
+
+                    // THEN: the new file is in place
+                    assert_eq!(fs.read_to_string("/dir/a").unwrap(), "new");
+                    assert!(!fs.exists("/dir/a.tmp").unwrap());
+                }
+
+                #[test]
+                fn sync_dir_should_make_removal_survive_crash() {
+                    // GIVEN: a removed file, a removed directory with content
+                    let fs = strict();
+                    fs.remove_file("/dir/a").unwrap();
+                    fs.remove_dir_all("/gone").unwrap();
+
+                    // WHEN: it crashes before the sync_dir
+                    fs.crash();
+
+                    // THEN: both are back
+                    assert_eq!(fs.read_to_string("/dir/a").unwrap(), "old");
+                    assert_eq!(fs.read_to_string("/gone/f").unwrap(), "f");
+
+                    // WHEN: they are removed again, synced and it crashes
+                    fs.remove_file("/dir/a").unwrap();
+                    fs.remove_dir_all("/gone").unwrap();
+                    fs.sync_dir("/dir").unwrap();
+                    fs.sync_dir("/").unwrap();
+                    fs.crash();
+
+                    // THEN: they are gone
+                    assert!(!fs.exists("/dir/a").unwrap());
+                    assert!(!fs.exists("/gone").unwrap());
+                    assert!(!fs.exists("/gone/f").unwrap());
+                }
+
+                #[test]
+                fn sync_dir_should_need_both_directories_of_a_rename() {
+                    // GIVEN: a file renamed to another directory
+                    let fs = strict();
+                    fs.rename("/dir/a", "/other/a").unwrap();
+
+                    // WHEN: only the target directory is synced
+                    fs.sync_dir("/other").unwrap();
+                    fs.crash();
+
+                    // THEN: the file has both names
+                    assert_eq!(fs.read_to_string("/dir/a").unwrap(), "old");
+                    assert_eq!(fs.read_to_string("/other/a").unwrap(), "old");
+                }
+
+                #[test]
+                fn sync_dir_should_make_rename_across_directories_survive_crash() {
+                    // GIVEN: a file renamed to another directory
+                    let fs = strict();
+                    fs.rename("/dir/a", "/other/a").unwrap();
+
+                    // WHEN: both directories are synced
+                    fs.sync_dir("/other").unwrap();
+                    fs.sync_dir("/dir").unwrap();
+                    fs.crash();
+
+                    // THEN: it is only in the target
+                    assert!(!fs.exists("/dir/a").unwrap());
+                    assert_eq!(fs.read_to_string("/other/a").unwrap(), "old");
+                }
+
+                #[test]
+                fn sync_dir_should_make_new_directory_survive_with_what_it_holds() {
+                    // GIVEN: a new directory with a file
+                    let fs = strict();
+                    fs.create_dir("/new").unwrap();
+                    fs.write("/new/f", "f").unwrap();
+
+                    // WHEN: its parent is synced
+                    fs.sync_dir("/").unwrap();
+                    fs.crash();
+
+                    // THEN: it has what it holds
+                    assert!(fs.exists("/new/f").unwrap());
+                }
+
+                #[test]
+                fn sync_dir_should_not_sync_content_of_known_directory() {
+                    // GIVEN: a new file in a synced directory
+                    let fs = strict();
+                    fs.write("/dir/b", "b").unwrap();
+
+                    // WHEN: only the parent of the directory is synced
+                    fs.sync_dir("/").unwrap();
+                    fs.crash();
+
+                    // THEN: the new file is lost
+                    assert!(fs.exists("/dir/a").unwrap());
+                    assert!(!fs.exists("/dir/b").unwrap());
+                }
+
+                #[test]
+                fn sync_dir_new_directory_should_not_survive_without_parent() {
+                    // GIVEN: a new directory with a file, synced itself
+                    let fs = strict();
+                    fs.create_dir("/new").unwrap();
+                    fs.write("/new/f", "f").unwrap();
+
+                    // WHEN
+                    fs.sync_dir("/new").unwrap();
+                    fs.crash();
+
+                    // THEN: its entry in the parent was not synced
+                    assert!(!fs.exists("/new").unwrap());
+                }
+
+                #[test]
+                fn sync_dir_should_replace_file_with_directory() {
+                    // GIVEN: a synced file replaced by a directory
+                    let fs = strict();
+                    fs.remove_file("/dir/a").unwrap();
+                    fs.create_dir("/dir/a").unwrap();
+
+                    // WHEN
+                    fs.sync_dir("/dir").unwrap();
+                    fs.crash();
+
+                    // THEN
+                    assert!(fs.metadata("/dir/a").unwrap().file_type.is_dir());
+                }
+
+                #[test]
+                fn sync_dir_without_tracking_should_do_nothing() {
+                    // GIVEN: entries that are durable right away
+                    let fs = TestFs::new();
+                    fs.write("/a", "a").unwrap();
+                    fs.sync();
+
+                    // WHEN
+                    fs.sync_dir("/").unwrap();
+                    fs.crash();
+
+                    // THEN
+                    assert_eq!(fs.read_to_string("/a").unwrap(), "a");
                 }
             }
 

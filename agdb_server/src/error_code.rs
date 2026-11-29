@@ -53,16 +53,24 @@ impl ErrorCode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn as_str() {
-        assert_eq!(
-            ErrorCode::PasswordTooShort.as_str(),
-            "password too short (<8)"
-        );
-        assert_eq!(ErrorCode::NameTooShort.as_str(), "name too short (<3)");
-        assert_eq!(ErrorCode::UserExists.as_str(), "user exists");
-        assert_eq!(ErrorCode::DbExists.as_str(), "db already exists");
-        assert_eq!(ErrorCode::DbInvalid.as_str(), "db invalid");
-        assert_eq!(ErrorCode::DbError.as_str(), "db error");
+    mod error_code {
+        use super::*;
+
+        mod as_str {
+            use super::*;
+
+            #[test]
+            fn as_str_should_describe_every_error_code() {
+                assert_eq!(
+                    ErrorCode::PasswordTooShort.as_str(),
+                    "password too short (<8)"
+                );
+                assert_eq!(ErrorCode::NameTooShort.as_str(), "name too short (<3)");
+                assert_eq!(ErrorCode::UserExists.as_str(), "user exists");
+                assert_eq!(ErrorCode::DbExists.as_str(), "db already exists");
+                assert_eq!(ErrorCode::DbInvalid.as_str(), "db invalid");
+                assert_eq!(ErrorCode::DbError.as_str(), "db error");
+            }
+        }
     }
 }

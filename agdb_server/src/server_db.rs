@@ -1715,59 +1715,6 @@ mod tests {
     use agdb::DbKeyOrder;
     use agdb::test_utilities::test_file::TestFile;
 
-    #[test]
-    fn migrate_old_token_format() -> ServerResult<()> {
-        let test_file = TestFile::new();
-
-        {
-            let db = Db::new(test_file.file_name())?;
-            db.transaction_mut(|t| {
-                t.exec_mut(QueryBuilder::insert().nodes().aliases(USERS).query())?;
-                t.exec_mut(QueryBuilder::insert().index(TOKEN).query())?;
-                let admin = t
-                    .exec_mut(
-                        QueryBuilder::insert()
-                            .nodes()
-                            .aliases(ADMIN)
-                            .values([[(USERNAME, "admin").into(), (TOKEN, "token0").into()]])
-                            .query(),
-                    )?
-                    .ids();
-                let mut users = t
-                    .exec_mut(
-                        QueryBuilder::insert()
-                            .nodes()
-                            .values([
-                                [(USERNAME, "user1").into(), (TOKEN, "token1").into()],
-                                [(USERNAME, "user2").into(), (TOKEN, "token2").into()],
-                            ])
-                            .query(),
-                    )?
-                    .ids();
-                users.extend(admin);
-                t.exec_mut(QueryBuilder::insert().edges().from(USERS).to(users).query())
-            })?;
-        }
-
-        ServerDb::new(test_file.file_name(), 3600)?;
-
-        let db = Db::new(test_file.file_name())?;
-        let indexes = db.exec(QueryBuilder::select().indexes().query())?;
-        assert_eq!(indexes.elements[0].values[0], (USERNAME, 3_u64).into());
-        assert_eq!(indexes.elements[0].values[1], (SESSION, 0_u64).into());
-        assert_eq!(indexes.elements[0].values[2], (TOKEN, 0_u64).into());
-        let result = db.exec(
-            QueryBuilder::search()
-                .elements()
-                .where_()
-                .keys(TOKEN)
-                .query(),
-        )?;
-        assert_eq!(result.result, 0, "{result:?}");
-
-        Ok(())
-    }
-
     fn test_dashboard(owner: &str, name: &str) -> ServerDashboard {
         ServerDashboard {
             db_id: None,
@@ -1799,476 +1746,574 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn dashboard_conflicts_checked_when_applied() -> ServerResult<()> {
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let user = test_user(&db, "user").await?;
-        db.save_dashboard(test_dashboard("user", "a"), true).await?;
-        db.save_dashboard(test_dashboard("user", "b"), true).await?;
+    mod server_db {
+        use super::*;
 
-        // An add that lost a race to another add does not replace it.
-        let error = db
-            .save_dashboard(test_dashboard("user", "a"), true)
-            .await
-            .unwrap_err();
-        assert_eq!(error.status, StatusCode::CONFLICT);
-        db.save_dashboard(test_dashboard("user", "a"), false)
-            .await?;
+        mod new {
+            use super::*;
 
-        // A save that lost a race to a remove does not recreate it.
-        let error = db
-            .save_dashboard(test_dashboard("user", "c"), false)
-            .await
-            .unwrap_err();
-        assert_eq!(error.status, StatusCode::NOT_FOUND);
+            #[test]
+            fn new_old_token_format_should_be_migrated() -> ServerResult<()> {
+                let test_file = TestFile::new();
 
-        // A rename onto a name taken meanwhile does not create a duplicate.
-        let error = db.rename_dashboard("user", "a", "b", 2).await.unwrap_err();
-        assert_eq!(error.status, StatusCode::CONFLICT);
-        assert_eq!(
-            names(db.user_dashboards(user).await?),
-            vec!["user/a:admin", "user/b:admin"]
-        );
-        Ok(())
-    }
+                {
+                    let db = Db::new(test_file.file_name())?;
+                    db.transaction_mut(|t| {
+                        t.exec_mut(QueryBuilder::insert().nodes().aliases(USERS).query())?;
+                        t.exec_mut(QueryBuilder::insert().index(TOKEN).query())?;
+                        let admin = t
+                            .exec_mut(
+                                QueryBuilder::insert()
+                                    .nodes()
+                                    .aliases(ADMIN)
+                                    .values([[
+                                        (USERNAME, "admin").into(),
+                                        (TOKEN, "token0").into(),
+                                    ]])
+                                    .query(),
+                            )?
+                            .ids();
+                        let mut users = t
+                            .exec_mut(
+                                QueryBuilder::insert()
+                                    .nodes()
+                                    .values([
+                                        [(USERNAME, "user1").into(), (TOKEN, "token1").into()],
+                                        [(USERNAME, "user2").into(), (TOKEN, "token2").into()],
+                                    ])
+                                    .query(),
+                            )?
+                            .ids();
+                        users.extend(admin);
+                        t.exec_mut(QueryBuilder::insert().edges().from(USERS).to(users).query())
+                    })?;
+                }
 
-    #[tokio::test]
-    async fn dashboard_shared_roles() -> ServerResult<()> {
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let owner = test_user(&db, "owner").await?;
-        let user = test_user(&db, "user").await?;
-        db.save_dashboard(test_dashboard("owner", "ops"), true)
-            .await?;
-        db.save_dashboard(test_dashboard("user", "own"), true)
-            .await?;
-        let ops = dashboard_id(&db, "owner", "ops").await?;
+                ServerDb::new(test_file.file_name(), 3600)?;
 
-        assert!(matches!(
-            db.user_dashboard(user, "owner", "ops").await,
-            Err(e) if e.status == StatusCode::NOT_FOUND
-        ));
+                let db = Db::new(test_file.file_name())?;
+                let indexes = db.exec(QueryBuilder::select().indexes().query())?;
+                assert_eq!(indexes.elements[0].values[0], (USERNAME, 3_u64).into());
+                assert_eq!(indexes.elements[0].values[1], (SESSION, 0_u64).into());
+                assert_eq!(indexes.elements[0].values[2], (TOKEN, 0_u64).into());
+                let result = db.exec(
+                    QueryBuilder::search()
+                        .elements()
+                        .where_()
+                        .keys(TOKEN)
+                        .query(),
+                )?;
+                assert_eq!(result.result, 0, "{result:?}");
 
-        db.insert_dashboard_user(ops, user, DbUserRole::Read)
-            .await?;
-        db.set_home_dashboard(user, Some(ops)).await?;
-        // The home edge next to the role edge changes neither the role nor the users.
-        db.insert_dashboard_user(ops, user, DbUserRole::Write)
-            .await?;
-        assert_eq!(
-            db.user_dashboard(user, "owner", "ops").await?.role,
-            DbUserRole::Write
-        );
-        assert_eq!(
-            names(db.user_dashboards(user).await?),
-            vec!["owner/ops:write", "user/own:admin"]
-        );
-        assert_eq!(
-            db.dashboard_users(ops).await?,
-            vec![
-                DbUser {
-                    username: "owner".to_string(),
-                    role: DbUserRole::Admin,
-                },
-                DbUser {
-                    username: "user".to_string(),
-                    role: DbUserRole::Write,
-                },
-            ]
-        );
-        assert_eq!(
-            names(db.user_dashboards(owner).await?),
-            vec!["owner/ops:admin"]
-        );
+                Ok(())
+            }
 
-        // Removing the role removes the dashboard as home too.
-        db.remove_dashboard_user(ops, user).await?;
-        assert_eq!(db.home_dashboard(user).await?, None);
-        assert_eq!(
-            names(db.user_dashboards(user).await?),
-            vec!["user/own:admin"]
-        );
-        Ok(())
-    }
+            #[tokio::test]
+            async fn new_dashboard_without_owner_role_should_be_migrated() -> ServerResult<()> {
+                let test_file = TestFile::new();
 
-    #[tokio::test]
-    async fn dashboard_home() -> ServerResult<()> {
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let user = test_user(&db, "user").await?;
-        db.save_dashboard(test_dashboard("user", "a"), true).await?;
-        db.save_dashboard(test_dashboard("user", "b"), true).await?;
-        let a = dashboard_id(&db, "user", "a").await?;
-        let b = dashboard_id(&db, "user", "b").await?;
-        let home = |name: &str| {
-            Some(DashboardName {
-                owner: "user".to_string(),
-                name: name.to_string(),
-            })
-        };
+                {
+                    let db = ServerDb::new(test_file.file_name(), 3600)?;
+                    test_user(&db, "user").await?;
+                    // WHEN a dashboard saved before owners got their role edge.
+                    db.db.transaction_mut(|t| -> ServerResult<()> {
+                        let id = t
+                            .exec_mut(
+                                QueryBuilder::insert()
+                                    .element(test_dashboard("user", "old"))
+                                    .query(),
+                            )?
+                            .elements[0]
+                            .id;
+                        t.exec_mut(
+                            QueryBuilder::insert()
+                                .edges()
+                                .from(DASHBOARDS)
+                                .to(id)
+                                .query(),
+                        )?;
+                        Ok(())
+                    })?;
+                }
 
-        assert_eq!(db.home_dashboard(user).await?, None);
-        db.set_home_dashboard(user, Some(a)).await?;
-        db.set_home_dashboard(user, Some(b)).await?;
-        assert_eq!(db.home_dashboard(user).await?, home("b"));
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let user = db.user_id("user").await?;
+                assert_eq!(
+                    names(db.user_dashboards(user).await?),
+                    vec!["user/old:admin"]
+                );
+                // AND starting again adds no second role.
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let id = dashboard_id(&db, "user", "old").await?;
+                assert_eq!(db.dashboard_users(id).await?.len(), 1);
+                Ok(())
+            }
 
-        // The home follows a rename and goes with a remove.
-        db.rename_dashboard("user", "b", "c", 2).await?;
-        assert_eq!(db.home_dashboard(user).await?, home("c"));
-        db.remove_dashboard("user", "c").await?;
-        assert_eq!(db.home_dashboard(user).await?, None);
+            #[tokio::test]
+            async fn new_missing_db_created_should_be_migrated_only() -> ServerResult<()> {
+                let test_file = TestFile::new();
+                let existing_created = 123_u64;
 
-        db.set_home_dashboard(user, Some(a)).await?;
-        db.set_home_dashboard(user, None).await?;
-        assert_eq!(db.home_dashboard(user).await?, None);
-        // Clearing only removed the home, not the owner's role.
-        assert_eq!(names(db.user_dashboards(user).await?), vec!["user/a:admin"]);
-        Ok(())
-    }
+                {
+                    let db = Db::new(test_file.file_name())?;
+                    db.transaction_mut(|t| {
+                        t.exec_mut(QueryBuilder::insert().nodes().aliases(DBS).query())?;
+                        let dbs = t.exec_mut(
+                            QueryBuilder::insert()
+                                .nodes()
+                                .values(vec![
+                                    vec![
+                                        (DB, "db_missing").into(),
+                                        (OWNER, "owner").into(),
+                                        ("db_type", "memory").into(),
+                                        ("backup", 0).into(),
+                                    ],
+                                    vec![
+                                        (DB, "db_existing").into(),
+                                        (OWNER, "owner").into(),
+                                        ("db_type", "memory").into(),
+                                        ("backup", 0).into(),
+                                        (CREATED, existing_created).into(),
+                                    ],
+                                ])
+                                .query(),
+                        )?;
 
-    #[tokio::test]
-    async fn user_dbs_skip_dashboards() -> ServerResult<()> {
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let owner = test_user(&db, "owner").await?;
-        let user = test_user(&db, "user").await?;
-        db.insert_db(
-            user,
-            Database {
-                db: "data".to_string(),
-                owner: "user".to_string(),
-                ..Default::default()
-            },
-        )
-        .await?;
-        db.save_dashboard(test_dashboard("user", "own"), true)
-            .await?;
-        db.save_dashboard(test_dashboard("owner", "ops"), true)
-            .await?;
-        let ops = dashboard_id(&db, "owner", "ops").await?;
-        db.insert_dashboard_user(ops, user, DbUserRole::Read)
-            .await?;
-        db.set_home_dashboard(user, Some(ops)).await?;
-        db.set_dashboard_public(ops, true).await?;
+                        t.exec_mut(QueryBuilder::insert().edges().from(DBS).to(dbs).query())
+                    })?;
+                }
 
-        let dbs = db.user_dbs(user).await?;
-        assert_eq!(dbs.len(), 1);
-        assert_eq!(dbs[0].0, DbUserRole::Admin);
-        assert_eq!(dbs[0].1.db, "data");
-        assert!(db.user_dbs(owner).await?.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn dashboard_public() -> ServerResult<()> {
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        test_user(&db, "owner").await?;
-        let member = test_user(&db, "member").await?;
-        let viewer = test_user(&db, "viewer").await?;
-        db.save_dashboard(test_dashboard("owner", "ops"), true)
-            .await?;
-        db.save_dashboard(test_dashboard("owner", "other"), true)
-            .await?;
-        let ops = dashboard_id(&db, "owner", "ops").await?;
-        db.insert_dashboard_user(ops, member, DbUserRole::Write)
-            .await?;
-        let listed = |dashboards: Vec<DashboardSummary>| {
-            dashboards
-                .into_iter()
-                .map(|d| {
-                    format!(
-                        "{}/{}:{}:{}:{}",
-                        d.owner, d.name, d.role, d.public, d.member
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-
-        assert!(!db.dashboard_public(ops).await?);
-        assert!(db.user_dashboards(viewer).await?.is_empty());
-
-        // Twice is the same as once.
-        db.set_dashboard_public(ops, true).await?;
-        db.set_dashboard_public(ops, true).await?;
-        assert!(db.dashboard_public(ops).await?);
-        let access = db.user_dashboard(viewer, "owner", "ops").await?;
-        assert_eq!(access.role, DbUserRole::Read);
-        assert!(!access.member && access.public);
-        let access = db.user_dashboard(member, "owner", "ops").await?;
-        assert_eq!(access.role, DbUserRole::Write);
-        assert!(access.member && access.public);
-        assert_eq!(
-            listed(db.user_dashboards(viewer).await?),
-            vec!["owner/ops:read:true:false"]
-        );
-        assert_eq!(
-            listed(db.user_dashboards(member).await?),
-            vec!["owner/ops:write:true:true"]
-        );
-        assert_eq!(
-            listed(db.dashboards().await?),
-            vec!["owner/ops:admin:true:true", "owner/other:admin:false:true"]
-        );
-        // The public link is not a user.
-        assert_eq!(db.dashboard_users(ops).await?.len(), 2);
-
-        // A member removed from a public dashboard keeps it as home.
-        db.set_home_dashboard(viewer, Some(ops)).await?;
-        db.set_home_dashboard(member, Some(ops)).await?;
-        db.remove_dashboard_user(ops, member).await?;
-        assert!(db.home_dashboard(member).await?.is_some());
-        db.insert_dashboard_user(ops, member, DbUserRole::Read)
-            .await?;
-
-        // Private again: only users with a role keep it as home.
-        db.set_dashboard_public(ops, false).await?;
-        db.set_dashboard_public(ops, false).await?;
-        assert!(!db.dashboard_public(ops).await?);
-        assert_eq!(db.home_dashboard(viewer).await?, None);
-        assert!(db.home_dashboard(member).await?.is_some());
-        assert!(matches!(
-            db.user_dashboard(viewer, "owner", "ops").await,
-            Err(e) if e.status == StatusCode::NOT_FOUND
-        ));
-        assert!(db.user_dashboards(viewer).await?.is_empty());
-
-        // A rename keeps it public, a remove drops the public link.
-        db.set_dashboard_public(ops, true).await?;
-        db.rename_dashboard("owner", "ops", "sales", 2).await?;
-        assert_eq!(
-            listed(db.user_dashboards(viewer).await?),
-            vec!["owner/sales:read:true:false"]
-        );
-        db.remove_dashboard("owner", "sales").await?;
-        assert!(db.user_dashboards(viewer).await?.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn migrate_dashboard_owner_role() -> ServerResult<()> {
-        let test_file = TestFile::new();
-
-        {
-            let db = ServerDb::new(test_file.file_name(), 3600)?;
-            test_user(&db, "user").await?;
-            // A dashboard saved before owners got their role edge.
-            db.db.transaction_mut(|t| -> ServerResult<()> {
-                let id = t
-                    .exec_mut(
-                        QueryBuilder::insert()
-                            .element(test_dashboard("user", "old"))
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let dbs: Vec<Database> = db
+                    .db
+                    .exec(
+                        QueryBuilder::select()
+                            .elements::<Database>()
+                            .search()
+                            .from(DBS)
+                            .order_by(DbKeyOrder::Asc(CREATED.into()))
+                            .where_()
+                            .neighbor()
                             .query(),
                     )?
-                    .elements[0]
-                    .id;
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .edges()
-                        .from(DASHBOARDS)
-                        .to(id)
-                        .query(),
-                )?;
+                    .try_into()?;
+
+                assert_eq!(dbs[0].created, 0_u64);
+                assert_eq!(dbs[1].created, 123_u64);
+
                 Ok(())
-            })?;
+            }
         }
 
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let user = db.user_id("user").await?;
-        assert_eq!(
-            names(db.user_dashboards(user).await?),
-            vec!["user/old:admin"]
-        );
-        // Starting again adds no second role.
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let id = dashboard_id(&db, "user", "old").await?;
-        assert_eq!(db.dashboard_users(id).await?.len(), 1);
-        Ok(())
-    }
+        mod save_dashboard {
+            use super::*;
 
-    #[tokio::test]
-    async fn migrate_missing_db_created_only() -> ServerResult<()> {
-        let test_file = TestFile::new();
-        let existing_created = 123_u64;
+            #[tokio::test]
+            async fn save_dashboard_conflicts_should_be_checked_when_applied() -> ServerResult<()> {
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let user = test_user(&db, "user").await?;
+                db.save_dashboard(test_dashboard("user", "a"), true).await?;
+                db.save_dashboard(test_dashboard("user", "b"), true).await?;
 
-        {
-            let db = Db::new(test_file.file_name())?;
-            db.transaction_mut(|t| {
-                t.exec_mut(QueryBuilder::insert().nodes().aliases(DBS).query())?;
-                let dbs = t.exec_mut(
+                // WHEN an add that lost a race to another add does not replace it.
+                let error = db
+                    .save_dashboard(test_dashboard("user", "a"), true)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.status, StatusCode::CONFLICT);
+                db.save_dashboard(test_dashboard("user", "a"), false)
+                    .await?;
+
+                // AND a save that lost a race to a remove does not recreate it.
+                let error = db
+                    .save_dashboard(test_dashboard("user", "c"), false)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.status, StatusCode::NOT_FOUND);
+
+                // AND a rename onto a name taken meanwhile does not create a duplicate.
+                let error = db.rename_dashboard("user", "a", "b", 2).await.unwrap_err();
+                assert_eq!(error.status, StatusCode::CONFLICT);
+                assert_eq!(
+                    names(db.user_dashboards(user).await?),
+                    vec!["user/a:admin", "user/b:admin"]
+                );
+                Ok(())
+            }
+        }
+
+        mod insert_dashboard_user {
+            use super::*;
+
+            #[tokio::test]
+            async fn insert_dashboard_user_should_share_roles() -> ServerResult<()> {
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let owner = test_user(&db, "owner").await?;
+                let user = test_user(&db, "user").await?;
+                db.save_dashboard(test_dashboard("owner", "ops"), true)
+                    .await?;
+                db.save_dashboard(test_dashboard("user", "own"), true)
+                    .await?;
+                let ops = dashboard_id(&db, "owner", "ops").await?;
+
+                assert!(matches!(
+                    db.user_dashboard(user, "owner", "ops").await,
+                    Err(e) if e.status == StatusCode::NOT_FOUND
+                ));
+
+                db.insert_dashboard_user(ops, user, DbUserRole::Read)
+                    .await?;
+                db.set_home_dashboard(user, Some(ops)).await?;
+                // WHEN the home edge next to the role edge changes neither the role nor the users.
+                db.insert_dashboard_user(ops, user, DbUserRole::Write)
+                    .await?;
+                assert_eq!(
+                    db.user_dashboard(user, "owner", "ops").await?.role,
+                    DbUserRole::Write
+                );
+                assert_eq!(
+                    names(db.user_dashboards(user).await?),
+                    vec!["owner/ops:write", "user/own:admin"]
+                );
+                assert_eq!(
+                    db.dashboard_users(ops).await?,
+                    vec![
+                        DbUser {
+                            username: "owner".to_string(),
+                            role: DbUserRole::Admin,
+                        },
+                        DbUser {
+                            username: "user".to_string(),
+                            role: DbUserRole::Write,
+                        },
+                    ]
+                );
+                assert_eq!(
+                    names(db.user_dashboards(owner).await?),
+                    vec!["owner/ops:admin"]
+                );
+
+                // AND removing the role removes the dashboard as home too.
+                db.remove_dashboard_user(ops, user).await?;
+                assert_eq!(db.home_dashboard(user).await?, None);
+                assert_eq!(
+                    names(db.user_dashboards(user).await?),
+                    vec!["user/own:admin"]
+                );
+                Ok(())
+            }
+        }
+
+        mod set_home_dashboard {
+            use super::*;
+
+            #[tokio::test]
+            async fn set_home_dashboard_should_follow_rename_and_remove() -> ServerResult<()> {
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let user = test_user(&db, "user").await?;
+                db.save_dashboard(test_dashboard("user", "a"), true).await?;
+                db.save_dashboard(test_dashboard("user", "b"), true).await?;
+                let a = dashboard_id(&db, "user", "a").await?;
+                let b = dashboard_id(&db, "user", "b").await?;
+                let home = |name: &str| {
+                    Some(DashboardName {
+                        owner: "user".to_string(),
+                        name: name.to_string(),
+                    })
+                };
+
+                assert_eq!(db.home_dashboard(user).await?, None);
+                db.set_home_dashboard(user, Some(a)).await?;
+                db.set_home_dashboard(user, Some(b)).await?;
+                assert_eq!(db.home_dashboard(user).await?, home("b"));
+
+                // WHEN the home follows a rename and goes with a remove.
+                db.rename_dashboard("user", "b", "c", 2).await?;
+                assert_eq!(db.home_dashboard(user).await?, home("c"));
+                db.remove_dashboard("user", "c").await?;
+                assert_eq!(db.home_dashboard(user).await?, None);
+
+                db.set_home_dashboard(user, Some(a)).await?;
+                db.set_home_dashboard(user, None).await?;
+                assert_eq!(db.home_dashboard(user).await?, None);
+                // AND clearing only removed the home, not the owner's role.
+                assert_eq!(names(db.user_dashboards(user).await?), vec!["user/a:admin"]);
+                Ok(())
+            }
+        }
+
+        mod user_dbs {
+            use super::*;
+
+            #[tokio::test]
+            async fn user_dbs_should_skip_dashboards() -> ServerResult<()> {
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let owner = test_user(&db, "owner").await?;
+                let user = test_user(&db, "user").await?;
+                db.insert_db(
+                    user,
+                    Database {
+                        db: "data".to_string(),
+                        owner: "user".to_string(),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                db.save_dashboard(test_dashboard("user", "own"), true)
+                    .await?;
+                db.save_dashboard(test_dashboard("owner", "ops"), true)
+                    .await?;
+                let ops = dashboard_id(&db, "owner", "ops").await?;
+                db.insert_dashboard_user(ops, user, DbUserRole::Read)
+                    .await?;
+                db.set_home_dashboard(user, Some(ops)).await?;
+                db.set_dashboard_public(ops, true).await?;
+
+                let dbs = db.user_dbs(user).await?;
+                assert_eq!(dbs.len(), 1);
+                assert_eq!(dbs[0].0, DbUserRole::Admin);
+                assert_eq!(dbs[0].1.db, "data");
+                assert!(db.user_dbs(owner).await?.is_empty());
+                Ok(())
+            }
+        }
+
+        mod set_dashboard_public {
+            use super::*;
+
+            #[tokio::test]
+            async fn set_dashboard_public_should_make_dashboard_visible_to_everyone()
+            -> ServerResult<()> {
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                test_user(&db, "owner").await?;
+                let member = test_user(&db, "member").await?;
+                let viewer = test_user(&db, "viewer").await?;
+                db.save_dashboard(test_dashboard("owner", "ops"), true)
+                    .await?;
+                db.save_dashboard(test_dashboard("owner", "other"), true)
+                    .await?;
+                let ops = dashboard_id(&db, "owner", "ops").await?;
+                db.insert_dashboard_user(ops, member, DbUserRole::Write)
+                    .await?;
+                let listed = |dashboards: Vec<DashboardSummary>| {
+                    dashboards
+                        .into_iter()
+                        .map(|d| {
+                            format!(
+                                "{}/{}:{}:{}:{}",
+                                d.owner, d.name, d.role, d.public, d.member
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+
+                assert!(!db.dashboard_public(ops).await?);
+                assert!(db.user_dashboards(viewer).await?.is_empty());
+
+                // WHEN twice is the same as once.
+                db.set_dashboard_public(ops, true).await?;
+                db.set_dashboard_public(ops, true).await?;
+                assert!(db.dashboard_public(ops).await?);
+                let access = db.user_dashboard(viewer, "owner", "ops").await?;
+                assert_eq!(access.role, DbUserRole::Read);
+                assert!(!access.member && access.public);
+                let access = db.user_dashboard(member, "owner", "ops").await?;
+                assert_eq!(access.role, DbUserRole::Write);
+                assert!(access.member && access.public);
+                assert_eq!(
+                    listed(db.user_dashboards(viewer).await?),
+                    vec!["owner/ops:read:true:false"]
+                );
+                assert_eq!(
+                    listed(db.user_dashboards(member).await?),
+                    vec!["owner/ops:write:true:true"]
+                );
+                assert_eq!(
+                    listed(db.dashboards().await?),
+                    vec!["owner/ops:admin:true:true", "owner/other:admin:false:true"]
+                );
+                // AND the public link is not a user.
+                assert_eq!(db.dashboard_users(ops).await?.len(), 2);
+
+                // AND a member removed from a public dashboard keeps it as home.
+                db.set_home_dashboard(viewer, Some(ops)).await?;
+                db.set_home_dashboard(member, Some(ops)).await?;
+                db.remove_dashboard_user(ops, member).await?;
+                assert!(db.home_dashboard(member).await?.is_some());
+                db.insert_dashboard_user(ops, member, DbUserRole::Read)
+                    .await?;
+
+                // AND private again: only users with a role keep it as home.
+                db.set_dashboard_public(ops, false).await?;
+                db.set_dashboard_public(ops, false).await?;
+                assert!(!db.dashboard_public(ops).await?);
+                assert_eq!(db.home_dashboard(viewer).await?, None);
+                assert!(db.home_dashboard(member).await?.is_some());
+                assert!(matches!(
+                    db.user_dashboard(viewer, "owner", "ops").await,
+                    Err(e) if e.status == StatusCode::NOT_FOUND
+                ));
+                assert!(db.user_dashboards(viewer).await?.is_empty());
+
+                // AND a rename keeps it public, a remove drops the public link.
+                db.set_dashboard_public(ops, true).await?;
+                db.rename_dashboard("owner", "ops", "sales", 2).await?;
+                assert_eq!(
+                    listed(db.user_dashboards(viewer).await?),
+                    vec!["owner/sales:read:true:false"]
+                );
+                db.remove_dashboard("owner", "sales").await?;
+                assert!(db.user_dashboards(viewer).await?.is_empty());
+                Ok(())
+            }
+        }
+
+        mod remove_expired_tokens {
+            use super::*;
+
+            #[tokio::test]
+            async fn remove_expired_tokens_should_remove_only_expired() -> ServerResult<()> {
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+
+                let user1 = db
+                    .insert_user(ServerUser {
+                        db_id: None,
+                        username: "user1".to_string(),
+                        password: vec![],
+                        salt: vec![],
+                    })
+                    .await?;
+                let user2 = db
+                    .insert_user(ServerUser {
+                        db_id: None,
+                        username: "user2".to_string(),
+                        password: vec![],
+                        salt: vec![],
+                    })
+                    .await?;
+
+                let expired1 = db
+                    .save_token(user1, "token1", "agent".to_string(), String::new())
+                    .await?;
+                let expired2 = db
+                    .save_token(user1, "token2", "agent".to_string(), String::new())
+                    .await?;
+                db.save_token(user2, "token3", "agent".to_string(), String::new())
+                    .await?;
+                db.save_token(user2, "token4", "agent".to_string(), String::new())
+                    .await?;
+
+                db.db.exec_mut(
                     QueryBuilder::insert()
-                        .nodes()
-                        .values(vec![
-                            vec![
-                                (DB, "db_missing").into(),
-                                (OWNER, "owner").into(),
-                                ("db_type", "memory").into(),
-                                ("backup", 0).into(),
-                            ],
-                            vec![
-                                (DB, "db_existing").into(),
-                                (OWNER, "owner").into(),
-                                ("db_type", "memory").into(),
-                                ("backup", 0).into(),
-                                (CREATED, existing_created).into(),
-                            ],
-                        ])
+                        .values_uniform([(EXPIRES_AT, 0_u64).into()])
+                        .ids([expired1, expired2])
                         .query(),
                 )?;
 
-                t.exec_mut(QueryBuilder::insert().edges().from(DBS).to(dbs).query())
-            })?;
+                assert_eq!(db.users_with_token().await?, 2);
+
+                db.remove_expired_tokens().await?;
+                assert_eq!(db.users_with_token().await?, 1);
+
+                Ok(())
+            }
         }
 
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let dbs: Vec<Database> = db
-            .db
-            .exec(
-                QueryBuilder::select()
-                    .elements::<Database>()
-                    .search()
-                    .from(DBS)
-                    .order_by(DbKeyOrder::Asc(CREATED.into()))
-                    .where_()
-                    .neighbor()
-                    .query(),
-            )?
-            .try_into()?;
+        mod remove_token {
+            use super::*;
 
-        assert_eq!(dbs[0].created, 0_u64);
-        assert_eq!(dbs[1].created, 123_u64);
+            #[tokio::test]
+            async fn remove_token_of_another_user_should_keep_token_and_session() -> ServerResult<()>
+            {
+                // GIVEN
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let alice = test_user(&db, "alice").await?;
+                let bob = test_user(&db, "bob").await?;
+                db.save_token(alice, "token", "agent".to_string(), "session".to_string())
+                    .await?;
+                db.save_token(
+                    alice,
+                    "other",
+                    "agent".to_string(),
+                    "other_session".to_string(),
+                )
+                .await?;
 
-        Ok(())
-    }
+                // WHEN
+                db.remove_token(Some(bob), "token").await?;
+                let session = db
+                    .remove_session(Some(bob), "other_session".to_string())
+                    .await;
 
-    #[tokio::test]
-    async fn remove_expired_tokens() -> ServerResult<()> {
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
+                // THEN
+                assert_eq!(db.user_id_from_token("token").await?, alice);
+                assert_eq!(session.unwrap_err().status, StatusCode::NOT_FOUND);
+                assert_eq!(db.user_id_from_token("other").await?, alice);
+                db.remove_token(Some(alice), "token").await?;
+                db.remove_session(Some(alice), "other_session".to_string())
+                    .await?;
+                assert_eq!(db.user_sessions(alice).await?.len(), 0);
 
-        let user1 = db
-            .insert_user(ServerUser {
-                db_id: None,
-                username: "user1".to_string(),
-                password: vec![],
-                salt: vec![],
-            })
-            .await?;
-        let user2 = db
-            .insert_user(ServerUser {
-                db_id: None,
-                username: "user2".to_string(),
-                password: vec![],
-                salt: vec![],
-            })
-            .await?;
-
-        let expired1 = db
-            .save_token(user1, "token1", "agent".to_string(), String::new())
-            .await?;
-        let expired2 = db
-            .save_token(user1, "token2", "agent".to_string(), String::new())
-            .await?;
-        db.save_token(user2, "token3", "agent".to_string(), String::new())
-            .await?;
-        db.save_token(user2, "token4", "agent".to_string(), String::new())
-            .await?;
-
-        db.db.exec_mut(
-            QueryBuilder::insert()
-                .values_uniform([(EXPIRES_AT, 0_u64).into()])
-                .ids([expired1, expired2])
-                .query(),
-        )?;
-
-        assert_eq!(db.users_with_token().await?, 2);
-
-        db.remove_expired_tokens().await?;
-        assert_eq!(db.users_with_token().await?, 1);
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn token_and_session_of_another_user_are_kept() -> ServerResult<()> {
-        // GIVEN
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let alice = test_user(&db, "alice").await?;
-        let bob = test_user(&db, "bob").await?;
-        db.save_token(alice, "token", "agent".to_string(), "session".to_string())
-            .await?;
-        db.save_token(
-            alice,
-            "other",
-            "agent".to_string(),
-            "other_session".to_string(),
-        )
-        .await?;
-
-        // WHEN
-        db.remove_token(Some(bob), "token").await?;
-        let session = db
-            .remove_session(Some(bob), "other_session".to_string())
-            .await;
-
-        // THEN
-        assert_eq!(db.user_id_from_token("token").await?, alice);
-        assert_eq!(session.unwrap_err().status, StatusCode::NOT_FOUND);
-        assert_eq!(db.user_id_from_token("other").await?, alice);
-        db.remove_token(Some(alice), "token").await?;
-        db.remove_session(Some(alice), "other_session".to_string())
-            .await?;
-        assert_eq!(db.user_sessions(alice).await?.len(), 0);
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn lists_are_sorted_by_name() -> ServerResult<()> {
-        // GIVEN
-        let test_file = TestFile::new();
-        let db = ServerDb::new(test_file.file_name(), 3600)?;
-        let zed = test_user(&db, "zed").await?;
-        let amy = test_user(&db, "amy").await?;
-        db.db
-            .exec_mut(QueryBuilder::insert().aliases(ADMIN).ids(amy).query())?;
-        for (owner, name) in [(zed, "b"), (zed, "a")] {
-            db.insert_db(
-                owner,
-                Database {
-                    db_id: None,
-                    db: name.to_string(),
-                    owner: "zed".to_string(),
-                    db_type: DbKind::Memory,
-                    backup: 0,
-                    created: 0,
-                },
-            )
-            .await?;
+                Ok(())
+            }
         }
 
-        // WHEN
-        let users: Vec<String> = db
-            .user_statuses()
-            .await?
-            .into_iter()
-            .map(|u| u.username)
-            .collect();
-        let dbs: Vec<String> = db.dbs().await?.into_iter().map(|d| d.db).collect();
-        let user_dbs: Vec<String> = db
-            .user_dbs(zed)
-            .await?
-            .into_iter()
-            .map(|(_, d)| d.db)
-            .collect();
+        mod user_statuses {
+            use super::*;
 
-        // THEN
-        assert_eq!(users, ["amy", "zed"]);
-        assert_eq!(dbs, ["a", "b"]);
-        assert_eq!(user_dbs, ["a", "b"]);
+            #[tokio::test]
+            async fn user_statuses_should_be_sorted_by_name() -> ServerResult<()> {
+                // GIVEN
+                let test_file = TestFile::new();
+                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let zed = test_user(&db, "zed").await?;
+                let amy = test_user(&db, "amy").await?;
+                db.db
+                    .exec_mut(QueryBuilder::insert().aliases(ADMIN).ids(amy).query())?;
+                for (owner, name) in [(zed, "b"), (zed, "a")] {
+                    db.insert_db(
+                        owner,
+                        Database {
+                            db_id: None,
+                            db: name.to_string(),
+                            owner: "zed".to_string(),
+                            db_type: DbKind::Memory,
+                            backup: 0,
+                            created: 0,
+                        },
+                    )
+                    .await?;
+                }
 
-        Ok(())
+                // WHEN
+                let users: Vec<String> = db
+                    .user_statuses()
+                    .await?
+                    .into_iter()
+                    .map(|u| u.username)
+                    .collect();
+                let dbs: Vec<String> = db.dbs().await?.into_iter().map(|d| d.db).collect();
+                let user_dbs: Vec<String> = db
+                    .user_dbs(zed)
+                    .await?
+                    .into_iter()
+                    .map(|(_, d)| d.db)
+                    .collect();
+
+                // THEN
+                assert_eq!(users, ["amy", "zed"]);
+                assert_eq!(dbs, ["a", "b"]);
+                assert_eq!(user_dbs, ["a", "b"]);
+
+                Ok(())
+            }
+        }
     }
 }

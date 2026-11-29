@@ -775,6 +775,40 @@ pub trait Fs: Send + Sync {
     /// ```
     fn rename<S: AsRef<Path>, T: AsRef<Path>>(&self, source: S, target: T) -> Result;
 
+    /// Flushes a directory to disk so that the entries created, renamed or
+    /// removed in it survive a crash of the system, like `fsync` on the
+    /// directory. [`WriteFile::sync_all`] makes the content of a file
+    /// durable but not the entry naming it: after e.g. a
+    /// [`rename`](Fs::rename) call this for the parent directory (both of
+    /// them if they differ) before relying on the new name.
+    ///
+    /// On Windows this only checks that the path is a directory: NTFS
+    /// journals its metadata and a directory cannot be flushed through the
+    /// standard library.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The path does not exist.
+    /// - The path is not a directory.
+    /// - The directory could not be flushed.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::{Fs, Platform, WriteFile};
+    ///
+    /// let platform = agplatform::platform();
+    /// let fs = platform.fs();
+    /// # let fs = agplatform::test_platform::test_fs::TestFs::new();
+    /// fs.create_dir("/data").unwrap();
+    /// let file = fs.open_write("/data/a.tmp").unwrap();
+    /// file.sync_all().unwrap();
+    /// fs.rename("/data/a.tmp", "/data/a").unwrap();
+    /// fs.sync_dir("/data").unwrap();
+    /// ```
+    fn sync_dir<P: AsRef<Path>>(&self, path: P) -> Result;
+
     /// Sets or clears the [`readonly`](Metadata::readonly) attribute of an
     /// entry. Symlinks are followed. On Unix clearing it gives write access
     /// back to the owner only, unlike
@@ -2326,6 +2360,27 @@ impl Fs for FsImpl {
         #[cfg(windows)]
         let target = Cow::<Path>::Owned(without_separator(&target));
         std::fs::rename(&source, &target).map_err(fs_error_between(&source, &target))
+    }
+
+    fn sync_dir<P: AsRef<Path>>(&self, path: P) -> Result {
+        let path = self.path(path.as_ref())?;
+        let metadata = std::fs::metadata(&path).map_err(fs_error_at(&path))?;
+
+        if !metadata.is_dir() {
+            return Err(fs_error!(
+                NotADirectory;
+                "Directory could not be synced, path is not a directory: {}",
+                path.display()
+            ));
+        }
+
+        #[cfg(unix)]
+        let synced = std::fs::File::open(&path).and_then(|dir| dir.sync_all());
+        // WHY: Windows cannot open a directory through std, NTFS journals its metadata.
+        #[cfg(windows)]
+        let synced = Ok(());
+
+        synced.map_err(fs_error_at(&path))
     }
 
     fn set_readonly<P: AsRef<Path>>(&self, path: P, readonly: bool) -> Result {
@@ -4193,6 +4248,37 @@ pub(crate) mod tests {
             }
         }
 
+        pub(crate) mod sync_dir {
+            use super::*;
+
+            pub(crate) fn sync_dir_should_succeed_for_dir(fs: &impl Fs) {
+                fs.create_dir("dir").unwrap();
+                fs.write("dir/a.txt", "a").unwrap();
+                fs.rename("dir/a.txt", "dir/b.txt").unwrap();
+
+                fs.sync_dir("dir").unwrap();
+                fs.sync_dir(".").unwrap();
+
+                assert_eq!(fs.read_to_string("dir/b.txt").unwrap(), "a");
+            }
+
+            pub(crate) fn sync_dir_invalid_path_should_fail(fs: &impl Fs, current_dir: &Path) {
+                fs.write("a.txt", "").unwrap();
+
+                let missing = fs.sync_dir("missing").unwrap_err();
+                let file = fs.sync_dir("a.txt").unwrap_err();
+
+                assert_eq!(io_kind(&missing), Some(std::io::ErrorKind::NotFound));
+                assert!(
+                    missing
+                        .description()
+                        .ends_with(&format!(": {}", current_dir.join("missing").display())),
+                    "{missing}"
+                );
+                assert_eq!(io_kind(&file), Some(std::io::ErrorKind::NotADirectory));
+            }
+        }
+
         pub(crate) mod set_readonly {
             use super::*;
 
@@ -5556,6 +5642,7 @@ pub(crate) mod tests {
                 fs.remove_dir_all(""),
                 fs.rename("", "b"),
                 fs.rename("a", ""),
+                fs.sync_dir(""),
                 fs.set_readonly("", true),
                 #[cfg(unix)]
                 fs.set_executable("", true),
@@ -6331,6 +6418,25 @@ pub(crate) mod tests {
                     let (_test_dir, fs) = test_fs();
                     crate::fs::tests::fs::remove_dir_all::remove_dir_all_invalid_path_should_fail(
                         &fs,
+                    );
+                }
+            }
+
+            mod sync_dir {
+                use super::*;
+
+                #[test]
+                fn sync_dir_should_succeed_for_dir() {
+                    let (_test_dir, fs) = test_fs();
+                    crate::fs::tests::fs::sync_dir::sync_dir_should_succeed_for_dir(&fs);
+                }
+
+                #[test]
+                fn sync_dir_invalid_path_should_fail() {
+                    let (test_dir, fs) = test_fs();
+                    crate::fs::tests::fs::sync_dir::sync_dir_invalid_path_should_fail(
+                        &fs,
+                        test_dir.path(),
                     );
                 }
             }

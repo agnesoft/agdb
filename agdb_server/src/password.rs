@@ -118,21 +118,47 @@ pub(crate) fn validate_username(name: &str) -> ServerResult {
 mod tests {
     use super::*;
 
-    #[test]
-    fn verify_password() -> ServerResult {
-        init(None);
+    mod password {
+        use super::*;
 
-        let password = Password::create("alice", "MyPassword123");
-        assert_ne!(password.password, [0_u8; PASSWORD_LEN]);
-        assert_ne!(password.user_salt, [0_u8; SALT_LEN]);
+        mod create {
+            use super::*;
 
-        assert!(password.verify_password("MyPassword123"));
-        assert!(!password.verify_password("MyPassword"));
+            #[test]
+            fn create_should_hash_with_a_random_salt() {
+                init(None);
 
-        let other = Password::new(&password.username, &password.password, &password.user_salt)?;
+                let password = Password::create("alice", "MyPassword123");
 
-        assert!(other.verify_password("MyPassword123"));
-        assert!(!other.verify_password("MyPassword"));
-        Ok(())
+                assert_ne!(password.password, [0_u8; PASSWORD_LEN]);
+                assert_ne!(password.user_salt, [0_u8; SALT_LEN]);
+            }
+        }
+
+        mod verify_password {
+            use super::*;
+
+            #[test]
+            fn verify_password_should_accept_only_the_matching_password() {
+                init(None);
+                let password = Password::create("alice", "MyPassword123");
+
+                assert!(password.verify_password("MyPassword123"));
+                assert!(!password.verify_password("MyPassword"));
+            }
+
+            #[test]
+            fn verify_password_rebuilt_from_stored_parts_should_match() -> ServerResult {
+                init(None);
+                let password = Password::create("alice", "MyPassword123");
+
+                let other =
+                    Password::new(&password.username, &password.password, &password.user_salt)?;
+
+                assert!(other.verify_password("MyPassword123"));
+                assert!(!other.verify_password("MyPassword"));
+                Ok(())
+            }
+        }
     }
 }

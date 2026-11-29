@@ -86,23 +86,37 @@ impl<T: serde::Serialize + AgdbSerialize> IntoResponse for Negotiated<T> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn roundtrip() -> ServerResult<()> {
-        let value = vec![("owner".to_string(), Some(7_u64))];
-        assert_eq!(
-            decode::<Vec<(String, Option<u64>)>>(&encode(&value))?,
-            value
-        );
-        Ok(())
-    }
+    mod decode {
+        use super::*;
 
-    #[test]
-    fn rejects_malformed_input() {
-        let mut bytes = encode(&7_u64);
-        bytes.push(0);
+        #[test]
+        fn decode_should_return_the_encoded_value() -> ServerResult<()> {
+            let value = vec![("owner".to_string(), Some(7_u64))];
 
-        assert!(decode::<u64>(&bytes).is_err());
-        assert!(decode::<u64>(&bytes[..4]).is_err());
-        assert!(decode::<Vec<u64>>(&encode(&u64::MAX)).is_err());
+            let decoded = decode::<Vec<(String, Option<u64>)>>(&encode(&value))?;
+
+            assert_eq!(decoded, value);
+            Ok(())
+        }
+
+        #[test]
+        fn decode_trailing_bytes_should_fail() {
+            let mut bytes = encode(&7_u64);
+            bytes.push(0);
+
+            assert!(decode::<u64>(&bytes).is_err());
+        }
+
+        #[test]
+        fn decode_truncated_bytes_should_fail() {
+            let bytes = encode(&7_u64);
+
+            assert!(decode::<u64>(&bytes[..4]).is_err());
+        }
+
+        #[test]
+        fn decode_wrong_type_should_fail() {
+            assert!(decode::<Vec<u64>>(&encode(&u64::MAX)).is_err());
+        }
     }
 }

@@ -152,13 +152,14 @@ pub(crate) async fn remove(
 mod tests {
     use super::*;
 
-    #[test]
-    #[allow(clippy::clone_on_copy)]
-    fn derived_from_clone() {
-        let db_role = DbUserRole::Admin;
-        let other = db_role.clone();
-        let res = db_role == other;
+    mod db_user_role_param {
+        use super::*;
 
-        assert!(res);
+        #[test]
+        fn db_user_role_param_should_deserialize_the_role() {
+            let param: DbUserRoleParam = serde_json::from_str(r#"{"db_role":"admin"}"#).unwrap();
+
+            assert_eq!(param.db_role, DbUserRole::Admin);
+        }
     }
 }

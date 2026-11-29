@@ -2,7 +2,9 @@ use crate::cluster::Cluster;
 use crate::config::Config;
 use crate::db_pool::DbPool;
 use crate::server_db::ServerDb;
+use agplatform::PlatformImpl;
 use axum::extract::FromRef;
+use std::sync::Arc;
 use tokio::sync::broadcast::Sender;
 
 #[derive(Clone)]
@@ -12,6 +14,7 @@ pub(crate) struct ServerState {
     pub(crate) cluster: Cluster,
     pub(crate) server_db: ServerDb,
     pub(crate) shutdown_sender: Sender<()>,
+    pub(crate) platform: Arc<PlatformImpl>,
 }
 
 impl FromRef<ServerState> for DbPool {
@@ -41,5 +44,11 @@ impl FromRef<ServerState> for Sender<()> {
 impl FromRef<ServerState> for ServerDb {
     fn from_ref(input: &ServerState) -> Self {
         input.server_db.clone()
+    }
+}
+
+impl FromRef<ServerState> for Arc<PlatformImpl> {
+    fn from_ref(input: &ServerState) -> Self {
+        input.platform.clone()
     }
 }

@@ -12,6 +12,7 @@ use crate::server_error::ServerResult;
 use crate::user_id::ClusterId;
 use crate::wire;
 use agdb_api::DbKind;
+use agplatform::Platform;
 use axum::body::Body;
 use axum::extract::Path;
 use axum::extract::Query;
@@ -810,9 +811,11 @@ async fn stage_db_files(
     .into_iter()
     .collect::<ServerResult<Vec<_>>>()?;
 
+    // WHY: the resync routes are not on the platform yet.
     tokio::task::spawn_blocking(move || {
+        let platform = agplatform::platform();
         dirs.iter()
-            .try_for_each(|(dir, target)| db_pool::audit::sync(dir, target))
+            .try_for_each(|(dir, target)| db_pool::audit::sync(platform.fs(), dir, target))
     })
     .await?
 }

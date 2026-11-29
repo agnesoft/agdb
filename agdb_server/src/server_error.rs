@@ -47,15 +47,25 @@ pub(crate) fn permission_denied(message: &str) -> ServerError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn derived_from_debug() {
-        let _ = format!("{:?}", ServerError::from("my error"));
-    }
+    mod server_error {
+        use super::*;
 
-    #[test]
-    fn into_response() {
-        let error = ServerError::from("my error");
-        let response = error.into_response();
-        assert_eq!(response.status(), 500);
+        #[test]
+        fn server_error_should_implement_debug() {
+            let debug = format!("{:?}", ServerError::from("my error"));
+
+            assert!(debug.contains("my error"));
+        }
+
+        mod into_response {
+            use super::*;
+
+            #[test]
+            fn into_response_should_use_the_status_of_the_error() {
+                let response = ServerError::from("my error").into_response();
+
+                assert_eq!(response.status(), 500);
+            }
+        }
     }
 }

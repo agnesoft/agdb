@@ -163,8 +163,9 @@
   --graph-uncolored-color: var(--gray-5);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+/* Printouts keep the light colours (see print.css). */
+@media screen and (prefers-color-scheme: dark) {
+  :root:not(.print-theme) {
     --color-background: var(--black);
     --color-background-soft: var(--black-soft);
     --color-background-mute: var(--black-mute);

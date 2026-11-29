@@ -31,7 +31,7 @@ const slots = useSlots();
 </script>
 
 <template>
-  <div class="agdb-table">
+  <div class="agdb-table print-expand">
     <AgdbTableHeader :table-key="name" :rows-expandable="!!slots.rowDetails" />
     <template v-for="row in rows" :key="row[0]">
       <AgdbTableRow :row="row[1]" :columns="columns" data-testid="table-row">
@@ -61,6 +61,18 @@ const slots = useSlots();
   white-space: nowrap;
   &.expandable {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)) 50px;
+  }
+}
+// The paper is narrower than the screen: each row stays one line of columns.
+@media print {
+  .agdb-table ::v-deep(.columns),
+  .agdb-table ::v-deep(.columns.expandable) {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 </style>

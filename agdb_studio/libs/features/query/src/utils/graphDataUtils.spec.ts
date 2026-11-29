@@ -10,6 +10,7 @@ vi.mock(import("@agnesoft/agdb_api"), async (importOriginal) => {
 
 import {
   convertElementsToGraphData,
+  dbValueToCell,
   dbValueToString,
   dedupeResultElements,
   filterDanglingLinks,
@@ -28,6 +29,20 @@ const vecI64Val = (arr: number[]): DbValue => ({
 });
 const bytesVal = (arr: number[]): DbValue => ({
   Bytes: arr,
+});
+
+describe("dbValueToCell", () => {
+  it("keeps numbers and text, writes lists as JSON and labels as empty", () => {
+    expect(dbValueToCell({ I64: -5 })).toBe(-5);
+    expect(dbValueToCell({ F64: 1.5 })).toBe(1.5);
+    expect(dbValueToCell({ String: "a" })).toBe("a");
+    expect(dbValueToCell({ Bytes: [1, 2] })).toBe("[1,2]");
+    expect(dbValueToCell({ VecU64: [3] })).toBe("[3]");
+    expect(
+      dbValueToCell({ VecDbValue: [{ String: "a" }, { I64: 1 }, "None"] }),
+    ).toBe('["a",1,null]');
+    expect(dbValueToCell("None")).toBeNull();
+  });
 });
 
 describe("dbValueToString", () => {

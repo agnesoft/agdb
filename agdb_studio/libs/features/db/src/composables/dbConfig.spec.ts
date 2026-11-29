@@ -3,6 +3,7 @@ import {
   dbActions,
   dbColumns,
   getConfirmationHeaderFn,
+  timestampExport,
   type DbActionProps,
 } from "./dbConfig";
 import {
@@ -300,6 +301,14 @@ describe("dbConfig", () => {
         params: { db: "test_db", owner: "test_owner" },
       } as unknown as DbActionProps);
       expect(header).toBe("Confirm action for test_owner/test_db");
+    });
+  });
+
+  describe("timestampExport", () => {
+    it("exports a time in seconds as ISO text and no time as empty", () => {
+      expect(timestampExport(1_767_225_600)).toBe("2026-01-01T00:00:00.000Z");
+      expect(timestampExport(0)).toBe("");
+      expect(timestampExport("x")).toBe("");
     });
   });
 });

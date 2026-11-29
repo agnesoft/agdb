@@ -633,4 +633,62 @@ describe("ResultsChart", () => {
       }
     });
   });
+
+  describe("exportTable", () => {
+    const exported = (props: Parameters<typeof mountChart>[0]) =>
+      (
+        mountChart(props).vm as unknown as {
+          exportTable: () => { headers: string[]; rows: unknown[][] };
+        }
+      ).exportTable();
+
+    it("gives the bars with their names", () => {
+      expect(
+        exported({ config: config({ names: { book: "Books" } }) }),
+      ).toEqual({
+        headers: ["type", "Count by type"],
+        rows: [
+          ["Books", 2],
+          ["pen", 1],
+        ],
+      });
+    });
+
+    it("gives the points of a line", () => {
+      expect(exported({ config: config({ kind: "line" }) }).rows).toEqual([
+        ["book", 2],
+        ["pen", 1],
+      ]);
+    });
+
+    it("gives a column per query of a split line", () => {
+      expect(
+        exported({
+          results: [
+            result([el(1, { type: "book" }), el(2, { type: "pen" })]),
+            result([el(3, { type: "pen" })]),
+          ],
+          queries: [{ label: "#1 books" }, { label: "#2 pens" }],
+          config: config({ kind: "line", split: { by: "query" } }),
+        }),
+      ).toEqual({
+        headers: ["type", "#1 books", "#2 pens"],
+        rows: [
+          ["book", 1, undefined],
+          ["pen", 1, 1],
+        ],
+      });
+    });
+
+    it("gives the queries of a chart by query and no rows when empty", () => {
+      expect(
+        exported({ config: config({ groupBy: { by: "query" } }) }).headers,
+      ).toEqual(["query", "Count by query"]);
+      expect(
+        exported({
+          config: config({ groupBy: { by: "property", key: "colour" } }),
+        }).rows,
+      ).toEqual([]);
+    });
+  });
 });

@@ -3,7 +3,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { computed, ref, type Ref } from "vue";
 import type { DashboardSummary } from "@agnesoft/agdb_api";
 
-const { store, push } = vi.hoisted(() => ({
+const { store, push, addNotification } = vi.hoisted(() => ({
   store: {
     dashboards: undefined as unknown as import("vue").Ref<DashboardSummary[]>,
     mine: undefined as unknown as import("vue").Ref<DashboardSummary[]>,
@@ -14,6 +14,10 @@ const { store, push } = vi.hoisted(() => ({
     createDashboard: vi.fn(),
   },
   push: vi.fn(),
+  addNotification: vi.fn(),
+}));
+vi.mock("@agdb-studio/notification/src/composables/notificationStore", () => ({
+  addNotification,
 }));
 vi.mock("../composables/dashboardStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../composables/dashboardStore")>()),
@@ -140,6 +144,74 @@ describe("DashboardList", () => {
       name: "dashboard",
       params: { owner: "me", name: "new" },
     });
+  });
+
+  const pickFile = async (
+    wrapper: Awaited<ReturnType<typeof mountList>>,
+    content?: string,
+  ) => {
+    const input = wrapper.find('[data-testid="dashboard-import-file"]');
+    const click = vi.spyOn(input.element as HTMLInputElement, "click");
+    await wrapper.find('[data-testid="dashboard-import"]').trigger("click");
+    expect(click).toHaveBeenCalled();
+    Object.defineProperty(input.element, "files", {
+      configurable: true,
+      value: content === undefined ? [] : [new File([content], "d.json")],
+    });
+    await input.trigger("change");
+    await flushPromises();
+  };
+
+  it("imports a dashboard file under the name asked for", async () => {
+    store.createDashboard.mockResolvedValueOnce({ owner: "me", name: "copy" });
+    const wrapper = await mountList();
+    const document = {
+      version: 3,
+      widgets: {},
+      layout: [],
+    };
+    await pickFile(
+      wrapper,
+      JSON.stringify({ kind: "agdb-studio-dashboard", name: "ops", document }),
+    );
+    expect(modal.header).toBe("Import dashboard");
+    expect(modal.content[0]!.input!.value).toBe("ops");
+    setInputValue(KEY_MODAL, "name", "copy");
+    await handleConfirm();
+    await flushPromises();
+    expect(store.createDashboard).toHaveBeenCalledWith(
+      "copy",
+      undefined,
+      document,
+    );
+    expect(push).toHaveBeenCalledWith({
+      name: "dashboard",
+      params: { owner: "me", name: "copy" },
+    });
+  });
+
+  it("asks for a name for a bare dashboard document", async () => {
+    const wrapper = await mountList();
+    await pickFile(wrapper, '{"version":3,"widgets":{},"layout":[]}');
+    expect(modal.content[0]!.input!.value).toBe("");
+  });
+
+  it("tells why a file cannot be imported", async () => {
+    const wrapper = await mountList();
+    await pickFile(wrapper, "not json");
+    expect(addNotification).toHaveBeenCalledWith({
+      type: "error",
+      title: "Import failed",
+      message: "The file is not an agdb Studio dashboard.",
+    });
+    expect(modal.header).not.toBe("Import dashboard");
+  });
+
+  it("does nothing when no file is picked", async () => {
+    const wrapper = await mountList();
+    await pickFile(wrapper);
+    expect(addNotification).not.toHaveBeenCalled();
+    expect(modal.header).not.toBe("Import dashboard");
   });
 
   it("lists all dashboards in one table in the admin view", async () => {

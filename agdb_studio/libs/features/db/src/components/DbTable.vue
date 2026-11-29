@@ -1,9 +1,10 @@
 <script lang="ts" setup>
+import AgdbTableExport from "@agdb-studio/common/src/components/table/AgdbTableExport.vue";
 import AgdbTable from "@agdb-studio/common/src/components/table/AgdbTable.vue";
 import { useDbStore } from "../composables/dbStore";
 import { addTable } from "@agdb-studio/common/src/composables/table/tableConfig";
 import { setTableData } from "@agdb-studio/common/src/composables/table/tableData";
-import { computed, watchEffect } from "vue";
+import { computed, useTemplateRef, watchEffect } from "vue";
 import { dbColumns } from "../composables/dbConfig";
 import DbDetails from "./DbDetails.vue";
 import { useRouter } from "vue-router";
@@ -46,11 +47,25 @@ addTable({
 watchEffect(() => {
   setTableData(TABLE_KEY, databases.value);
 });
+
+const printArea = useTemplateRef<HTMLElement>("printArea");
 </script>
 
 <template>
-  <div class="table-wrap">
-    <div v-if="databases.length" class="db-table" data-testid="db-table">
+  <div class="table-wrap print-expand">
+    <div
+      v-if="databases.length"
+      ref="printArea"
+      class="db-table"
+      data-testid="db-table"
+    >
+      <div class="table-tools no-print">
+        <AgdbTableExport
+          :table="TABLE_KEY"
+          :file-name="['databases']"
+          :print-target="printArea"
+        />
+      </div>
       <AgdbTable :name="TABLE_KEY">
         <template #rowDetails="{ row }">
           <DbDetails :row="row" />
@@ -69,5 +84,15 @@ watchEffect(() => {
 .db-table {
   width: 1400px;
   margin: 0 auto;
+}
+.table-tools {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.25rem;
+}
+@media print {
+  .db-table {
+    width: 100%;
+  }
 }
 </style>

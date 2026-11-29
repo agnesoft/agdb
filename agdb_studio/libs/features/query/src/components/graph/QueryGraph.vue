@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import ForceGraph3D, { type ForceGraph3DInstance } from "3d-force-graph";
 import { onMounted, onUnmounted, ref, useId, watch } from "vue";
+import { onPrepareForPrint } from "@agdb-studio/common/src/composables/print/print";
 import PinnedCard from "./PinnedCard.vue";
 import type { GraphNode, GraphLink, GraphData } from "../../composables/types";
 import { useGraphActions } from "../../composables/graphActions";
@@ -220,14 +221,125 @@ let fitOnEngineStop = false;
 const scheduleZoomToFit = () => {
   clearTimeout(zoomTimer);
   fitOnEngineStop = true;
+  // New data lays out again: a print waits for it.
+  settled = false;
   zoomTimer = setTimeout(() => graphInstance?.zoomToFit(400), 300);
 };
 
-const onEngineStop = () => {
-  if (!fitOnEngineStop) return;
-  fitOnEngineStop = false;
-  graphInstance?.zoomToFit(400, FIT_PADDING);
+/** How long the graph is given to lay out before it is printed anyway. */
+const PRINT_LAYOUT_MS = 2000;
+const FIT_MS = 400;
+/** The layout has settled (and the graph fitted the view) since mounting. */
+let settled = false;
+let onSettled: (() => void) | undefined;
+const markSettled = () => {
+  settled = true;
+  onSettled?.();
 };
+
+const onEngineStop = () => {
+  if (!fitOnEngineStop) {
+    markSettled();
+    return;
+  }
+  fitOnEngineStop = false;
+  graphInstance?.zoomToFit(FIT_MS, FIT_PADDING);
+  setTimeout(markSettled, FIT_MS);
+};
+
+/**
+ * A picture of the graph for printouts: a WebGL canvas does not print. It is
+ * drawn in a 2D canvas at once, as the browser's own print (Ctrl+P) lays the
+ * page out in the same task, before the component would update.
+ */
+const picture = ref<HTMLCanvasElement | null>(null);
+/** Marks a picture that is taken (shown in printouts instead of the graph). */
+const TAKEN_ATTRIBUTE = "data-taken";
+
+const takePicture = () => {
+  /* v8 ignore next -- @preserve: the graph and the picture are set up on mount */
+  if (!graphInstance || !picture.value) return;
+  const renderer = graphInstance.renderer();
+  // The canvas keeps no frame after it is shown: draw one to read it.
+  renderer.render(graphInstance.scene(), graphInstance.camera());
+  const source = renderer.domElement;
+  picture.value.width = source.width;
+  picture.value.height = source.height;
+  picture.value.getContext("2d")?.drawImage(source, 0, 0);
+  picture.value.setAttribute(TAKEN_ATTRIBUTE, "");
+};
+
+const pictureTaken = () => !!picture.value?.hasAttribute(TAKEN_ATTRIBUTE);
+
+const clearPicture = () => {
+  /* v8 ignore next -- @preserve: the picture is set up on mount */
+  if (!picture.value) return;
+  picture.value.removeAttribute(TAKEN_ATTRIBUTE);
+  // Frees the picture's memory.
+  picture.value.width = 0;
+  picture.value.height = 0;
+};
+
+const waitForLayout = () =>
+  settled
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, PRINT_LAYOUT_MS);
+        onSettled = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+
+const nextFrame = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+/** Where the camera looks: the point its controls turn around. */
+const cameraTarget = (controls: object) => {
+  const target = "target" in controls ? controls.target : undefined;
+  return isPositioned(target)
+    ? { x: target.x ?? 0, y: target.y ?? 0, z: target.z ?? 0 }
+    : undefined;
+};
+
+/**
+ * Before a print button prints: the picture in the print colours, fitted to
+ * the print width (the view on screen comes back after it).
+ */
+const prepareForPrint = async () => {
+  await waitForLayout();
+  /* v8 ignore next -- @preserve: the graph is set up on mount */
+  if (!graphInstance) return;
+  const position = graphInstance.cameraPosition();
+  const lookAt = cameraTarget(graphInstance.controls());
+  graphInstance.zoomToFit(0, FIT_PADDING);
+  applyTheme();
+  // The library draws the new colours on a later frame.
+  await nextFrame();
+  await nextFrame();
+  takePicture();
+  graphInstance?.cameraPosition(position, lookAt, 0);
+};
+
+/**
+ * The browser's own print (Ctrl+P) gets a picture as the graph is, on the
+ * print background: the renderer takes it at once (the library would draw it
+ * on a later frame, as it does the other colours).
+ */
+const onBeforePrint = () => {
+  /* v8 ignore next -- @preserve: the graph is set up on mount */
+  if (pictureTaken() || !graphInstance) return;
+  applyTheme();
+  graphInstance.renderer().setClearColor(theme.background);
+  takePicture();
+};
+
+const onAfterPrint = () => {
+  clearPicture();
+  // Once the print colours are gone (later in this event), as before.
+  setTimeout(applyTheme);
+};
+let stopPrintPreparing: (() => void) | undefined;
 
 type Point = { x: number; y: number };
 type Positioned = { x?: number; y?: number; z?: number };
@@ -501,7 +613,15 @@ onMounted(() => {
     colorSchemeQuery?.addEventListener?.("change", applyTheme);
 
     if (graphData.value.nodes.length > 0) scheduleZoomToFit();
+    else settled = true;
     startTracking();
+
+    stopPrintPreparing = onPrepareForPrint(
+      prepareForPrint,
+      () => graphContainer.value,
+    );
+    window.addEventListener("beforeprint", onBeforePrint);
+    window.addEventListener("afterprint", onAfterPrint);
   }
 });
 
@@ -545,6 +665,9 @@ onUnmounted(() => {
   clearTimeout(zoomTimer);
   if (frame !== undefined) cancelAnimationFrame(frame);
   colorSchemeQuery?.removeEventListener?.("change", applyTheme);
+  stopPrintPreparing?.();
+  window.removeEventListener("beforeprint", onBeforePrint);
+  window.removeEventListener("afterprint", onAfterPrint);
   resizeObserver?.disconnect();
   gradients.dispose();
   selectionHalo.dispose();
@@ -573,6 +696,13 @@ onUnmounted(() => {
       data-testid="query-graph"
       @contextmenu.prevent
     ></div>
+    <canvas
+      ref="picture"
+      class="print-only graph-print-image"
+      role="img"
+      aria-label="Graph"
+      data-testid="graph-print-image"
+    ></canvas>
     <div class="graph-overlay" data-testid="graph-overlay">
       <svg class="overlay-lines" aria-hidden="true">
         <defs>
@@ -642,6 +772,29 @@ onUnmounted(() => {
   min-width: 0;
   height: 100%;
   min-height: 20rem;
+}
+// A print button draws the graph about as high as it can print on one page.
+@media screen {
+  html.printing .query-graph-wrapper {
+    max-height: 52rem;
+  }
+}
+@media print {
+  .query-graph-wrapper:has(.graph-print-image[data-taken]) .query-graph {
+    display: none;
+  }
+  .graph-print-image:not([data-taken]) {
+    display: none;
+  }
+  // Fits one page (A4 or Letter) with the results' heading.
+  .graph-print-image {
+    width: 100%;
+    height: auto;
+    max-height: 220mm;
+    object-fit: contain;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+  }
 }
 .graph-overlay {
   position: absolute;

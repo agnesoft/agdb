@@ -8,7 +8,7 @@ import {
 } from "@agdb-studio/query/src/composables/dbExec";
 import { useQueryStore } from "@agdb-studio/query/src/composables/queryStore";
 import { buildQueryFromSteps } from "@agdb-studio/query/src/utils/queryExecutionUtils";
-import { WIDGET_TABS, type Widget } from "../types";
+import { WIDGET_TABS, type Widget, type WidgetResults } from "../types";
 import { isRefreshInterval } from "../utils/refresh";
 import { adminMode } from "./dashboardStore";
 import {
@@ -85,6 +85,13 @@ export const runEntryRows = async (
   }
   return true;
 };
+
+/** Reads the results each widget on the page shows, by widget id. */
+const shownResults = new Map<string, () => WidgetResults | undefined>();
+
+/** The results a widget on the page shows; none before its first run. */
+export const getWidgetResults = (widgetId: string): WidgetResults | undefined =>
+  shownResults.get(widgetId)?.();
 
 /**
  * Runs a widget's queries like the query view does: a query store entry holds
@@ -213,7 +220,23 @@ export const useWidgetQuery = (widget: Ref<Widget>) => {
     /* v8 ignore next -- @preserve: the entry lives as long as the widget */
     query.value ? withDisplay(widget.value, query.value) : widget.value;
 
-  onScopeDispose(() => queryStore.deleteQuery(queryId.value));
+  const widgetId = widget.value.id;
+  const readResults = (): WidgetResults | undefined => {
+    if (!query.value?.lastRun) return undefined;
+    const { results, lastExecutedTab, view } = query.value;
+    return {
+      view,
+      results: results[lastExecutedTab ?? "exec"] ?? [],
+      context: results.context ?? [],
+    };
+  };
+  shownResults.set(widgetId, readResults);
+
+  onScopeDispose(() => {
+    queryStore.deleteQuery(queryId.value);
+    if (shownResults.get(widgetId) === readResults)
+      shownResults.delete(widgetId);
+  });
 
   return {
     queryId,

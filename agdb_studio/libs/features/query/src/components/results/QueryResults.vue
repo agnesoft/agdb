@@ -7,6 +7,7 @@ import {
   onUnmounted,
   ref,
   useId,
+  useTemplateRef,
   watch,
   type Component,
   type Ref,
@@ -28,6 +29,8 @@ import {
   LuTable2,
   LuWaypoints,
 } from "@kalimahapps/vue-icons";
+import ExportMenu from "@agdb-studio/common/src/components/export/ExportMenu.vue";
+import { useResultsExportItems } from "../../composables/resultsExportItems";
 import { onClickOutside } from "@vueuse/core";
 import { useAnchoredPopover } from "../../composables/anchoredPopover";
 import { rampGradient } from "../../utils/graphStyle";
@@ -78,6 +81,11 @@ const props = defineProps<{
    * header); the element must be in the page when the results mount.
    */
   toolbarTo?: HTMLElement;
+  /**
+   * What the print button prints instead of the results alone (e.g. the
+   * whole widget, with the toolbar in its header).
+   */
+  printTarget?: HTMLElement | null;
   /**
    * Even less room (e.g. a narrow widget): the views are in a menu behind one
    * button, and the summary is shown at the top of that menu.
@@ -393,6 +401,20 @@ const saveValues = async (values: DbKeyValue[], original: DbKeyValue[]) => {
   }
 };
 
+const resultsSection = useTemplateRef<HTMLElement>("resultsSection");
+const chartView =
+  useTemplateRef<InstanceType<typeof ResultsChart>>("chartView");
+
+const exportItems = useResultsExportItems({
+  results: () => mainResults.value,
+  extra: () => query.value?.results,
+  aliasOf: actions.aliasOf,
+  ran: () => !!lastTab.value,
+  chart: () => view.value === "chart",
+  chartTable: () => chartView.value?.exportTable(),
+  printTarget: () => props.printTarget ?? resultsSection.value,
+});
+
 /**
  * Escape closes the top layer only: the context menu (which closes itself),
  * then the views menu, then the colours panel, then adding an edge.
@@ -416,7 +438,8 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
 
 <template>
   <section
-    class="query-results"
+    ref="resultsSection"
+    class="query-results print-expand"
     :class="{ 'toolbar-elsewhere': !!toolbarTo }"
     data-testid="query-results"
   >
@@ -465,7 +488,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
           </template>
           <span v-else class="last-run">Run a query to see results.</span>
         </div>
-        <div class="toolbar-actions">
+        <div class="toolbar-actions no-print">
+          <ExportMenu
+            :items="exportItems"
+            :compact="compact"
+            label="Export"
+            test-id="results-export"
+          />
           <div v-if="view !== 'chart'" class="colors-control">
             <button
               ref="colorsToggle"
@@ -618,6 +647,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
       />
       <ResultsChart
         v-else-if="view === 'chart'"
+        ref="chartView"
         :results="mainResults"
         :config="query?.chart"
         :queries="chartQueries"
@@ -724,6 +754,10 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
       height: 1.5rem;
       padding: 0 0.4rem;
     }
+    :deep(.export-toggle) {
+      width: 1.6rem;
+      height: 1.5rem;
+    }
   }
 }
 .short-summary,
@@ -764,6 +798,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
 }
 .colors-control {
   position: relative;
+}
+.toolbar-actions :deep(.export-toggle.button) {
+  height: 1.9rem;
+  padding: 0 0.7rem;
+  font-size: 0.85rem;
+  --backgroundColor: transparent;
+  --borderColor: var(--color-border);
 }
 .colors-button {
   display: flex;

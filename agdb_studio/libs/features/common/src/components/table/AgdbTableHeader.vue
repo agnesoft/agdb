@@ -20,7 +20,11 @@ defineProps({
 
 <template>
   <div :class="['agdb-table-header columns', { expandable: rowsExpandable }]">
-    <div v-for="column in columns" :key="column.key">
+    <div
+      v-for="column in columns"
+      :key="column.key"
+      :class="{ 'no-print': column.actions }"
+    >
       {{ column.title }}
     </div>
   </div>

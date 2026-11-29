@@ -114,7 +114,7 @@ const scaleBackground = (scale: LegendScale) =>
     </section>
     <button
       type="button"
-      class="button button-transparent legend-edit"
+      class="button button-transparent legend-edit no-print"
       data-testid="color-legend-edit"
       @click="emit('edit')"
     >

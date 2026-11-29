@@ -1,0 +1,102 @@
+/*
+ * Printing (and "Save as PDF" in the print dialog). The colours are the light
+ * ones while printing: base.css applies the dark ones on screen only and not
+ * with `print-theme` (set by `printElement` before it opens the dialog).
+ */
+
+/* Shown in printouts only, e.g. the picture of a WebGL graph. */
+.print-only {
+  display: none;
+}
+
+/* The light colours apply at once, without the colour transitions. */
+.print-theme,
+.print-theme * {
+  transition: none !important;
+}
+
+/*
+ * A print button lays out what it prints at about the width of the paper
+ * (A4 or Letter with the default margins) before the dialog opens, so
+ * charts and the graph are drawn at the size they print at.
+ */
+@media screen {
+  html.printing [data-print-target] {
+    width: 44rem !important;
+    max-width: 44rem !important;
+  }
+}
+
+@media print {
+  html {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* The page grows with its content instead of scrolling. */
+  html,
+  body,
+  #app,
+  .main-layout,
+  .main-layout > main,
+  .print-expand {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  .main-layout > main {
+    padding: 0;
+  }
+
+  /* The app's own controls are left out. */
+  .main-layout > header,
+  .main-layout > footer,
+  .skip-nav,
+  .notification-wrapper,
+  .modal-background,
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block;
+  }
+
+  /*
+   * Printing an element alone (`data-print-target`): everything else is left
+   * out but the elements it is in.
+   */
+  html.printing
+    body
+    *:not([data-print-target]):not(:has([data-print-target])):not(
+      [data-print-target] *
+    ) {
+    display: none !important;
+  }
+
+  /*
+   * The elements it is in hold it alone: their grid and flex rows (e.g. the
+   * room of the query builder left out) would add empty pages.
+   */
+  html.printing body :has([data-print-target]) {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  tr,
+  .print-avoid-break {
+    break-inside: avoid;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}

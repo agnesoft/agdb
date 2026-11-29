@@ -1,5 +1,6 @@
 import { expect, type Page, type Route } from "@playwright/test";
 import { test } from "./fixtures/agdb.fixtures";
+import { downloadText } from "./utils/download";
 import {
   gotoAndWaitForLoad,
   mockDatabaseListApi,
@@ -427,6 +428,35 @@ test.describe("Dashboards", () => {
     await page.getByTestId("modal-button-confirm").click();
     await expect(page.getByTestId("dashboards-empty")).toBeVisible();
     expect(store.size).toBe(0);
+  });
+
+  test("exports a dashboard file and imports it under a new name", async ({
+    page,
+  }) => {
+    const { store, add } = await mockDashboardApi(page);
+    add(ME, "ops");
+
+    await gotoAndWaitForLoad(page, "/studio/dashboards/testuser/ops");
+    await page.getByTestId(testIds.DASHBOARD_EXPORT_MENU as string).click();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId(testIds.DASHBOARD_EXPORT_FILE as string).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.json$/);
+    const path = await download.path();
+    const file = JSON.parse(await downloadText(download));
+    expect(file).toMatchObject({ kind: "agdb-studio-dashboard", name: "ops" });
+
+    await gotoAndWaitForLoad(page, "/studio/dashboards");
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByTestId(testIds.DASHBOARD_IMPORT as string).click(),
+    ]);
+    await chooser.setFiles(path);
+    const modal = page.locator(".modal");
+    await modal.getByLabel(/^Name/).fill("ops-copy");
+    await page.getByTestId("modal-button-confirm").click();
+    await expect.poll(() => store.has("testuser/ops-copy")).toBe(true);
   });
 
   test("opens the home dashboard at the start page", async ({ page }) => {

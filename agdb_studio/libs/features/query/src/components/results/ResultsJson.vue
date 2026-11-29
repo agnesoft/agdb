@@ -20,10 +20,10 @@ const copy = async () => {
 </script>
 
 <template>
-  <div class="results-json" data-testid="results-json">
+  <div class="results-json print-expand" data-testid="results-json">
     <button
       type="button"
-      class="button copy-button"
+      class="button copy-button no-print"
       data-testid="json-copy"
       @click="copy"
     >

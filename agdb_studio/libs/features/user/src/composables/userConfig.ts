@@ -236,4 +236,11 @@ const logoutAllUsers = (): void => {
   });
 };
 
-export { userActions, userColumns, logoutAllUsers };
+/** The users in exported files: also whether each is an admin. */
+const userExportColumns: Column<TRow>[] = [
+  { key: "username", title: "Username" },
+  { key: "admin", title: "Admin" },
+  { key: "sessionCount", title: "Sessions" },
+];
+
+export { userActions, userColumns, userExportColumns, logoutAllUsers };

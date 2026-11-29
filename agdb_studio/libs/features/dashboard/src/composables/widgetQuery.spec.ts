@@ -27,7 +27,7 @@ vi.mock("@vueuse/core", async (importOriginal) => ({
 import { useMinimalRoute } from "@agdb-studio/query/src/composables/dbExec";
 import { useAdmin } from "@agdb-studio/router/src/admin";
 import { useQueryStore } from "@agdb-studio/query/src/composables/queryStore";
-import { errorMessage, useWidgetQuery } from "./widgetQuery";
+import { errorMessage, getWidgetResults, useWidgetQuery } from "./widgetQuery";
 import { createWidget } from "../utils/dashboardDocument";
 import type { Widget } from "../types";
 import { AgdbApiError } from "@agnesoft/agdb_api";
@@ -116,6 +116,42 @@ describe("useWidgetQuery", () => {
     expect(injected().name).toBe("query");
     wrapper.unmount();
     expect(queryStore.getQuery(data.queryId.value)).toBeUndefined();
+  });
+
+  it("tells the results the widget shows while it is on the page", async () => {
+    const { widget, data, wrapper } = setup();
+    expect(getWidgetResults(widget.value.id)).toBeUndefined();
+    await flushPromises();
+    expect(getWidgetResults(widget.value.id)).toEqual({
+      view: data.query.value!.view,
+      results: execResults,
+      context: contextResults,
+    });
+    wrapper.unmount();
+    expect(getWidgetResults(widget.value.id)).toBeUndefined();
+  });
+
+  it("tells empty results of a run without results", async () => {
+    const { widget, data, wrapper } = setup();
+    await flushPromises();
+    const query = data.query.value!;
+    query.lastExecutedTab = undefined;
+    query.results = {};
+    expect(getWidgetResults(widget.value.id)).toEqual({
+      view: query.view,
+      results: [],
+      context: [],
+    });
+    wrapper.unmount();
+  });
+
+  it("keeps the results of a newer copy of the widget on the page", async () => {
+    const first = setup({ id: "same" });
+    const second = setup({ id: "same" });
+    await flushPromises();
+    first.wrapper.unmount();
+    expect(getWidgetResults("same")).toBeDefined();
+    second.wrapper.unmount();
   });
 
   it("runs with admin access in the admin view", async () => {

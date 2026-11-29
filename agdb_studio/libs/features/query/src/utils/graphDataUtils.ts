@@ -23,6 +23,20 @@ export const dbValueToString = (value: DbValue): string => {
   return String(native);
 };
 
+/** A value as plain JSON: lists as arrays, `None` (a label) as null. */
+export const dbValueToPlain = (value: DbValue): unknown => {
+  if (value === "None") return null;
+  if ("VecDbValue" in value) return value.VecDbValue.map(dbValueToPlain);
+  return Object.values(value)[0];
+};
+
+/** A value in an exported file: numbers stay numbers, lists are JSON. */
+export const dbValueToCell = (value: DbValue): string | number | null => {
+  const plain = dbValueToPlain(value);
+  if (typeof plain === "number" || typeof plain === "string") return plain;
+  return plain === null ? null : JSON.stringify(plain);
+};
+
 /** Key-values as display strings. */
 export const toDisplayValues = (
   values: DbKeyValue[],

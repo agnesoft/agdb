@@ -59,7 +59,7 @@ const handleRowClick = (): void => {
 </script>
 
 <template>
-  <div class="agdb-table-row-wrap">
+  <div class="agdb-table-row-wrap print-avoid-break">
     <div
       :class="[
         'agdb-table-row columns',
@@ -71,10 +71,11 @@ const handleRowClick = (): void => {
         v-for="cellKey in cellKeys"
         :key="cellKey"
         :data-testid="`table-cell-${cellKey}`"
+        :class="{ 'no-print': columns.get(cellKey)?.actions }"
       >
         <AgdbCell :cell-key="cellKey" />
       </div>
-      <div v-if="slots.rowDetails">
+      <div v-if="slots.rowDetails" class="no-print">
         <button
           class="button button-transparent expand-row"
           :aria-expanded="rowExpanded"

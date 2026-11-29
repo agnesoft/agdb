@@ -7,7 +7,7 @@ import {
   beforeEach,
   afterAll,
 } from "vitest";
-import { mount } from "@vue/test-utils";
+import { enableAutoUnmount, mount } from "@vue/test-utils";
 import QueryGraph from "./QueryGraph.vue";
 import type { ColorRef } from "../../utils/graphColorRules";
 import {
@@ -18,6 +18,8 @@ import {
 } from "../../utils/graphStyle";
 import { HALO_SCALE } from "../../utils/selectionHalo";
 import ForceGraph3D from "3d-force-graph";
+import { convertElementsToGraphData } from "../../utils/graphDataUtils";
+import { printElement } from "@agdb-studio/common/src/composables/print/print";
 import { nextTick, reactive, ref } from "vue";
 import {
   GRAPH_ACTIONS_KEY,
@@ -32,6 +34,8 @@ const mockQueryRef = ref({
   lastExecutedTab: undefined as "exec" | "exec_mut" | undefined,
 });
 
+// Graphs left mounted would still take part in later prints.
+enableAutoUnmount(afterEach);
 vi.mock("../../composables/queryStore", () => ({
   useQueryStore: () => ({
     getQuery: (_id: string) => mockQueryRef,
@@ -52,6 +56,11 @@ vi.mock("../../utils/graphDataUtils", () => ({
 }));
 
 const sceneMock = vi.hoisted(() => ({ add: vi.fn() }));
+const rendererMock = vi.hoisted(() => ({
+  render: vi.fn(),
+  setClearColor: vi.fn(),
+  domElement: { width: 300, height: 200 },
+}));
 
 vi.mock("3d-force-graph", () => {
   const METHODS = [
@@ -96,6 +105,10 @@ vi.mock("3d-force-graph", () => {
     // Projects graph coordinates 1:1 to the screen.
     graph2ScreenCoords: vi.fn((x: number, y: number) => ({ x, y })),
     scene: vi.fn(() => sceneMock),
+    renderer: vi.fn(() => rendererMock),
+    camera: vi.fn(() => "camera"),
+    cameraPosition: vi.fn(() => ({ x: 5, y: 6, z: 7 })),
+    controls: vi.fn(() => ({ target: { x: 1, y: 2, z: 3 } })),
   };
   for (const method of METHODS) {
     instance[method] = vi.fn().mockReturnValue(instance);
@@ -975,6 +988,193 @@ describe("QueryGraph", () => {
       expect(instance?.zoomToFit).toHaveBeenCalledTimes(2);
       wrapper.unmount();
       vi.useRealTimers();
+    });
+  });
+
+  describe("printing", () => {
+    let frames: FrameRequestCallback[] = [];
+    const runFrames = () => {
+      const pending = frames;
+      frames = [];
+      for (const cb of pending) cb(0);
+    };
+    /** Runs animation frames until the print is done (or a while). */
+    const finish = async (printed: Promise<void>) => {
+      let done = false;
+      void printed.then(() => (done = true));
+      for (let i = 0; i < 50 && !done; i++) {
+        await Promise.resolve();
+        runFrames();
+      }
+      await printed;
+      await nextTick();
+    };
+    const drawImage = vi.fn();
+    beforeEach(() => {
+      frames = [];
+      drawImage.mockClear();
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+        drawImage,
+      } as unknown as CanvasRenderingContext2D);
+      vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+        frames.push(cb);
+        return frames.length;
+      });
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+      window.print = vi.fn();
+      // Earlier tests leave elements in the graph.
+      vi.mocked(convertElementsToGraphData).mockReturnValue({
+        nodes: [],
+        links: [],
+      });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    const picture = (wrapper: ReturnType<typeof mountWithQueryId>) =>
+      wrapper.find<HTMLCanvasElement>("[data-testid=graph-print-image]");
+
+    it("prints a picture of the graph drawn in the print colours", async () => {
+      const wrapper = mountWithQueryId();
+      const instance = vi.mocked(ForceGraph3D).mock.results[0]?.value;
+      instance.backgroundColor.mockClear();
+      await finish(printElement());
+      expect(instance.backgroundColor).toHaveBeenCalledOnce();
+      expect(rendererMock.render).toHaveBeenCalledWith(sceneMock, "camera");
+      // Fitted to the print width for the picture, then the view comes back.
+      expect(instance.zoomToFit).toHaveBeenCalledWith(0, 40);
+      expect(instance.cameraPosition).toHaveBeenLastCalledWith(
+        { x: 5, y: 6, z: 7 },
+        { x: 1, y: 2, z: 3 },
+        0,
+      );
+      expect(window.print).toHaveBeenCalled();
+      expect(drawImage).toHaveBeenCalledWith(rendererMock.domElement, 0, 0);
+      expect(picture(wrapper).attributes("data-taken")).toBe("");
+      expect(picture(wrapper).element.width).toBe(300);
+      expect(picture(wrapper).element.height).toBe(200);
+
+      // Animation frames stay the test's own.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      window.dispatchEvent(new Event("afterprint"));
+      expect(picture(wrapper).attributes("data-taken")).toBeUndefined();
+      expect(picture(wrapper).element.width).toBe(0);
+      // The screen colours are back after the print.
+      vi.runAllTimers();
+      expect(instance.backgroundColor).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    });
+
+    it("leaves the graph as it is for the print of another part", async () => {
+      const wrapper = mountWithQueryId();
+      await finish(printElement(document.createElement("div")));
+      expect(window.print).toHaveBeenCalled();
+      expect(rendererMock.render).not.toHaveBeenCalled();
+      window.dispatchEvent(new Event("afterprint"));
+      wrapper.unmount();
+    });
+
+    it("waits for the layout to settle before the picture", async () => {
+      // Animation frames stay the test's own.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.mocked(convertElementsToGraphData).mockReturnValue({
+        nodes: [{ id: 1, values: [], rawValues: [], source: "query" }],
+        links: [],
+      });
+      mockQueryRef.value = {
+        ...mockQueryRef.value,
+        results: {
+          exec: [
+            { result: 1, elements: [{ id: 1, from: 0, to: 0, values: [] }] },
+          ],
+        },
+        lastExecutedTab: "exec",
+      };
+      const wrapper = mountWithQueryId();
+      const instance = vi.mocked(ForceGraph3D).mock.results[0]?.value;
+      const onEngineStop = instance.onEngineStop.mock.calls[0]?.[0];
+      const printed = printElement();
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+        runFrames();
+      }
+      expect(rendererMock.render).not.toHaveBeenCalled();
+      // The fit after the layout settles is waited for too.
+      onEngineStop();
+      await vi.advanceTimersByTimeAsync(399);
+      expect(rendererMock.render).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await finish(printed);
+      expect(rendererMock.render).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event("afterprint"));
+
+      // Settled once, the next print does not wait.
+      onEngineStop();
+      // A point to turn around without all its coordinates.
+      instance.controls.mockReturnValueOnce({ target: {} });
+      await finish(printElement());
+      expect(rendererMock.render).toHaveBeenCalledTimes(2);
+      expect(instance.cameraPosition).toHaveBeenLastCalledWith(
+        { x: 5, y: 6, z: 7 },
+        { x: 0, y: 0, z: 0 },
+        0,
+      );
+      window.dispatchEvent(new Event("afterprint"));
+      wrapper.unmount();
+    });
+
+    it("prints a graph that does not settle after a while", async () => {
+      // Animation frames stay the test's own.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.mocked(convertElementsToGraphData).mockReturnValue({
+        nodes: [{ id: 1, values: [], rawValues: [], source: "query" }],
+        links: [],
+      });
+      const wrapper = mountWithQueryId();
+      // Controls without a point to turn around: the camera alone comes back.
+      vi.mocked(
+        ForceGraph3D,
+      ).mock.results[0]?.value.controls.mockReturnValueOnce({});
+      const printed = printElement();
+      // The page is drawn at the print width before the graph is prepared.
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+        runFrames();
+      }
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(rendererMock.render).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await finish(printed);
+      expect(rendererMock.render).toHaveBeenCalledOnce();
+      expect(
+        vi.mocked(ForceGraph3D).mock.results[0]?.value.cameraPosition,
+      ).toHaveBeenLastCalledWith({ x: 5, y: 6, z: 7 }, undefined, 0);
+      window.dispatchEvent(new Event("afterprint"));
+      wrapper.unmount();
+    });
+
+    it("takes a picture as the graph is for the browser's own print", async () => {
+      const wrapper = mountWithQueryId();
+      rendererMock.setClearColor.mockClear();
+      window.dispatchEvent(new Event("beforeprint"));
+      // On the print background, drawn before the picture.
+      expect(rendererMock.setClearColor).toHaveBeenCalledOnce();
+      expect(
+        rendererMock.setClearColor.mock.invocationCallOrder[0],
+      ).toBeLessThan(rendererMock.render.mock.invocationCallOrder[0]!);
+      // In place at once: the print is laid out before the next update.
+      expect(picture(wrapper).attributes("data-taken")).toBe("");
+      window.dispatchEvent(new Event("beforeprint"));
+      expect(rendererMock.render).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event("afterprint"));
+      wrapper.unmount();
+      // Gone with the graph.
+      window.dispatchEvent(new Event("beforeprint"));
+      expect(rendererMock.render).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event("afterprint"));
     });
   });
 });

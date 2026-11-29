@@ -135,16 +135,17 @@ const loadDashboard = async (key: DashboardKey): Promise<OpenDashboard> => {
 
 /**
  * Creates a dashboard owned by the current user or, by the server admin in
- * the admin view, by `owner`.
+ * the admin view, by `owner`; with `document`, an imported one.
  */
 const createDashboard = async (
   name: string,
   owner?: string,
+  document: DashboardDocument = emptyDocument(),
 ): Promise<DashboardKey> => {
   checkClient(client);
   const forOwner = adminMode() && owner !== undefined;
   const key = { owner: forOwner ? owner : (username.value ?? ""), name };
-  const body = { config: serializeDocument(emptyDocument()) };
+  const body = { config: serializeDocument(document) };
   if (forOwner) await client.value.admin_dashboard_add({ ...key, ...body });
   else await client.value.dashboard_add({ ...key, ...body });
   await fetchDashboards();

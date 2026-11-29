@@ -44,6 +44,7 @@ vi.mock("@agdb-studio/query/src/components/results/QueryResults.vue", () => ({
       keepView: Boolean,
       compact: Boolean,
       toolbarTo: Object,
+      printTarget: Object,
       collapseViews: Boolean,
     },
     template: '<div class="results" />',
@@ -51,6 +52,7 @@ vi.mock("@agdb-studio/query/src/components/results/QueryResults.vue", () => ({
 }));
 
 import DashboardWidget from "./DashboardWidget.vue";
+import { printElement } from "@agdb-studio/common/src/composables/print/print";
 import { createWidget } from "../utils/dashboardDocument";
 
 const stubs = {
@@ -89,6 +91,24 @@ describe("DashboardWidget", () => {
     data.shownWidget.mockReset();
     observer.callback = undefined;
     size.width = 0;
+  });
+
+  it("shows the query results off screen for a print", async () => {
+    window.print = vi.fn();
+    const wrapper = mountWidget({});
+    await printElement();
+    expect(wrapper.find(".results").exists()).toBe(true);
+    window.dispatchEvent(new Event("afterprint"));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".results").exists()).toBe(false);
+  });
+
+  it("leaves its results off screen for the print of another part", async () => {
+    window.print = vi.fn();
+    const wrapper = mountWidget({});
+    await printElement(document.createElement("div"));
+    expect(wrapper.find(".results").exists()).toBe(false);
+    window.dispatchEvent(new Event("afterprint"));
   });
 
   it("shows the query results only while on screen", async () => {
@@ -212,6 +232,8 @@ describe("DashboardWidget", () => {
     expect(results.props("toolbarTo")).toBe(
       wrapper.find("header .results-controls").element,
     );
+    // Its print button prints the whole widget, header included.
+    expect(results.props("printTarget")).toBe(wrapper.element);
     wrapper.unmount();
   });
 
@@ -233,6 +255,23 @@ describe("DashboardWidget", () => {
     expect(await collapsed(600)).toBe(false);
     // Not measured yet (e.g. hidden): the full controls.
     expect(await collapsed(0)).toBe(false);
+  });
+
+  it("shows the database and the summary in a narrow widget's print", async () => {
+    window.print = vi.fn();
+    size.width = 320;
+    const wrapper = mountWidget({});
+    observer.callback?.([{ isIntersecting: true }]);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.classes("narrow")).toBe(true);
+    const printed = printElement();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.classes("narrow")).toBe(false);
+    await printed;
+    window.dispatchEvent(new Event("afterprint"));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.classes("narrow")).toBe(true);
+    wrapper.unmount();
   });
 
   it("does not repeat the database next to a title naming it", () => {

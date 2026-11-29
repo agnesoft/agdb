@@ -11,7 +11,10 @@ export const PRINT_THEME_CLASS = "print-theme";
 export type PrintPreparer = () => Promise<void> | void;
 
 /** Each preparer, with the part of the page it gets ready. */
-const preparers = new Map<PrintPreparer, () => HTMLElement | null | undefined>();
+const preparers = new Map<
+  PrintPreparer,
+  () => HTMLElement | null | undefined
+>();
 
 /** A print button is getting the page ready or printing it. */
 const printingRef = ref(false);

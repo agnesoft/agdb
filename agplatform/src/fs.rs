@@ -2378,7 +2378,7 @@ impl Fs for FsImpl {
         let synced = std::fs::File::open(&path).and_then(|dir| dir.sync_all());
         // WHY: Windows cannot open a directory through std, NTFS journals its metadata.
         #[cfg(windows)]
-        let synced = Ok(());
+        let synced: std::io::Result<()> = Ok(());
 
         synced.map_err(fs_error_at(&path))
     }

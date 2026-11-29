@@ -54,14 +54,14 @@ macro_rules! each_persistent_db {
     }};
 }
 
-pub struct TestDb<S: StorageData = FileStorageMemoryMapped> {
+pub struct TestDb<S: StorageData> {
     // WHY: declared first so the database is closed before its files are removed (Windows).
     pub db: DbImpl<S>,
     test_file: TestFile,
 }
 
 #[allow(dead_code)]
-impl TestDb {
+impl TestDb<FileStorageMemoryMapped> {
     #[track_caller]
     pub fn new() -> Self {
         Self::on_backend()

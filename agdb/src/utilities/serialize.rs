@@ -602,7 +602,10 @@ mod tests {
             #[test]
             fn serialize_string_should_prefix_length() {
                 assert_eq!("".to_string().serialize(), vec![0; 8]);
-                assert_eq!("ab".to_string().serialize(), string_bytes(2, b"ab"));
+                assert_eq!(
+                    "ab".to_string().serialize(),
+                    string_bytes(2, "ab".as_bytes())
+                );
             }
 
             #[test]
@@ -705,7 +708,7 @@ mod tests {
             fn serialize_tuple_should_concatenate_both_values() {
                 assert_eq!(
                     ("a".to_string(), 5_u64).serialize(),
-                    [string_bytes(1, b"a"), 5_u64.serialize()].concat()
+                    [string_bytes(1, "a".as_bytes()), 5_u64.serialize()].concat()
                 );
             }
 
@@ -749,7 +752,9 @@ mod tests {
             fn serialize_path_buf_non_utf8_should_be_lossy() {
                 use std::ffi::OsString;
                 use std::os::unix::ffi::OsStringExt;
-                let path = PathBuf::from(OsString::from_vec(vec![b'a', 0xFF, b'b']));
+                let path = PathBuf::from(OsString::from_vec(
+                    "a".bytes().chain([0xFF]).chain("b".bytes()).collect(),
+                ));
 
                 let restored = PathBuf::deserialize(&path.serialize()).unwrap();
 
@@ -937,7 +942,7 @@ mod tests {
                     9,
                 ] {
                     assert_eq!(
-                        String::deserialize(&string_bytes(len, b"abc")),
+                        String::deserialize(&string_bytes(len, "abc".as_bytes())),
                         Err(out_of_bounds("String deserialization error")),
                         "len {len}"
                     );
@@ -947,7 +952,7 @@ mod tests {
             #[test]
             fn deserialize_string_zero_length_should_be_empty() {
                 assert_eq!(
-                    String::deserialize(&string_bytes(0, b"ignored")),
+                    String::deserialize(&string_bytes(0, "ignored".as_bytes())),
                     Ok(String::new())
                 );
             }
@@ -968,7 +973,7 @@ mod tests {
             fn deserialize_bytes_huge_length_should_fail_without_overflow() {
                 for len in [u64::MAX, u64::MAX - 7, u64::MAX - 8, 1 << 63, 4] {
                     assert_eq!(
-                        Vec::<u8>::deserialize(&string_bytes(len, b"abc")),
+                        Vec::<u8>::deserialize(&string_bytes(len, "abc".as_bytes())),
                         Err(out_of_bounds("Vec<u8> deserialization error")),
                         "len {len}"
                     );
@@ -1062,7 +1067,7 @@ mod tests {
 
             #[test]
             fn deserialize_tuple_should_report_failing_member() {
-                let bytes = string_bytes(1, b"a");
+                let bytes = string_bytes(1, "a".as_bytes());
 
                 assert_eq!(
                     <(String, u64)>::deserialize(&bytes),

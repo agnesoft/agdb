@@ -2869,7 +2869,9 @@ mod tests {
                     use std::ffi::OsString;
                     use std::os::unix::ffi::OsStringExt;
 
-                    let path = PathBuf::from(OsString::from_vec(b"/a\xFFb".to_vec()));
+                    let path = PathBuf::from(OsString::from_vec(
+                        "/a".bytes().chain([0xFF]).chain("b".bytes()).collect(),
+                    ));
 
                     assert_eq!(DbValue::from(&path), DbValue::from("/a\u{FFFD}b"));
                     assert_eq!(DbValue::from(path), DbValue::from("/a\u{FFFD}b"));
@@ -3105,8 +3107,11 @@ mod tests {
 
                 #[test]
                 fn fmt_should_print_scalars() {
-                    assert_eq!(DbValue::Bytes(b"hi".to_vec()).to_string(), "hi");
-                    assert_eq!(DbValue::Bytes(vec![0xFF, b'a']).to_string(), "\u{FFFD}a");
+                    assert_eq!(DbValue::Bytes("hi".as_bytes().to_vec()).to_string(), "hi");
+                    assert_eq!(
+                        DbValue::Bytes([0xFF].into_iter().chain("a".bytes()).collect()).to_string(),
+                        "\u{FFFD}a"
+                    );
                     assert_eq!(DbValue::Bytes(vec![]).to_string(), "");
                     assert_eq!(DbValue::I64(i64::MIN).to_string(), i64::MIN.to_string());
                     assert_eq!(DbValue::U64(u64::MAX).to_string(), u64::MAX.to_string());
@@ -3215,13 +3220,13 @@ mod tests {
                     assert_eq!(floats(&[1.5]).stable_hash(), 0x30a5_3008_47b9_284c);
                     assert_eq!(strings(&["a", "bc"]).stable_hash(), 0xf0b8_9c03_e7b0_3a69);
                     assert_eq!(
-                        DbValue::Bytes(b"a".to_vec()).stable_hash(),
+                        DbValue::Bytes("a".as_bytes().to_vec()).stable_hash(),
                         0x7fb9_150e_5f1b_3601
                     );
                     assert_eq!(
                         nested(vec![
                             DbValue::I64(1),
-                            DbValue::Bytes(b"a".to_vec()),
+                            DbValue::Bytes("a".as_bytes().to_vec()),
                             DbValue::None
                         ])
                         .stable_hash(),

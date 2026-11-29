@@ -1069,7 +1069,13 @@ mod tests {
 
                 let err = modify(&db).unwrap_err();
 
-                assert_eq!(err.description, "[Fs] simulated Write failure: /db");
+                assert_eq!(
+                    err.description,
+                    format!(
+                        "[Fs] simulated Write failure: {}",
+                        platform.fs.canonicalize(NAME).unwrap().display()
+                    )
+                );
                 assert!(!poisoned(&db));
                 assert_eq!(value(&db), "original".into());
                 modify(&db).unwrap();
@@ -1985,7 +1991,7 @@ mod tests {
             use super::*;
 
             fn missing() -> String {
-                format!("{}/missing/restore.agdb", env!("CARGO_MANIFEST_DIR"))
+                "./db_rs-restore-missing-dir/restore.agdb".to_string()
             }
 
             fn garbage(name: &str) -> TestFile {

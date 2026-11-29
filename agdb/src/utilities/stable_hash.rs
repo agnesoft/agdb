@@ -171,19 +171,16 @@ mod tests {
 
             #[test]
             fn stable_hash_bytes_should_match_pinned_values() {
-                assert_eq!(b"".as_slice().stable_hash(), 0);
-                assert_eq!(b"a".as_slice().stable_hash(), 0x7fb9150e5f1b3601);
-                assert_eq!(b"12345678".as_slice().stable_hash(), 0x2261345ac88ecb59);
-                assert_eq!(b"123456789".as_slice().stable_hash(), 0xa94f72bccecbea78);
+                assert_eq!("".as_bytes().stable_hash(), 0);
+                assert_eq!("a".as_bytes().stable_hash(), 0x7fb9150e5f1b3601);
+                assert_eq!("12345678".as_bytes().stable_hash(), 0x2261345ac88ecb59);
+                assert_eq!("123456789".as_bytes().stable_hash(), 0xa94f72bccecbea78);
             }
 
             #[test]
             fn stable_hash_bytes_should_include_length_for_zero_padding() {
-                assert_ne!(
-                    b"a".as_slice().stable_hash(),
-                    b"a\0".as_slice().stable_hash()
-                );
-                assert_ne!(b"".as_slice().stable_hash(), b"\0".as_slice().stable_hash());
+                assert_ne!("a".as_bytes().stable_hash(), "a\0".as_bytes().stable_hash());
+                assert_ne!("".as_bytes().stable_hash(), "\0".as_bytes().stable_hash());
             }
 
             #[test]

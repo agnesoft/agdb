@@ -898,7 +898,9 @@ mod tests {
 
             #[test]
             fn compare_distance_should_decide_whether_to_continue_the_search() {
-                use CountComparison::*;
+                use CountComparison::{
+                    Equal, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual, NotEqual,
+                };
 
                 assert_eq!(Equal(2).compare_distance(3), Stop(false));
                 assert_eq!(Equal(2).compare_distance(2), Stop(true));
@@ -922,7 +924,9 @@ mod tests {
 
             #[test]
             fn compare_distance_at_bounds_should_not_overflow() {
-                use CountComparison::*;
+                use CountComparison::{
+                    Equal, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual,
+                };
 
                 assert_eq!(LessThan(0).compare_distance(0), Stop(false));
                 assert_eq!(LessThanOrEqual(0).compare_distance(0), Continue(true));
@@ -944,7 +948,9 @@ mod tests {
 
             #[test]
             fn compare_should_apply_the_operator() {
-                use CountComparison::*;
+                use CountComparison::{
+                    Equal, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual, NotEqual,
+                };
 
                 for (comparison, below, equal, above) in [
                     (Equal(2), false, true, false),
@@ -962,7 +968,9 @@ mod tests {
 
             #[test]
             fn compare_at_bounds_should_not_overflow() {
-                use CountComparison::*;
+                use CountComparison::{
+                    Equal, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual, NotEqual,
+                };
 
                 assert!(LessThan(1).compare(0));
                 assert!(!LessThan(0).compare(0));

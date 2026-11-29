@@ -469,7 +469,10 @@ mod tests {
 
             #[test]
             fn search_builder_output_should_match_the_struct_built_query() {
-                use crate::query::query_condition::*;
+                use crate::query::query_condition::{
+                    Comparison, CountComparison, KeyValueComparison, QueryCondition,
+                    QueryConditionData, QueryConditionLogic, QueryConditionModifier,
+                };
 
                 let condition = |logic, modifier, data| QueryCondition {
                     logic,

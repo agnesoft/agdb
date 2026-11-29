@@ -6,13 +6,14 @@ use agdb::DbId;
 use agdb::DbKeyOrder;
 use agdb::DbType;
 use agdb::DbValue;
+use agdb::FileStorageMemoryMapped;
 use agdb::KeyValueComparison;
 use agdb::QueryBuilder;
 use agdb::QueryConditionData;
 use test_db::TestDb;
 
 #[track_caller]
-fn create_db() -> TestDb {
+fn create_db() -> TestDb<FileStorageMemoryMapped> {
     let db = TestDb::new();
     //1, 2, 3
     db.exec_mut(

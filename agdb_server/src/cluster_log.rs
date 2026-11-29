@@ -21,6 +21,7 @@ const COMMITTED: &str = "committed";
 const INDEX: &str = "index";
 const LOG_FAILED: &str = "log_failed";
 const TERM: &str = "term";
+const CURRENT_TERM: &str = "current_term";
 
 pub(crate) const CLUSTER_LOG_FILE: &str = "agdb_server.log";
 
@@ -141,6 +142,28 @@ impl ClusterLog {
 
             Ok((0, 0, 0))
         })
+    }
+
+    /// The term this node took part in, 0 in a log stored before it was kept.
+    pub(crate) async fn current_term(&self) -> ServerResult<u64> {
+        Ok(self
+            .0
+            .exec(QueryBuilder::select().ids(CLUSTER_LOG).query())?
+            .elements
+            .first()
+            .and_then(|e| e.values.iter().find(|kv| kv.key == CURRENT_TERM.into()))
+            .and_then(|kv| kv.value.to_u64().ok())
+            .unwrap_or(0))
+    }
+
+    pub(crate) async fn set_current_term(&self, term: u64) -> ServerResult<()> {
+        self.0.exec_mut(
+            QueryBuilder::insert()
+                .values([[(CURRENT_TERM, term).into()]])
+                .ids(CLUSTER_LOG)
+                .query(),
+        )?;
+        Ok(())
     }
 
     pub(crate) async fn log_committed(&self, log_id: DbId) -> ServerResult<()> {
@@ -920,6 +943,36 @@ mod tests {
 
         let failed = cluster_log.failed_indices().await?;
         assert_eq!(failed, vec![1]);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn current_term_is_zero_in_a_log_stored_before_it_was_kept() -> ServerResult<()> {
+        let (config, _directory) = test_config("current_term_legacy");
+        let cluster_log = crate::cluster_log::new(&config).await?;
+        cluster_log.append_log(&test_log(1, 3, "entry")).await?;
+
+        assert_eq!(cluster_log.current_term().await?, 0);
+        assert_eq!(cluster_log.cluster_log().await?, (1, 3, 0));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn current_term_survives_reopen_and_leaves_the_log_untouched() -> ServerResult<()> {
+        let (config, _directory) = test_config("current_term_reopen");
+        let cluster_log = crate::cluster_log::new(&config).await?;
+        cluster_log.append_log(&test_log(1, 3, "entry")).await?;
+        cluster_log.set_current_term(5).await?;
+        cluster_log.set_current_term(6).await?;
+        drop(cluster_log);
+
+        let cluster_log = crate::cluster_log::new(&config).await?;
+
+        assert_eq!(cluster_log.current_term().await?, 6);
+        assert_eq!(cluster_log.cluster_log().await?, (1, 3, 0));
+        assert!(cluster_log.failed_indices().await?.is_empty());
 
         Ok(())
     }

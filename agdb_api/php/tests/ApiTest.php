@@ -3,7 +3,7 @@
 
 namespace Agnesoft\AgdbApi;
 
-require_once __DIR__ . '/test_server.php';
+require_once __DIR__ . "/test_server.php";
 
 /**
  * @template E of \Throwable
@@ -22,173 +22,293 @@ function unwrap_err(callable $call, string $error): \Throwable
         throw $e;
     }
 
-    throw new \RuntimeException('called `Result::unwrap_err()` on an `Ok` value');
+    throw new \RuntimeException(
+        "called `Result::unwrap_err()` on an `Ok` value"
+    );
 }
 
-final class ApiTest extends \PHPUnit\Framework\TestCase {
-    public function testAdminDashboardTestNonAdmin(): void {
+final class ApiTest extends \PHPUnit\Framework\TestCase
+{
+    public function testAdminDashboardTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->user_login('admin', 'admin');
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->user_login("admin", "admin");
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_dashboard_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_dashboard_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_dashboard_user_add($owner, 'ops', $user, DbUserRole::Read), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_dashboard_user_add(
+                $owner,
+                "ops",
+                $user,
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_2);
     }
 
-    public function testAdminDashboardTestListGetSave(): void {
+    public function testAdminDashboardTestListGetSave(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->user_login('admin', 'admin');
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->user_login("admin", "admin");
         $tuple1 = $server->api->admin_dashboard_list();
         $status = $tuple1[0];
         $list = $tuple1[1];
         $this->assertEquals(200, $status);
-        $listed = (array_values(array_filter($list, fn($d) => ($d->owner === $owner) && ($d->name === 'ops')))[0] ?? throw new \RuntimeException('the dashboard is listed'));
+        $listed =
+            array_values(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner === $owner && $d->name === "ops"
+                )
+            )[0] ?? throw new \RuntimeException("the dashboard is listed");
         $this->assertEquals(DbUserRole::Admin, $listed->role);
         $this->assertTrue(!$listed->public);
         $this->assertTrue($listed->member);
-        $status_2 = $server->api->admin_dashboard_save($owner, 'ops', '{"v":1}');
+        $status_2 = $server->api->admin_dashboard_save(
+            $owner,
+            "ops",
+            '{"v":1}'
+        );
         $this->assertEquals(201, $status_2);
-        $tuple2 = $server->api->admin_dashboard_get($owner, 'ops');
+        $tuple2 = $server->api->admin_dashboard_get($owner, "ops");
         $dashboard = $tuple2[1];
         $this->assertEquals('{"v":1}', $dashboard->config);
         $this->assertEquals(DbUserRole::Admin, $dashboard->role);
         $this->assertTrue(!$dashboard->public);
-        $status_3 = unwrap_err(fn() => $server->api->admin_dashboard_get($owner, 'missing'), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->admin_dashboard_get($owner, "missing"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_3);
-        $status_4 = unwrap_err(fn() => $server->api->admin_dashboard_save($owner, 'missing', '{}'), AgdbApiError::class)->status;
+        $status_4 = unwrap_err(
+            fn() => $server->api->admin_dashboard_save($owner, "missing", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_4);
     }
 
-    public function testAdminDashboardTestAdd(): void {
+    public function testAdminDashboardTestAdd(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->user_login('admin', 'admin');
-        $status = $server->api->admin_dashboard_add($owner, 'added', '{}');
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->user_login("admin", "admin");
+        $status = $server->api->admin_dashboard_add($owner, "added", "{}");
         $this->assertEquals(201, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_dashboard_add($owner, 'added', '{}'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_dashboard_add($owner, "added", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(409, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->admin_dashboard_add('missing_user', 'added', '{}'), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->admin_dashboard_add(
+                "missing_user",
+                "added",
+                "{}"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_3);
         $server->api->user_login($owner, $owner);
-        $tuple1 = $server->api->dashboard_get($owner, 'added');
+        $tuple1 = $server->api->dashboard_get($owner, "added");
         $dashboard = $tuple1[1];
         $this->assertEquals(DbUserRole::Admin, $dashboard->role);
     }
 
-    public function testAdminDashboardTestRenameRemove(): void {
+    public function testAdminDashboardTestRenameRemove(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->user_login('admin', 'admin');
-        $status = $server->api->admin_dashboard_rename($owner, 'ops', 'sales');
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->user_login("admin", "admin");
+        $status = $server->api->admin_dashboard_rename($owner, "ops", "sales");
         $this->assertEquals(201, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_dashboard_rename($owner, 'missing', 'x'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_dashboard_rename(
+                $owner,
+                "missing",
+                "x"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
-        $status_3 = $server->api->admin_dashboard_remove($owner, 'sales');
+        $status_3 = $server->api->admin_dashboard_remove($owner, "sales");
         $this->assertEquals(204, $status_3);
         $server->api->user_login($owner, $owner);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $this->assertTrue(!count(array_filter($list, fn($d) => $d->owner === $owner)) > 0);
+        $this->assertTrue(
+            !count(array_filter($list, fn($d) => $d->owner === $owner)) > 0
+        );
     }
 
-    public function testAdminDashboardTestPublic(): void {
+    public function testAdminDashboardTestPublic(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $viewer = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($viewer, $viewer);
-        $server->api->admin_dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->admin_dashboard_public($owner, 'ops', true);
+        $server->api->admin_dashboard_add($owner, "ops", "{}");
+        $status = $server->api->admin_dashboard_public($owner, "ops", true);
         $this->assertEquals(201, $status);
-        $tuple1 = $server->api->admin_dashboard_get($owner, 'ops');
+        $tuple1 = $server->api->admin_dashboard_get($owner, "ops");
         $dashboard = $tuple1[1];
         $this->assertTrue($dashboard->public);
         $server->api->user_login($viewer, $viewer);
         $tuple2 = $server->api->dashboard_list();
         $list = $tuple2[1];
-        $this->assertTrue(count(array_filter($list, fn($d) => ($d->owner === $owner) && ($d->name === 'ops'))) > 0);
-        $this->assertTrue(count(array_filter($list, fn($d) => ($d->owner !== $owner) || ($d->name === 'ops'))) === count($list));
-        $server->api->user_login('admin', 'admin');
-        $server->api->admin_dashboard_public($owner, 'ops', false);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner === $owner && $d->name === "ops"
+                )
+            ) > 0
+        );
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner !== $owner || $d->name === "ops"
+                )
+            ) === count($list)
+        );
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_dashboard_public($owner, "ops", false);
         $server->api->user_login($viewer, $viewer);
         $tuple3 = $server->api->dashboard_list();
         $list_2 = $tuple3[1];
-        $this->assertTrue(!count(array_filter($list_2, fn($d) => $d->owner === $owner)) > 0);
+        $this->assertTrue(
+            !count(array_filter($list_2, fn($d) => $d->owner === $owner)) > 0
+        );
     }
 
-    public function testAdminDashboardTestUsers(): void {
+    public function testAdminDashboardTestUsers(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->user_login('admin', 'admin');
-        $status = $server->api->admin_dashboard_user_add($owner, 'ops', $user, DbUserRole::Write);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->user_login("admin", "admin");
+        $status = $server->api->admin_dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
-        $tuple1 = $server->api->admin_dashboard_user_list($owner, 'ops');
+        $tuple1 = $server->api->admin_dashboard_user_list($owner, "ops");
         $users = $tuple1[1];
         $this->assertEquals(2, count($users));
-        $this->assertTrue(count(array_filter($users, fn($u) => ($u->username === $user) && ($u->role === DbUserRole::Write))) > 0);
-        $status_2 = unwrap_err(fn() => $server->api->admin_dashboard_user_add($owner, 'ops', $owner, DbUserRole::Read), AgdbApiError::class)->status;
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $users,
+                    fn($u) => $u->username === $user &&
+                        $u->role === DbUserRole::Write
+                )
+            ) > 0
+        );
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_dashboard_user_add(
+                $owner,
+                "ops",
+                $owner,
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->admin_dashboard_user_remove($owner, 'ops', $owner), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->admin_dashboard_user_remove(
+                $owner,
+                "ops",
+                $owner
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_3);
-        $status_4 = unwrap_err(fn() => $server->api->admin_dashboard_user_add($owner, 'ops', 'missing_user', DbUserRole::Read), AgdbApiError::class)->status;
+        $status_4 = unwrap_err(
+            fn() => $server->api->admin_dashboard_user_add(
+                $owner,
+                "ops",
+                "missing_user",
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_4);
-        $status_5 = $server->api->admin_dashboard_user_remove($owner, 'ops', $user);
+        $status_5 = $server->api->admin_dashboard_user_remove(
+            $owner,
+            "ops",
+            $user
+        );
         $this->assertEquals(204, $status_5);
-        $tuple2 = $server->api->admin_dashboard_user_list($owner, 'ops');
+        $tuple2 = $server->api->admin_dashboard_user_list($owner, "ops");
         $users_2 = $tuple2[1];
         $this->assertEquals(1, count($users_2));
     }
 
-    public function testAdminDbAddTestAdd(): void {
+    public function testAdminDbAddTestAdd(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $status = $server->api->admin_db_add($owner, $db, DbKind::File);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->admin_db_list()[1], fn($d) => ($d->owner === $owner) && ($d->db === $db))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->owner === $owner && $d->db === $db
+                )
+            ) > 0
+        );
     }
 
-    public function testAdminDbAddTestAddSameNameWithPreviousBackup(): void {
+    public function testAdminDbAddTestAddSameNameWithPreviousBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $status = $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $this->assertEquals(201, $status);
@@ -201,70 +321,98 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $list[0]->backup);
     }
 
-    public function testAdminDbAddTestDbAlreadyExists(): void {
+    public function testAdminDbAddTestDbAlreadyExists(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $status = $server->api->admin_db_add($owner, $db, DbKind::File);
         $this->assertEquals(201, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_db_add($owner, $db, DbKind::File), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_db_add($owner, $db, DbKind::File),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status_2);
     }
 
-    public function testAdminDbAddTestUserNotFound(): void {
+    public function testAdminDbAddTestUserNotFound(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_add('owner', 'db', DbKind::Mapped), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_add("owner", "db", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbAddTestNonAdmin(): void {
+    public function testAdminDbAddTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_add($owner, $db, DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_add($owner, $db, DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbAddTestNoToken(): void {
+    public function testAdminDbAddTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_add('owner', 'db', DbKind::Memory), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_add("owner", "db", DbKind::Memory),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbAuditTestAdminAudit(): void {
+    public function testAdminDbAuditTestAdminAudit(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->values([[into_DbKeyValue(['key', 1.1])]])->query(), QueryBuilder::select()->ids(':0')->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("root")
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+            QueryBuilder::select()->ids(":0")->query(),
+        ];
         $server->api->db_exec_mut($owner, $db, $queries);
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $tuple1 = $server->api->admin_db_audit($owner, $db);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
         $this->assertEquals($owner, $results[0]->username);
-        $this->assertEquals(array_splice($queries, 0, 1)[0], $results[0]->query);
+        $this->assertEquals(
+            array_splice($queries, 0, 1)[0],
+            $results[0]->query
+        );
     }
 
-    public function testAdminDbAuditTestAdminAuditDbEmpty(): void {
+    public function testAdminDbAuditTestAdminAuditDbEmpty(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $tuple1 = $server->api->admin_db_audit($owner, $db);
         $status = $tuple1[0];
         $results = $tuple1[1];
@@ -272,161 +420,261 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals([], $results);
     }
 
-    public function testAdminDbAuditTestNonAdmin(): void {
+    public function testAdminDbAuditTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_audit('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_audit("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbAuditTestAuditNoToken(): void {
+    public function testAdminDbAuditTestAuditNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_audit('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_audit("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbAuditTrimTestAuditTrimDbNotFound(): void {
+    public function testAdminDbAuditTrimTestAuditTrimDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_audit_trim($owner, 'missing_db', 1), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_audit_trim($owner, "missing_db", 1),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbAuditTrimTestAuditTrimNonAdmin(): void {
+    public function testAdminDbAuditTrimTestAuditTrimNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_audit_trim($owner, 'db', 1), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_audit_trim($owner, "db", 1),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbAuditTrimTestAuditTrimNoToken(): void {
+    public function testAdminDbAuditTrimTestAuditTrimNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_audit_trim('owner', 'db', 1), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_audit_trim("owner", "db", 1),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbBackupRestoreTestBackupOverwrite(): void {
+    public function testAdminDbBackupRestoreTestBackupOverwrite(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->admin_db_exec_mut($owner, $db, $queries);
         $status = $server->api->admin_db_backup($owner, $db);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->admin_db_list()[1], fn($d) => (($d->owner === $owner) && ($d->db === $db)) && ($d->backup !== 0))) > 0);
-        $queries_2 = [QueryBuilder::remove()->ids('root')->query()];
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->owner === $owner &&
+                        $d->db === $db &&
+                        $d->backup !== 0
+                )
+            ) > 0
+        );
+        $queries_2 = [QueryBuilder::remove()->ids("root")->query()];
         $server->api->admin_db_exec_mut($owner, $db, $queries_2);
         $status_2 = $server->api->admin_db_backup($owner, $db);
         $this->assertEquals(201, $status_2);
-        $this->assertTrue(count(array_filter($server->api->admin_db_list()[1], fn($d) => (($d->owner === $owner) && ($d->db === $db)) && ($d->backup !== 0))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->owner === $owner &&
+                        $d->db === $db &&
+                        $d->backup !== 0
+                )
+            ) > 0
+        );
         $status_3 = $server->api->admin_db_restore($owner, $db);
         $this->assertEquals(201, $status_3);
-        $queries_3 = [QueryBuilder::select()->ids('root')->query()];
-        $results = unwrap_err(fn() => $server->api->admin_db_exec($owner, $db, $queries_3), AgdbApiError::class)->description;
+        $queries_3 = [QueryBuilder::select()->ids("root")->query()];
+        $results = unwrap_err(
+            fn() => $server->api->admin_db_exec($owner, $db, $queries_3),
+            AgdbApiError::class
+        )->description;
         $this->assertEquals('Alias \'root\' not found', $results);
     }
 
-    public function testAdminDbBackupRestoreTestBackupOfBackup(): void {
+    public function testAdminDbBackupRestoreTestBackupOfBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->admin_db_exec_mut($owner, $db, $queries);
         $status = $server->api->admin_db_backup($owner, $db);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->admin_db_list()[1], fn($d) => (($d->owner === $owner) && ($d->db === $db)) && ($d->backup !== 0))) > 0);
-        $queries_2 = [QueryBuilder::remove()->ids('root')->query()];
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->owner === $owner &&
+                        $d->db === $db &&
+                        $d->backup !== 0
+                )
+            ) > 0
+        );
+        $queries_2 = [QueryBuilder::remove()->ids("root")->query()];
         $server->api->admin_db_exec_mut($owner, $db, $queries_2);
         $status_2 = $server->api->admin_db_restore($owner, $db);
         $this->assertEquals(201, $status_2);
         $status_3 = $server->api->admin_db_restore($owner, $db);
         $this->assertEquals(201, $status_3);
-        $queries_3 = [QueryBuilder::select()->ids('root')->query()];
+        $queries_3 = [QueryBuilder::select()->ids("root")->query()];
         $results = $server->api->admin_db_exec($owner, $db, $queries_3)[1];
         $this->assertEquals(1, $results[0]->result);
     }
 
-    public function testAdminDbBackupRestoreTestInMemory(): void {
+    public function testAdminDbBackupRestoreTestInMemory(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $status = $server->api->admin_db_backup($owner, $db);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->admin_db_list()[1], fn($d) => (($d->owner === $owner) && ($d->db === $db)) && ($d->backup !== 0))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->owner === $owner &&
+                        $d->db === $db &&
+                        $d->backup !== 0
+                )
+            ) > 0
+        );
         $status_2 = $server->api->admin_db_restore($owner, $db);
         $this->assertEquals(201, $status_2);
         $status_3 = $server->api->admin_db_rollback($owner, $db);
         $this->assertEquals(201, $status_3);
     }
 
-    public function testAdminDbBackupRestoreTestRestoreNoBackup(): void {
+    public function testAdminDbBackupRestoreTestRestoreNoBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->admin_db_restore($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_restore($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_db_rollback($owner, $db), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_db_rollback($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
     }
 
-    public function testAdminDbBackupRestoreTestNonAdmin(): void {
+    public function testAdminDbBackupRestoreTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_backup($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_backup($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_db_restore($owner, $db), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_db_restore($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->admin_db_rollback($owner, $db), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->admin_db_rollback($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_3);
     }
 
-    public function testAdminDbBackupRestoreTestNoToken(): void {
+    public function testAdminDbBackupRestoreTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_backup('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_backup("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_db_restore('owner', 'db'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_db_restore("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->admin_db_rollback('owner', 'db'), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->admin_db_rollback("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_3);
     }
 
-    public function testAdminDbClearTestClearBackup(): void {
+    public function testAdminDbClearTestClearBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
         $queries = [QueryBuilder::insert()->nodes()->count(1)->query()];
         $server->api->db_exec_mut($owner, $db, $queries);
         $server->api->db_backup($owner, $db);
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $tuple1 = $server->api->admin_db_clear($owner, $db, DbResource::Backup);
         $status = $tuple1[0];
         $db_2 = $tuple1[1];
@@ -434,28 +682,33 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $db_2->backup);
     }
 
-    public function testAdminDbClearTestClearAudit(): void {
+    public function testAdminDbClearTestClearAudit(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
         $queries = [QueryBuilder::insert()->nodes()->count(1)->query()];
         $server->api->db_exec_mut($owner, $db, $queries);
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $tuple1 = $server->api->admin_db_clear($owner, $db, DbResource::Audit);
         $status = $tuple1[0];
         $this->assertEquals(200, $status);
-        $this->assertEquals(0, count($server->api->admin_db_audit($owner, $db)[1]));
+        $this->assertEquals(
+            0,
+            count($server->api->admin_db_audit($owner, $db)[1])
+        );
     }
 
-    public function testAdminDbClearTestClearDb(): void {
+    public function testAdminDbClearTestClearDb(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -464,7 +717,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $tuple1 = $server->api->db_list();
         $list = $tuple1[1];
         $original_size = $list[0]->size;
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $tuple2 = $server->api->admin_db_clear($owner, $db, DbResource::Db);
         $status = $tuple2[0];
         $db_2 = $tuple2[1];
@@ -472,11 +725,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($db_2->size < $original_size);
     }
 
-    public function testAdminDbClearTestClearDbMemory(): void {
+    public function testAdminDbClearTestClearDbMemory(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
@@ -485,7 +739,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $tuple1 = $server->api->db_list();
         $list = $tuple1[1];
         $original_size = $list[0]->size;
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $tuple2 = $server->api->admin_db_clear($owner, $db, DbResource::Db);
         $status = $tuple2[0];
         $db_2 = $tuple2[1];
@@ -493,11 +747,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($db_2->size < $original_size);
     }
 
-    public function testAdminDbClearTestClearAll(): void {
+    public function testAdminDbClearTestClearAll(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -507,42 +762,58 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $list = $tuple1[1];
         $original_size = $list[0]->size;
         $server->api->db_backup($owner, $db);
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $tuple2 = $server->api->admin_db_clear($owner, $db, DbResource::All);
         $status = $tuple2[0];
         $database = $tuple2[1];
         $this->assertEquals(200, $status);
         $this->assertTrue($database->size < $original_size);
-        $this->assertEquals(0, count($server->api->admin_db_audit($owner, $db)[1]));
+        $this->assertEquals(
+            0,
+            count($server->api->admin_db_audit($owner, $db)[1])
+        );
         $this->assertEquals(0, $database->backup);
     }
 
-    public function testAdminDbClearTestNonAdmin(): void {
+    public function testAdminDbClearTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_db_clear($owner, $db, DbResource::All), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_clear($owner, $db, DbResource::All),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbClearTestNoToken(): void {
+    public function testAdminDbClearTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_clear('owner', 'db', DbResource::All), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_clear(
+                "owner",
+                "db",
+                DbResource::All
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbConvertTestMemoryToMapped(): void {
+    public function testAdminDbConvertTestMemoryToMapped(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $status = $server->api->admin_db_convert($owner, $db, DbKind::Mapped);
@@ -552,11 +823,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(DbKind::Mapped, $list[0]->db_type);
     }
 
-    public function testAdminDbConvertTestSameType(): void {
+    public function testAdminDbConvertTestSameType(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $status = $server->api->admin_db_convert($owner, $db, DbKind::Memory);
@@ -566,243 +838,406 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(DbKind::Memory, $list[0]->db_type);
     }
 
-    public function testAdminDbConvertTestNonAdmin(): void {
+    public function testAdminDbConvertTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_db_convert($user, 'db', DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_convert($user, "db", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbConvertTestNoToken(): void {
+    public function testAdminDbConvertTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_convert('owner', 'db', DbKind::Memory), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_convert(
+                "owner",
+                "db",
+                DbKind::Memory
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbCopyTestCopy(): void {
+    public function testAdminDbCopyTestCopy(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->admin_db_exec_mut($owner, $db, $queries);
         $status = $server->api->admin_db_copy($owner, $db, $owner, $db2);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->admin_db_list()[1], fn($d) => ($d->owner === $owner) && ($d->db === $db2))) > 0);
-        $queries_2 = [QueryBuilder::select()->ids('root')->query()];
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->owner === $owner && $d->db === $db2
+                )
+            ) > 0
+        );
+        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
         $results = $server->api->admin_db_exec($owner, $db2, $queries_2)[1];
         $this->assertEquals(1, count($results));
         $this->assertEquals(1, $results[0]->result);
-        $this->assertEquals([new DbElement(id: 1, from: 0, to: 0, values: [])], $results[0]->elements);
+        $this->assertEquals(
+            [new DbElement(id: 1, from: 0, to: 0, values: [])],
+            $results[0]->elements
+        );
     }
 
-    public function testAdminDbCopyTestCopyToDifferentUser(): void {
+    public function testAdminDbCopyTestCopyToDifferentUser(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $owner2 = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($owner2, $owner2);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->admin_db_exec_mut($owner, $db, $queries);
         $status = $server->api->admin_db_copy($owner, $db, $owner2, $db2);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->admin_db_list()[1], fn($d) => ($d->owner === $owner2) && ($d->db === $db2))) > 0);
-        $this->assertEquals(1, count($server->api->admin_db_audit($owner2, $db2)[1]));
-        $queries_2 = [QueryBuilder::select()->ids('root')->query()];
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->owner === $owner2 && $d->db === $db2
+                )
+            ) > 0
+        );
+        $this->assertEquals(
+            1,
+            count($server->api->admin_db_audit($owner2, $db2)[1])
+        );
+        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
         $results = $server->api->admin_db_exec($owner2, $db2, $queries_2)[1];
         $this->assertEquals(1, count($results));
         $this->assertEquals(1, $results[0]->result);
-        $this->assertEquals([new DbElement(id: 1, from: 0, to: 0, values: [])], $results[0]->elements);
-        $server->api->admin_db_exec_mut($owner2, $db2, [QueryBuilder::remove()->ids('root')->query()]);
-        $this->assertEquals(2, count($server->api->admin_db_audit($owner2, $db2)[1]));
+        $this->assertEquals(
+            [new DbElement(id: 1, from: 0, to: 0, values: [])],
+            $results[0]->elements
+        );
+        $server->api->admin_db_exec_mut($owner2, $db2, [
+            QueryBuilder::remove()->ids("root")->query(),
+        ]);
+        $this->assertEquals(
+            2,
+            count($server->api->admin_db_audit($owner2, $db2)[1])
+        );
     }
 
-    public function testAdminDbCopyTestCopyTargetExists(): void {
+    public function testAdminDbCopyTestCopyTargetExists(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->admin_db_add($owner, $db2, DbKind::Memory);
-        $status = unwrap_err(fn() => $server->api->admin_db_copy($owner, $db, $owner, $db2), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_copy($owner, $db, $owner, $db2),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status);
     }
 
-    public function testAdminDbCopyTestTargetSelf(): void {
+    public function testAdminDbCopyTestTargetSelf(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
-        $status = unwrap_err(fn() => $server->api->admin_db_copy($owner, $db, $owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_copy($owner, $db, $owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status);
     }
 
-    public function testAdminDbCopyTestInvalid(): void {
+    public function testAdminDbCopyTestInvalid(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::File);
-        $status = unwrap_err(fn() => $server->api->admin_db_copy($owner, $db, $owner, $owner . "/a\u{0}a"), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_copy(
+                $owner,
+                $db,
+                $owner,
+                $owner . "/a\u{0}a"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(467, $status);
     }
 
-    public function testAdminDbCopyTestDbNotFound(): void {
+    public function testAdminDbCopyTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_copy($owner, 'db', $owner, 'dbx'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_copy($owner, "db", $owner, "dbx"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbCopyTestNonAdmin(): void {
+    public function testAdminDbCopyTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_copy($owner, $db, $owner, $db2), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_copy($owner, $db, $owner, $db2),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbCopyTestNoToken(): void {
+    public function testAdminDbCopyTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_copy('owner', 'db', 'owner', 'dbx'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_copy("owner", "db", "owner", "dbx"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbDeleteTestDbNotFound(): void {
+    public function testAdminDbDeleteTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_delete($owner, 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_delete($owner, "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbDeleteTestUserNotFound(): void {
+    public function testAdminDbDeleteTestUserNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_delete($owner, $db), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_delete($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbDeleteTestNonAdmin(): void {
+    public function testAdminDbDeleteTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_delete($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_delete($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbDeleteTestNoToken(): void {
+    public function testAdminDbDeleteTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_delete('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_delete("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbExecTestReadWrite(): void {
+    public function testAdminDbExecTestReadWrite(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->values([[into_DbKeyValue(['key', 1.1])]])->query(), QueryBuilder::select()->ids('root')->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("root")
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+            QueryBuilder::select()->ids("root")->query(),
+        ];
         $tuple1 = $server->api->admin_db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $expected = [new QueryResult(result: 1, elements: [new DbElement(id: 1, from: 0, to: 0, values: [])]), new QueryResult(result: 1, elements: [new DbElement(id: 1, from: 0, to: 0, values: [into_DbKeyValue(['key', 1.1])])])];
+        $expected = [
+            new QueryResult(
+                result: 1,
+                elements: [new DbElement(id: 1, from: 0, to: 0, values: [])]
+            ),
+            new QueryResult(
+                result: 1,
+                elements: [
+                    new DbElement(
+                        id: 1,
+                        from: 0,
+                        to: 0,
+                        values: [into_DbKeyValue(["key", 1.1])]
+                    ),
+                ]
+            ),
+        ];
         $this->assertEquals($expected, $results);
     }
 
-    public function testAdminDbExecTestReadOnly(): void {
+    public function testAdminDbExecTestReadOnly(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->values([[into_DbKeyValue(['key', 1.1])]])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("root")
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+        ];
         $tuple1 = $server->api->admin_db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $this->assertEquals(200, $status);
-        $queries_2 = [QueryBuilder::select()->ids('root')->query()];
+        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
         $tuple2 = $server->api->admin_db_exec($owner, $db, $queries_2);
         $status_2 = $tuple2[0];
         $results = $tuple2[1];
         $this->assertEquals(200, $status_2);
-        $expected = [new QueryResult(result: 1, elements: [new DbElement(id: 1, from: 0, to: 0, values: [into_DbKeyValue(['key', 1.1])])])];
+        $expected = [
+            new QueryResult(
+                result: 1,
+                elements: [
+                    new DbElement(
+                        id: 1,
+                        from: 0,
+                        to: 0,
+                        values: [into_DbKeyValue(["key", 1.1])]
+                    ),
+                ]
+            ),
+        ];
         $this->assertEquals($expected, $results);
     }
 
-    public function testAdminDbExecTestQueryError(): void {
+    public function testAdminDbExecTestQueryError(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->values([[into_DbKeyValue(['key', 1.1])]])->query(), QueryBuilder::select()->ids('root')->query()];
-        $error = unwrap_err(fn() => $server->api->admin_db_exec_mut($owner, $db, $queries), AgdbApiError::class);
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+            QueryBuilder::select()->ids("root")->query(),
+        ];
+        $error = unwrap_err(
+            fn() => $server->api->admin_db_exec_mut($owner, $db, $queries),
+            AgdbApiError::class
+        );
         $this->assertEquals(470, $error->status);
         $this->assertEquals('Alias \'root\' not found', $error->description);
     }
 
-    public function testAdminDbExecTestDbNotFound(): void {
+    public function testAdminDbExecTestDbNotFound(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_exec('owner', 'db', []), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_exec("owner", "db", []),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbExecTestNonAdmin(): void {
+    public function testAdminDbExecTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_exec($owner, 'db', []), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_exec($owner, "db", []),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbExecTestNoToken(): void {
+    public function testAdminDbExecTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_exec('owner', 'db', []), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_exec("owner", "db", []),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbListTestDbList(): void {
+    public function testAdminDbListTestDbList(): void
+    {
         $server = TestServer::new();
         $owner1 = next_user_name();
         $owner2 = next_user_name();
         $db1 = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner1, $owner1);
         $server->api->admin_user_add($owner2, $owner2);
         $server->api->admin_db_add($owner1, $db1, DbKind::Memory);
@@ -811,23 +1246,28 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $status = $tuple1[0];
         $list = $tuple1[1];
         $this->assertEquals(200, $status);
-        $db1_entry = (array_values(array_filter($list, fn($d) => $d->db === $db1))[0] ?? throw new \RuntimeException('the database is listed'));
+        $db1_entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db1))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner1, $db1_entry->owner);
         $this->assertEquals(DbKind::Memory, $db1_entry->db_type);
         $this->assertEquals(DbUserRole::Admin, $db1_entry->role);
         $this->assertNotEquals(0, $db1_entry->created);
-        $db2_entry = (array_values(array_filter($list, fn($d) => $d->db === $db2))[0] ?? throw new \RuntimeException('the database is listed'));
+        $db2_entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db2))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner2, $db2_entry->owner);
         $this->assertEquals(DbKind::Memory, $db2_entry->db_type);
         $this->assertEquals(DbUserRole::Admin, $db2_entry->role);
         $this->assertNotEquals(0, $db2_entry->created);
     }
 
-    public function testAdminDbListTestWithBackup(): void {
+    public function testAdminDbListTestWithBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_backup($owner, $db);
@@ -835,36 +1275,67 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $status = $tuple1[0];
         $list = $tuple1[1];
         $this->assertEquals(200, $status);
-        $db_2 = (array_values(array_filter($list, fn($d) => ($d->db === $db) && ($d->owner === $owner)))[0] ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value'));
+        $db_2 =
+            array_values(
+                array_filter(
+                    $list,
+                    fn($d) => $d->db === $db && $d->owner === $owner
+                )
+            )[0] ??
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            );
         $this->assertNotEquals(0, $db_2->backup);
     }
 
-    public function testAdminDbListTestNonAdmin(): void {
+    public function testAdminDbListTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbListTestNoAdminToken(): void {
+    public function testAdminDbListTestNoAdminToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbOptimizeTestOptimize(): void {
+    public function testAdminDbOptimizeTestOptimize(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->count(100)->query(), QueryBuilder::remove()->search()->elements()->offset(50)->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->count(100)->query(),
+            QueryBuilder::remove()->search()->elements()->offset(50)->query(),
+        ];
         $server->api->admin_db_exec_mut($owner, $db, $queries);
-        $original_size = (array_values(array_filter($server->api->admin_db_list()[1], fn($d) => ($d->db === $db) && ($d->owner === $owner)))[0] ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value'))->size;
+        $original_size = (
+            array_values(
+                array_filter(
+                    $server->api->admin_db_list()[1],
+                    fn($d) => $d->db === $db && $d->owner === $owner
+                )
+            )[0] ??
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            )
+        )->size;
         $tuple1 = $server->api->admin_db_optimize($owner, $db);
         $status = $tuple1[0];
         $db_2 = $tuple1[1];
@@ -872,232 +1343,367 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($db_2->size < $original_size);
     }
 
-    public function testAdminDbOptimizeTestDbNotFound(): void {
+    public function testAdminDbOptimizeTestDbNotFound(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_optimize('owner', 'db'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_optimize("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbOptimizeTestNonAdmin(): void {
+    public function testAdminDbOptimizeTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_optimize($owner, 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_optimize($owner, "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbOptimizeTestNoToken(): void {
+    public function testAdminDbOptimizeTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_optimize('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_optimize("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbRemoveTestDbNotFound(): void {
+    public function testAdminDbRemoveTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_remove($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_remove($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbRemoveTestUserNotFound(): void {
+    public function testAdminDbRemoveTestUserNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_remove($owner, $db), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_remove($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbRemoveTestNonAdmin(): void {
+    public function testAdminDbRemoveTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_remove($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_remove($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbRemoveTestNoToken(): void {
+    public function testAdminDbRemoveTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_remove('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_remove("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbRenameTestUserNotFound(): void {
+    public function testAdminDbRenameTestUserNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->admin_db_rename($owner, $db, 'not_found', $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_rename(
+                $owner,
+                $db,
+                "not_found",
+                $db
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbRenameTestInvalid(): void {
+    public function testAdminDbRenameTestInvalid(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->admin_db_rename($owner, $db, $owner, "a\u{0}a"), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_rename(
+                $owner,
+                $db,
+                $owner,
+                "a\u{0}a"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(467, $status);
     }
 
-    public function testAdminDbRenameTestDbNotFound(): void {
+    public function testAdminDbRenameTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_rename($owner, 'db', $owner, 'dbx'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_rename($owner, "db", $owner, "dbx"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbRenameTestTargetSelf(): void {
+    public function testAdminDbRenameTestTargetSelf(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $status = $server->api->admin_db_rename($owner, $db, $owner, $db);
         $this->assertEquals(201, $status);
     }
 
-    public function testAdminDbRenameTestTargetExists(): void {
+    public function testAdminDbRenameTestTargetExists(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_add($owner, $db2, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->admin_db_rename($owner, $db, $owner, $db2), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_rename($owner, $db, $owner, $db2),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status);
     }
 
-    public function testAdminDbRenameTestNonAdmin(): void {
+    public function testAdminDbRenameTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_rename($owner, 'db', $owner, 'dbx'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_rename($owner, "db", $owner, "dbx"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbRenameTestNoToken(): void {
+    public function testAdminDbRenameTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_rename('owner', 'db', 'owner', 'dbx'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_rename(
+                "owner",
+                "db",
+                "owner",
+                "dbx"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbUserAddTestDbUserAdd(): void {
+    public function testAdminDbUserAddTestDbUserAdd(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
+        $status = $server->api->admin_db_user_add(
+            $owner,
+            $db,
+            $user,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $list = $server->api->db_list()[1];
         $this->assertEquals(1, count($list));
-        $entry = (array_values(array_filter($list, fn($d) => $d->db === $db))[0] ?? throw new \RuntimeException('the database is listed'));
+        $entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Write, $entry->role);
     }
 
-    public function testAdminDbUserAddTestChangeUserRole(): void {
+    public function testAdminDbUserAddTestChangeUserRole(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
+        $status = $server->api->admin_db_user_add(
+            $owner,
+            $db,
+            $user,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
-        $status_2 = $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Read);
+        $status_2 = $server->api->admin_db_user_add(
+            $owner,
+            $db,
+            $user,
+            DbUserRole::Read
+        );
         $this->assertEquals(201, $status_2);
         $server->api->user_login($user, $user);
         $list = $server->api->db_list()[1];
         $this->assertEquals(1, count($list));
-        $entry = (array_values(array_filter($list, fn($d) => $d->db === $db))[0] ?? throw new \RuntimeException('the database is listed'));
+        $entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Read, $entry->role);
     }
 
-    public function testAdminDbUserAddTestChangeOwnerRole(): void {
+    public function testAdminDbUserAddTestChangeOwnerRole(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_add($owner, $db, $owner, DbUserRole::Write), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_add(
+                $owner,
+                $db,
+                $owner,
+                DbUserRole::Write
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testAdminDbUserAddTestDbNotFound(): void {
+    public function testAdminDbUserAddTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_add($owner, 'db', $user, DbUserRole::Write), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_add(
+                $owner,
+                "db",
+                $user,
+                DbUserRole::Write
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbUserAddTestUserNotFound(): void {
+    public function testAdminDbUserAddTestUserNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_add($owner, $db, 'user', DbUserRole::Write), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_add(
+                $owner,
+                $db,
+                "user",
+                DbUserRole::Write
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbUserAddTestNonAdmin(): void {
+    public function testAdminDbUserAddTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_add($owner, 'db', 'user', DbUserRole::Write), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_add(
+                $owner,
+                "db",
+                "user",
+                DbUserRole::Write
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbUserAddTestNoToken(): void {
+    public function testAdminDbUserAddTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_user_add('owner', 'db', 'user', DbUserRole::Write), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_add(
+                "owner",
+                "db",
+                "user",
+                DbUserRole::Write
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbUserListTestList(): void {
+    public function testAdminDbUserListTestList(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
@@ -1105,42 +1711,66 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $tuple1 = $server->api->admin_db_user_list($owner, $db);
         $status = $tuple1[0];
         $list = $tuple1[1];
-        usort($list, fn($a, $b) => (fn($u) => $u->username)($a) <=> (fn($u) => $u->username)($b));
-        $expected = [new DbUser(username: $owner, role: DbUserRole::Admin), new DbUser(username: $user, role: DbUserRole::Write)];
-        usort($expected, fn($a, $b) => (fn($u) => $u->username)($a) <=> (fn($u) => $u->username)($b));
+        usort(
+            $list,
+            fn($a, $b) => (fn($u) => $u->username)($a) <=>
+                (fn($u) => $u->username)($b)
+        );
+        $expected = [
+            new DbUser(username: $owner, role: DbUserRole::Admin),
+            new DbUser(username: $user, role: DbUserRole::Write),
+        ];
+        usort(
+            $expected,
+            fn($a, $b) => (fn($u) => $u->username)($a) <=>
+                (fn($u) => $u->username)($b)
+        );
         $this->assertEquals(200, $status);
         $this->assertEquals($expected, $list);
     }
 
-    public function testAdminDbUserListTestDbNotFound(): void {
+    public function testAdminDbUserListTestDbNotFound(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_user_list('owner', 'db'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_list("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbUserListTestNonAdmin(): void {
+    public function testAdminDbUserListTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_list('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_list("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbUserListTestNoToken(): void {
+    public function testAdminDbUserListTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_user_list('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_list("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbUserRemoveTestRemove(): void {
+    public function testAdminDbUserRemoveTestRemove(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
@@ -1153,79 +1783,123 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(1, count($list_2));
     }
 
-    public function testAdminDbUserRemoveTestRemoveOwner(): void {
+    public function testAdminDbUserRemoveTestRemoveOwner(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_remove($owner, $db, $owner), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_remove($owner, $db, $owner),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testAdminDbUserRemoveTestDbNotFound(): void {
+    public function testAdminDbUserRemoveTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_remove($owner, 'db', 'user'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_remove($owner, "db", "user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbUserRemoveTestUserNotFound(): void {
+    public function testAdminDbUserRemoveTestUserNotFound(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_db_user_remove('owner', 'db', 'user'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_remove("owner", "db", "user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminDbUserRemoveTestNonAdmin(): void {
+    public function testAdminDbUserRemoveTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_db_user_remove($owner, 'db', 'user'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_remove($owner, "db", "user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminDbUserRemoveTestNoToken(): void {
+    public function testAdminDbUserRemoveTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_db_user_remove('owner', 'db', 'user'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_user_remove("owner", "db", "user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminSetLogLevelTestNonAdmin(): void {
+    public function testAdminSetLogLevelTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_set_log_level(LogLevelFilter::Debug), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_set_log_level(LogLevelFilter::Debug),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminSetLogLevelTestNoToken(): void {
+    public function testAdminSetLogLevelTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_set_log_level(LogLevelFilter::Off), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_set_log_level(LogLevelFilter::Off),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
-        $status_2 = unwrap_err(fn() => $server->api->admin_set_log_level(LogLevelFilter::Error), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_set_log_level(LogLevelFilter::Error),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->admin_set_log_level(LogLevelFilter::Warn), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->admin_set_log_level(LogLevelFilter::Warn),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_3);
-        $status_4 = unwrap_err(fn() => $server->api->admin_set_log_level(LogLevelFilter::Info), AgdbApiError::class)->status;
+        $status_4 = unwrap_err(
+            fn() => $server->api->admin_set_log_level(LogLevelFilter::Info),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_4);
-        $status_5 = unwrap_err(fn() => $server->api->admin_set_log_level(LogLevelFilter::Debug), AgdbApiError::class)->status;
+        $status_5 = unwrap_err(
+            fn() => $server->api->admin_set_log_level(LogLevelFilter::Debug),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_5);
-        $status_6 = unwrap_err(fn() => $server->api->admin_set_log_level(LogLevelFilter::Trace), AgdbApiError::class)->status;
+        $status_6 = unwrap_err(
+            fn() => $server->api->admin_set_log_level(LogLevelFilter::Trace),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_6);
     }
 
-    public function testAdminStatusTestStatus(): void {
+    public function testAdminStatusTestStatus(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $server->api->admin_db_add('admin', 'status_db', DbKind::Memory);
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_db_add("admin", "status_db", DbKind::Memory);
         $tuple1 = $server->api->admin_status();
         $status = $tuple1[0];
         $admin_status = $tuple1[1];
@@ -1238,251 +1912,383 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(LogLevelFilter::Info, $admin_status->log_level);
     }
 
-    public function testAdminStatusTestNonAdmin(): void {
+    public function testAdminStatusTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_status(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_status(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminStatusTestNoToken(): void {
+    public function testAdminStatusTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_status(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_status(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserAddTestAdd(): void {
+    public function testAdminUserAddTestAdd(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $status = $server->api->admin_user_add($user, $user);
         $this->assertEquals(201, $status);
     }
 
-    public function testAdminUserAddTestAddExisting(): void {
+    public function testAdminUserAddTestAddExisting(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_user_add($user, $user), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_add($user, $user),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(463, $status);
     }
 
-    public function testAdminUserAddTestNameTooShort(): void {
+    public function testAdminUserAddTestNameTooShort(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_user_add('a', 'password123'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_add("a", "password123"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(462, $status);
     }
 
-    public function testAdminUserAddTestPasswordTooShort(): void {
+    public function testAdminUserAddTestPasswordTooShort(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_user_add('user123', 'pswd'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_add("user123", "pswd"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(461, $status);
     }
 
-    public function testAdminUserAddTestNonAdmin(): void {
+    public function testAdminUserAddTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_user_add($user, $user), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_add($user, $user),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserAddTestNoToken(): void {
+    public function testAdminUserAddTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_user_add('user', 'password123'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_add("user", "password123"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserChangePasswordTestChangePassword(): void {
+    public function testAdminUserChangePasswordTestChangePassword(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = $server->api->admin_user_change_password($owner, 'password123');
+        $status = $server->api->admin_user_change_password(
+            $owner,
+            "password123"
+        );
         $this->assertEquals(201, $status);
-        $status_2 = $server->api->user_login($owner, 'password123');
+        $status_2 = $server->api->user_login($owner, "password123");
         $this->assertEquals(200, $status_2);
     }
 
-    public function testAdminUserChangePasswordTestPasswordShort(): void {
+    public function testAdminUserChangePasswordTestPasswordShort(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = $server->api->admin_user_change_password($owner, 'pswd');
+        $status = $server->api->admin_user_change_password($owner, "pswd");
         $this->assertEquals(201, $status);
     }
 
-    public function testAdminUserChangePasswordTestUserNotFound(): void {
+    public function testAdminUserChangePasswordTestUserNotFound(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_user_change_password('owner', 'password123'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_change_password(
+                "owner",
+                "password123"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminUserChangePasswordTestNonAdmin(): void {
+    public function testAdminUserChangePasswordTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->admin_user_change_password($owner, 'password123'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_change_password(
+                $owner,
+                "password123"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserChangePasswordTestNoToken(): void {
+    public function testAdminUserChangePasswordTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_user_change_password('owner', 'password123'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_change_password(
+                "owner",
+                "password123"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserDeleteTestDelete(): void {
+    public function testAdminUserDeleteTestDelete(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $status = $server->api->admin_user_delete($user);
         $this->assertEquals(204, $status);
-        $this->assertTrue(!count(array_filter($server->api->admin_user_list()[1], fn($u) => $u->username === $user)) > 0);
+        $this->assertTrue(
+            !count(
+                array_filter(
+                    $server->api->admin_user_list()[1],
+                    fn($u) => $u->username === $user
+                )
+            ) > 0
+        );
     }
 
-    public function testAdminUserDeleteTestUserNotFound(): void {
+    public function testAdminUserDeleteTestUserNotFound(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_user_delete('not_found'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_delete("not_found"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminUserDeleteTestNonAdmin(): void {
+    public function testAdminUserDeleteTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_user_delete($user), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_delete($user),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserDeleteTestNoToken(): void {
+    public function testAdminUserDeleteTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_user_delete('user'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_delete("user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserListTestUserList(): void {
+    public function testAdminUserListTestUserList(): void
+    {
         $server = TestServer::new();
         $user1 = next_user_name();
         $user2 = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user1, $user1);
         $server->api->admin_user_add($user2, $user2);
         $tuple1 = $server->api->admin_user_list();
         $status = $tuple1[0];
         $list = $tuple1[1];
         $this->assertEquals(200, $status);
-        $admin_user = (array_values(array_filter($list, fn($u) => $u->username === 'admin'))[0] ?? throw new \RuntimeException('the admin is listed'));
+        $admin_user =
+            array_values(
+                array_filter($list, fn($u) => $u->username === "admin")
+            )[0] ?? throw new \RuntimeException("the admin is listed");
         $this->assertTrue($admin_user->login);
         $this->assertTrue($admin_user->admin);
         $this->assertTrue(!(count($admin_user->sessions) === 0));
     }
 
-    public function testAdminUserListTestNonAdmin(): void {
+    public function testAdminUserListTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_user_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserListTestNoToken(): void {
+    public function testAdminUserListTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_user_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserLogoutAllTestNonAdmin(): void {
+    public function testAdminUserLogoutAllTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_user_logout_all(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_logout_all(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserLogoutAllTestNoToken(): void {
+    public function testAdminUserLogoutAllTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_user_logout_all(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_logout_all(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserLogoutTestLogout(): void {
+    public function testAdminUserLogoutTestLogout(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
         $token = $server->api->token;
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_logout($user);
         $server->api->token = $token;
-        $status = unwrap_err(fn() => $server->api->db_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserLogoutTestUnknownUser(): void {
+    public function testAdminUserLogoutTestUnknownUser(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
-        $status = unwrap_err(fn() => $server->api->admin_user_logout('unknown_user'), AgdbApiError::class)->status;
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_logout("unknown_user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testAdminUserLogoutTestNonAdmin(): void {
+    public function testAdminUserLogoutTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->admin_user_logout($user), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_logout($user),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserLogoutTestNoToken(): void {
+    public function testAdminUserLogoutTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_user_logout('user'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_logout("user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testAdminUserLogoutTestLogoutSelectedSession(): void {
+    public function testAdminUserLogoutTestLogoutSelectedSession(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
-        $client1 = api_with_agent($server->api->address(), 'admin-target-1');
-        $client2 = api_with_agent($server->api->address(), 'admin-target-2');
+        $client1 = api_with_agent($server->api->address(), "admin-target-1");
+        $client2 = api_with_agent($server->api->address(), "admin-target-2");
         $client1->user_login($user, $user);
         $client2->user_login($user, $user);
         $users = $server->api->admin_user_list()[1];
-        $target = (array_values(array_filter($users, fn($u) => $u->username === $user))[0] ?? throw new \RuntimeException('expected target user in user list'));
-        $session_id = ((fn($some) => $some === null ? null : (fn($s) => $s->session)($some))((array_values(array_filter($target->sessions, fn($s) => $s->agent === 'admin-target-2'))[0] ?? null)) ?? throw new \RuntimeException('expected session for revoked client'));
+        $target =
+            array_values(
+                array_filter($users, fn($u) => $u->username === $user)
+            )[0] ??
+            throw new \RuntimeException("expected target user in user list");
+        $session_id =
+            (fn($some) => $some === null
+                ? null
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $target->sessions,
+                        fn($s) => $s->agent === "admin-target-2"
+                    )
+                )[0] ?? null
+            ) ??
+            throw new \RuntimeException("expected session for revoked client");
         $server->api->admin_user_logout_session($user, $session_id);
         $status = $client1->user_status()[1];
         $this->assertEquals($user, $status->username);
         $this->assertTrue($status->login);
-        $this->assertEquals(401, unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testClusterTestStatus(): void {
+    public function testClusterTestStatus(): void
+    {
         $server = TestServer::new();
         $tuple1 = $server->api->cluster_status();
         $code = $tuple1[0];
@@ -1494,45 +2300,67 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($statuses[0]->leader);
     }
 
-    public function testClusterTestAdminDbAdd(): void {
+    public function testClusterTestAdminDbAdd(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
         $db_list = $client->admin_db_list()[1];
-        $server_db = (array_values(array_filter($db_list, fn($d) => ($d->db === $db) && ($d->owner === $owner)))[0] ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value'));
+        $server_db =
+            array_values(
+                array_filter(
+                    $db_list,
+                    fn($d) => $d->db === $db && $d->owner === $owner
+                )
+            )[0] ??
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            );
         $this->assertEquals($db, $server_db->db);
         $this->assertEquals($owner, $server_db->owner);
         $this->assertEquals(DbKind::Memory, $server_db->db_type);
     }
 
-    public function testClusterTestAdminDbClear(): void {
+    public function testClusterTestAdminDbClear(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
-        $client->admin_db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->count(1)->query()]);
+        $client->admin_db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->count(1)->query(),
+        ]);
         $node_count_query = [QueryBuilder::select()->node_count()->query()];
-        $node_count = $client->admin_db_exec($owner, $db, $node_count_query)[1][0]->result;
+        $node_count = $client->admin_db_exec(
+            $owner,
+            $db,
+            $node_count_query
+        )[1][0]->result;
         $this->assertEquals(1, $node_count);
         $client->admin_db_clear($owner, $db, DbResource::All);
-        $node_count_2 = $client->admin_db_exec($owner, $db, $node_count_query)[1][0]->result;
+        $node_count_2 = $client->admin_db_exec(
+            $owner,
+            $db,
+            $node_count_query
+        )[1][0]->result;
         $this->assertEquals(0, $node_count_2);
     }
 
-    public function testClusterTestAdminDbCopy(): void {
+    public function testClusterTestAdminDbCopy(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
         $client->admin_db_copy($owner, $db, $owner, $db2);
@@ -1541,12 +2369,13 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(2, $dbs);
     }
 
-    public function testClusterTestAdminDbDelete(): void {
+    public function testClusterTestAdminDbDelete(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
         $admin_token = $client->token;
@@ -1561,41 +2390,61 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $dbs_2);
     }
 
-    public function testClusterTestAdminDbExec(): void {
+    public function testClusterTestAdminDbExec(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
-        $client->admin_db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->aliases('root')->query()]);
+        $client->admin_db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->aliases("root")->query(),
+        ]);
         $client->user_login($owner, $owner);
-        $result = $client->db_exec($owner, $db, [QueryBuilder::select()->ids('root')->query()])[1][0]->result;
+        $result = $client->db_exec($owner, $db, [
+            QueryBuilder::select()->ids("root")->query(),
+        ])[1][0]->result;
         $this->assertEquals(1, $result);
     }
 
-    public function testClusterTestAdminDbOptimize(): void {
+    public function testClusterTestAdminDbOptimize(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
-        $client->admin_db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->count(100)->query(), QueryBuilder::remove()->search()->elements()->offset(50)->query()]);
-        $original_size = (array_values(array_filter($client->admin_db_list()[1], fn($d) => ($d->db === $db) && ($d->owner === $owner)))[0] ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value'))->size;
+        $client->admin_db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->count(100)->query(),
+            QueryBuilder::remove()->search()->elements()->offset(50)->query(),
+        ]);
+        $original_size = (
+            array_values(
+                array_filter(
+                    $client->admin_db_list()[1],
+                    fn($d) => $d->db === $db && $d->owner === $owner
+                )
+            )[0] ??
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            )
+        )->size;
         $client->admin_db_optimize($owner, $db);
         $server_db = $client->admin_db_optimize($owner, $db)[1];
         $this->assertTrue($server_db->size < $original_size);
     }
 
-    public function testClusterTestAdminDbRemove(): void {
+    public function testClusterTestAdminDbRemove(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
         $admin_token = $client->token;
@@ -1610,13 +2459,14 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $dbs_2);
     }
 
-    public function testClusterTestAdminDbRename(): void {
+    public function testClusterTestAdminDbRename(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_db_add($owner, $db, DbKind::Memory);
         $client->admin_db_rename($owner, $db, $owner, $db2);
@@ -1627,13 +2477,14 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals($owner, $dbs[0]->owner);
     }
 
-    public function testClusterTestAdminDbUserAddRemove(): void {
+    public function testClusterTestAdminDbUserAddRemove(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_user_add($user, $user);
         $client->admin_db_add($owner, $db, DbKind::Memory);
@@ -1645,33 +2496,39 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(1, count($users_2));
     }
 
-    public function testClusterTestAdminUserAdd(): void {
+    public function testClusterTestAdminUserAdd(): void
+    {
         $cluster = TestCluster::new();
         $client = $cluster->follower();
         $user = next_user_name();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($user, $user);
         $users = $client->admin_user_list()[1];
-        $added_user = (array_values(array_filter($users, fn($u) => $u->username === $user))[0] ?? null);
-        $this->assertTrue(($added_user !== null));
+        $added_user =
+            array_values(
+                array_filter($users, fn($u) => $u->username === $user)
+            )[0] ?? null;
+        $this->assertTrue($added_user !== null);
     }
 
-    public function testClusterTestAdminUserChangePassword(): void {
+    public function testClusterTestAdminUserChangePassword(): void
+    {
         $this->expectNotToPerformAssertions();
         $cluster = TestCluster::new();
         $client = $cluster->follower();
         $user = next_user_name();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($user, $user);
-        $client->admin_user_change_password($user, 'password123');
-        $client->user_login($user, 'password123');
+        $client->admin_user_change_password($user, "password123");
+        $client->user_login($user, "password123");
     }
 
-    public function testClusterTestAdminClusterLogout(): void {
+    public function testClusterTestAdminClusterLogout(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $follower = $cluster->follower();
-        $follower->cluster_user_login('admin', 'admin');
+        $follower->cluster_user_login("admin", "admin");
         $follower->admin_user_add($user, $user);
         $admin_token = $follower->token;
         $follower->user_login($user, $user);
@@ -1680,36 +2537,52 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $follower->token = $admin_token;
         $follower->cluster_admin_user_logout($user);
         $follower->token = $user_token;
-        $this->assertEquals(401, unwrap_err(fn() => $follower->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $follower->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testClusterTestAdminClusterLogoutAllNoToken(): void {
+    public function testClusterTestAdminClusterLogoutAllNoToken(): void
+    {
         $cluster = TestCluster::new();
-        $status = unwrap_err(fn() => $cluster->follower()->cluster_admin_user_logout_all(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $cluster->follower()->cluster_admin_user_logout_all(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testClusterTestAdminUserDelete(): void {
+    public function testClusterTestAdminUserDelete(): void
+    {
         $cluster = TestCluster::new();
         $client = $cluster->follower();
         $user = next_user_name();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($user, $user);
         $users = $client->admin_user_list()[1];
-        $added_user = (array_values(array_filter($users, fn($u) => $u->username === $user))[0] ?? null);
-        $this->assertTrue(($added_user !== null));
+        $added_user =
+            array_values(
+                array_filter($users, fn($u) => $u->username === $user)
+            )[0] ?? null;
+        $this->assertTrue($added_user !== null);
         $client->admin_user_delete($user);
         $users_2 = $client->admin_user_list()[1];
-        $added_user_2 = (array_values(array_filter($users_2, fn($u) => $u->username === $user))[0] ?? null);
-        $this->assertTrue(($added_user_2 === null));
+        $added_user_2 =
+            array_values(
+                array_filter($users_2, fn($u) => $u->username === $user)
+            )[0] ?? null;
+        $this->assertTrue($added_user_2 === null);
     }
 
-    public function testClusterTestDbAdd(): void {
+    public function testClusterTestDbAdd(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
@@ -1719,31 +2592,37 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(DbKind::Memory, $db_list[0]->db_type);
     }
 
-    public function testClusterTestDbClear(): void {
+    public function testClusterTestDbClear(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
-        $client->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->count(1)->query()]);
+        $client->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->count(1)->query(),
+        ]);
         $node_count_query = [QueryBuilder::select()->node_count()->query()];
-        $node_count = $client->db_exec($owner, $db, $node_count_query)[1][0]->result;
+        $node_count = $client->db_exec($owner, $db, $node_count_query)[1][0]
+            ->result;
         $this->assertEquals(1, $node_count);
         $client->db_clear($owner, $db, DbResource::All);
-        $node_count_2 = $client->db_exec($owner, $db, $node_count_query)[1][0]->result;
+        $node_count_2 = $client->db_exec($owner, $db, $node_count_query)[1][0]
+            ->result;
         $this->assertEquals(0, $node_count_2);
     }
 
-    public function testClusterTestDbCopy(): void {
+    public function testClusterTestDbCopy(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
@@ -1753,12 +2632,13 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(2, $dbs);
     }
 
-    public function testClusterTestDbDelete(): void {
+    public function testClusterTestDbDelete(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
@@ -1769,44 +2649,70 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $dbs_2);
     }
 
-    public function testClusterTestDbExec(): void {
+    public function testClusterTestDbExec(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
-        $res = $client->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->aliases('root')->query(), QueryBuilder::insert()->nodes()->values([[into_DbKeyValue(['desc', 'hello'])], [into_DbKeyValue(['desc', 'world'])], [into_DbKeyValue(['desc', '!'])]])->query(), QueryBuilder::insert()->edges()->from('root')->to(':1')->query(), QueryBuilder::select()->search()->from('root')->where()->key('desc')->value(Comparison::Contains(DbValue::String('o')))->query()]);
+        $res = $client->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->aliases("root")->query(),
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([
+                    [into_DbKeyValue(["desc", "hello"])],
+                    [into_DbKeyValue(["desc", "world"])],
+                    [into_DbKeyValue(["desc", "!"])],
+                ])
+                ->query(),
+            QueryBuilder::insert()->edges()->from("root")->to(":1")->query(),
+            QueryBuilder::select()
+                ->search()
+                ->from("root")
+                ->where()
+                ->key("desc")
+                ->value(Comparison::Contains(DbValue::String("o")))
+                ->query(),
+        ]);
         $this->assertEquals(2, $res[1][3]->result);
         $client->user_login($owner, $owner);
-        $result = $client->db_exec($owner, $db, [QueryBuilder::select()->ids('root')->query()])[1][0]->result;
+        $result = $client->db_exec($owner, $db, [
+            QueryBuilder::select()->ids("root")->query(),
+        ])[1][0]->result;
         $this->assertEquals(1, $result);
     }
 
-    public function testClusterTestDbOptimize(): void {
+    public function testClusterTestDbOptimize(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
-        $client->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->count(100)->query(), QueryBuilder::remove()->search()->elements()->offset(50)->query()]);
+        $client->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->count(100)->query(),
+            QueryBuilder::remove()->search()->elements()->offset(50)->query(),
+        ]);
         $original_size = $client->db_list()[1][0]->size;
         $client->db_optimize($owner, $db);
         $server_db = $client->db_optimize($owner, $db)[1];
         $this->assertTrue($server_db->size < $original_size);
     }
 
-    public function testClusterTestDbRemove(): void {
+    public function testClusterTestDbRemove(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
@@ -1817,13 +2723,14 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $dbs_2);
     }
 
-    public function testClusterTestDbRename(): void {
+    public function testClusterTestDbRename(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->cluster_user_login($owner, $owner);
         $client->db_add($owner, $db, DbKind::Memory);
@@ -1834,13 +2741,14 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals($owner, $dbs[0]->owner);
     }
 
-    public function testClusterTestDbUserAddRemove(): void {
+    public function testClusterTestDbUserAddRemove(): void
+    {
         $cluster = TestCluster::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($owner, $owner);
         $client->admin_user_add($user, $user);
         $client->cluster_user_login($owner, $owner);
@@ -1853,35 +2761,38 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(1, count($users_2));
     }
 
-    public function testClusterTestUserChangePassword(): void {
+    public function testClusterTestUserChangePassword(): void
+    {
         $this->expectNotToPerformAssertions();
         $cluster = TestCluster::new();
         $user = next_user_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($user, $user);
         $client->cluster_user_login($user, $user);
-        $client->user_change_password($user, 'password123');
+        $client->user_change_password($user, "password123");
         $leader = $cluster->leader();
-        $leader->user_login($user, 'password123');
+        $leader->user_login($user, "password123");
     }
 
-    public function testClusterTestUserLogin(): void {
+    public function testClusterTestUserLogin(): void
+    {
         $this->expectNotToPerformAssertions();
         $cluster = TestCluster::new();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $token = $client->token;
         $leader = $cluster->leader();
         $leader->token = $token;
         $leader->user_status();
     }
 
-    public function testClusterTestClusterLogout(): void {
+    public function testClusterTestClusterLogout(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $login = $cluster->follower();
-        $login->cluster_user_login('admin', 'admin');
+        $login->cluster_user_login("admin", "admin");
         $login->admin_user_add($user, $user);
         $login->cluster_user_login($user, $user);
         $token = $login->token;
@@ -1891,15 +2802,24 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $client = $cluster->follower();
         $client->token = $token;
         $client->cluster_user_logout();
-        $this->assertEquals(401, unwrap_err(fn() => $leader->user_status(), AgdbApiError::class)->status);
-        $this->assertEquals(401, unwrap_err(fn() => $client->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $leader->user_status(), AgdbApiError::class)
+                ->status
+        );
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testClusterTestClusterLogoutAll(): void {
+    public function testClusterTestClusterLogoutAll(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($user, $user);
         $client->cluster_user_login($user, $user);
         $this->assertTrue($client->user_status()[1]->login);
@@ -1910,127 +2830,195 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $client->cluster_user_logout_all();
         $client_2 = $cluster->leader();
         $client_2->token = $token1;
-        $this->assertEquals(401, unwrap_err(fn() => $client_2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client_2->user_status(), AgdbApiError::class)
+                ->status
+        );
         $client_2->token = $token2;
-        $this->assertEquals(401, unwrap_err(fn() => $client_2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client_2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testClusterTestClusterLogoutAllKeepSelf(): void {
+    public function testClusterTestClusterLogoutAllKeepSelf(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $admin = $cluster->follower();
-        $admin->cluster_user_login('admin', 'admin');
+        $admin->cluster_user_login("admin", "admin");
         $admin->admin_user_add($user, $user);
         $address = $admin->address();
-        $client1 = api_with_agent($address, 'cluster-keep-self');
-        $client2 = api_with_agent($address, 'cluster-keep-other');
+        $client1 = api_with_agent($address, "cluster-keep-self");
+        $client2 = api_with_agent($address, "cluster-keep-other");
         $client1->cluster_user_login($user, $user);
         $client2->cluster_user_login($user, $user);
         $client1->cluster_user_logout_others();
         $this->assertTrue($client1->user_status()[1]->login);
-        $this->assertEquals(401, unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testClusterTestClusterLogoutSelectedSession(): void {
+    public function testClusterTestClusterLogoutSelectedSession(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $admin = $cluster->follower();
-        $admin->cluster_user_login('admin', 'admin');
+        $admin->cluster_user_login("admin", "admin");
         $admin->admin_user_add($user, $user);
         $address = $admin->address();
-        $client1 = api_with_agent($address, 'cluster-session-owner');
-        $client2 = api_with_agent($address, 'cluster-session-revoked');
+        $client1 = api_with_agent($address, "cluster-session-owner");
+        $client2 = api_with_agent($address, "cluster-session-revoked");
         $client1->cluster_user_login($user, $user);
         $client2->cluster_user_login($user, $user);
-        $session_id = ((fn($some) => $some === null ? null : (fn($s) => $s->session)($some))((array_values(array_filter($client1->user_status()[1]->sessions, fn($s) => $s->agent === 'cluster-session-revoked'))[0] ?? null)) ?? throw new \RuntimeException('expected session for revoked client'));
+        $session_id =
+            (fn($some) => $some === null
+                ? null
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $client1->user_status()[1]->sessions,
+                        fn($s) => $s->agent === "cluster-session-revoked"
+                    )
+                )[0] ?? null
+            ) ??
+            throw new \RuntimeException("expected session for revoked client");
         $client1->cluster_user_logout_session($session_id);
         $this->assertTrue($client1->user_status()[1]->login);
-        $this->assertEquals(401, unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testClusterTestClusterLogoutSessionOfAnotherUser(): void {
+    public function testClusterTestClusterLogoutSessionOfAnotherUser(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $other = next_user_name();
         $admin = $cluster->follower();
-        $admin->cluster_user_login('admin', 'admin');
+        $admin->cluster_user_login("admin", "admin");
         $admin->admin_user_add($user, $user);
         $admin->admin_user_add($other, $other);
         $address = $admin->address();
-        $client = api_with_agent($address, 'cluster-session-attacker');
-        $victim = api_with_agent($address, 'cluster-session-victim');
+        $client = api_with_agent($address, "cluster-session-attacker");
+        $victim = api_with_agent($address, "cluster-session-victim");
         $client->cluster_user_login($user, $user);
         $victim->cluster_user_login($other, $other);
         $session_id = $victim->user_status()[1]->sessions[0]->session;
-        $status = unwrap_err(fn() => $client->cluster_user_logout_session($session_id), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $client->cluster_user_logout_session($session_id),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
         $this->assertTrue($victim->user_status()[1]->login);
     }
 
-    public function testClusterTestAdminClusterLogoutSelectedSession(): void {
+    public function testClusterTestAdminClusterLogoutSelectedSession(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $admin = $cluster->follower();
-        $admin->cluster_user_login('admin', 'admin');
+        $admin->cluster_user_login("admin", "admin");
         $admin->admin_user_add($user, $user);
         $address = $admin->address();
-        $client1 = api_with_agent($address, 'cluster-admin-target-1');
-        $client2 = api_with_agent($address, 'cluster-admin-target-2');
+        $client1 = api_with_agent($address, "cluster-admin-target-1");
+        $client2 = api_with_agent($address, "cluster-admin-target-2");
         $client1->cluster_user_login($user, $user);
         $client2->cluster_user_login($user, $user);
-        $session_id = ((fn($some) => $some === null ? null : (fn($s) => $s->session)($some))((array_values(array_filter($client2->user_status()[1]->sessions, fn($s) => $s->agent === 'cluster-admin-target-2'))[0] ?? null)) ?? throw new \RuntimeException('expected session for revoked client'));
+        $session_id =
+            (fn($some) => $some === null
+                ? null
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $client2->user_status()[1]->sessions,
+                        fn($s) => $s->agent === "cluster-admin-target-2"
+                    )
+                )[0] ?? null
+            ) ??
+            throw new \RuntimeException("expected session for revoked client");
         $admin->cluster_admin_user_logout_session($user, $session_id);
         $this->assertTrue($client1->user_status()[1]->login);
-        $this->assertEquals(401, unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testClusterTestDashboard(): void {
+    public function testClusterTestDashboard(): void
+    {
         $cluster = TestCluster::new();
         $user = next_user_name();
         $other = next_user_name();
         $client = $cluster->follower();
-        $client->cluster_user_login('admin', 'admin');
+        $client->cluster_user_login("admin", "admin");
         $client->admin_user_add($user, $user);
         $client->admin_user_add($other, $other);
         $client->cluster_user_login($user, $user);
-        $client->dashboard_add($user, 'ops', '{}');
-        $client->dashboard_save($user, 'ops', '{"v":2}');
-        $this->assertEquals('{"v":2}', $client->dashboard_get($user, 'ops')[1]->config);
-        $client->dashboard_rename($user, 'ops', 'sales');
-        $client->dashboard_user_add($user, 'sales', $other, DbUserRole::Read);
-        $client->user_home_dashboard_set($user, 'sales');
+        $client->dashboard_add($user, "ops", "{}");
+        $client->dashboard_save($user, "ops", '{"v":2}');
+        $this->assertEquals(
+            '{"v":2}',
+            $client->dashboard_get($user, "ops")[1]->config
+        );
+        $client->dashboard_rename($user, "ops", "sales");
+        $client->dashboard_user_add($user, "sales", $other, DbUserRole::Read);
+        $client->user_home_dashboard_set($user, "sales");
         $leader = $cluster->leader();
         $leader->user_login($user, $user);
-        $this->assertEquals('{"v":2}', $leader->dashboard_get($user, 'sales')[1]->config);
-        $this->assertEquals('sales', (fn($some) => $some === null ? null : (fn($d) => $d->name)($some))($leader->user_home_dashboard()[1]));
-        $this->assertEquals(2, count($client->dashboard_user_list($user, 'sales')[1]));
+        $this->assertEquals(
+            '{"v":2}',
+            $leader->dashboard_get($user, "sales")[1]->config
+        );
+        $this->assertEquals(
+            "sales",
+            (fn($some) => $some === null ? null : (fn($d) => $d->name)($some))(
+                $leader->user_home_dashboard()[1]
+            )
+        );
+        $this->assertEquals(
+            2,
+            count($client->dashboard_user_list($user, "sales")[1])
+        );
         $names = array_map(fn($d) => $d->name, $client->dashboard_list()[1]);
-        $this->assertEquals(['sales'], $names);
-        $client->dashboard_public($user, 'sales', true);
-        $this->assertTrue($client->dashboard_get($user, 'sales')[1]->public);
-        $client->dashboard_public($user, 'sales', false);
-        $this->assertTrue(!$client->dashboard_get($user, 'sales')[1]->public);
+        $this->assertEquals(["sales"], $names);
+        $client->dashboard_public($user, "sales", true);
+        $this->assertTrue($client->dashboard_get($user, "sales")[1]->public);
+        $client->dashboard_public($user, "sales", false);
+        $this->assertTrue(!$client->dashboard_get($user, "sales")[1]->public);
         $client->user_home_dashboard_clear();
-        $client->dashboard_user_remove($user, 'sales', $other);
-        $this->assertEquals(1, count($client->dashboard_user_list($user, 'sales')[1]));
-        $client->dashboard_remove($user, 'sales');
+        $client->dashboard_user_remove($user, "sales", $other);
+        $this->assertEquals(
+            1,
+            count($client->dashboard_user_list($user, "sales")[1])
+        );
+        $client->dashboard_remove($user, "sales");
         $this->assertTrue(count($client->dashboard_list()[1]) === 0);
     }
 
-    public function testDashboardTestAddGetList(): void {
+    public function testDashboardTestAddGetList(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = $server->api->dashboard_add($user, 'ops', '{"widgets":[]}');
+        $status = $server->api->dashboard_add($user, "ops", '{"widgets":[]}');
         $this->assertEquals(201, $status);
-        $server->api->dashboard_add($user, 'alpha', '{}');
-        $tuple1 = $server->api->dashboard_get($user, 'ops');
+        $server->api->dashboard_add($user, "alpha", "{}");
+        $tuple1 = $server->api->dashboard_get($user, "ops");
         $status_2 = $tuple1[0];
         $dashboard = $tuple1[1];
         $this->assertEquals(200, $status_2);
-        $this->assertEquals('ops', $dashboard->name);
+        $this->assertEquals("ops", $dashboard->name);
         $this->assertEquals($user, $dashboard->owner);
         $this->assertEquals(DbUserRole::Admin, $dashboard->role);
         $this->assertEquals('{"widgets":[]}', $dashboard->config);
@@ -2038,390 +3026,663 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $status_3 = $tuple2[0];
         $list = $tuple2[1];
         $this->assertEquals(200, $status_3);
-        $first = (array_values(array_filter($list, fn($d) => $d->owner === $user))[0] ?? throw new \RuntimeException('own dashboard listed'));
-        $this->assertEquals('alpha', $first->name);
-        $this->assertTrue(count(array_filter($list, fn($d) => ($d->owner === $user) && ($d->name === 'ops'))) > 0);
-        $this->assertTrue(count(array_filter($list, fn($d) => (($d->owner !== $user) || ($d->name === 'alpha')) || ($d->name === 'ops'))) === count($list));
-        $this->assertTrue(count(array_filter($list, fn($d) => ($d->owner !== $user) || (($d->updated > 0) && ($d->role === DbUserRole::Admin)))) === count($list));
+        $first =
+            array_values(
+                array_filter($list, fn($d) => $d->owner === $user)
+            )[0] ?? throw new \RuntimeException("own dashboard listed");
+        $this->assertEquals("alpha", $first->name);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner === $user && $d->name === "ops"
+                )
+            ) > 0
+        );
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner !== $user ||
+                        $d->name === "alpha" ||
+                        $d->name === "ops"
+                )
+            ) === count($list)
+        );
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner !== $user ||
+                        ($d->updated > 0 && $d->role === DbUserRole::Admin)
+                )
+            ) === count($list)
+        );
     }
 
-    public function testDashboardTestAddExisting(): void {
+    public function testDashboardTestAddExisting(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $server->api->dashboard_add($user, 'ops', '{}');
-        $status = unwrap_err(fn() => $server->api->dashboard_add($user, 'ops', '{}'), AgdbApiError::class)->status;
+        $server->api->dashboard_add($user, "ops", "{}");
+        $status = unwrap_err(
+            fn() => $server->api->dashboard_add($user, "ops", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(409, $status);
     }
 
-    public function testDashboardTestAddInvalidName(): void {
+    public function testDashboardTestAddInvalidName(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->dashboard_add($user, 'bad!', '{}'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->dashboard_add($user, "bad!", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(400, $status);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_add($user, '.ops', '{}'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_add($user, ".ops", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(400, $status_2);
-        $too_large = str_repeat('x', (256 * 1024) + 1);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_add($user, 'big', $too_large), AgdbApiError::class)->status;
+        $too_large = str_repeat("x", 256 * 1024 + 1);
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_add($user, "big", $too_large),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(413, $status_3);
-        $server->api->dashboard_add($user, 'small', '{}');
-        $status_4 = unwrap_err(fn() => $server->api->dashboard_save($user, 'small', $too_large), AgdbApiError::class)->status;
+        $server->api->dashboard_add($user, "small", "{}");
+        $status_4 = unwrap_err(
+            fn() => $server->api->dashboard_save($user, "small", $too_large),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(413, $status_4);
     }
 
-    public function testDashboardTestSaveExistingOnly(): void {
+    public function testDashboardTestSaveExistingOnly(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->dashboard_save($user, 'ops', '{"v":1}'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->dashboard_save($user, "ops", '{"v":1}'),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
-        $server->api->dashboard_add($user, 'ops', '{}');
-        $status_2 = $server->api->dashboard_save($user, 'ops', '{"v":1}');
+        $server->api->dashboard_add($user, "ops", "{}");
+        $status_2 = $server->api->dashboard_save($user, "ops", '{"v":1}');
         $this->assertEquals(201, $status_2);
-        $server->api->dashboard_save($user, 'ops', '{"v":2}');
-        $tuple1 = $server->api->dashboard_get($user, 'ops');
+        $server->api->dashboard_save($user, "ops", '{"v":2}');
+        $tuple1 = $server->api->dashboard_get($user, "ops");
         $dashboard = $tuple1[1];
         $this->assertEquals('{"v":2}', $dashboard->config);
         $tuple2 = $server->api->dashboard_list();
         $list = $tuple2[1];
-        $this->assertTrue(count(array_filter($list, fn($d) => ($d->owner === $user) && ($d->name === 'ops'))) > 0);
-        $this->assertTrue(count(array_filter($list, fn($d) => ($d->owner !== $user) || ($d->name === 'ops'))) === count($list));
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner === $user && $d->name === "ops"
+                )
+            ) > 0
+        );
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $list,
+                    fn($d) => $d->owner !== $user || $d->name === "ops"
+                )
+            ) === count($list)
+        );
     }
 
-    public function testDashboardTestRename(): void {
+    public function testDashboardTestRename(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $server->api->dashboard_add($user, 'ops', '{}');
-        $server->api->dashboard_add($user, 'other', '{}');
-        $status = $server->api->dashboard_rename($user, 'ops', 'sales');
+        $server->api->dashboard_add($user, "ops", "{}");
+        $server->api->dashboard_add($user, "other", "{}");
+        $status = $server->api->dashboard_rename($user, "ops", "sales");
         $this->assertEquals(201, $status);
-        $tuple1 = $server->api->dashboard_get($user, 'sales');
+        $tuple1 = $server->api->dashboard_get($user, "sales");
         $dashboard = $tuple1[1];
-        $this->assertEquals('{}', $dashboard->config);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_get($user, 'ops'), AgdbApiError::class)->status;
+        $this->assertEquals("{}", $dashboard->config);
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_get($user, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_rename($user, 'sales', 'other'), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_rename($user, "sales", "other"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(409, $status_3);
-        $status_4 = unwrap_err(fn() => $server->api->dashboard_rename($user, 'missing', 'x'), AgdbApiError::class)->status;
+        $status_4 = unwrap_err(
+            fn() => $server->api->dashboard_rename($user, "missing", "x"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_4);
-        $status_5 = unwrap_err(fn() => $server->api->dashboard_rename($user, 'sales', '.hidden'), AgdbApiError::class)->status;
+        $status_5 = unwrap_err(
+            fn() => $server->api->dashboard_rename($user, "sales", ".hidden"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(400, $status_5);
     }
 
-    public function testDashboardTestRemove(): void {
+    public function testDashboardTestRemove(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $server->api->dashboard_add($user, 'ops', '{}');
-        $status = $server->api->dashboard_remove($user, 'ops');
+        $server->api->dashboard_add($user, "ops", "{}");
+        $status = $server->api->dashboard_remove($user, "ops");
         $this->assertEquals(204, $status);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $this->assertTrue(!count(array_filter($list, fn($d) => $d->owner === $user)) > 0);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_remove($user, 'ops'), AgdbApiError::class)->status;
+        $this->assertTrue(
+            !count(array_filter($list, fn($d) => $d->owner === $user)) > 0
+        );
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_remove($user, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
     }
 
-    public function testDashboardTestOtherUser(): void {
+    public function testDashboardTestOtherUser(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
+        $server->api->dashboard_add($owner, "ops", "{}");
         $server->api->user_login($user, $user);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $this->assertTrue(!count(array_filter($list, fn($d) => $d->owner === $owner)) > 0);
-        $status = unwrap_err(fn() => $server->api->dashboard_get($owner, 'ops'), AgdbApiError::class)->status;
+        $this->assertTrue(
+            !count(array_filter($list, fn($d) => $d->owner === $owner)) > 0
+        );
+        $status = unwrap_err(
+            fn() => $server->api->dashboard_get($owner, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_save($owner, 'ops', '{}'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_save($owner, "ops", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_rename($owner, 'ops', 'x'), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_rename($owner, "ops", "x"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_3);
-        $status_4 = unwrap_err(fn() => $server->api->dashboard_remove($owner, 'ops'), AgdbApiError::class)->status;
+        $status_4 = unwrap_err(
+            fn() => $server->api->dashboard_remove($owner, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_4);
-        $status_5 = unwrap_err(fn() => $server->api->dashboard_public($owner, 'ops', true), AgdbApiError::class)->status;
+        $status_5 = unwrap_err(
+            fn() => $server->api->dashboard_public($owner, "ops", true),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_5);
-        $status_6 = unwrap_err(fn() => $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Admin), AgdbApiError::class)->status;
+        $status_6 = unwrap_err(
+            fn() => $server->api->dashboard_user_add(
+                $owner,
+                "ops",
+                $user,
+                DbUserRole::Admin
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_6);
-        $status_7 = unwrap_err(fn() => $server->api->dashboard_user_add($owner, 'ops', $owner, DbUserRole::Read), AgdbApiError::class)->status;
+        $status_7 = unwrap_err(
+            fn() => $server->api->dashboard_user_add(
+                $owner,
+                "ops",
+                $owner,
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_7);
-        $status_8 = unwrap_err(fn() => $server->api->dashboard_user_remove($owner, 'ops', $owner), AgdbApiError::class)->status;
+        $status_8 = unwrap_err(
+            fn() => $server->api->dashboard_user_remove($owner, "ops", $owner),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_8);
-        $status_9 = unwrap_err(fn() => $server->api->dashboard_user_remove($owner, 'ops', $user), AgdbApiError::class)->status;
+        $status_9 = unwrap_err(
+            fn() => $server->api->dashboard_user_remove($owner, "ops", $user),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_9);
-        $status_10 = unwrap_err(fn() => $server->api->dashboard_user_list($owner, 'ops'), AgdbApiError::class)->status;
+        $status_10 = unwrap_err(
+            fn() => $server->api->dashboard_user_list($owner, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_10);
-        $too_large = str_repeat('x', (256 * 1024) + 1);
-        $status_11 = unwrap_err(fn() => $server->api->dashboard_save($owner, 'ops', $too_large), AgdbApiError::class)->status;
+        $too_large = str_repeat("x", 256 * 1024 + 1);
+        $status_11 = unwrap_err(
+            fn() => $server->api->dashboard_save($owner, "ops", $too_large),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_11);
-        $status_12 = unwrap_err(fn() => $server->api->dashboard_add($owner, 'mine', '{}'), AgdbApiError::class)->status;
+        $status_12 = unwrap_err(
+            fn() => $server->api->dashboard_add($owner, "mine", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_12);
     }
 
-    public function testDashboardTestRemovedWithUser(): void {
+    public function testDashboardTestRemovedWithUser(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $server->api->dashboard_add($user, 'ops', '{}');
-        $server->api->user_login('admin', 'admin');
+        $server->api->dashboard_add($user, "ops", "{}");
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_delete($user);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $this->assertTrue(!count(array_filter($list, fn($d) => $d->owner === $user)) > 0);
+        $this->assertTrue(
+            !count(array_filter($list, fn($d) => $d->owner === $user)) > 0
+        );
     }
 
-    public function testDashboardTestNoToken(): void {
+    public function testDashboardTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->dashboard_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->dashboard_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDashboardTestShareRead(): void {
+    public function testDashboardTestShareRead(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Read);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Read
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $listed = (array_values(array_filter($list, fn($d) => $d->owner === $owner))[0] ?? throw new \RuntimeException('dashboard listed'));
+        $listed =
+            array_values(
+                array_filter($list, fn($d) => $d->owner === $owner)
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals($owner, $listed->owner);
         $this->assertEquals(DbUserRole::Read, $listed->role);
-        $tuple2 = $server->api->dashboard_get($owner, 'ops');
+        $tuple2 = $server->api->dashboard_get($owner, "ops");
         $dashboard = $tuple2[1];
         $this->assertEquals(DbUserRole::Read, $dashboard->role);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_save($owner, 'ops', '{}'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_save($owner, "ops", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Admin), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_user_add(
+                $owner,
+                "ops",
+                $user,
+                DbUserRole::Admin
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_3);
-        $tuple3 = $server->api->dashboard_user_list($owner, 'ops');
+        $tuple3 = $server->api->dashboard_user_list($owner, "ops");
         $users = $tuple3[1];
         $this->assertEquals(2, count($users));
-        $this->assertTrue(count(array_filter($users, fn($u) => ($u->username === $owner) && ($u->role === DbUserRole::Admin))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $users,
+                    fn($u) => $u->username === $owner &&
+                        $u->role === DbUserRole::Admin
+                )
+            ) > 0
+        );
     }
 
-    public function testDashboardTestShareWrite(): void {
+    public function testDashboardTestShareWrite(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Write);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $other = next_user_name();
-        $status_2 = $server->api->dashboard_save($owner, 'ops', '{"v":1}');
+        $status_2 = $server->api->dashboard_save($owner, "ops", '{"v":1}');
         $this->assertEquals(201, $status_2);
-        $tuple1 = $server->api->dashboard_get($owner, 'ops');
+        $tuple1 = $server->api->dashboard_get($owner, "ops");
         $dashboard = $tuple1[1];
         $this->assertEquals('{"v":1}', $dashboard->config);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_user_add($owner, 'ops', $other, DbUserRole::Read), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_user_add(
+                $owner,
+                "ops",
+                $other,
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_3);
     }
 
-    public function testDashboardTestShareAdmin(): void {
+    public function testDashboardTestShareAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Admin);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Admin
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $other = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($other, $other);
         $server->api->user_login($user, $user);
-        $status_2 = $server->api->dashboard_user_add($owner, 'ops', $other, DbUserRole::Read);
+        $status_2 = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $other,
+            DbUserRole::Read
+        );
         $this->assertEquals(201, $status_2);
-        $status_3 = $server->api->dashboard_user_remove($owner, 'ops', $other);
+        $status_3 = $server->api->dashboard_user_remove($owner, "ops", $other);
         $this->assertEquals(204, $status_3);
-        $status_4 = unwrap_err(fn() => $server->api->dashboard_rename($owner, 'ops', 'sales'), AgdbApiError::class)->status;
+        $status_4 = unwrap_err(
+            fn() => $server->api->dashboard_rename($owner, "ops", "sales"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_4);
-        $status_5 = unwrap_err(fn() => $server->api->dashboard_remove($owner, 'ops'), AgdbApiError::class)->status;
+        $status_5 = unwrap_err(
+            fn() => $server->api->dashboard_remove($owner, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_5);
-        $status_6 = unwrap_err(fn() => $server->api->dashboard_user_add($owner, 'ops', $owner, DbUserRole::Read), AgdbApiError::class)->status;
+        $status_6 = unwrap_err(
+            fn() => $server->api->dashboard_user_add(
+                $owner,
+                "ops",
+                $owner,
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_6);
-        $status_7 = unwrap_err(fn() => $server->api->dashboard_user_remove($owner, 'ops', $owner), AgdbApiError::class)->status;
+        $status_7 = unwrap_err(
+            fn() => $server->api->dashboard_user_remove($owner, "ops", $owner),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_7);
     }
 
-    public function testDashboardTestShareLeave(): void {
+    public function testDashboardTestShareLeave(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Read);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Read
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
-        $status_2 = $server->api->dashboard_user_remove($owner, 'ops', $user);
+        $status_2 = $server->api->dashboard_user_remove($owner, "ops", $user);
         $this->assertEquals(204, $status_2);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $this->assertTrue(!count(array_filter($list, fn($d) => $d->owner === $owner)) > 0);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_get($owner, 'ops'), AgdbApiError::class)->status;
+        $this->assertTrue(
+            !count(array_filter($list, fn($d) => $d->owner === $owner)) > 0
+        );
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_get($owner, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_3);
     }
 
-    public function testDashboardTestShareUnknownUser(): void {
+    public function testDashboardTestShareUnknownUser(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
-        $server->api->dashboard_add($user, 'ops', '{}');
-        $status = unwrap_err(fn() => $server->api->dashboard_user_add($user, 'ops', 'missing_user', DbUserRole::Read), AgdbApiError::class)->status;
+        $server->api->dashboard_add($user, "ops", "{}");
+        $status = unwrap_err(
+            fn() => $server->api->dashboard_user_add(
+                $user,
+                "ops",
+                "missing_user",
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDashboardTestHome(): void {
+    public function testDashboardTestHome(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Read);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Read
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $tuple1 = $server->api->user_home_dashboard();
         $home = $tuple1[1];
-        $this->assertTrue(($home === null));
-        $status_2 = unwrap_err(fn() => $server->api->user_home_dashboard_set($owner, 'missing'), AgdbApiError::class)->status;
+        $this->assertTrue($home === null);
+        $status_2 = unwrap_err(
+            fn() => $server->api->user_home_dashboard_set($owner, "missing"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
-        $status_3 = $server->api->user_home_dashboard_set($owner, 'ops');
+        $status_3 = $server->api->user_home_dashboard_set($owner, "ops");
         $this->assertEquals(201, $status_3);
         $tuple2 = $server->api->user_home_dashboard();
         $home_2 = $tuple2[1];
-        $home_3 = ($home_2 ?? throw new \RuntimeException('the home dashboard is set'));
+        $home_3 =
+            $home_2 ?? throw new \RuntimeException("the home dashboard is set");
         $this->assertEquals($owner, $home_3->owner);
-        $this->assertEquals('ops', $home_3->name);
+        $this->assertEquals("ops", $home_3->name);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_rename($owner, 'ops', 'sales');
+        $server->api->dashboard_rename($owner, "ops", "sales");
         $server->api->user_login($user, $user);
         $tuple3 = $server->api->user_home_dashboard();
         $home_4 = $tuple3[1];
-        $home_5 = ($home_4 ?? throw new \RuntimeException('the home dashboard is kept'));
+        $home_5 =
+            $home_4 ??
+            throw new \RuntimeException("the home dashboard is kept");
         $this->assertEquals($owner, $home_5->owner);
-        $this->assertEquals('sales', $home_5->name);
+        $this->assertEquals("sales", $home_5->name);
         $status_4 = $server->api->user_home_dashboard_clear();
         $this->assertEquals(204, $status_4);
         $tuple4 = $server->api->user_home_dashboard();
         $home_6 = $tuple4[1];
-        $this->assertTrue(($home_6 === null));
-        $server->api->user_home_dashboard_set($owner, 'sales');
+        $this->assertTrue($home_6 === null);
+        $server->api->user_home_dashboard_set($owner, "sales");
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_user_remove($owner, 'sales', $user);
+        $server->api->dashboard_user_remove($owner, "sales", $user);
         $server->api->user_login($user, $user);
         $tuple5 = $server->api->user_home_dashboard();
         $home_7 = $tuple5[1];
-        $this->assertTrue(($home_7 === null));
-        $server->api->dashboard_add($user, 'mine', '{}');
-        $server->api->user_home_dashboard_set($user, 'mine');
-        $server->api->dashboard_remove($user, 'mine');
+        $this->assertTrue($home_7 === null);
+        $server->api->dashboard_add($user, "mine", "{}");
+        $server->api->user_home_dashboard_set($user, "mine");
+        $server->api->dashboard_remove($user, "mine");
         $tuple6 = $server->api->user_home_dashboard();
         $home_8 = $tuple6[1];
-        $this->assertTrue(($home_8 === null));
+        $this->assertTrue($home_8 === null);
     }
 
-    public function testDashboardTestShareRemoveOtherAsRead(): void {
+    public function testDashboardTestShareRemoveOtherAsRead(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Read);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Read
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $other = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($other, $other);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_user_add($owner, 'ops', $other, DbUserRole::Read);
+        $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $other,
+            DbUserRole::Read
+        );
         $server->api->user_login($user, $user);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_user_remove($owner, 'ops', $other), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_user_remove($owner, "ops", $other),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_2);
-        $tuple1 = $server->api->dashboard_user_list($owner, 'ops');
+        $tuple1 = $server->api->dashboard_user_list($owner, "ops");
         $users = $tuple1[1];
         $this->assertEquals(3, count($users));
     }
 
-    public function testDashboardTestShareRemoveOtherAsWrite(): void {
+    public function testDashboardTestShareRemoveOtherAsWrite(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Write);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $other = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($other, $other);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_user_add($owner, 'ops', $other, DbUserRole::Read);
+        $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $other,
+            DbUserRole::Read
+        );
         $server->api->user_login($user, $user);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_user_remove($owner, 'ops', $other), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_user_remove($owner, "ops", $other),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_2);
-        $tuple1 = $server->api->dashboard_user_list($owner, 'ops');
+        $tuple1 = $server->api->dashboard_user_list($owner, "ops");
         $users = $tuple1[1];
         $this->assertEquals(3, count($users));
     }
 
-    public function testDashboardTestSharedNotInDbList(): void {
+    public function testDashboardTestSharedNotInDbList(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $status = $server->api->dashboard_user_add($owner, 'ops', $user, DbUserRole::Admin);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $status = $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $user,
+            DbUserRole::Admin
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $tuple1 = $server->api->db_list();
@@ -2429,180 +3690,256 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue(count($list) === 0);
     }
 
-    public function testDashboardTestPublicOwnerOnly(): void {
+    public function testDashboardTestPublicOwnerOnly(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $member = next_user_name();
         $viewer = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($member, $member);
         $server->api->admin_user_add($viewer, $viewer);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->dashboard_user_add($owner, 'ops', $member, DbUserRole::Read);
-        $status = $server->api->dashboard_public($owner, 'ops', true);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $member,
+            DbUserRole::Read
+        );
+        $status = $server->api->dashboard_public($owner, "ops", true);
         $this->assertEquals(201, $status);
-        $server->api->dashboard_user_add($owner, 'ops', $member, DbUserRole::Admin);
+        $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $member,
+            DbUserRole::Admin
+        );
         $server->api->user_login($member, $member);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_public($owner, 'ops', false), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_public($owner, "ops", false),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_2);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'private', '{}');
+        $server->api->dashboard_add($owner, "private", "{}");
         $server->api->user_login($viewer, $viewer);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_public($owner, 'private', true), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_public($owner, "private", true),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_3);
-        $status_4 = unwrap_err(fn() => $server->api->dashboard_public($owner, 'ops', false), AgdbApiError::class)->status;
+        $status_4 = unwrap_err(
+            fn() => $server->api->dashboard_public($owner, "ops", false),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_4);
     }
 
-    public function testDashboardTestPublicView(): void {
+    public function testDashboardTestPublicView(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $member = next_user_name();
         $viewer = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($member, $member);
         $server->api->admin_user_add($viewer, $viewer);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->dashboard_user_add($owner, 'ops', $member, DbUserRole::Read);
-        $status = $server->api->dashboard_public($owner, 'ops', true);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $member,
+            DbUserRole::Read
+        );
+        $status = $server->api->dashboard_public($owner, "ops", true);
         $this->assertEquals(201, $status);
         $server->api->user_login($viewer, $viewer);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $listed = (array_values(array_filter($list, fn($d) => $d->owner === $owner))[0] ?? throw new \RuntimeException('dashboard listed'));
+        $listed =
+            array_values(
+                array_filter($list, fn($d) => $d->owner === $owner)
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals($owner, $listed->owner);
         $this->assertEquals(DbUserRole::Read, $listed->role);
         $this->assertTrue($listed->public);
         $this->assertTrue(!$listed->member);
-        $tuple2 = $server->api->dashboard_get($owner, 'ops');
+        $tuple2 = $server->api->dashboard_get($owner, "ops");
         $dashboard = $tuple2[1];
         $this->assertEquals(DbUserRole::Read, $dashboard->role);
         $this->assertTrue($dashboard->public);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_save($owner, 'ops', '{}'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_save($owner, "ops", "{}"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_user_list($owner, 'ops'), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_user_list($owner, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_3);
         $server->api->user_login($member, $member);
         $tuple3 = $server->api->dashboard_list();
         $list_2 = $tuple3[1];
-        $listed_2 = (array_values(array_filter($list_2, fn($d) => $d->owner === $owner))[0] ?? throw new \RuntimeException('dashboard listed'));
+        $listed_2 =
+            array_values(
+                array_filter($list_2, fn($d) => $d->owner === $owner)
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertTrue($listed_2->public);
         $this->assertTrue($listed_2->member);
-        $tuple4 = $server->api->dashboard_user_list($owner, 'ops');
+        $tuple4 = $server->api->dashboard_user_list($owner, "ops");
         $users = $tuple4[1];
         $this->assertEquals(2, count($users));
         $server->api->user_login($owner, $owner);
         $tuple5 = $server->api->dashboard_list();
         $list_3 = $tuple5[1];
-        $listed_3 = (array_values(array_filter($list_3, fn($d) => $d->owner === $owner))[0] ?? throw new \RuntimeException('dashboard listed'));
+        $listed_3 =
+            array_values(
+                array_filter($list_3, fn($d) => $d->owner === $owner)
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals(DbUserRole::Admin, $listed_3->role);
         $this->assertTrue($listed_3->public);
         $this->assertTrue($listed_3->member);
-        $server->api->dashboard_rename($owner, 'ops', 'sales');
+        $server->api->dashboard_rename($owner, "ops", "sales");
         $server->api->user_login($viewer, $viewer);
-        $tuple6 = $server->api->dashboard_get($owner, 'sales');
+        $tuple6 = $server->api->dashboard_get($owner, "sales");
         $dashboard_2 = $tuple6[1];
         $this->assertTrue($dashboard_2->public);
     }
 
-    public function testDashboardTestPublicPrivateAgain(): void {
+    public function testDashboardTestPublicPrivateAgain(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $member = next_user_name();
         $viewer = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($member, $member);
         $server->api->admin_user_add($viewer, $viewer);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->dashboard_user_add($owner, 'ops', $member, DbUserRole::Read);
-        $status = $server->api->dashboard_public($owner, 'ops', true);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $member,
+            DbUserRole::Read
+        );
+        $status = $server->api->dashboard_public($owner, "ops", true);
         $this->assertEquals(201, $status);
         $server->api->user_login($member, $member);
-        $server->api->user_home_dashboard_set($owner, 'ops');
+        $server->api->user_home_dashboard_set($owner, "ops");
         $server->api->user_login($viewer, $viewer);
-        $server->api->user_home_dashboard_set($owner, 'ops');
+        $server->api->user_home_dashboard_set($owner, "ops");
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_public($owner, 'ops', false);
+        $server->api->dashboard_public($owner, "ops", false);
         $server->api->user_login($viewer, $viewer);
         $tuple1 = $server->api->user_home_dashboard();
         $home = $tuple1[1];
-        $this->assertTrue(($home === null));
+        $this->assertTrue($home === null);
         $tuple2 = $server->api->dashboard_list();
         $list = $tuple2[1];
-        $this->assertTrue(!count(array_filter($list, fn($d) => $d->owner === $owner)) > 0);
-        $status_2 = unwrap_err(fn() => $server->api->dashboard_get($owner, 'ops'), AgdbApiError::class)->status;
+        $this->assertTrue(
+            !count(array_filter($list, fn($d) => $d->owner === $owner)) > 0
+        );
+        $status_2 = unwrap_err(
+            fn() => $server->api->dashboard_get($owner, "ops"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
         $server->api->user_login($member, $member);
         $tuple3 = $server->api->user_home_dashboard();
         $home_2 = $tuple3[1];
-        $this->assertTrue(($home_2 !== null));
-        $tuple4 = $server->api->dashboard_get($owner, 'ops');
+        $this->assertTrue($home_2 !== null);
+        $tuple4 = $server->api->dashboard_get($owner, "ops");
         $dashboard = $tuple4[1];
         $this->assertTrue(!$dashboard->public);
     }
 
-    public function testDashboardTestPublicLeaveKeepsHome(): void {
+    public function testDashboardTestPublicLeaveKeepsHome(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $member = next_user_name();
         $viewer = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($member, $member);
         $server->api->admin_user_add($viewer, $viewer);
         $server->api->user_login($owner, $owner);
-        $server->api->dashboard_add($owner, 'ops', '{}');
-        $server->api->dashboard_user_add($owner, 'ops', $member, DbUserRole::Read);
-        $status = $server->api->dashboard_public($owner, 'ops', true);
+        $server->api->dashboard_add($owner, "ops", "{}");
+        $server->api->dashboard_user_add(
+            $owner,
+            "ops",
+            $member,
+            DbUserRole::Read
+        );
+        $status = $server->api->dashboard_public($owner, "ops", true);
         $this->assertEquals(201, $status);
         $server->api->user_login($member, $member);
-        $server->api->user_home_dashboard_set($owner, 'ops');
-        $server->api->dashboard_user_remove($owner, 'ops', $member);
+        $server->api->user_home_dashboard_set($owner, "ops");
+        $server->api->dashboard_user_remove($owner, "ops", $member);
         $tuple1 = $server->api->dashboard_list();
         $list = $tuple1[1];
-        $listed = (array_values(array_filter($list, fn($d) => $d->owner === $owner))[0] ?? throw new \RuntimeException('dashboard listed'));
+        $listed =
+            array_values(
+                array_filter($list, fn($d) => $d->owner === $owner)
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals(DbUserRole::Read, $listed->role);
         $this->assertTrue(!$listed->member);
         $tuple2 = $server->api->user_home_dashboard();
         $home = $tuple2[1];
-        $this->assertTrue(($home !== null));
-        $status_2 = $server->api->dashboard_user_remove($owner, 'ops', $member);
+        $this->assertTrue($home !== null);
+        $status_2 = $server->api->dashboard_user_remove($owner, "ops", $member);
         $this->assertEquals(204, $status_2);
         $tuple3 = $server->api->dashboard_list();
         $list_2 = $tuple3[1];
-        $listed_2 = (array_values(array_filter($list_2, fn($d) => $d->owner === $owner))[0] ?? throw new \RuntimeException('dashboard listed'));
+        $listed_2 =
+            array_values(
+                array_filter($list_2, fn($d) => $d->owner === $owner)
+            )[0] ?? throw new \RuntimeException("dashboard listed");
         $this->assertEquals(DbUserRole::Read, $listed_2->role);
         $this->assertTrue(!$listed_2->member);
         $tuple4 = $server->api->user_home_dashboard();
         $home_2 = $tuple4[1];
-        $this->assertTrue(($home_2 !== null));
-        $status_3 = unwrap_err(fn() => $server->api->dashboard_user_remove($owner, 'ops', $owner), AgdbApiError::class)->status;
+        $this->assertTrue($home_2 !== null);
+        $status_3 = unwrap_err(
+            fn() => $server->api->dashboard_user_remove($owner, "ops", $owner),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_3);
     }
 
-    public function testDbAddTestAdd(): void {
+    public function testDbAddTestAdd(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $status = $server->api->db_add($owner, $db, DbKind::File);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => ($d->owner === $owner) && ($d->db === $db))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner && $d->db === $db
+                )
+            ) > 0
+        );
     }
 
-    public function testDbAddTestAddSameNameWithPreviousBackupAfterDelete(): void {
+    public function testDbAddTestAddSameNameWithPreviousBackupAfterDelete(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $status = $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -2615,11 +3952,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $list[0]->backup);
     }
 
-    public function testDbAddTestAddSameNameWithBackupAfterRemove(): void {
+    public function testDbAddTestAddSameNameWithBackupAfterRemove(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $status = $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -2632,98 +3970,145 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertNotEquals(0, $list[0]->backup);
     }
 
-    public function testDbAddTestAddSameNameDifferentUser(): void {
+    public function testDbAddTestAddSameNameDifferentUser(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $owner2 = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($owner2, $owner2);
         $server->api->user_login($owner, $owner);
         $status = $server->api->db_add($owner, $db, DbKind::File);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => ($d->owner === $owner) && ($d->db === $db))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner && $d->db === $db
+                )
+            ) > 0
+        );
         $server->api->user_login($owner2, $owner2);
         $status_2 = $server->api->db_add($owner2, $db, DbKind::File);
         $this->assertEquals(201, $status_2);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => ($d->owner === $owner2) && ($d->db === $db))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner2 && $d->db === $db
+                )
+            ) > 0
+        );
     }
 
-    public function testDbAddTestDbAlreadyExists(): void {
+    public function testDbAddTestDbAlreadyExists(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $status = $server->api->db_add($owner, $db, DbKind::File);
         $this->assertEquals(201, $status);
-        $status_2 = unwrap_err(fn() => $server->api->db_add($owner, $db, DbKind::File), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->db_add($owner, $db, DbKind::File),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status_2);
     }
 
-    public function testDbAddTestDbUserMismatch(): void {
+    public function testDbAddTestDbUserMismatch(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_add('some_user', 'db', DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_add("some_user", "db", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbAddTestAddDbOtherUser(): void {
+    public function testDbAddTestAddDbOtherUser(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $owner2 = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($owner2, $owner2);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_add($owner2, 'db', DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_add($owner2, "db", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbAddTestDbTypeInvalid(): void {
+    public function testDbAddTestDbTypeInvalid(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_add($owner, "a\u{0}a", DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_add($owner, "a\u{0}a", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(467, $status);
     }
 
-    public function testDbAddTestNoToken(): void {
+    public function testDbAddTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_add('owner', 'db', DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_add("owner", "db", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbAuditTestAudit(): void {
+    public function testDbAuditTestAudit(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->values([[into_DbKeyValue(['key', 1.1])]])->query(), QueryBuilder::select()->ids(':0')->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("root")
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+            QueryBuilder::select()->ids(":0")->query(),
+        ];
         $server->api->db_exec_mut($owner, $db, $queries);
         $tuple1 = $server->api->db_audit($owner, $db);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
         $this->assertEquals($owner, $results[0]->username);
-        $this->assertEquals(array_splice($queries, 0, 1)[0], $results[0]->query);
+        $this->assertEquals(
+            array_splice($queries, 0, 1)[0],
+            $results[0]->query
+        );
     }
 
-    public function testDbAuditTestAuditDbEmpty(): void {
+    public function testDbAuditTestAuditDbEmpty(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -2734,27 +4119,36 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals([], $results);
     }
 
-    public function testDbAuditTestAuditNoToken(): void {
+    public function testDbAuditTestAuditNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_audit('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_audit("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbAuditTestRepeatedQueryWithDbAudit(): void {
+    public function testDbAuditTestRepeatedQueryWithDbAudit(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $server->api->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->aliases('root')->query()]);
+        $server->api->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->aliases("root")->query(),
+        ]);
         $tuple1 = $server->api->db_audit($owner, $db);
         $status = $tuple1[0];
         $audit = $tuple1[1];
         $this->assertEquals(200, $status);
         $this->assertEquals(1, count($audit));
-        $server->api->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->aliases('root')->query()]);
+        $server->api->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->aliases("root")->query(),
+        ]);
         $tuple2 = $server->api->db_audit($owner, $db);
         $status_2 = $tuple2[0];
         $audit2 = $tuple2[1];
@@ -2762,155 +4156,244 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(2, count($audit2));
     }
 
-    public function testDbAuditTrimTestAuditTrimNonAdmin(): void {
+    public function testDbAuditTrimTestAuditTrimNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
         $server->api->db_user_add($owner, $db, $user, DbUserRole::Write);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_audit_trim($owner, $db, 1), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_audit_trim($owner, $db, 1),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbAuditTrimTestAuditTrimDbNotFound(): void {
+    public function testDbAuditTrimTestAuditTrimDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_audit_trim($owner, 'missing_db', 1), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_audit_trim($owner, "missing_db", 1),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbAuditTrimTestAuditTrimNoToken(): void {
+    public function testDbAuditTrimTestAuditTrimNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_audit_trim('owner', 'db', 1), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_audit_trim("owner", "db", 1),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbBackupRestoreTestBackupOverwrite(): void {
+    public function testDbBackupRestoreTestBackupOverwrite(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->db_exec_mut($owner, $db, $queries);
         $status = $server->api->db_backup($owner, $db);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => (($d->owner === $owner) && ($d->db === $db)) && ($d->backup !== 0))) > 0);
-        $queries_2 = [QueryBuilder::remove()->ids('root')->query()];
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner &&
+                        $d->db === $db &&
+                        $d->backup !== 0
+                )
+            ) > 0
+        );
+        $queries_2 = [QueryBuilder::remove()->ids("root")->query()];
         $server->api->db_exec_mut($owner, $db, $queries_2);
         $status_2 = $server->api->db_backup($owner, $db);
         $this->assertEquals(201, $status_2);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => (($d->owner === $owner) && ($d->db === $db)) && ($d->backup !== 0))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner &&
+                        $d->db === $db &&
+                        $d->backup !== 0
+                )
+            ) > 0
+        );
         $status_3 = $server->api->db_restore($owner, $db);
         $this->assertEquals(201, $status_3);
-        $queries_3 = [QueryBuilder::select()->ids('root')->query()];
-        $results = unwrap_err(fn() => $server->api->db_exec($owner, $db, $queries_3), AgdbApiError::class)->description;
+        $queries_3 = [QueryBuilder::select()->ids("root")->query()];
+        $results = unwrap_err(
+            fn() => $server->api->db_exec($owner, $db, $queries_3),
+            AgdbApiError::class
+        )->description;
         $this->assertEquals('Alias \'root\' not found', $results);
     }
 
-    public function testDbBackupRestoreTestBackupOfBackup(): void {
+    public function testDbBackupRestoreTestBackupOfBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->db_exec_mut($owner, $db, $queries);
         $status = $server->api->db_backup($owner, $db);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => (($d->owner === $owner) && ($d->db === $db)) && ($d->backup !== 0))) > 0);
-        $queries_2 = [QueryBuilder::remove()->ids('root')->query()];
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner &&
+                        $d->db === $db &&
+                        $d->backup !== 0
+                )
+            ) > 0
+        );
+        $queries_2 = [QueryBuilder::remove()->ids("root")->query()];
         $server->api->db_exec_mut($owner, $db, $queries_2);
         $status_2 = $server->api->db_restore($owner, $db);
         $this->assertEquals(201, $status_2);
         $status_3 = $server->api->db_restore($owner, $db);
         $this->assertEquals(201, $status_3);
-        $queries_3 = [QueryBuilder::select()->ids('root')->query()];
+        $queries_3 = [QueryBuilder::select()->ids("root")->query()];
         $results = $server->api->db_exec($owner, $db, $queries_3)[1];
         $this->assertEquals(1, $results[0]->result);
     }
 
-    public function testDbBackupRestoreTestRestoreNoBackup(): void {
+    public function testDbBackupRestoreTestRestoreNoBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->db_restore($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_restore($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
-        $status_2 = unwrap_err(fn() => $server->api->db_rollback($owner, $db), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->db_rollback($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status_2);
     }
 
-    public function testDbBackupRestoreTestInMemory(): void {
+    public function testDbBackupRestoreTestInMemory(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
-        $server->api->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->count(1)->query()]);
+        $server->api->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->count(1)->query(),
+        ]);
         $status = $server->api->db_backup($owner, $db);
         $this->assertEquals(201, $status);
-        $server->api->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->count(1)->query()]);
+        $server->api->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->count(1)->query(),
+        ]);
         $status_2 = $server->api->db_restore($owner, $db);
         $this->assertEquals(201, $status_2);
         $status_3 = $server->api->db_rollback($owner, $db);
         $this->assertEquals(201, $status_3);
-        $result = $server->api->db_exec($owner, $db, [QueryBuilder::select()->node_count()->query()])[1];
+        $result = $server->api->db_exec($owner, $db, [
+            QueryBuilder::select()->node_count()->query(),
+        ])[1];
         $this->assertEquals(1, $result[0]->result);
     }
 
-    public function testDbBackupRestoreTestNonAdmin(): void {
+    public function testDbBackupRestoreTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_backup($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_backup($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
-        $status_2 = unwrap_err(fn() => $server->api->db_restore($owner, $db), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->db_restore($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->db_rollback($owner, $db), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->db_rollback($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status_3);
     }
 
-    public function testDbBackupRestoreTestNoToken(): void {
+    public function testDbBackupRestoreTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_backup('user', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_backup("user", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
-        $status_2 = unwrap_err(fn() => $server->api->db_restore('owner', 'db'), AgdbApiError::class)->status;
+        $status_2 = unwrap_err(
+            fn() => $server->api->db_restore("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_2);
-        $status_3 = unwrap_err(fn() => $server->api->db_rollback('owner', 'db'), AgdbApiError::class)->status;
+        $status_3 = unwrap_err(
+            fn() => $server->api->db_rollback("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status_3);
     }
 
-    public function testDbClearTestClearBackup(): void {
+    public function testDbClearTestClearBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -2924,11 +4407,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $db_2->backup);
     }
 
-    public function testDbClearTestClearAudit(): void {
+    public function testDbClearTestClearAudit(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -2940,11 +4424,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, count($server->api->db_audit($owner, $db)[1]));
     }
 
-    public function testDbClearTestClearDb(): void {
+    public function testDbClearTestClearDb(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -2960,11 +4445,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($db_2->size < $original_size);
     }
 
-    public function testDbClearTestClearDbMemory(): void {
+    public function testDbClearTestClearDbMemory(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
@@ -2980,11 +4466,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($db_2->size < $original_size);
     }
 
-    public function testDbClearTestClearAll(): void {
+    public function testDbClearTestClearAll(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -3003,32 +4490,41 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(0, $database->backup);
     }
 
-    public function testDbClearTestNonAdmin(): void {
+    public function testDbClearTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_clear($owner, $db, DbResource::All), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_clear($owner, $db, DbResource::All),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbClearTestNoToken(): void {
+    public function testDbClearTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_clear('owner', 'db', DbResource::All), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_clear("owner", "db", DbResource::All),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbConvertTestMemoryToMapped(): void {
+    public function testDbConvertTestMemoryToMapped(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
@@ -3038,11 +4534,12 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(DbKind::Mapped, $list[0]->db_type);
     }
 
-    public function testDbConvertTestSameType(): void {
+    public function testDbConvertTestSameType(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
@@ -3052,177 +4549,253 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(DbKind::Memory, $list[0]->db_type);
     }
 
-    public function testDbConvertTestFileToMemory(): void {
+    public function testDbConvertTestFileToMemory(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::File);
-        $server->api->db_exec_mut($owner, $db, [QueryBuilder::insert()->nodes()->count(1)->query()]);
+        $server->api->db_exec_mut($owner, $db, [
+            QueryBuilder::insert()->nodes()->count(1)->query(),
+        ]);
         $status = $server->api->db_convert($owner, $db, DbKind::Memory);
         $this->assertEquals(201, $status);
         $list = $server->api->db_list()[1];
         $this->assertEquals(DbKind::Memory, $list[0]->db_type);
-        $nodes = $server->api->db_exec($owner, $db, [QueryBuilder::select()->node_count()->query()])[1][0]->result;
+        $nodes = $server->api->db_exec($owner, $db, [
+            QueryBuilder::select()->node_count()->query(),
+        ])[1][0]->result;
         $this->assertEquals(1, $nodes);
     }
 
-    public function testDbConvertTestDbNotFound(): void {
+    public function testDbConvertTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_convert($owner, $db, DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_convert($owner, $db, DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbConvertTestNonAdmin(): void {
+    public function testDbConvertTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_convert($owner, $db, DbKind::Mapped), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_convert($owner, $db, DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbConvertTestNoToken(): void {
+    public function testDbConvertTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_convert('owner', 'db', DbKind::Memory), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_convert("owner", "db", DbKind::Memory),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbCopyTestCopy(): void {
+    public function testDbCopyTestCopy(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->db_exec_mut($owner, $db, $queries);
         $status = $server->api->db_copy($owner, $db, $db2);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => ($d->owner === $owner) && ($d->db === $db2))) > 0);
-        $queries_2 = [QueryBuilder::select()->ids('root')->query()];
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner && $d->db === $db2
+                )
+            ) > 0
+        );
+        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
         $results = $server->api->db_exec($owner, $db2, $queries_2)[1];
         $this->assertEquals(1, count($results));
         $this->assertEquals(1, $results[0]->result);
-        $this->assertEquals([new DbElement(id: 1, from: 0, to: 0, values: [])], $results[0]->elements);
+        $this->assertEquals(
+            [new DbElement(id: 1, from: 0, to: 0, values: [])],
+            $results[0]->elements
+        );
     }
 
-    public function testDbCopyTestCopyFromDifferentUser(): void {
+    public function testDbCopyTestCopyFromDifferentUser(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $owner2 = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($owner2, $owner2);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $owner2, DbUserRole::Read);
-        $queries = [QueryBuilder::insert()->nodes()->aliases(['root'])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases(["root"])
+                ->query(),
+        ];
         $server->api->admin_db_exec_mut($owner, $db, $queries);
         $server->api->user_login($owner2, $owner2);
         $status = $server->api->db_copy($owner, $db, $db2);
         $this->assertEquals(201, $status);
-        $this->assertTrue(count(array_filter($server->api->db_list()[1], fn($d) => ($d->owner === $owner2) && ($d->db === $db2))) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner2 && $d->db === $db2
+                )
+            ) > 0
+        );
         $this->assertEquals(1, count($server->api->db_audit($owner2, $db2)[1]));
-        $queries_2 = [QueryBuilder::select()->ids('root')->query()];
+        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
         $results = $server->api->db_exec($owner2, $db2, $queries_2)[1];
         $this->assertEquals(1, count($results));
         $this->assertEquals(1, $results[0]->result);
-        $this->assertEquals([new DbElement(id: 1, from: 0, to: 0, values: [])], $results[0]->elements);
-        $server->api->db_exec_mut($owner2, $db2, [QueryBuilder::remove()->ids('root')->query()]);
+        $this->assertEquals(
+            [new DbElement(id: 1, from: 0, to: 0, values: [])],
+            $results[0]->elements
+        );
+        $server->api->db_exec_mut($owner2, $db2, [
+            QueryBuilder::remove()->ids("root")->query(),
+        ]);
         $this->assertEquals(2, count($server->api->db_audit($owner2, $db2)[1]));
     }
 
-    public function testDbCopyTestCopyToRemoved(): void {
+    public function testDbCopyTestCopyToRemoved(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
         $server->api->db_add($owner, $db2, DbKind::Mapped);
         $server->api->db_remove($owner, $db2);
-        $status = unwrap_err(fn() => $server->api->db_copy($owner, $db, $db2), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_copy($owner, $db, $db2),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status);
     }
 
-    public function testDbCopyTestTargetExists(): void {
+    public function testDbCopyTestTargetExists(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
         $server->api->db_add($owner, $db2, DbKind::Memory);
-        $status = unwrap_err(fn() => $server->api->db_copy($owner, $db, $db2), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_copy($owner, $db, $db2),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status);
     }
 
-    public function testDbCopyTestTargetSelf(): void {
+    public function testDbCopyTestTargetSelf(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
-        $status = unwrap_err(fn() => $server->api->db_copy($owner, $db, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_copy($owner, $db, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status);
     }
 
-    public function testDbCopyTestInvalid(): void {
+    public function testDbCopyTestInvalid(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::File);
-        $status = unwrap_err(fn() => $server->api->db_copy($owner, $db, $owner . "/a\u{0}a"), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_copy($owner, $db, $owner . "/a\u{0}a"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(467, $status);
     }
 
-    public function testDbCopyTestDbNotFound(): void {
+    public function testDbCopyTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_copy($owner, 'db', 'dbx'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_copy($owner, "db", "dbx"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbCopyTestNoToken(): void {
+    public function testDbCopyTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_copy('owner', 'db', 'dbx'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_copy("owner", "db", "dbx"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbDeleteTestDeleteInMemory(): void {
+    public function testDbDeleteTestDeleteInMemory(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Memory);
@@ -3230,86 +4803,161 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(204, $status);
     }
 
-    public function testDbDeleteTestDbNotFound(): void {
+    public function testDbDeleteTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_delete($owner, 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_delete($owner, "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbDeleteTestNonOwner(): void {
+    public function testDbDeleteTestNonOwner(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Admin);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_delete($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_delete($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbDeleteTestNoToken(): void {
+    public function testDbDeleteTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_delete('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_delete("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbExecTestReadWrite(): void {
+    public function testDbExecTestReadWrite(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->values([[into_DbKeyValue(['key', 1.1])]])->query(), QueryBuilder::select()->ids('root')->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("root")
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+            QueryBuilder::select()->ids("root")->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $expected = [new QueryResult(result: 1, elements: [new DbElement(id: 1, from: 0, to: 0, values: [])]), new QueryResult(result: 1, elements: [new DbElement(id: 1, from: 0, to: 0, values: [into_DbKeyValue(['key', 1.1])])])];
+        $expected = [
+            new QueryResult(
+                result: 1,
+                elements: [new DbElement(id: 1, from: 0, to: 0, values: [])]
+            ),
+            new QueryResult(
+                result: 1,
+                elements: [
+                    new DbElement(
+                        id: 1,
+                        from: 0,
+                        to: 0,
+                        values: [into_DbKeyValue(["key", 1.1])]
+                    ),
+                ]
+            ),
+        ];
         $this->assertEquals($expected, $results);
     }
 
-    public function testDbExecTestReadOnly(): void {
+    public function testDbExecTestReadOnly(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->values([[into_DbKeyValue(['key', 1.1])]])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("root")
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $this->assertEquals(200, $status);
-        $queries_2 = [QueryBuilder::select()->ids('root')->query()];
+        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
         $tuple2 = $server->api->db_exec($owner, $db, $queries_2);
         $status_2 = $tuple2[0];
         $results = $tuple2[1];
         $this->assertEquals(200, $status_2);
-        $expected = [new QueryResult(result: 1, elements: [new DbElement(id: 1, from: 0, to: 0, values: [into_DbKeyValue(['key', 1.1])])])];
+        $expected = [
+            new QueryResult(
+                result: 1,
+                elements: [
+                    new DbElement(
+                        id: 1,
+                        from: 0,
+                        to: 0,
+                        values: [into_DbKeyValue(["key", 1.1])]
+                    ),
+                ]
+            ),
+        ];
         $this->assertEquals($expected, $results);
     }
 
-    public function testDbExecTestReadQueries(): void {
+    public function testDbExecTestReadQueries(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('node1')->values([[into_DbKeyValue(['key', 'value'])]])->query()];
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("node1")
+                ->values([[into_DbKeyValue(["key", "value"])]])
+                ->query(),
+        ];
         $server->api->db_exec_mut($owner, $db, $queries);
-        $queries_2 = [QueryBuilder::search()->from(1)->query(), QueryBuilder::select()->ids(1)->query(), QueryBuilder::select()->aliases()->ids(1)->query(), QueryBuilder::select()->aliases()->query(), QueryBuilder::select()->edge_count()->ids(1)->query(), QueryBuilder::select()->edge_count_from()->ids(1)->query(), QueryBuilder::select()->edge_count_to()->ids(1)->query(), QueryBuilder::select()->indexes()->query(), QueryBuilder::select()->keys()->ids(1)->query(), QueryBuilder::select()->key_count()->ids(1)->query(), QueryBuilder::select()->node_count()->query(), QueryBuilder::select()->values('key')->ids(1)->query()];
+        $queries_2 = [
+            QueryBuilder::search()->from(1)->query(),
+            QueryBuilder::select()->ids(1)->query(),
+            QueryBuilder::select()->aliases()->ids(1)->query(),
+            QueryBuilder::select()->aliases()->query(),
+            QueryBuilder::select()->edge_count()->ids(1)->query(),
+            QueryBuilder::select()->edge_count_from()->ids(1)->query(),
+            QueryBuilder::select()->edge_count_to()->ids(1)->query(),
+            QueryBuilder::select()->indexes()->query(),
+            QueryBuilder::select()->keys()->ids(1)->query(),
+            QueryBuilder::select()->key_count()->ids(1)->query(),
+            QueryBuilder::select()->node_count()->query(),
+            QueryBuilder::select()->values("key")->ids(1)->query(),
+        ];
         $tuple1 = $server->api->db_exec($owner, $db, $queries_2);
         $status = $tuple1[0];
         $results = $tuple1[1];
@@ -3317,15 +4965,48 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(12, count($results));
     }
 
-    public function testDbExecTestWriteQueries(): void {
+    public function testDbExecTestWriteQueries(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->count(2)->query(), QueryBuilder::insert()->aliases(['node1', 'node2'])->ids([1, 2])->query(), QueryBuilder::insert()->edges()->from('node1')->to('node2')->query(), QueryBuilder::insert()->values([[into_DbKeyValue(['key', 1.1])]])->ids('node1')->query(), QueryBuilder::insert()->index('key')->query(), QueryBuilder::search()->from(1)->query(), QueryBuilder::select()->ids(1)->query(), QueryBuilder::select()->aliases()->ids(1)->query(), QueryBuilder::select()->aliases()->query(), QueryBuilder::select()->edge_count()->ids(1)->query(), QueryBuilder::select()->edge_count_from()->ids(1)->query(), QueryBuilder::select()->edge_count_to()->ids(1)->query(), QueryBuilder::select()->indexes()->query(), QueryBuilder::select()->keys()->ids(1)->query(), QueryBuilder::select()->key_count()->ids(1)->query(), QueryBuilder::select()->node_count()->query(), QueryBuilder::select()->values('key')->ids(1)->query(), QueryBuilder::remove()->aliases('node2')->query(), QueryBuilder::remove()->index('key')->query(), QueryBuilder::remove()->values('key')->ids(1)->query(), QueryBuilder::remove()->ids('node1')->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->count(2)->query(),
+            QueryBuilder::insert()
+                ->aliases(["node1", "node2"])
+                ->ids([1, 2])
+                ->query(),
+            QueryBuilder::insert()
+                ->edges()
+                ->from("node1")
+                ->to("node2")
+                ->query(),
+            QueryBuilder::insert()
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->ids("node1")
+                ->query(),
+            QueryBuilder::insert()->index("key")->query(),
+            QueryBuilder::search()->from(1)->query(),
+            QueryBuilder::select()->ids(1)->query(),
+            QueryBuilder::select()->aliases()->ids(1)->query(),
+            QueryBuilder::select()->aliases()->query(),
+            QueryBuilder::select()->edge_count()->ids(1)->query(),
+            QueryBuilder::select()->edge_count_from()->ids(1)->query(),
+            QueryBuilder::select()->edge_count_to()->ids(1)->query(),
+            QueryBuilder::select()->indexes()->query(),
+            QueryBuilder::select()->keys()->ids(1)->query(),
+            QueryBuilder::select()->key_count()->ids(1)->query(),
+            QueryBuilder::select()->node_count()->query(),
+            QueryBuilder::select()->values("key")->ids(1)->query(),
+            QueryBuilder::remove()->aliases("node2")->query(),
+            QueryBuilder::remove()->index("key")->query(),
+            QueryBuilder::remove()->values("key")->ids(1)->query(),
+            QueryBuilder::remove()->ids("node1")->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
@@ -3333,230 +5014,487 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(21, count($results));
     }
 
-    public function testDbExecTestUseResultOfPreviousQuery(): void {
+    public function testDbExecTestUseResultOfPreviousQuery(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('users')->query(), QueryBuilder::insert()->nodes()->values([[into_DbKeyValue(['key', 1.1])], [into_DbKeyValue(['key', 2.2])]])->query(), QueryBuilder::insert()->edges()->from('users')->to(':1')->query(), QueryBuilder::select()->ids(QueryBuilder::search()->from('users')->where()->keys('key')->query())->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->aliases("users")->query(),
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([
+                    [into_DbKeyValue(["key", 1.1])],
+                    [into_DbKeyValue(["key", 2.2])],
+                ])
+                ->query(),
+            QueryBuilder::insert()->edges()->from("users")->to(":1")->query(),
+            QueryBuilder::select()
+                ->ids(
+                    QueryBuilder::search()
+                        ->from("users")
+                        ->where()
+                        ->keys("key")
+                        ->query()
+                )
+                ->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $this->assertEquals(new QueryResult(result: 2, elements: [new DbElement(id: 3, from: 0, to: 0 - 2, values: [into_DbKeyValue(['key', 2.2])]), new DbElement(id: 2, from: 0, to: 0 - 1, values: [into_DbKeyValue(['key', 1.1])])]), $results[3]);
+        $this->assertEquals(
+            new QueryResult(
+                result: 2,
+                elements: [
+                    new DbElement(
+                        id: 3,
+                        from: 0,
+                        to: 0 - 2,
+                        values: [into_DbKeyValue(["key", 2.2])]
+                    ),
+                    new DbElement(
+                        id: 2,
+                        from: 0,
+                        to: 0 - 1,
+                        values: [into_DbKeyValue(["key", 1.1])]
+                    ),
+                ]
+            ),
+            $results[3]
+        );
     }
 
-    public function testDbExecTestUseResultInSubquery(): void {
+    public function testDbExecTestUseResultInSubquery(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('users')->query(), QueryBuilder::insert()->nodes()->values([[into_DbKeyValue(['key', 1.1])], [into_DbKeyValue(['key', 2.2])]])->query(), QueryBuilder::insert()->edges()->from('users')->to(':1')->query(), QueryBuilder::select()->ids(QueryBuilder::search()->from(':0')->where()->keys('key')->query())->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->aliases("users")->query(),
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([
+                    [into_DbKeyValue(["key", 1.1])],
+                    [into_DbKeyValue(["key", 2.2])],
+                ])
+                ->query(),
+            QueryBuilder::insert()->edges()->from("users")->to(":1")->query(),
+            QueryBuilder::select()
+                ->ids(
+                    QueryBuilder::search()
+                        ->from(":0")
+                        ->where()
+                        ->keys("key")
+                        ->query()
+                )
+                ->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $this->assertEquals(new QueryResult(result: 2, elements: [new DbElement(id: 3, from: 0, to: 0 - 2, values: [into_DbKeyValue(['key', 2.2])]), new DbElement(id: 2, from: 0, to: 0 - 1, values: [into_DbKeyValue(['key', 1.1])])]), $results[3]);
+        $this->assertEquals(
+            new QueryResult(
+                result: 2,
+                elements: [
+                    new DbElement(
+                        id: 3,
+                        from: 0,
+                        to: 0 - 2,
+                        values: [into_DbKeyValue(["key", 2.2])]
+                    ),
+                    new DbElement(
+                        id: 2,
+                        from: 0,
+                        to: 0 - 1,
+                        values: [into_DbKeyValue(["key", 1.1])]
+                    ),
+                ]
+            ),
+            $results[3]
+        );
     }
 
-    public function testDbExecTestUseResultInCondition(): void {
+    public function testDbExecTestUseResultInCondition(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('users')->query(), QueryBuilder::search()->from('users')->where()->ids(':0')->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->aliases("users")->query(),
+            QueryBuilder::search()->from("users")->where()->ids(":0")->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $this->assertEquals(new QueryResult(result: 1, elements: [new DbElement(id: 1, from: 0, to: 0, values: [])]), $results[1]);
+        $this->assertEquals(
+            new QueryResult(
+                result: 1,
+                elements: [new DbElement(id: 1, from: 0, to: 0, values: [])]
+            ),
+            $results[1]
+        );
     }
 
-    public function testDbExecTestUseResultInSearch(): void {
+    public function testDbExecTestUseResultInSearch(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->count(1)->query(), QueryBuilder::insert()->nodes()->count(1)->query(), QueryBuilder::insert()->edges()->from(':0')->to(':1')->query(), QueryBuilder::search()->from(':0')->to(':1')->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->count(1)->query(),
+            QueryBuilder::insert()->nodes()->count(1)->query(),
+            QueryBuilder::insert()->edges()->from(":0")->to(":1")->query(),
+            QueryBuilder::search()->from(":0")->to(":1")->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $this->assertEquals(new QueryResult(result: 3, elements: [new DbElement(id: 1, from: 0 - 1, to: 0, values: []), new DbElement(id: 0 - 1, from: 1, to: 2, values: []), new DbElement(id: 2, from: 0, to: 0 - 1, values: [])]), $results[3]);
+        $this->assertEquals(
+            new QueryResult(
+                result: 3,
+                elements: [
+                    new DbElement(id: 1, from: 0 - 1, to: 0, values: []),
+                    new DbElement(id: 0 - 1, from: 1, to: 2, values: []),
+                    new DbElement(id: 2, from: 0, to: 0 - 1, values: []),
+                ]
+            ),
+            $results[3]
+        );
     }
 
-    public function testDbExecTestUseResultInInsertIds(): void {
+    public function testDbExecTestUseResultInInsertIds(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->query(), QueryBuilder::insert()->nodes()->ids(QueryBuilder::search()->from('root')->where()->node()->and()->neighbor()->query())->count(3)->query(), QueryBuilder::insert()->edges()->ids(QueryBuilder::search()->from('root')->to(':1')->where()->edge()->query())->from(':0')->to(':1')->query(), QueryBuilder::search()->from(':0')->to(':1')->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->aliases("root")->query(),
+            QueryBuilder::insert()
+                ->nodes()
+                ->ids(
+                    QueryBuilder::search()
+                        ->from("root")
+                        ->where()
+                        ->node()
+                        ->and()
+                        ->neighbor()
+                        ->query()
+                )
+                ->count(3)
+                ->query(),
+            QueryBuilder::insert()
+                ->edges()
+                ->ids(
+                    QueryBuilder::search()
+                        ->from("root")
+                        ->to(":1")
+                        ->where()
+                        ->edge()
+                        ->query()
+                )
+                ->from(":0")
+                ->to(":1")
+                ->query(),
+            QueryBuilder::search()->from(":0")->to(":1")->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $this->assertEquals(new QueryResult(result: 3, elements: [new DbElement(id: 1, from: 0 - 3, to: 0, values: []), new DbElement(id: 0 - 1, from: 1, to: 2, values: []), new DbElement(id: 2, from: 0, to: 0 - 1, values: [])]), $results[3]);
+        $this->assertEquals(
+            new QueryResult(
+                result: 3,
+                elements: [
+                    new DbElement(id: 1, from: 0 - 3, to: 0, values: []),
+                    new DbElement(id: 0 - 1, from: 1, to: 2, values: []),
+                    new DbElement(id: 2, from: 0, to: 0 - 1, values: []),
+                ]
+            ),
+            $results[3]
+        );
     }
 
-    public function testDbExecTestReentrantQueries(): void {
+    public function testDbExecTestReentrantQueries(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->query(), QueryBuilder::insert()->nodes()->ids(QueryBuilder::search()->from(':0')->where()->node()->and()->neighbor()->query())->count(3)->query(), QueryBuilder::search()->from(':0')->to(':1')->where()->edge()->query(), QueryBuilder::insert()->edges()->ids(':2')->from(':0')->to(':1')->query(), QueryBuilder::search()->from(':0')->to(':1')->query(), QueryBuilder::search()->from(':0')->to(':1')->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->aliases("root")->query(),
+            QueryBuilder::insert()
+                ->nodes()
+                ->ids(
+                    QueryBuilder::search()
+                        ->from(":0")
+                        ->where()
+                        ->node()
+                        ->and()
+                        ->neighbor()
+                        ->query()
+                )
+                ->count(3)
+                ->query(),
+            QueryBuilder::search()
+                ->from(":0")
+                ->to(":1")
+                ->where()
+                ->edge()
+                ->query(),
+            QueryBuilder::insert()
+                ->edges()
+                ->ids(":2")
+                ->from(":0")
+                ->to(":1")
+                ->query(),
+            QueryBuilder::search()->from(":0")->to(":1")->query(),
+            QueryBuilder::search()->from(":0")->to(":1")->query(),
+        ];
         $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
         $status = $tuple1[0];
         $results = $tuple1[1];
         $this->assertEquals(200, $status);
-        $this->assertEquals(new QueryResult(result: 3, elements: [new DbElement(id: 1, from: 0 - 3, to: 0, values: []), new DbElement(id: 0 - 1, from: 1, to: 2, values: []), new DbElement(id: 2, from: 0, to: 0 - 1, values: [])]), $results[4]);
+        $this->assertEquals(
+            new QueryResult(
+                result: 3,
+                elements: [
+                    new DbElement(id: 1, from: 0 - 3, to: 0, values: []),
+                    new DbElement(id: 0 - 1, from: 1, to: 2, values: []),
+                    new DbElement(id: 2, from: 0, to: 0 - 1, values: []),
+                ]
+            ),
+            $results[4]
+        );
         $tuple2 = $server->api->db_exec_mut($owner, $db, $queries);
         $status_2 = $tuple2[0];
         $results_2 = $tuple2[1];
         $this->assertEquals(200, $status_2);
-        $this->assertEquals(new QueryResult(result: 3, elements: [new DbElement(id: 1, from: 0 - 3, to: 0, values: []), new DbElement(id: 0 - 3, from: 1, to: 4, values: []), new DbElement(id: 4, from: 0, to: 0 - 3, values: [])]), $results_2[4]);
+        $this->assertEquals(
+            new QueryResult(
+                result: 3,
+                elements: [
+                    new DbElement(id: 1, from: 0 - 3, to: 0, values: []),
+                    new DbElement(id: 0 - 3, from: 1, to: 4, values: []),
+                    new DbElement(id: 4, from: 0, to: 0 - 3, values: []),
+                ]
+            ),
+            $results_2[4]
+        );
     }
 
-    public function testDbExecTestUseResultInSearchBadQuery(): void {
+    public function testDbExecTestUseResultInSearchBadQuery(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::search()->from(':bad')->query()];
-        $error = unwrap_err(fn() => $server->api->db_exec($owner, $db, $queries), AgdbApiError::class);
+        $queries = [QueryBuilder::search()->from(":bad")->query()];
+        $error = unwrap_err(
+            fn() => $server->api->db_exec($owner, $db, $queries),
+            AgdbApiError::class
+        );
         $this->assertEquals(470, $error->status);
         $this->assertEquals('Alias \':bad\' not found', $error->description);
     }
 
-    public function testDbExecTestUseResultInSearchEmptyResult(): void {
+    public function testDbExecTestUseResultInSearchEmptyResult(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::remove()->ids(0)->query(), QueryBuilder::search()->from(':0')->query()];
-        $error = unwrap_err(fn() => $server->api->db_exec_mut($owner, $db, $queries), AgdbApiError::class);
+        $queries = [
+            QueryBuilder::remove()->ids(0)->query(),
+            QueryBuilder::search()->from(":0")->query(),
+        ];
+        $error = unwrap_err(
+            fn() => $server->api->db_exec_mut($owner, $db, $queries),
+            AgdbApiError::class
+        );
         $this->assertEquals(470, $error->status);
-        $this->assertEquals('No element found in the result', $error->description);
+        $this->assertEquals(
+            "No element found in the result",
+            $error->description
+        );
     }
 
-    public function testDbExecTestUseResultBadQuery(): void {
+    public function testDbExecTestUseResultBadQuery(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->aliases('alias')->ids(':bad')->query()];
-        $error = unwrap_err(fn() => $server->api->db_exec_mut($owner, $db, $queries), AgdbApiError::class);
+        $queries = [
+            QueryBuilder::insert()->aliases("alias")->ids(":bad")->query(),
+        ];
+        $error = unwrap_err(
+            fn() => $server->api->db_exec_mut($owner, $db, $queries),
+            AgdbApiError::class
+        );
         $this->assertEquals(470, $error->status);
         $this->assertEquals('Alias \':bad\' not found', $error->description);
     }
 
-    public function testDbExecTestUseResultOutOfBounds(): void {
+    public function testDbExecTestUseResultOutOfBounds(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->aliases('alias')->ids(':1')->query()];
-        $error = unwrap_err(fn() => $server->api->db_exec_mut($owner, $db, $queries), AgdbApiError::class);
+        $queries = [
+            QueryBuilder::insert()->aliases("alias")->ids(":1")->query(),
+        ];
+        $error = unwrap_err(
+            fn() => $server->api->db_exec_mut($owner, $db, $queries),
+            AgdbApiError::class
+        );
         $this->assertEquals(470, $error->status);
-        $this->assertEquals('Results index out of bounds \'1\' (> 0)', $error->description);
+        $this->assertEquals(
+            'Results index out of bounds \'1\' (> 0)',
+            $error->description
+        );
     }
 
-    public function testDbExecTestQueryError(): void {
+    public function testDbExecTestQueryError(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->values([[into_DbKeyValue(['key', 1.1])]])->query(), QueryBuilder::select()->ids('root')->query()];
-        $error = unwrap_err(fn() => $server->api->db_exec_mut($owner, $db, $queries), AgdbApiError::class);
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+            QueryBuilder::select()->ids("root")->query(),
+        ];
+        $error = unwrap_err(
+            fn() => $server->api->db_exec_mut($owner, $db, $queries),
+            AgdbApiError::class
+        );
         $this->assertEquals(470, $error->status);
         $this->assertEquals('Alias \'root\' not found', $error->description);
     }
 
-    public function testDbExecTestPermissionDenied(): void {
+    public function testDbExecTestPermissionDenied(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Read);
         $server->api->user_login($user, $user);
-        $queries = [QueryBuilder::insert()->nodes()->aliases('root')->values([[into_DbKeyValue(['key', 1.1])]])->query(), QueryBuilder::select()->ids('root')->query()];
-        $error = unwrap_err(fn() => $server->api->db_exec_mut($owner, $db, $queries), AgdbApiError::class);
+        $queries = [
+            QueryBuilder::insert()
+                ->nodes()
+                ->aliases("root")
+                ->values([[into_DbKeyValue(["key", 1.1])]])
+                ->query(),
+            QueryBuilder::select()->ids("root")->query(),
+        ];
+        $error = unwrap_err(
+            fn() => $server->api->db_exec_mut($owner, $db, $queries),
+            AgdbApiError::class
+        );
         $this->assertEquals(403, $error->status);
     }
 
-    public function testDbExecTestDbNotFound(): void {
+    public function testDbExecTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_exec($owner, 'db', []), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_exec($owner, "db", []),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbExecTestSomeoneElsesDb(): void {
+    public function testDbExecTestSomeoneElsesDb(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_exec($owner, $db, []), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_exec($owner, $db, []),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbExecTestNoToken(): void {
+    public function testDbExecTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_exec('owner', 'db', []), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_exec("owner", "db", []),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbListTestList(): void {
+    public function testDbListTestList(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db1 = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db1, DbKind::Memory);
@@ -3568,21 +5506,26 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $list = $tuple1[1];
         $this->assertEquals(200, $status);
         $this->assertEquals(2, count($list));
-        $db1_entry = (array_values(array_filter($list, fn($d) => $d->db === $db1))[0] ?? throw new \RuntimeException('the database is listed'));
+        $db1_entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db1))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $db1_entry->owner);
         $this->assertEquals(DbKind::Memory, $db1_entry->db_type);
         $this->assertEquals(DbUserRole::Read, $db1_entry->role);
-        $db2_entry = (array_values(array_filter($list, fn($d) => $d->db === $db2))[0] ?? throw new \RuntimeException('the database is listed'));
+        $db2_entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db2))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($user, $db2_entry->owner);
         $this->assertEquals(DbKind::Memory, $db2_entry->db_type);
         $this->assertEquals(DbUserRole::Admin, $db2_entry->role);
     }
 
-    public function testDbListTestWithBackup(): void {
+    public function testDbListTestWithBackup(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -3591,14 +5534,24 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $status = $tuple1[0];
         $list = $tuple1[1];
         $this->assertEquals(200, $status);
-        $db_2 = (array_values(array_filter($list, fn($d) => ($d->db === $db) && ($d->owner === $owner)))[0] ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value'));
+        $db_2 =
+            array_values(
+                array_filter(
+                    $list,
+                    fn($d) => $d->db === $db && $d->owner === $owner
+                )
+            )[0] ??
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            );
         $this->assertNotEquals(0, $db_2->backup);
     }
 
-    public function testDbListTestListEmpty(): void {
+    public function testDbListTestListEmpty(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $tuple1 = $server->api->db_list();
@@ -3608,23 +5561,41 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue(count($list) === 0);
     }
 
-    public function testDbListTestListNoToken(): void {
+    public function testDbListTestListNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_list(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_list(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbOptimizeTestOptimize(): void {
+    public function testDbOptimizeTestOptimize(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [QueryBuilder::insert()->nodes()->count(100)->query(), QueryBuilder::remove()->search()->elements()->offset(50)->query()];
+        $queries = [
+            QueryBuilder::insert()->nodes()->count(100)->query(),
+            QueryBuilder::remove()->search()->elements()->offset(50)->query(),
+        ];
         $server->api->db_exec_mut($owner, $db, $queries);
-        $original_size = (array_values(array_filter($server->api->db_list()[1], fn($d) => ($d->db === $db) && ($d->owner === $owner)))[0] ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value'))->size;
+        $original_size = (
+            array_values(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->db === $db && $d->owner === $owner
+                )
+            )[0] ??
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            )
+        )->size;
         $tuple1 = $server->api->db_optimize($owner, $db);
         $status = $tuple1[0];
         $db_2 = $tuple1[1];
@@ -3632,110 +5603,147 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($db_2->size < $original_size);
     }
 
-    public function testDbOptimizeTestPermissionDenied(): void {
+    public function testDbOptimizeTestPermissionDenied(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Read);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_optimize($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_optimize($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbOptimizeTestDbNotFound(): void {
+    public function testDbOptimizeTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_optimize($owner, 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_optimize($owner, "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbOptimizeTestNoToken(): void {
+    public function testDbOptimizeTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_optimize('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_optimize("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbRemoveTestDbNotFound(): void {
+    public function testDbRemoveTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_remove($owner, 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_remove($owner, "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbRemoveTestNonOwner(): void {
+    public function testDbRemoveTestNonOwner(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Admin);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_remove($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_remove($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbRemoveTestNoToken(): void {
+    public function testDbRemoveTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_remove('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_remove("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbRenameTestNonOwner(): void {
+    public function testDbRenameTestNonOwner(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Admin);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_rename($owner, $db, 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_rename($owner, $db, "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbRenameTestInvalid(): void {
+    public function testDbRenameTestInvalid(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->db_rename($owner, $db, "a\u{0}a"), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_rename($owner, $db, "a\u{0}a"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(467, $status);
     }
 
-    public function testDbRenameTestDbNotFound(): void {
+    public function testDbRenameTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_rename($owner, 'db', 'not_found'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_rename($owner, "db", "not_found"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbRenameTestTargetSelf(): void {
+    public function testDbRenameTestTargetSelf(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
@@ -3743,162 +5751,245 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(201, $status);
     }
 
-    public function testDbRenameTestTargetExists(): void {
+    public function testDbRenameTestTargetExists(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
         $db2 = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_add($owner, $db2, DbKind::Mapped);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_rename($owner, $db, $db2), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_rename($owner, $db, $db2),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(465, $status);
     }
 
-    public function testDbRenameTestNoToken(): void {
+    public function testDbRenameTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_rename('owner', 'db', 'dbx'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_rename("owner", "db", "dbx"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbUserAddTestAddDbUser(): void {
+    public function testDbUserAddTestAddDbUser(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $status = $server->api->db_user_add($owner, $db, $user, DbUserRole::Write);
+        $status = $server->api->db_user_add(
+            $owner,
+            $db,
+            $user,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($user, $user);
         $list = $server->api->db_list()[1];
         $this->assertEquals(1, count($list));
-        $entry = (array_values(array_filter($list, fn($d) => $d->db === $db))[0] ?? throw new \RuntimeException('the database is listed'));
+        $entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Write, $entry->role);
     }
 
-    public function testDbUserAddTestAddDbUserAsNonOwnerAdmin(): void {
+    public function testDbUserAddTestAddDbUserAsNonOwnerAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $other = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_user_add($other, $other);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Admin);
         $server->api->user_login($user, $user);
-        $status = $server->api->db_user_add($owner, $db, $other, DbUserRole::Write);
+        $status = $server->api->db_user_add(
+            $owner,
+            $db,
+            $other,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
         $server->api->user_login($other, $other);
         $list = $server->api->db_list()[1];
         $this->assertEquals(1, count($list));
-        $entry = (array_values(array_filter($list, fn($d) => $d->db === $db))[0] ?? throw new \RuntimeException('the database is listed'));
+        $entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Write, $entry->role);
     }
 
-    public function testDbUserAddTestChangeUserRole(): void {
+    public function testDbUserAddTestChangeUserRole(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $status = $server->api->db_user_add($owner, $db, $user, DbUserRole::Write);
+        $status = $server->api->db_user_add(
+            $owner,
+            $db,
+            $user,
+            DbUserRole::Write
+        );
         $this->assertEquals(201, $status);
-        $status_2 = $server->api->db_user_add($owner, $db, $user, DbUserRole::Read);
+        $status_2 = $server->api->db_user_add(
+            $owner,
+            $db,
+            $user,
+            DbUserRole::Read
+        );
         $this->assertEquals(201, $status_2);
         $server->api->user_login($user, $user);
         $list = $server->api->db_list()[1];
         $this->assertEquals(1, count($list));
-        $entry = (array_values(array_filter($list, fn($d) => $d->db === $db))[0] ?? throw new \RuntimeException('the database is listed'));
+        $entry =
+            array_values(array_filter($list, fn($d) => $d->db === $db))[0] ??
+            throw new \RuntimeException("the database is listed");
         $this->assertEquals($owner, $entry->owner);
         $this->assertEquals(DbKind::Mapped, $entry->db_type);
         $this->assertEquals(DbUserRole::Read, $entry->role);
     }
 
-    public function testDbUserAddTestDbNotFound(): void {
+    public function testDbUserAddTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_user_add($owner, 'db', $user, DbUserRole::Write), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_add(
+                $owner,
+                "db",
+                $user,
+                DbUserRole::Write
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbUserAddTestUserNotFound(): void {
+    public function testDbUserAddTestUserNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->db_user_add($owner, $db, 'user', DbUserRole::Write), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_add(
+                $owner,
+                $db,
+                "user",
+                DbUserRole::Write
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbUserAddTestChangeOwnerRole(): void {
+    public function testDbUserAddTestChangeOwnerRole(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Admin);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_user_add($owner, $db, $owner, DbUserRole::Read), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_add(
+                $owner,
+                $db,
+                $owner,
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbUserAddTestNonAdmin(): void {
+    public function testDbUserAddTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $other = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_user_add($other, $other);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_user_add($owner, $db, $other, DbUserRole::Read), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_add(
+                $owner,
+                $db,
+                $other,
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbUserAddTestNoToken(): void {
+    public function testDbUserAddTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_user_add('owner', 'db', 'other', DbUserRole::Read), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_add(
+                "owner",
+                "db",
+                "other",
+                DbUserRole::Read
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbUserListList(): void {
+    public function testDbUserListList(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
@@ -3907,39 +5998,59 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $tuple1 = $server->api->db_user_list($owner, $db);
         $status = $tuple1[0];
         $list = $tuple1[1];
-        usort($list, fn($a, $b) => (fn($u) => $u->username)($a) <=> (fn($u) => $u->username)($b));
-        $expected = [new DbUser(username: $owner, role: DbUserRole::Admin), new DbUser(username: $user, role: DbUserRole::Write)];
-        usort($expected, fn($a, $b) => (fn($u) => $u->username)($a) <=> (fn($u) => $u->username)($b));
+        usort(
+            $list,
+            fn($a, $b) => (fn($u) => $u->username)($a) <=>
+                (fn($u) => $u->username)($b)
+        );
+        $expected = [
+            new DbUser(username: $owner, role: DbUserRole::Admin),
+            new DbUser(username: $user, role: DbUserRole::Write),
+        ];
+        usort(
+            $expected,
+            fn($a, $b) => (fn($u) => $u->username)($a) <=>
+                (fn($u) => $u->username)($b)
+        );
         $this->assertEquals(200, $status);
         $this->assertEquals($expected, $list);
     }
 
-    public function testDbUserListNonDbUser(): void {
+    public function testDbUserListNonDbUser(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Memory);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_user_list($owner, $db), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_list($owner, $db),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbUserListNoToken(): void {
+    public function testDbUserListNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_user_list('owner', 'db'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_list("owner", "db"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testDbUserRemoveTestRemove(): void {
+    public function testDbUserRemoveTestRemove(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
@@ -3953,28 +6064,33 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(1, count($list_2));
     }
 
-    public function testDbUserRemoveTestRemoveOwner(): void {
+    public function testDbUserRemoveTestRemoveOwner(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Admin);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_user_remove($owner, $db, $owner), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_remove($owner, $db, $owner),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbUserRemoveTestNonAdmin(): void {
+    public function testDbUserRemoveTestNonAdmin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $other = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_user_add($other, $other);
@@ -3982,16 +6098,20 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $server->api->admin_db_user_add($owner, $db, $user, DbUserRole::Write);
         $server->api->admin_db_user_add($owner, $db, $other, DbUserRole::Write);
         $server->api->user_login($user, $user);
-        $status = unwrap_err(fn() => $server->api->db_user_remove($owner, $db, $other), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_remove($owner, $db, $other),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbUserRemoveTestRemoveSelf(): void {
+    public function testDbUserRemoveTestRemoveSelf(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->admin_db_add($owner, $db, DbKind::Mapped);
@@ -4003,143 +6123,213 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue(count($list) === 0);
     }
 
-    public function testDbUserRemoveTestRemoveSelfOwner(): void {
+    public function testDbUserRemoveTestRemoveSelfOwner(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_user_remove($owner, $db, $owner), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_remove($owner, $db, $owner),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testDbUserRemoveTestDbNotFound(): void {
+    public function testDbUserRemoveTestDbNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->db_user_remove($owner, 'db', $user), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_remove($owner, "db", $user),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbUserRemoveTestUserNotFound(): void {
+    public function testDbUserRemoveTestUserNotFound(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
         $db = next_db_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $server->api->db_add($owner, $db, DbKind::Mapped);
-        $status = unwrap_err(fn() => $server->api->db_user_remove($owner, $db, 'user'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_remove($owner, $db, "user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
     }
 
-    public function testDbUserRemoveTestNoToken(): void {
+    public function testDbUserRemoveTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->db_user_remove('owner', 'db', 'user'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->db_user_remove("owner", "db", "user"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testMiscRoutesStatus(): void {
+    public function testMiscRoutesStatus(): void
+    {
         $server = TestServer::new();
         $status = $server->api->status();
         $this->assertEquals(200, $status);
     }
 
-    public function testMiscRoutesBaseUrl(): void {
+    public function testMiscRoutesBaseUrl(): void
+    {
         $server = TestServer::new();
-        $this->assertEquals($server->api->address() . '/api/v1', $server->api->base_url());
+        $this->assertEquals(
+            $server->api->address() . "/api/v1",
+            $server->api->base_url()
+        );
     }
 
-    public function testMiscRoutesShutdownNoToken(): void {
+    public function testMiscRoutesShutdownNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->admin_shutdown(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->admin_shutdown(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testUserChangePasswordTestChangePassword(): void {
+    public function testUserChangePasswordTestChangePassword(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = $server->api->user_change_password($owner, 'password123');
+        $status = $server->api->user_change_password($owner, "password123");
         $this->assertEquals(201, $status);
-        $status_2 = $server->api->user_login($owner, 'password123');
+        $status_2 = $server->api->user_login($owner, "password123");
         $this->assertEquals(200, $status_2);
     }
 
-    public function testUserChangePasswordTestInvalidCredentials(): void {
+    public function testUserChangePasswordTestInvalidCredentials(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->user_change_password('bad_password', 'password123'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_change_password(
+                "bad_password",
+                "password123"
+            ),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(403, $status);
     }
 
-    public function testUserChangePasswordTestPasswordTooShort(): void {
+    public function testUserChangePasswordTestPasswordTooShort(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->user_change_password($owner, 'pswd'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_change_password($owner, "pswd"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(461, $status);
     }
 
-    public function testUserChangePasswordTestNoToken(): void {
+    public function testUserChangePasswordTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->user_change_password('pswd', 'pswd'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_change_password("pswd", "pswd"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testUserLoginTestLogin(): void {
+    public function testUserLoginTestLogin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $this->assertTrue(!(($server->api->token ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value')) === ''));
+        $this->assertTrue(
+            !(
+                ($server->api->token ??
+                    throw new \RuntimeException(
+                        "called `Option::unwrap()` on a `None` value"
+                    )) ===
+                ""
+            )
+        );
     }
 
-    public function testUserLoginTestRepeatedLogin(): void {
+    public function testUserLoginTestRepeatedLogin(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
-        $token = ($server->api->token ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value'));
+        $token =
+            $server->api->token ??
+            throw new \RuntimeException(
+                "called `Option::unwrap()` on a `None` value"
+            );
         $server->api->user_login($owner, $owner);
-        $this->assertTrue(($server->api->token ?? throw new \RuntimeException('called `Option::unwrap()` on a `None` value')) !== $token);
+        $this->assertTrue(
+            ($server->api->token ??
+                throw new \RuntimeException(
+                    "called `Option::unwrap()` on a `None` value"
+                )) !==
+                $token
+        );
     }
 
-    public function testUserLoginTestInvalidCredentials(): void {
+    public function testUserLoginTestInvalidCredentials(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
-        $status = unwrap_err(fn() => $server->api->user_login($owner, 'bad_password'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_login($owner, "bad_password"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testUserLoginTestUserNotFound(): void {
+    public function testUserLoginTestUserNotFound(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->user_login('owner', 'bad_password'), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_login("owner", "bad_password"),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testUserLogoutAllTestLogoutAll(): void {
+    public function testUserLogoutAllTestLogoutAll(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $client1 = api_for_test($server->api->address());
         $client2 = api_for_test($server->api->address());
@@ -4150,38 +6340,56 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $status = $client1->user_logout_all();
         $this->assertEquals(201, $status);
         $this->assertEquals(null, $client1->token);
-        $this->assertEquals(401, unwrap_err(fn() => $client1->user_status(), AgdbApiError::class)->status);
-        $this->assertEquals(401, unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client1->user_status(), AgdbApiError::class)
+                ->status
+        );
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testUserLogoutAllTestNoToken(): void {
+    public function testUserLogoutAllTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->user_logout_all(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_logout_all(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testUserLogoutAllTestLogoutAllKeepSelf(): void {
+    public function testUserLogoutAllTestLogoutAllKeepSelf(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
-        $client1 = api_with_agent($server->api->address(), 'logout-all-self');
-        $client2 = api_with_agent($server->api->address(), 'logout-all-other');
+        $client1 = api_with_agent($server->api->address(), "logout-all-self");
+        $client2 = api_with_agent($server->api->address(), "logout-all-other");
         $client1->user_login($user, $user);
         $client2->user_login($user, $user);
         $status = $client1->user_logout_others();
         $this->assertEquals(201, $status);
-        $this->assertTrue(($client1->token !== null));
+        $this->assertTrue($client1->token !== null);
         $status_2 = $client1->user_status()[1];
         $this->assertEquals($user, $status_2->username);
         $this->assertTrue($status_2->login);
-        $this->assertEquals(401, unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testUserLogoutTestLogout(): void {
+    public function testUserLogoutTestLogout(): void
+    {
         $server = TestServer::new();
         $owner = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($owner, $owner);
         $server->api->user_login($owner, $owner);
         $status = $server->api->user_logout();
@@ -4189,16 +6397,21 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertEquals(null, $server->api->token);
     }
 
-    public function testUserLogoutTestNoToken(): void {
+    public function testUserLogoutTestNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->user_logout(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_logout(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 
-    public function testUserLogoutTestLogoutOnlyCurrentUserToken(): void {
+    public function testUserLogoutTestLogoutOnlyCurrentUserToken(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $client1 = api_for_test($server->api->address());
         $client2 = api_for_test($server->api->address());
@@ -4209,54 +6422,79 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $status = $client1->user_logout();
         $this->assertEquals(201, $status);
         $this->assertEquals(null, $client1->token);
-        $this->assertEquals(401, unwrap_err(fn() => $client1->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client1->user_status(), AgdbApiError::class)
+                ->status
+        );
         $status_2 = $client2->user_status()[1];
         $this->assertEquals($user, $status_2->username);
         $this->assertTrue($status_2->login);
         $this->assertTrue(!$status_2->admin);
     }
 
-    public function testUserLogoutTestLogoutSelectedSession(): void {
+    public function testUserLogoutTestLogoutSelectedSession(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
-        $client1 = api_with_agent($server->api->address(), 'session-owner');
-        $client2 = api_with_agent($server->api->address(), 'session-revoked');
+        $client1 = api_with_agent($server->api->address(), "session-owner");
+        $client2 = api_with_agent($server->api->address(), "session-revoked");
         $client1->user_login($user, $user);
         $client2->user_login($user, $user);
         $status = $client1->user_status()[1];
-        $session_id = ((fn($some) => $some === null ? null : (fn($s) => $s->session)($some))((array_values(array_filter($status->sessions, fn($s) => $s->agent === 'session-revoked'))[0] ?? null)) ?? throw new \RuntimeException('expected session for revoked client'));
+        $session_id =
+            (fn($some) => $some === null
+                ? null
+                : (fn($s) => $s->session)($some))(
+                array_values(
+                    array_filter(
+                        $status->sessions,
+                        fn($s) => $s->agent === "session-revoked"
+                    )
+                )[0] ?? null
+            ) ??
+            throw new \RuntimeException("expected session for revoked client");
         $code = $client1->user_logout_session($session_id);
         $this->assertEquals(201, $code);
         $status_2 = $client1->user_status()[1];
         $this->assertEquals($user, $status_2->username);
         $this->assertTrue($status_2->login);
         $this->assertTrue(!$status_2->admin);
-        $this->assertEquals(401, unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)->status);
+        $this->assertEquals(
+            401,
+            unwrap_err(fn() => $client2->user_status(), AgdbApiError::class)
+                ->status
+        );
     }
 
-    public function testUserLogoutTestLogoutSessionOfAnotherUser(): void {
+    public function testUserLogoutTestLogoutSessionOfAnotherUser(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
         $other = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->admin_user_add($other, $other);
-        $client = api_with_agent($server->api->address(), 'session-attacker');
-        $victim = api_with_agent($server->api->address(), 'session-victim');
+        $client = api_with_agent($server->api->address(), "session-attacker");
+        $victim = api_with_agent($server->api->address(), "session-victim");
         $client->user_login($user, $user);
         $victim->user_login($other, $other);
         $session_id = $victim->user_status()[1]->sessions[0]->session;
-        $status = unwrap_err(fn() => $client->user_logout_session($session_id), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $client->user_logout_session($session_id),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(404, $status);
         $this->assertTrue($victim->user_status()[1]->login);
     }
 
-    public function testUserStatusUser(): void {
+    public function testUserStatusUser(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
         $server->api->user_login($user, $user);
         $user_status = $server->api->user_status()[1];
@@ -4264,35 +6502,51 @@ final class ApiTest extends \PHPUnit\Framework\TestCase {
         $this->assertTrue($user_status->login);
         $this->assertTrue(!$user_status->admin);
         $this->assertEquals(1, count($user_status->sessions));
-        $this->assertEquals(test_agent_name(), $user_status->sessions[0]->agent);
+        $this->assertEquals(
+            test_agent_name(),
+            $user_status->sessions[0]->agent
+        );
     }
 
-    public function testUserStatusAdmin(): void {
+    public function testUserStatusAdmin(): void
+    {
         $server = TestServer::new();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $user_status = $server->api->user_status()[1];
-        $this->assertEquals('admin', $user_status->username);
+        $this->assertEquals("admin", $user_status->username);
         $this->assertTrue($user_status->login);
         $this->assertTrue($user_status->admin);
         $this->assertTrue(!(count($user_status->sessions) === 0));
-        $this->assertTrue(count(array_filter($user_status->sessions, fn($session) => $session->agent === test_agent_name())) > 0);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $user_status->sessions,
+                    fn($session) => $session->agent === test_agent_name()
+                )
+            ) > 0
+        );
     }
 
-    public function testUserStatusCustomAgent(): void {
+    public function testUserStatusCustomAgent(): void
+    {
         $server = TestServer::new();
         $user = next_user_name();
-        $server->api->user_login('admin', 'admin');
+        $server->api->user_login("admin", "admin");
         $server->api->admin_user_add($user, $user);
-        $api = api_with_agent($server->api->address(), 'custom-agent');
+        $api = api_with_agent($server->api->address(), "custom-agent");
         $api->user_login($user, $user);
         $user_status = $api->user_status()[1];
         $this->assertEquals(1, count($user_status->sessions));
-        $this->assertEquals('custom-agent', $user_status->sessions[0]->agent);
+        $this->assertEquals("custom-agent", $user_status->sessions[0]->agent);
     }
 
-    public function testUserStatusNoToken(): void {
+    public function testUserStatusNoToken(): void
+    {
         $server = TestServer::new();
-        $status = unwrap_err(fn() => $server->api->user_status(), AgdbApiError::class)->status;
+        $status = unwrap_err(
+            fn() => $server->api->user_status(),
+            AgdbApiError::class
+        )->status;
         $this->assertEquals(401, $status);
     }
 }

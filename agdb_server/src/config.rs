@@ -1,3 +1,5 @@
+use crate::utilities::rename_durable;
+use crate::utilities::write_synced;
 use agdb::StorageConfig;
 use agdb::SyncMode;
 use agdb_api::LogLevelFilter;
@@ -12,73 +14,107 @@ use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
 use agdb_api::config_impl::MAX_TOKEN_EXPIRY_SECONDS;
 use agdb_api::config_impl::MIN_TOKEN_EXPIRY_SECONDS;
 use agdb_api::config_impl::SALT_LEN;
+use agplatform::Fs;
+use agplatform::Platform;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 pub(crate) type Config = Arc<ConfigImpl>;
 
-pub(crate) fn new(config_file: &str) -> Result<Config, String> {
-    if let Ok(content) = std::fs::read_to_string(config_file) {
-        let mut config_impl: ConfigImpl = from_str(&content)?;
+pub(crate) fn new(platform: &impl Platform, config_file: &str) -> Result<Config, String> {
+    let fs = platform.fs();
 
-        config_impl.cluster_node_id = config_impl
-            .cluster
-            .iter()
-            .position(|x| x == &config_impl.server_url())
-            .unwrap_or_default();
+    match fs.read_to_string(config_file) {
+        Ok(content) => load(fs, &content),
+        Err(e) if is_not_found(&e) => create_default(fs, config_file),
+        Err(e) => Err(format!(
+            "Failed to read the config file '{config_file}': {e}"
+        )),
+    }
+}
 
-        config_impl.start_time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| format!("Failed to get server start time since UNIX_EPOCH: {e:?}"))?
-            .as_secs();
+fn load(fs: &impl Fs, content: &str) -> Result<Config, String> {
+    let mut config_impl: ConfigImpl = from_str(content)?;
 
-        if !config_impl.pepper_path.is_empty() {
-            let pepper_raw = std::fs::read(&config_impl.pepper_path).map_err(|e| {
-                format!(
-                    "Failed to read the pepper file '{}': {e:?}",
-                    config_impl.pepper_path
-                )
-            })?;
-            let pepper = pepper_raw.trim_ascii();
+    config_impl.cluster_node_id = config_impl
+        .cluster
+        .iter()
+        .position(|x| x == &config_impl.server_url())
+        .unwrap_or_default();
 
-            if pepper.len() != SALT_LEN {
-                return Err(format!(
-                    "invalid pepper length {}, expected {SALT_LEN}",
-                    pepper.len()
-                ));
-            }
+    config_impl.start_time = start_time();
 
-            config_impl.pepper = Some(
-                pepper[0..SALT_LEN]
-                    .try_into()
-                    .expect("pepper length should be 16"),
-            );
-        }
+    if !config_impl.pepper_path.is_empty() {
+        let pepper_raw = fs.read(&config_impl.pepper_path).map_err(|e| {
+            format!(
+                "Failed to read the pepper file '{}': {e}",
+                config_impl.pepper_path
+            )
+        })?;
+        let pepper = pepper_raw.trim_ascii();
 
-        let config = Config::new(config_impl);
-
-        if !config.cluster.is_empty() && !config.cluster.contains(&config.server_url()) {
+        if pepper.len() != SALT_LEN {
             return Err(format!(
-                "Cluster does not contain local node: {} ({:?})",
-                config.server_url(),
-                config.cluster
+                "invalid pepper length {}, expected {SALT_LEN}",
+                pepper.len()
             ));
         }
 
-        return Ok(config);
+        config_impl.pepper = Some(
+            pepper[0..SALT_LEN]
+                .try_into()
+                .expect("pepper length should be 16"),
+        );
     }
 
-    let mut config = default_config();
-    config.start_time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("Failed to get server start time since UNIX_EPOCH: {e:?}"))?
-        .as_secs();
+    let config = Config::new(config_impl);
 
-    std::fs::write(config_file, agdb_api::config_impl::config_to_str(&config))
-        .map_err(|e| format!("Failed to write config file '{}': {e:?}", config_file))?;
+    if !config.cluster.is_empty() && !config.cluster.contains(&config.server_url()) {
+        return Err(format!(
+            "Cluster does not contain local node: {} ({:?})",
+            config.server_url(),
+            config.cluster
+        ));
+    }
+
+    Ok(config)
+}
+
+fn create_default(fs: &impl Fs, config_file: &str) -> Result<Config, String> {
+    let mut config = default_config();
+    config.start_time = start_time();
+
+    // WHY: a crash while writing must not leave a truncated or empty file that the next start would load with defaults for the missing keys.
+    let temp = format!("{config_file}.tmp");
+    write_synced(
+        fs,
+        Path::new(&temp),
+        agdb_api::config_impl::config_to_str(&config).as_bytes(),
+    )
+    .and_then(|_| rename_durable(fs, Path::new(&temp), Path::new(config_file)))
+    .map_err(|e| {
+        format!(
+            "Failed to write config file '{config_file}': {}",
+            e.description
+        )
+    })?;
 
     Ok(Config::new(config))
+}
+
+fn start_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn is_not_found(error: &agplatform::Error) -> bool {
+    error
+        .source_as::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 pub(crate) fn server_storage(config: &ConfigImpl) -> StorageConfig {
@@ -319,432 +355,605 @@ pub(crate) fn default_config() -> ConfigImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config;
+    use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_fs::FsOp;
+    use agplatform::test_platform::test_platform;
+    use std::io::ErrorKind;
 
-    struct TestFile {
-        filename: &'static str,
+    const FILE: &str = "agdb_server.yaml";
+    const PEPPER: &[u8; 16] = b"abcdefghijklmnop";
+
+    fn platform_with(content: &str) -> TestPlatform {
+        let platform = test_platform();
+        platform.fs.write(FILE, content).unwrap();
+        platform
     }
 
-    impl TestFile {
-        fn new(filename: &'static str) -> Self {
-            let _ = std::fs::remove_file(filename);
-            Self { filename }
+    fn with_pepper(path: &str) -> String {
+        let config = ConfigImpl {
+            pepper_path: path.to_string(),
+            ..default_config()
+        };
+        agdb_api::config_impl::config_to_str(&config)
+    }
+
+    mod new {
+        use super::*;
+
+        #[test]
+        fn new_missing_file_should_create_the_default_config_file() {
+            let platform = test_platform();
+
+            let config = new(&platform, FILE).unwrap();
+
+            assert_eq!(config.admin, "admin");
+            assert!(config.start_time > 0);
+            assert!(platform.fs.exists(FILE).unwrap());
+            assert!(!platform.fs.exists("agdb_server.yaml.tmp").unwrap());
         }
-    }
 
-    impl Drop for TestFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(self.filename);
+        #[test]
+        fn new_created_file_should_load_to_the_default_config() {
+            let platform = test_platform();
+            let created = new(&platform, FILE).unwrap();
+
+            let loaded = new(&platform, FILE).unwrap();
+
+            assert_eq!(created.bind, loaded.bind);
+            assert_eq!(created.data_dir, loaded.data_dir);
+            assert_eq!(created.storage, loaded.storage);
+            assert_eq!(
+                created.cluster_max_append_size,
+                loaded.cluster_max_append_size
+            );
         }
-    }
 
-    #[test]
-    fn creates_default_config_file() {
-        let test_file = TestFile::new("test_config_default.yaml");
-        assert!(!std::fs::exists(test_file.filename).unwrap());
-        config::new(test_file.filename).unwrap();
-        assert!(std::fs::exists(test_file.filename).unwrap());
-        config::new(test_file.filename).unwrap();
-    }
+        #[test]
+        fn new_existing_file_should_not_be_rewritten() {
+            let platform = platform_with("admin: root");
 
-    #[test]
-    fn pepper_path() {
-        let test_file = TestFile::new("pepper_path.yaml");
-        let pepper_file = TestFile::new("pepper_path");
-        let pepper = b"abcdefghijklmnop";
-        std::fs::write(pepper_file.filename, pepper).unwrap();
-        let config = ConfigImpl {
-            bind: ":::3000".to_string(),
-            address: "http://localhost:3000".to_string(),
-            basepath: "".to_string(),
-            static_roots: vec![],
-            admin: "admin".to_string(),
-            log_level: LogLevelFilter::Info,
-            log_body_limit: DEFAULT_LOG_BODY_LIMIT,
-            request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
-            data_dir: "agdb_server_data".to_string(),
-            pepper_path: pepper_file.filename.to_string(),
-            tls_certificate: String::new(),
-            tls_key: String::new(),
-            tls_root: String::new(),
-            cluster_token: "cluster".to_string(),
-            cluster_heartbeat_timeout_ms: 1000,
-            cluster_term_timeout_ms: 3000,
-            cluster_election_factor_ms: 1000,
-            cluster: vec![],
-            cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
-            cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
-            cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
-            cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
-            cluster_node_id: 0,
-            start_time: 0,
-            token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
-            storage: agdb::StorageConfig::default(),
-            pepper: None,
-        };
+            let config = new(&platform, FILE).unwrap();
 
-        std::fs::write(
-            test_file.filename,
-            agdb_api::config_impl::config_to_str(&config),
-        )
-        .unwrap();
+            assert_eq!(config.admin, "root");
+            assert_eq!(platform.fs.read_to_string(FILE).unwrap(), "admin: root");
+        }
 
-        let config = config::new(test_file.filename).unwrap();
+        #[test]
+        fn new_unreadable_file_should_fail_and_keep_the_file() {
+            let platform = platform_with("admin: root");
+            platform
+                .fs
+                .set_io_error(FsOp::Read, FILE, ErrorKind::PermissionDenied);
 
-        assert_eq!(config.pepper.as_ref(), Some(pepper));
-    }
+            let error = new(&platform, FILE).unwrap_err();
 
-    #[test]
-    fn pepper_missing() {
-        let test_file = TestFile::new("pepper_missing.yaml");
-        let config = ConfigImpl {
-            bind: ":::3000".to_string(),
-            address: "http://localhost:3000".to_string(),
-            basepath: "".to_string(),
-            static_roots: vec![],
-            admin: "admin".to_string(),
-            log_level: LogLevelFilter::Info,
-            log_body_limit: DEFAULT_LOG_BODY_LIMIT,
-            request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
-            data_dir: "agdb_server_data".to_string(),
-            pepper_path: "missing_file".to_string(),
-            tls_certificate: String::new(),
-            tls_key: String::new(),
-            tls_root: String::new(),
-            cluster_token: "cluster".to_string(),
-            cluster_heartbeat_timeout_ms: 1000,
-            cluster_term_timeout_ms: 3000,
-            cluster_election_factor_ms: 1000,
-            cluster: vec![],
-            cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
-            cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
-            cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
-            cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
-            cluster_node_id: 0,
-            start_time: 0,
-            token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
-            storage: agdb::StorageConfig::default(),
-            pepper: None,
-        };
-        std::fs::write(
-            test_file.filename,
-            agdb_api::config_impl::config_to_str(&config),
-        )
-        .unwrap();
+            assert!(error.starts_with("Failed to read the config file 'agdb_server.yaml'"));
+            platform.fs.clear_faults();
+            assert_eq!(platform.fs.read_to_string(FILE).unwrap(), "admin: root");
+        }
 
-        config::new(test_file.filename).unwrap_err();
-    }
+        #[test]
+        fn new_file_with_invalid_utf8_should_fail_and_keep_the_file() {
+            let platform = test_platform();
+            platform.fs.write(FILE, [b'a', 0xff, 0xfe]).unwrap();
 
-    #[test]
-    fn pepper_invalid_len() {
-        let test_file = TestFile::new("pepper_invalid_len.yaml");
-        let pepper_file = TestFile::new("pepper_invalid_len");
-        std::fs::write(pepper_file.filename, b"0123456789").unwrap();
-        let config = ConfigImpl {
-            bind: ":::3000".to_string(),
-            address: "http://localhost:3000".to_string(),
-            basepath: "".to_string(),
-            static_roots: vec![],
-            admin: "admin".to_string(),
-            log_level: LogLevelFilter::Info,
-            log_body_limit: DEFAULT_LOG_BODY_LIMIT,
-            request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
-            data_dir: "agdb_server_data".to_string(),
-            pepper_path: pepper_file.filename.to_string(),
-            tls_certificate: String::new(),
-            tls_key: String::new(),
-            tls_root: String::new(),
-            cluster_token: "cluster".to_string(),
-            cluster_heartbeat_timeout_ms: 1000,
-            cluster_term_timeout_ms: 3000,
-            cluster_election_factor_ms: 1000,
-            cluster: vec![],
-            cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
-            cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
-            cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
-            cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
-            cluster_node_id: 0,
-            start_time: 0,
-            token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
-            storage: agdb::StorageConfig::default(),
-            pepper: None,
-        };
-        std::fs::write(
-            test_file.filename,
-            agdb_api::config_impl::config_to_str(&config),
-        )
-        .unwrap();
+            let error = new(&platform, FILE).unwrap_err();
 
-        config::new(test_file.filename).unwrap_err();
-    }
+            assert!(error.starts_with("Failed to read the config file"));
+            assert_eq!(platform.fs.read(FILE).unwrap(), [b'a', 0xff, 0xfe]);
+        }
 
-    #[test]
-    fn cluster_max_parallel_logs() {
-        // GIVEN
-        let unset = "";
-        let zero = "cluster_max_parallel_logs: 0";
-        let set = "cluster_max_parallel_logs: 8";
+        #[test]
+        fn new_invalid_file_should_fail() {
+            let platform = platform_with("unknown: 1");
 
-        // WHEN
-        let parallel_logs = |content| from_str(content).unwrap().cluster_max_parallel_logs;
+            let error = new(&platform, FILE).unwrap_err();
 
-        // THEN
-        assert_eq!(parallel_logs(unset), DEFAULT_CLUSTER_MAX_PARALLEL_LOGS);
-        assert_eq!(parallel_logs(zero), DEFAULT_CLUSTER_MAX_PARALLEL_LOGS);
-        assert_eq!(parallel_logs(set), 8);
-        from_str("cluster_max_parallel_logs: x").unwrap_err();
-    }
+            assert_eq!(error, "Unknown key: unknown");
+        }
 
-    #[test]
-    fn cluster_max_append_size() {
-        assert_eq!(
-            from_str("cluster_max_append_size: 0")
-                .unwrap()
-                .cluster_max_append_size,
-            DEFAULT_CLUSTER_MAX_APPEND_SIZE
-        );
-        assert_eq!(
-            from_str("cluster_max_append_size: 1024")
-                .unwrap()
-                .cluster_max_append_size,
-            1024
-        );
-        assert_eq!(
-            from_str("cluster_max_append_size: 20971520")
-                .unwrap()
-                .cluster_max_append_size,
-            DEFAULT_REQUEST_BODY_LIMIT
-        );
-        from_str("request_body_limit: 31457280\ncluster_max_append_size: 20971520").unwrap();
-        assert_eq!(
-            from_str("request_body_limit: 2048")
-                .unwrap()
-                .cluster_max_append_size,
-            2048
-        );
-    }
+        #[test]
+        fn new_disk_full_should_fail_without_creating_the_config_file() {
+            let platform = test_platform();
+            platform.fs.set_capacity(Some(16));
 
-    #[test]
-    fn address_with_base_path_ignored() {
-        let config_file = "address: http://localhost:3000/api";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.address, "http://localhost:3000");
-    }
+            let error = new(&platform, FILE).unwrap_err();
 
-    #[test]
-    fn address_without_protocol_with_base_path_ignored() {
-        let config_file = "address: localhost:3000/api";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.address, "localhost:3000");
-    }
+            assert!(error.starts_with("Failed to write config file 'agdb_server.yaml'"));
+            assert!(!platform.fs.exists(FILE).unwrap());
+        }
 
-    #[test]
-    fn address_with_trailing_slash_ignored() {
-        let config_file = "address: http://localhost:3000/";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.address, "http://localhost:3000");
-    }
+        #[test]
+        fn new_rename_failure_should_fail_without_creating_the_config_file() {
+            let platform = test_platform();
+            platform
+                .fs
+                .set_io_error(FsOp::Rename, "", ErrorKind::PermissionDenied);
 
-    #[test]
-    fn address_without_protocol_trailing_slash_ignored() {
-        let config_file = "address: localhost:3000/";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.address, "localhost:3000");
-    }
+            let error = new(&platform, FILE).unwrap_err();
 
-    #[test]
-    fn base_path_not_starting_with_slash_prepended() {
-        let config_file = "basepath: api";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.basepath, "/api");
-    }
+            assert!(error.starts_with("Failed to write config file 'agdb_server.yaml'"));
+            assert!(!platform.fs.exists(FILE).unwrap());
+        }
 
-    #[test]
-    fn base_path_ending_with_slash() {
-        let config_file = "basepath: api/";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.basepath, "/api");
-    }
+        #[test]
+        fn new_crash_while_creating_should_not_leave_a_partial_config_file() {
+            let platform = test_platform();
+            platform
+                .fs
+                .set_io_error(FsOp::Rename, "", ErrorKind::Interrupted);
+            new(&platform, FILE).unwrap_err();
 
-    #[test]
-    fn server_url_with_base_path() {
-        let config_file = "address: http://localhost:3000\nbasepath: /api/";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.server_url(), "http://localhost:3000/api");
-    }
+            platform.fs.crash();
+            platform.fs.clear_faults();
+            let config = new(&platform, FILE).unwrap();
 
-    #[test]
-    fn server_url_without_base_path() {
-        let config_file = "address: http://localhost:3000";
-        let config = config::from_str(config_file).unwrap();
-        assert_eq!(config.server_url(), "http://localhost:3000");
-    }
+            assert_eq!(config.admin, "admin");
+            assert!(platform.fs.exists(FILE).unwrap());
+        }
 
-    #[test]
-    fn cluster_node_id() {
-        let test_file = TestFile::new("cluster_node_id.yaml");
-        std::fs::write(test_file.filename, "address: http://localhost:3000\nbasepath: api/\ncluster: [http://localhost:3001, http://localhost:3000/api, http://localhost:3002]").unwrap();
-        let config = config::new(test_file.filename).unwrap();
-        assert_eq!(config.cluster_node_id, 1);
-    }
+        #[test]
+        fn new_config_path_being_a_directory_should_fail() {
+            let platform = test_platform();
+            platform.fs.create_dir_all(FILE).unwrap();
 
-    #[test]
-    fn cluster_node_not_found() {
-        let test_file = TestFile::new("cluster_node_not_found.yaml");
-        std::fs::write(test_file.filename, "address: http://localhost:3000\nbasepath: api/\ncluster: [http://localhost:3001, http://localhost:3002]").unwrap();
-        let err = config::new(test_file.filename).unwrap_err();
-        assert_eq!(
-            err,
-            "Cluster does not contain local node: http://localhost:3000/api ([\"http://localhost:3001\", \"http://localhost:3002\"])"
-        );
-    }
+            let error = new(&platform, FILE).unwrap_err();
 
-    #[test]
-    fn all_default_values() {
-        let config = config::from_str("").unwrap();
+            assert!(error.starts_with("Failed to read the config file"));
+            assert!(platform.fs.metadata(FILE).unwrap().file_type.is_dir());
+        }
 
-        assert_eq!(config.bind, ":::3000");
-        assert_eq!(config.address, "http://localhost:3000");
-        assert_eq!(config.basepath, "");
-        assert_eq!(config.static_roots, Vec::<String>::new());
-        assert_eq!(config.admin, "admin");
-        assert_eq!(config.log_level, LogLevelFilter::Info);
-        assert_eq!(config.log_body_limit, DEFAULT_LOG_BODY_LIMIT);
-        assert_eq!(config.request_body_limit, DEFAULT_REQUEST_BODY_LIMIT);
-        assert_eq!(config.data_dir, "agdb_server_data");
-        assert_eq!(config.pepper_path, "");
-        assert_eq!(config.tls_certificate, "");
-        assert_eq!(config.tls_key, "");
-        assert_eq!(config.tls_root, "");
-        assert_eq!(config.cluster_token, "cluster");
-        assert_eq!(config.cluster_heartbeat_timeout_ms, 1000);
-        assert_eq!(config.cluster_term_timeout_ms, 3000);
-        assert_eq!(config.cluster_election_factor_ms, 1000);
-        assert_eq!(config.cluster, Vec::<String>::new());
-        assert_eq!(config.cluster_node_id, 0);
-        assert_eq!(config.start_time, 0);
-        assert_eq!(config.token_expiry_seconds, DEFAULT_TOKEN_EXPIRY_SECONDS);
-        assert!(config.pepper.is_none());
-    }
+        #[test]
+        fn new_malformed_value_should_fail_and_keep_the_file() {
+            let platform = platform_with("log_level: shouting");
 
-    #[test]
-    fn omitted_values_are_defaulted() {
-        let config = config::from_str(
-            "admin: root\nrequest_body_limit: 2048\ncluster_term_timeout_ms: 5000",
-        )
-        .unwrap();
+            new(&platform, FILE).unwrap_err();
 
-        assert_eq!(config.admin, "root");
-        assert_eq!(config.request_body_limit, 2048);
-        assert_eq!(config.cluster_term_timeout_ms, 5000);
+            assert_eq!(
+                platform.fs.read_to_string(FILE).unwrap(),
+                "log_level: shouting"
+            );
+        }
 
-        assert_eq!(config.bind, ":::3000");
-        assert_eq!(config.address, "http://localhost:3000");
-        assert_eq!(config.basepath, "");
-        assert_eq!(config.log_level, LogLevelFilter::Info);
-        assert_eq!(config.log_body_limit, DEFAULT_LOG_BODY_LIMIT);
-        assert_eq!(config.data_dir, "agdb_server_data");
-        assert_eq!(config.token_expiry_seconds, DEFAULT_TOKEN_EXPIRY_SECONDS);
-    }
+        #[test]
+        fn new_failure_at_any_call_then_crash_should_leave_no_partial_config() {
+            for op in [FsOp::Write, FsOp::SyncAll, FsOp::Rename, FsOp::SyncDir] {
+                for before in 0..6 {
+                    // GIVEN: strict directory durability and a call that fails
+                    let platform = test_platform();
+                    platform.fs.set_entries_durable(false);
+                    platform.fs.set_io_errors(
+                        op,
+                        "",
+                        (0..before).map(|_| None).chain([Some(ErrorKind::Other)]),
+                    );
 
-    #[test]
-    fn invalid_int_values_fail_parsing() {
-        assert!(config::from_str("log_body_limit: -1").is_err());
-        assert!(config::from_str("request_body_limit: -1").is_err());
-        assert!(config::from_str("cluster_heartbeat_timeout_ms: -1").is_err());
-        assert!(config::from_str("cluster_term_timeout_ms: -1").is_err());
-        assert!(config::from_str("cluster_election_factor_ms: -1").is_err());
-    }
+                    // WHEN: the first start fails there, the system crashes and restarts
+                    let first = new(&platform, FILE);
+                    platform.fs.crash();
+                    platform.fs.clear_faults();
+                    let second = new(&platform, FILE).unwrap();
 
-    #[test]
-    fn token_expiry_seconds_range_validation() {
-        let config =
-            config::from_str(&format!("token_expiry_seconds: {MIN_TOKEN_EXPIRY_SECONDS}")).unwrap();
-        assert_eq!(config.token_expiry_seconds, MIN_TOKEN_EXPIRY_SECONDS);
+                    // THEN: the restart gets a complete config
+                    assert_eq!(second.admin, "admin", "{op:?} {before}");
+                    if first.is_ok() {
+                        break;
+                    }
+                }
+            }
+        }
 
-        let config =
-            config::from_str(&format!("token_expiry_seconds: {MAX_TOKEN_EXPIRY_SECONDS}")).unwrap();
-        assert_eq!(config.token_expiry_seconds, MAX_TOKEN_EXPIRY_SECONDS);
+        #[test]
+        fn new_created_file_should_survive_a_crash() {
+            let platform = test_platform();
+            platform.fs.set_entries_durable(false);
+            new(&platform, FILE).unwrap();
 
-        let err = config::from_str(&format!(
-            "token_expiry_seconds: {}",
-            MIN_TOKEN_EXPIRY_SECONDS - 1
-        ))
-        .unwrap_err();
-        assert!(err.contains("token_expiry_seconds must be between"));
+            platform.fs.crash();
 
-        let err = config::from_str(&format!(
-            "token_expiry_seconds: {}",
-            MAX_TOKEN_EXPIRY_SECONDS + 1
-        ))
-        .unwrap_err();
-        assert!(err.contains("token_expiry_seconds must be between"));
-    }
+            assert!(platform.fs.exists(FILE).unwrap());
+            assert_eq!(new(&platform, FILE).unwrap().admin, "admin");
+        }
 
-    #[test]
-    fn sync_mode_values() {
-        let config = config::from_str("sync_mode: none").unwrap();
-        assert_eq!(config.storage.sync_mode, SyncMode::None);
+        #[test]
+        fn new_should_set_the_cluster_node_id() {
+            let platform = platform_with(
+                "address: http://localhost:3000\nbasepath: api/\ncluster: [http://localhost:3001, http://localhost:3000/api, http://localhost:3002]",
+            );
 
-        let config = config::from_str("sync_mode: commit").unwrap();
-        assert_eq!(config.storage.sync_mode, SyncMode::Commit);
+            let config = new(&platform, FILE).unwrap();
 
-        let config = config::from_str("sync_mode: strict").unwrap();
-        assert_eq!(config.storage.sync_mode, SyncMode::Strict);
+            assert_eq!(config.cluster_node_id, 1);
+        }
 
-        let err = config::from_str("sync_mode: ").unwrap_err();
-        assert_eq!(
-            err,
-            "Invalid sync_mode: ''. Must be 'none', 'commit' or 'strict'."
-        );
+        #[test]
+        fn new_cluster_without_the_local_node_should_fail() {
+            let platform = platform_with(
+                "address: http://localhost:3000\nbasepath: api/\ncluster: [http://localhost:3001, http://localhost:3002]",
+            );
 
-        let err = config::from_str("sync_mode: invalid").unwrap_err();
-        assert_eq!(
-            err,
-            "Invalid sync_mode: 'invalid'. Must be 'none', 'commit' or 'strict'."
-        );
+            let error = new(&platform, FILE).unwrap_err();
 
-        let config = default_config();
-        assert_eq!(config.storage.sync_mode, agdb::SyncMode::None);
+            assert_eq!(
+                error,
+                "Cluster does not contain local node: http://localhost:3000/api ([\"http://localhost:3001\", \"http://localhost:3002\"])"
+            );
+        }
 
-        let config = config::from_str(r#"cluster: ["http://localhost:3000"]"#).unwrap();
-        assert_eq!(config.storage.sync_mode, agdb::SyncMode::None);
+        #[test]
+        fn new_pepper_file_should_set_the_pepper() {
+            let platform = platform_with(&with_pepper("pepper"));
+            platform.fs.write("pepper", PEPPER).unwrap();
 
-        let config =
-            config::from_str(r#"cluster: ["http://localhost:3000", "http://localhost:3001"]"#)
+            let config = new(&platform, FILE).unwrap();
+
+            assert_eq!(config.pepper.as_ref(), Some(PEPPER));
+        }
+
+        #[test]
+        fn new_pepper_file_should_be_trimmed() {
+            let platform = platform_with(&with_pepper("pepper"));
+            platform
+                .fs
+                .write("pepper", b"  abcdefghijklmnop\n")
                 .unwrap();
-        assert_eq!(config.storage.sync_mode, agdb::SyncMode::None);
+
+            let config = new(&platform, FILE).unwrap();
+
+            assert_eq!(config.pepper.as_ref(), Some(PEPPER));
+        }
+
+        #[test]
+        fn new_missing_pepper_file_should_fail() {
+            let platform = platform_with(&with_pepper("missing_file"));
+
+            let error = new(&platform, FILE).unwrap_err();
+
+            assert!(error.starts_with("Failed to read the pepper file 'missing_file'"));
+        }
+
+        #[test]
+        fn new_pepper_of_invalid_length_should_fail() {
+            let platform = platform_with(&with_pepper("pepper"));
+            platform.fs.write("pepper", b"0123456789").unwrap();
+
+            let error = new(&platform, FILE).unwrap_err();
+
+            assert_eq!(error, "invalid pepper length 10, expected 16");
+        }
+
+        #[test]
+        fn new_unreadable_pepper_file_should_fail() {
+            let platform = platform_with(&with_pepper("pepper"));
+            platform.fs.write("pepper", PEPPER).unwrap();
+            platform
+                .fs
+                .set_io_error(FsOp::Read, "pepper", ErrorKind::PermissionDenied);
+
+            let error = new(&platform, FILE).unwrap_err();
+
+            assert!(error.starts_with("Failed to read the pepper file 'pepper'"));
+        }
     }
 
-    #[test]
-    fn overlay_limit_values() {
-        let config = default_config();
-        assert_eq!(config.storage.overlay_limit, agdb::DEFAULT_OVERLAY_LIMIT);
+    mod server_storage {
+        use super::*;
 
-        let config = config::from_str("overlay_limit: 1024").unwrap();
-        assert_eq!(config.storage.overlay_limit, 1024);
+        #[test]
+        fn server_storage_should_drop_the_memory_limit_only() {
+            let config = from_str("memory_limit: 1024\noverlay_limit: 77").unwrap();
 
-        let err = config::from_str("overlay_limit: -1").unwrap_err();
-        assert!(err.starts_with("Invalid overlay_limit"));
+            let storage = server_storage(&config);
+
+            assert_eq!(config.storage.memory_limit, Some(1024));
+            assert_eq!(storage.memory_limit, None);
+            assert_eq!(storage.overlay_limit, 77);
+        }
     }
 
-    #[test]
-    fn memory_limit_values() {
-        let config = default_config();
-        assert_eq!(config.storage.memory_limit, None);
+    mod vec_from_str {
+        use super::*;
 
-        let config = config::from_str("memory_limit: 1024").unwrap();
-        assert_eq!(config.storage.memory_limit, Some(1024));
-        assert_eq!(config::server_storage(&config).memory_limit, None);
-        assert_eq!(
-            config::server_storage(&config).overlay_limit,
-            config.storage.overlay_limit
-        );
+        #[test]
+        fn vec_from_str_should_split_trim_and_unquote() {
+            let value = vec_from_str(r#"[ "http://a", 'http://b' , http://c ,, ]"#);
 
-        let config = config::from_str("memory_limit: 0").unwrap();
-        assert_eq!(config.storage.memory_limit, None);
+            assert_eq!(value, ["http://a", "http://b", "http://c"]);
+        }
 
-        let err = config::from_str("memory_limit: -1").unwrap_err();
-        assert!(err.starts_with("Invalid memory_limit"));
+        #[test]
+        fn vec_from_str_empty_should_be_empty() {
+            assert!(vec_from_str("[]").is_empty());
+            assert!(vec_from_str("").is_empty());
+        }
+    }
+
+    mod sync_mode_from_str {
+        use super::*;
+
+        #[test]
+        fn sync_mode_from_str_should_map_the_names() {
+            assert_eq!(sync_mode_from_str("none"), SyncMode::None);
+            assert_eq!(sync_mode_from_str("commit"), SyncMode::Commit);
+            assert_eq!(sync_mode_from_str("strict"), SyncMode::Strict);
+        }
+
+        #[test]
+        fn sync_mode_from_str_unknown_should_be_none() {
+            assert_eq!(sync_mode_from_str("other"), SyncMode::None);
+        }
+    }
+
+    mod from_str {
+        use super::*;
+
+        #[test]
+        fn from_str_empty_should_return_the_defaults() {
+            let config = from_str("").unwrap();
+
+            assert_eq!(config.bind, ":::3000");
+            assert_eq!(config.address, "http://localhost:3000");
+            assert_eq!(config.basepath, "");
+            assert!(config.static_roots.is_empty());
+            assert_eq!(config.admin, "admin");
+            assert_eq!(config.log_level, LogLevelFilter::Info);
+            assert_eq!(config.log_body_limit, DEFAULT_LOG_BODY_LIMIT);
+            assert_eq!(config.request_body_limit, DEFAULT_REQUEST_BODY_LIMIT);
+            assert_eq!(config.data_dir, "agdb_server_data");
+            assert_eq!(config.pepper_path, "");
+            assert_eq!(config.tls_certificate, "");
+            assert_eq!(config.tls_key, "");
+            assert_eq!(config.tls_root, "");
+            assert_eq!(config.cluster_token, "cluster");
+            assert_eq!(config.cluster_heartbeat_timeout_ms, 1000);
+            assert_eq!(config.cluster_term_timeout_ms, 3000);
+            assert_eq!(config.cluster_election_factor_ms, 1000);
+            assert!(config.cluster.is_empty());
+            assert_eq!(config.cluster_node_id, 0);
+            assert_eq!(config.start_time, 0);
+            assert_eq!(config.token_expiry_seconds, DEFAULT_TOKEN_EXPIRY_SECONDS);
+            assert_eq!(config.storage.sync_mode, SyncMode::None);
+            assert_eq!(config.storage.overlay_limit, agdb::DEFAULT_OVERLAY_LIMIT);
+            assert_eq!(config.storage.memory_limit, None);
+            assert!(config.pepper.is_none());
+        }
+
+        #[test]
+        fn from_str_should_set_only_the_given_values() {
+            let config =
+                from_str("admin: root\nrequest_body_limit: 2048\ncluster_term_timeout_ms: 5000")
+                    .unwrap();
+
+            assert_eq!(config.admin, "root");
+            assert_eq!(config.request_body_limit, 2048);
+            assert_eq!(config.cluster_term_timeout_ms, 5000);
+            assert_eq!(config.bind, ":::3000");
+            assert_eq!(config.data_dir, "agdb_server_data");
+        }
+
+        #[test]
+        fn from_str_should_set_every_key() {
+            let config = from_str(
+                "bind: 0.0.0.0:1\naddress: http://a:1\nbasepath: p\nstatic_roots: [x, y]\nadmin: root\nlog_level: debug\nlog_body_limit: 5\nrequest_body_limit: 6000\ndata_dir: d\npepper_path: pp\ntls_certificate: c\ntls_key: k\ntls_root: r\ncluster_token: t\ncluster_heartbeat_timeout_ms: 1\ncluster_term_timeout_ms: 2\ncluster_election_factor_ms: 3\ncluster: [http://a:1/p]\ncluster_max_log_entries: 4\ncluster_max_chunk_size: 7\ncluster_max_append_size: 8\ncluster_max_parallel_logs: 9\ntoken_expiry_seconds: 3600\nsync_mode: strict\noverlay_limit: 10\nmemory_limit: 11",
+            )
+            .unwrap();
+
+            assert_eq!(config.bind, "0.0.0.0:1");
+            assert_eq!(config.address, "http://a:1");
+            assert_eq!(config.basepath, "/p");
+            assert_eq!(config.static_roots, ["x", "y"]);
+            assert_eq!(config.admin, "root");
+            assert_eq!(config.log_level, LogLevelFilter::Debug);
+            assert_eq!(config.log_body_limit, 5);
+            assert_eq!(config.request_body_limit, 6000);
+            assert_eq!(config.data_dir, "d");
+            assert_eq!(config.pepper_path, "pp");
+            assert_eq!(config.tls_certificate, "c");
+            assert_eq!(config.tls_key, "k");
+            assert_eq!(config.tls_root, "r");
+            assert_eq!(config.cluster_token, "t");
+            assert_eq!(config.cluster_heartbeat_timeout_ms, 1);
+            assert_eq!(config.cluster_term_timeout_ms, 2);
+            assert_eq!(config.cluster_election_factor_ms, 3);
+            assert_eq!(config.cluster, ["http://a:1/p"]);
+            assert_eq!(config.cluster_max_log_entries, 4);
+            assert_eq!(config.cluster_max_chunk_size, 7);
+            assert_eq!(config.cluster_max_append_size, 8);
+            assert_eq!(config.cluster_max_parallel_logs, 9);
+            assert_eq!(config.token_expiry_seconds, 3600);
+            assert_eq!(config.storage.sync_mode, SyncMode::Strict);
+            assert_eq!(config.storage.overlay_limit, 10);
+            assert_eq!(config.storage.memory_limit, Some(11));
+        }
+
+        #[test]
+        fn from_str_should_skip_comments_blank_and_keyless_lines() {
+            let config =
+                from_str("# comment\n\n  \nno colon here\nadmin: root # trailing").unwrap();
+
+            assert_eq!(config.admin, "root");
+        }
+
+        #[test]
+        fn from_str_should_unquote_keys_and_values() {
+            let config = from_str("'admin': \"root\"").unwrap();
+
+            assert_eq!(config.admin, "root");
+        }
+
+        #[test]
+        fn from_str_unknown_key_should_fail() {
+            assert_eq!(from_str("nope: 1").unwrap_err(), "Unknown key: nope");
+        }
+
+        #[test]
+        fn from_str_invalid_log_level_should_fail() {
+            from_str("log_level: loud").unwrap_err();
+        }
+
+        #[test]
+        fn from_str_invalid_numbers_should_fail() {
+            for key in [
+                "log_body_limit",
+                "request_body_limit",
+                "cluster_heartbeat_timeout_ms",
+                "cluster_term_timeout_ms",
+                "cluster_election_factor_ms",
+                "cluster_max_log_entries",
+                "cluster_max_chunk_size",
+                "cluster_max_append_size",
+                "cluster_max_parallel_logs",
+                "token_expiry_seconds",
+                "overlay_limit",
+                "memory_limit",
+            ] {
+                let error = from_str(&format!("{key}: -1")).unwrap_err();
+
+                assert!(
+                    error.starts_with(&format!("Invalid {key}")),
+                    "{key}: {error}"
+                );
+            }
+        }
+
+        #[test]
+        fn from_str_zero_cluster_limits_should_use_the_defaults() {
+            let config = from_str(
+                "cluster_max_chunk_size: 0\ncluster_max_append_size: 0\ncluster_max_parallel_logs: 0",
+            )
+            .unwrap();
+
+            assert_eq!(
+                config.cluster_max_chunk_size,
+                DEFAULT_CLUSTER_MAX_CHUNK_SIZE
+            );
+            assert_eq!(
+                config.cluster_max_append_size,
+                DEFAULT_CLUSTER_MAX_APPEND_SIZE
+            );
+            assert_eq!(
+                config.cluster_max_parallel_logs,
+                DEFAULT_CLUSTER_MAX_PARALLEL_LOGS
+            );
+        }
+
+        #[test]
+        fn from_str_append_size_over_the_request_limit_should_be_capped() {
+            let config = from_str("cluster_max_append_size: 20971520").unwrap();
+            let lowered = from_str("request_body_limit: 2048").unwrap();
+
+            assert_eq!(config.cluster_max_append_size, DEFAULT_REQUEST_BODY_LIMIT);
+            assert_eq!(lowered.cluster_max_append_size, 2048);
+        }
+
+        #[test]
+        fn from_str_append_size_within_the_request_limit_should_be_kept() {
+            let config =
+                from_str("request_body_limit: 31457280\ncluster_max_append_size: 20971520")
+                    .unwrap();
+
+            assert_eq!(config.cluster_max_append_size, 20971520);
+        }
+
+        #[test]
+        fn from_str_token_expiry_should_be_range_checked() {
+            let min = from_str(&format!("token_expiry_seconds: {MIN_TOKEN_EXPIRY_SECONDS}"));
+            let max = from_str(&format!("token_expiry_seconds: {MAX_TOKEN_EXPIRY_SECONDS}"));
+            let below = from_str(&format!(
+                "token_expiry_seconds: {}",
+                MIN_TOKEN_EXPIRY_SECONDS - 1
+            ));
+            let above = from_str(&format!(
+                "token_expiry_seconds: {}",
+                MAX_TOKEN_EXPIRY_SECONDS + 1
+            ));
+
+            assert_eq!(min.unwrap().token_expiry_seconds, MIN_TOKEN_EXPIRY_SECONDS);
+            assert_eq!(max.unwrap().token_expiry_seconds, MAX_TOKEN_EXPIRY_SECONDS);
+            assert!(
+                below
+                    .unwrap_err()
+                    .contains("token_expiry_seconds must be between")
+            );
+            assert!(
+                above
+                    .unwrap_err()
+                    .contains("token_expiry_seconds must be between")
+            );
+        }
+
+        #[test]
+        fn from_str_sync_mode_should_accept_the_known_modes() {
+            assert_eq!(
+                from_str("sync_mode: none").unwrap().storage.sync_mode,
+                SyncMode::None
+            );
+            assert_eq!(
+                from_str("sync_mode: commit").unwrap().storage.sync_mode,
+                SyncMode::Commit
+            );
+            assert_eq!(
+                from_str("sync_mode: strict").unwrap().storage.sync_mode,
+                SyncMode::Strict
+            );
+        }
+
+        #[test]
+        fn from_str_sync_mode_unknown_should_fail() {
+            assert_eq!(
+                from_str("sync_mode: ").unwrap_err(),
+                "Invalid sync_mode: ''. Must be 'none', 'commit' or 'strict'."
+            );
+            assert_eq!(
+                from_str("sync_mode: invalid").unwrap_err(),
+                "Invalid sync_mode: 'invalid'. Must be 'none', 'commit' or 'strict'."
+            );
+        }
+
+        #[test]
+        fn from_str_zero_memory_limit_should_mean_unlimited() {
+            let config = from_str("memory_limit: 0").unwrap();
+
+            assert_eq!(config.storage.memory_limit, None);
+        }
+
+        #[test]
+        fn from_str_basepath_should_start_with_a_slash_and_not_end_with_one() {
+            assert_eq!(from_str("basepath: api").unwrap().basepath, "/api");
+            assert_eq!(from_str("basepath: api/").unwrap().basepath, "/api");
+            assert_eq!(from_str("basepath: /api/").unwrap().basepath, "/api");
+            assert_eq!(from_str("basepath: ").unwrap().basepath, "");
+        }
+
+        #[test]
+        fn from_str_address_should_drop_the_path_and_trailing_slash() {
+            for address in [
+                "http://localhost:3000/api",
+                "http://localhost:3000/",
+                "http://localhost:3000",
+            ] {
+                let config = from_str(&format!("address: {address}")).unwrap();
+
+                assert_eq!(config.address, "http://localhost:3000");
+            }
+        }
+
+        #[test]
+        fn from_str_address_without_protocol_should_drop_the_path() {
+            for address in ["localhost:3000/api", "localhost:3000/", "localhost:3000"] {
+                let config = from_str(&format!("address: {address}")).unwrap();
+
+                assert_eq!(config.address, "localhost:3000");
+            }
+        }
+
+        #[test]
+        fn from_str_server_url_should_join_address_and_basepath() {
+            let config = from_str("address: http://localhost:3000\nbasepath: /api/").unwrap();
+            let plain = from_str("address: http://localhost:3000").unwrap();
+
+            assert_eq!(config.server_url(), "http://localhost:3000/api");
+            assert_eq!(plain.server_url(), "http://localhost:3000");
+        }
     }
 }

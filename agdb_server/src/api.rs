@@ -223,16 +223,19 @@ mod tests {
         value2: i64,
     }
 
-    #[test]
-    fn openapi() {
-        let schema = Api::openapi().to_pretty_json().unwrap();
-        let mut file = File::create("openapi.json").unwrap();
-        file.write_all(schema.as_bytes()).unwrap();
-    }
+    mod api {
+        use super::*;
 
-    #[test]
-    fn test_queries() {
-        #[rustfmt::skip]
+        #[test]
+        fn api_openapi_should_write_the_schema() {
+            let schema = Api::openapi().to_pretty_json().unwrap();
+            let mut file = File::create("openapi.json").unwrap();
+            file.write_all(schema.as_bytes()).unwrap();
+        }
+
+        #[test]
+        fn api_queries_should_write_every_query_with_its_source() {
+            #[rustfmt::skip]
         let queries = queries![
 QueryBuilder::insert().aliases("a").ids(1).query(),
 QueryBuilder::insert().aliases("a").ids("b").query(),
@@ -460,6 +463,8 @@ QueryBuilder::search().from(1).where_().edge_count_to_not_equal(1).query(),
 QueryBuilder::search().from(1).where_().key("k").regex("pattern").query()
         ];
 
-        serde_json::to_writer_pretty(File::create("test_queries.json").unwrap(), &queries).unwrap();
+            serde_json::to_writer_pretty(File::create("test_queries.json").unwrap(), &queries)
+                .unwrap();
+        }
     }
 }

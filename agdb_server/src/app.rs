@@ -8,11 +8,13 @@ use crate::routes;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerState;
+use agplatform::PlatformImpl;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing;
 use reqwest::Method;
+use std::sync::Arc;
 use tokio::sync::broadcast::Sender;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
@@ -25,6 +27,7 @@ pub(crate) fn app(
     db_pool: DbPool,
     server_db: ServerDb,
     shutdown_sender: Sender<()>,
+    platform: Arc<PlatformImpl>,
 ) -> ServerResult<Router> {
     #[cfg(feature = "studio")]
     routes::studio::init(&config)?;
@@ -40,6 +43,7 @@ pub(crate) fn app(
         db_pool,
         server_db,
         shutdown_sender,
+        platform,
     };
 
     let api_v1 = Router::new()

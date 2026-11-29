@@ -218,6 +218,7 @@ let exists: bool = fs.exists("out.txt")?;
 // Atomic replace: write a temp file, then rename it over the old one
 fs.write(dir.join(".note.tmp"), content)?;
 fs.rename(dir.join(".note.tmp"), dir.join("note.md"))?;
+fs.sync_dir(&dir)?;                                 // make the new name durable (no-op check on Windows)
 
 // Handles (std Read/Write/Seek + positional I/O and locks)
 let mut file = fs.open_read("in.bin")?;             // impl ReadFile
@@ -520,6 +521,7 @@ fs.set_capacity(Some(1024));                        // disk full beyond 1 KiB
 fs.clear_faults();
 fs.crash();                                         // drop unsynced data, close all handles
 fs.sync();                                          // make everything durable
+fs.set_entries_durable(false);                      // renames/creates/removes survive crash() only after sync_dir
 fs.set_len("/big", 10 << 30)?;                      // huge file without memory
 fs.set_created("/a.txt", time)?;
 fs.set_owner("/a.txt", 1000, 1000)?;               // Unix only; set_hidden(path, true) is Windows only

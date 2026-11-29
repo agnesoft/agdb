@@ -1605,7 +1605,13 @@ mod tests {
                 cluster_log.log_executed(log_id).await.unwrap();
             }
         }
-        let db_pool = crate::db_pool::new(config.clone(), &db).await.unwrap();
+        let db_pool = crate::db_pool::new(
+            std::sync::Arc::new(agplatform::platform()),
+            config.clone(),
+            &db,
+        )
+        .await
+        .unwrap();
         let storage = ClusterStorage::new(
             0,
             0,

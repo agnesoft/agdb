@@ -445,27 +445,44 @@ pub(crate) async fn public(
 mod tests {
     use super::*;
 
-    #[test]
-    fn validate_name_accepts_simple_names() {
-        assert!(validate_name("ops").is_ok());
-        assert!(validate_name("list").is_ok());
-        assert!(validate_name("sales-2026_q1.v2").is_ok());
+    mod validate_name {
+        use super::*;
+
+        #[test]
+        fn validate_name_simple_names_should_be_accepted() {
+            assert!(validate_name("ops").is_ok());
+            assert!(validate_name("list").is_ok());
+            assert!(validate_name("sales-2026_q1.v2").is_ok());
+        }
+
+        #[test]
+        fn validate_name_invalid_names_should_be_rejected() {
+            assert!(validate_name("").is_err());
+            assert!(validate_name("has space").is_err());
+            assert!(validate_name("a/b").is_err());
+            assert!(validate_name(".").is_err());
+            assert!(validate_name("..").is_err());
+            assert!(validate_name(".hidden").is_err());
+        }
+
+        #[test]
+        fn validate_name_too_long_should_be_rejected() {
+            assert!(validate_name(&"x".repeat(MAX_DASHBOARD_NAME + 1)).is_err());
+            assert!(validate_name(&"x".repeat(MAX_DASHBOARD_NAME)).is_ok());
+        }
     }
 
-    #[test]
-    fn validate_name_rejects_invalid_names() {
-        assert!(validate_name("").is_err());
-        assert!(validate_name("has space").is_err());
-        assert!(validate_name("a/b").is_err());
-        assert!(validate_name(".").is_err());
-        assert!(validate_name("..").is_err());
-        assert!(validate_name(".hidden").is_err());
-        assert!(validate_name(&"x".repeat(MAX_DASHBOARD_NAME + 1)).is_err());
-    }
+    mod validate_config {
+        use super::*;
 
-    #[test]
-    fn validate_config_rejects_too_large() {
-        assert!(validate_config("{}").is_ok());
-        assert!(validate_config(&"x".repeat(MAX_DASHBOARD_CONFIG + 1)).is_err());
+        #[test]
+        fn validate_config_within_limit_should_be_accepted() {
+            assert!(validate_config("{}").is_ok());
+        }
+
+        #[test]
+        fn validate_config_too_large_should_be_rejected() {
+            assert!(validate_config(&"x".repeat(MAX_DASHBOARD_CONFIG + 1)).is_err());
+        }
     }
 }

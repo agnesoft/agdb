@@ -24,19 +24,25 @@ use crate::wire;
 use agdb::DbId;
 use agdb::StableHash;
 use agplatform::Clock;
+#[cfg(feature = "tls")]
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
+use agplatform::Request as _;
+use agplatform::RequestOutput;
+use agplatform::TransportError;
+use agplatform::TransportErrorKind;
+use agplatform::interceptor::Sink;
 use axum::body::Body;
 use axum::extract::Request as AxumRequest;
 use axum::http::HeaderMap;
+use axum::http::StatusCode;
+use axum::http::header;
 use axum::response::Response as AxumResponse;
-use reqwest::StatusCode;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::RwLock as StdRwLock;
@@ -55,7 +61,7 @@ use tokio::sync::watch;
 
 pub(crate) type Cluster<P = PlatformImpl> = Arc<ClusterImpl<P>>;
 
-type ClusterNode = Arc<ClusterNodeImpl>;
+type ClusterNode<P> = Arc<ClusterNodeImpl<P>>;
 type ResultNotifier = Sender<ServerResult<(u64, ClusterActionResult)>>;
 type ClusterResponseReceiver = UnboundedReceiver<(Request<ClusterAction>, Response)>;
 pub(crate) type Raft<P> =
@@ -65,8 +71,9 @@ const FORWARD_CONNECT_ATTEMPTS: u32 = 3;
 const FORWARD_CONNECT_BACKOFF: Duration = Duration::from_millis(200);
 const CLUSTER_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub(crate) struct ClusterNodeImpl {
-    client: reqwest::Client,
+pub(crate) struct ClusterNodeImpl<P: ServerPlatform = PlatformImpl> {
+    platform: Arc<P>,
+    client: agplatform::reqwest::Client,
     url: String,
     base_url: String,
     base_path: String,
@@ -80,9 +87,44 @@ pub(crate) struct ClusterNodeImpl {
     json_only: AtomicBool,
 }
 
+type ForwardChunks = tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>;
+
+const FORWARD_CHUNKS: usize = 16;
+
+struct ForwardSink {
+    head: Option<Sender<agplatform::Result<(u16, HeaderMap)>>>,
+    body: tokio::sync::mpsc::Sender<std::io::Result<bytes::Bytes>>,
+}
+
+impl Sink<agplatform::HttpRequest> for ForwardSink {
+    fn head<'a>(
+        &'a mut self,
+        head: &'a RequestOutput,
+    ) -> agplatform::BoxFuture<'a, agplatform::Result> {
+        if let Some(sender) = self.head.take() {
+            let _ = sender.send(Ok((head.status, head.headers.clone())));
+        }
+
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn write<'a>(
+        &'a mut self,
+        (): (),
+        data: &'a [u8],
+    ) -> agplatform::BoxFuture<'a, agplatform::Result> {
+        Box::pin(async move {
+            self.body
+                .send(Ok(bytes::Bytes::copy_from_slice(data)))
+                .await
+                .map_err(|_| agplatform::Error::other("forwarded response dropped"))
+        })
+    }
+}
+
 enum SendError {
     Status(u16, String),
-    Transport(reqwest::Error),
+    Transport(agplatform::Error),
     Decode(ServerError),
 }
 
@@ -95,7 +137,7 @@ pub(crate) struct PeerState {
 
 pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) index: usize,
-    pub(crate) nodes: Vec<ClusterNode>,
+    pub(crate) nodes: Vec<ClusterNode<P>>,
     pub(crate) raft: Arc<RwLock<Raft<P>>>,
     pub(crate) responses: Option<RwLock<ClusterResponseReceiver>>,
     pub(crate) resync: Arc<AtomicBool>,
@@ -104,7 +146,7 @@ pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) resync_in_progress: Arc<Mutex<std::collections::HashSet<(String, String)>>>,
     pub(crate) executed: watch::Receiver<Executed>,
     pub(crate) platform: Arc<P>,
-    pub(crate) client: reqwest::Client,
+    pub(crate) client: agplatform::reqwest::Client,
 }
 
 impl<P: ServerPlatform> ClusterImpl<P> {
@@ -131,13 +173,14 @@ impl<P: ServerPlatform> ClusterImpl<P> {
     }
 }
 
-impl ClusterNodeImpl {
+impl<P: ServerPlatform> ClusterNodeImpl<P> {
     fn new(
+        platform: Arc<P>,
         address: &str,
         token: &str,
         responses: UnboundedSender<(Request<ClusterAction>, Response)>,
         config: &Config,
-        client: reqwest::Client,
+        client: agplatform::reqwest::Client,
     ) -> ServerResult<Self> {
         let base = if address.starts_with("http") || address.starts_with("https") {
             address.to_string()
@@ -149,6 +192,7 @@ impl ClusterNodeImpl {
         let base_url = base.trim_end_matches("/").to_string();
 
         Ok(Self {
+            platform,
             client,
             url: format!("{base_url}/api/v1/cluster"),
             base_url,
@@ -180,7 +224,7 @@ impl ClusterNodeImpl {
 
     /// Returns a reference to the node's shared reqwest client,
     /// avoiding per-call TLS/connection-pool setup costs.
-    pub(crate) fn http_client(&self) -> &reqwest::Client {
+    pub(crate) fn http_client(&self) -> &agplatform::reqwest::Client {
         &self.client
     }
 
@@ -225,8 +269,6 @@ impl ClusterNodeImpl {
             headers.insert("user-agent", user_agent.clone());
         }
 
-        let method = reqwest::Method::from_str(parts.method.as_str())
-            .map_err(|e| Self::bad_request(&e.to_string()))?;
         let body = axum::body::to_bytes(body, body_limit).await.map_err(|e| {
             let too_large =
                 std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
@@ -240,48 +282,99 @@ impl ClusterNodeImpl {
         })?;
         let mut attempt = 1;
 
-        let mut response = loop {
-            match self
+        let (status, mut response_headers, response_body) = loop {
+            let builder = self
                 .client
-                .request(method.clone(), &url)
+                .request(parts.method.clone(), &url)
                 .headers(headers.clone())
-                .body(body.clone())
-                .send()
-                .await
-            {
-                Ok(response) => break response,
-                Err(e) if e.is_connect() && attempt < FORWARD_CONNECT_ATTEMPTS => {
-                    crate::warn!(
-                        "[{local_index}] Forward to leader failed to connect (attempt {attempt}/{FORWARD_CONNECT_ATTEMPTS}): {}",
-                        error_chain(&e)
-                    );
-                    tokio::time::sleep(FORWARD_CONNECT_BACKOFF * attempt).await;
-                    attempt += 1;
-                }
-                Err(e) if e.is_connect() => {
-                    return Err(Self::error_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        &format!("forward to leader failed to connect: {}", error_chain(&e)),
-                    ));
+                .body(body.clone());
+
+            match self.send_streamed(builder).await {
+                Ok((status, headers, chunks)) => {
+                    let stream = futures::stream::unfold(chunks, |mut chunks| async move {
+                        chunks.recv().await.map(|chunk| (chunk, chunks))
+                    });
+                    break (status, headers, Body::from_stream(stream));
                 }
                 Err(e) => {
-                    return Err(Self::error_response(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("forward to leader failed: {}", error_chain(&e)),
-                    ));
+                    if let Some(output) = e.request_output() {
+                        break (
+                            output.status,
+                            output.headers.clone(),
+                            Body::from(output.body.clone()),
+                        );
+                    }
+
+                    let connect = e
+                        .source_as::<TransportError>()
+                        .is_some_and(|e| e.kind() == TransportErrorKind::Connect);
+
+                    if connect && attempt < FORWARD_CONNECT_ATTEMPTS {
+                        crate::warn!(
+                            "[{local_index}] Forward to leader failed to connect (attempt {attempt}/{FORWARD_CONNECT_ATTEMPTS}): {}",
+                            error_chain(&e)
+                        );
+                        tokio::time::sleep(FORWARD_CONNECT_BACKOFF * attempt).await;
+                        attempt += 1;
+                    } else if connect {
+                        return Err(Self::error_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            &format!("forward to leader failed to connect: {}", error_chain(&e)),
+                        ));
+                    } else {
+                        return Err(Self::error_response(
+                            StatusCode::BAD_GATEWAY,
+                            &format!("forward to leader failed: {}", error_chain(&e)),
+                        ));
+                    }
                 }
             }
         };
 
-        let mut axum_response = AxumResponse::builder().status(response.status());
+        let mut axum_response = AxumResponse::builder().status(status);
 
         if let Some(headers) = axum_response.headers_mut() {
-            std::mem::swap(headers, response.headers_mut())
+            std::mem::swap(headers, &mut response_headers)
         }
 
         axum_response
-            .body(Body::from_stream(response.bytes_stream()))
+            .body(response_body)
             .map_err(|e| Self::error_response(StatusCode::BAD_GATEWAY, &e.to_string()))
+    }
+
+    /// Sends `builder` and returns the status and headers of its 2xx response once they
+    /// arrived, its body following in the channel. A failure of the body ends the channel
+    /// with an error.
+    async fn send_streamed(
+        &self,
+        builder: agplatform::reqwest::RequestBuilder,
+    ) -> agplatform::Result<(u16, HeaderMap, ForwardChunks)> {
+        let (head_sender, head_receiver) = tokio::sync::oneshot::channel();
+        let (body_sender, body_receiver) = tokio::sync::mpsc::channel(FORWARD_CHUNKS);
+        let platform = self.platform.clone();
+
+        tokio::spawn(async move {
+            let mut sink = ForwardSink {
+                head: Some(head_sender),
+                body: body_sender,
+            };
+
+            if let Err(error) = platform
+                .request()
+                .send_async_with_sink(builder, &mut sink)
+                .await
+            {
+                if let Some(head) = sink.head.take() {
+                    let _ = head.send(Err(error));
+                } else {
+                    let _ = sink.body.send(Err(std::io::Error::other(error))).await;
+                }
+            }
+        });
+
+        let (status, headers) = head_receiver.await.map_err(agplatform::Error::other)??;
+
+        Ok((status, headers, body_receiver))
     }
 
     async fn send(&self, request: &raft::Request<ClusterAction>) -> Result<raft::Response, u16> {
@@ -349,30 +442,30 @@ impl ClusterNodeImpl {
 
         builder = if binary {
             builder
-                .header(reqwest::header::CONTENT_TYPE, wire::CONTENT_TYPE)
+                .header(header::CONTENT_TYPE, wire::CONTENT_TYPE)
                 .body(wire::encode(request))
         } else {
             builder.json(request)
         };
 
-        let response = builder.send().await.map_err(SendError::Transport)?;
-        let status = response.status().as_u16();
-
-        if !response.status().is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(SendError::Status(status, body));
-        }
-
+        let response = self
+            .platform
+            .request()
+            .send_async(builder)
+            .await
+            .map_err(|e| match e.request_output() {
+                Some(output) => SendError::Status(output.status, output.text_lossy().into_owned()),
+                None => SendError::Transport(e),
+            })?;
         let is_wire = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
+            .headers
+            .get(header::CONTENT_TYPE)
             .is_some_and(|value| value == wire::CONTENT_TYPE);
-        let bytes = response.bytes().await.map_err(SendError::Transport)?;
 
         if is_wire {
-            wire::decode(&bytes).map_err(SendError::Decode)
+            wire::decode(&response.body).map_err(SendError::Decode)
         } else {
-            serde_json::from_slice(&bytes)
+            serde_json::from_slice(&response.body)
                 .map_err(|e| SendError::Decode(ServerError::from(e.to_string())))
         }
     }
@@ -429,13 +522,14 @@ pub(crate) async fn new<P: ServerPlatform>(
         db_pool.platform.clock().clone(),
     )));
     let mut nodes = vec![];
-    let client = reqwest_client(db_pool.platform.fs(), config)?;
+    let client = reqwest_client(db_pool.platform.as_ref(), config)?;
 
     let responses = if !sorted_cluster.is_empty() {
         let (requests, responses) = tokio::sync::mpsc::unbounded_channel();
 
         for node in config.cluster.iter() {
             nodes.push(ClusterNode::new(ClusterNodeImpl::new(
+                db_pool.platform.clone(),
                 node.as_str(),
                 &config.cluster_token,
                 requests.clone(),
@@ -1346,18 +1440,24 @@ impl<P: ServerPlatform> ClusterStorage<P> {
 }
 
 #[cfg(feature = "tls")]
-pub(crate) fn reqwest_client(fs: &impl Fs, config: &Config) -> ServerResult<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().timeout(CLUSTER_REQUEST_TIMEOUT);
+pub(crate) fn reqwest_client(
+    platform: &impl Platform,
+    config: &Config,
+) -> ServerResult<agplatform::reqwest::Client> {
+    let mut builder = platform
+        .request()
+        .client_builder()
+        .timeout(CLUSTER_REQUEST_TIMEOUT);
 
     if !config.tls_root.is_empty() {
-        let cert = fs.read(&config.tls_root).map_err(|e| {
+        let cert = platform.fs().read(&config.tls_root).map_err(|e| {
             ServerError::from(format!(
                 "root certificate '{}' could not be read: {e}",
                 config.tls_root
             ))
         })?;
         builder = builder
-            .add_root_certificate(reqwest::Certificate::from_pem(&cert)?)
+            .add_root_certificate(agplatform::reqwest::Certificate::from_pem(&cert)?)
             .use_rustls_tls();
     }
 
@@ -1365,8 +1465,13 @@ pub(crate) fn reqwest_client(fs: &impl Fs, config: &Config) -> ServerResult<reqw
 }
 
 #[cfg(not(feature = "tls"))]
-pub(crate) fn reqwest_client(_fs: &impl Fs, _config: &Config) -> ServerResult<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+pub(crate) fn reqwest_client(
+    platform: &impl Platform,
+    _config: &Config,
+) -> ServerResult<agplatform::reqwest::Client> {
+    Ok(platform
+        .request()
+        .client_builder()
         .timeout(CLUSTER_REQUEST_TIMEOUT)
         .build()?)
 }
@@ -1401,7 +1506,7 @@ mod tests {
                 .unwrap();
 
             // WHEN
-            let client = reqwest_client(platform.fs(), &config("/root_ca.pem"));
+            let client = reqwest_client(&platform, &config("/root_ca.pem"));
 
             // THEN
             assert!(client.is_ok());
@@ -1413,7 +1518,7 @@ mod tests {
             let platform = test_platform();
 
             // WHEN
-            let error = reqwest_client(platform.fs(), &config("/root_ca.pem")).unwrap_err();
+            let error = reqwest_client(&platform, &config("/root_ca.pem")).unwrap_err();
 
             // THEN
             assert!(
@@ -1438,7 +1543,7 @@ mod tests {
                 .unwrap();
 
             // WHEN
-            let client = reqwest_client(platform.fs(), &config("/root_ca.pem"));
+            let client = reqwest_client(&platform, &config("/root_ca.pem"));
 
             // THEN
             assert!(client.is_err());
@@ -1448,7 +1553,9 @@ mod tests {
     fn node(address: &str) -> ClusterNodeImpl {
         let config = Config::new(crate::config::default_config());
         let (responses, _) = tokio::sync::mpsc::unbounded_channel();
-        ClusterNodeImpl::new(address, "token", responses, &config, reqwest::Client::new()).unwrap()
+        let platform = Arc::new(agplatform::platform());
+        let client = reqwest_client(platform.as_ref(), &config).unwrap();
+        ClusterNodeImpl::new(platform, address, "token", responses, &config, client).unwrap()
     }
 
     // An older node: rejects the binary protocol, speaks JSON, and can be
@@ -1535,7 +1642,9 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let start = std::time::Instant::now();
+        let platform = agplatform::platform();
+        let clock = platform.clock();
+        let start = clock.instant();
 
         // WHEN
         let response = node(&address)
@@ -1546,7 +1655,7 @@ mod tests {
         // THEN
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(
-            start.elapsed() >= FORWARD_CONNECT_BACKOFF * 3,
+            clock.instant().duration_since(start) >= FORWARD_CONNECT_BACKOFF * 3,
             "retries with backoff before giving up"
         );
         assert!(body_text(response).await.contains("failed to connect"));

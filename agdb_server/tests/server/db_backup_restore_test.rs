@@ -5,6 +5,7 @@ use crate::test_server::TestServer;
 use crate::test_server::audit_dir;
 use crate::test_server::audit_entries;
 use crate::test_server::backup_audit_dir;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
@@ -31,15 +32,14 @@ async fn backup() -> Result<(), TestError> {
     server.api.db_exec_mut(owner, db, queries).await?;
     let status = server.api.db_backup(owner, db).await?;
     assert_eq!(status, 201);
-    assert!(
+    assert!(exists(
         Path::new(&server.data_dir)
             .join(owner)
             .join("backups")
             .join(format!("{db}.bak"))
-            .exists()
-    );
+    ));
     let backup_audit = backup_audit_dir(&server.data_dir, owner, db);
-    assert!(Path::new(&backup_audit).exists());
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&backup_audit)?, 1);
 
     let queries = &[QueryBuilder::remove().ids("root").query().into()];
@@ -48,7 +48,7 @@ async fn backup() -> Result<(), TestError> {
     let status = server.api.db_restore(owner, db).await?;
     assert_eq!(status, 201);
     let audit = audit_dir(&server.data_dir, owner, db);
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 1);
     assert_eq!(audit_entries(&backup_audit)?, 1);
 
@@ -87,12 +87,12 @@ async fn rollback_of_backup() -> Result<(), TestError> {
     assert_eq!(status, 201);
     let audit = audit_dir(&server.data_dir, owner, db);
     let backup_audit = backup_audit_dir(&server.data_dir, owner, db);
-    assert!(Path::new(&backup_audit).exists());
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&backup_audit)?, 1);
 
     let queries = &[QueryBuilder::remove().ids("root").query().into()];
     server.api.db_exec_mut(owner, db, queries).await?;
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 2);
 
     let status = server.api.db_rollback(owner, db).await?;
@@ -141,7 +141,7 @@ async fn restore_rollback_syncs_audit() -> Result<(), TestError> {
     server.api.db_backup(owner, db).await?;
     let audit_dir = audit_dir(&server.data_dir, owner, db);
     let backup_audit_dir = backup_audit_dir(&server.data_dir, owner, db);
-    assert!(Path::new(&backup_audit_dir).exists());
+    assert!(exists(Path::new(&backup_audit_dir)));
     assert_eq!(audit_entries(&backup_audit_dir)?, 1);
 
     server
@@ -152,7 +152,7 @@ async fn restore_rollback_syncs_audit() -> Result<(), TestError> {
             &[QueryBuilder::remove().ids("root").query().into()],
         )
         .await?;
-    assert!(Path::new(&audit_dir).exists());
+    assert!(exists(Path::new(&audit_dir)));
     assert_eq!(audit_entries(&audit_dir)?, 2);
 
     let audit = server.api.db_audit(owner, db).await?.1;

@@ -33,6 +33,7 @@ use agdb_api::ClusterStatus;
 use agdb_api::UserLogin;
 use agplatform::Clock;
 use agplatform::Platform;
+use agplatform::Request as _;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::Path;
@@ -457,20 +458,14 @@ async fn leader_status<P: ServerPlatform>(
     leader: usize,
 ) -> Option<Vec<ClusterStatus>> {
     let node = &cluster.nodes[leader];
-    let response = node
+    let request = node
         .http_client()
         .get(format!("{}/api/v1/cluster/status", node.base_url()))
         .header("forwarded-by", cluster.index)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .ok()?;
+        .timeout(Duration::from_secs(5));
+    let response = cluster.platform.request().send_async(request).await.ok()?;
 
-    if !response.status().is_success() {
-        return None;
-    }
-
-    response.json().await.ok()
+    serde_json::from_slice(&response.body).ok()
 }
 
 async fn probe_view<P: ServerPlatform>(
@@ -485,15 +480,11 @@ async fn probe_view<P: ServerPlatform>(
         if index != cluster.index {
             let address = node.as_str().to_string();
             let url = format!("{}/api/v1/status", node.trim_end_matches("/"));
-            let client = cluster.client.clone();
+            let request = cluster.client.get(&url).timeout(Duration::from_secs(5));
+            let platform = cluster.platform.clone();
 
             tasks.push(tokio::spawn(async move {
-                let response = client
-                    .get(&url)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await;
-                let status = response.is_ok_and(|r| r.status().is_success());
+                let status = platform.request().send_async(request).await.is_ok();
 
                 (
                     index,

@@ -2,6 +2,7 @@ use crate::runner::Test;
 use crate::runner::tests;
 use crate::test_server::ADMIN;
 use crate::test_server::TestServer;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
@@ -22,15 +23,15 @@ async fn clear_db_memory_backup() -> Result<(), TestError> {
         .join(owner)
         .join("backups")
         .join(format!("{db}.bak"));
-    assert!(!db_path.exists());
+    assert!(!exists(&db_path));
     server.api.db_backup(owner, db).await?;
-    assert!(backup_path.exists());
+    assert!(exists(&backup_path));
     server.api.user_login(ADMIN, ADMIN).await?;
     let (status, db) = server
         .api
         .admin_db_clear(owner, db, DbResource::Backup)
         .await?;
-    assert!(!backup_path.exists());
+    assert!(!exists(&backup_path));
     assert_eq!(status, 200);
     assert_eq!(db.backup, 0);
     Ok(())

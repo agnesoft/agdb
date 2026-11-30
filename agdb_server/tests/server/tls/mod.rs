@@ -3,6 +3,7 @@ use crate::runner::tests;
 use crate::test_server::ADMIN;
 use crate::test_server::SERVER_DATA_DIR;
 use crate::test_server::TestServerImpl;
+use crate::test_server::env_var;
 use crate::test_server::reqwest_client;
 use crate::test_server::test_cluster::create_cluster;
 use crate::test_server::test_cluster::wait_for_leader;
@@ -20,7 +21,8 @@ use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
 
 async fn https() -> anyhow::Result<()> {
     let port = TestServerImpl::next_port()?;
-    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")?;
+    let manifest_dir = env_var("CARGO_MANIFEST_DIR")
+        .ok_or_else(|| anyhow::anyhow!("CARGO_MANIFEST_DIR is not set"))?;
     let config = ConfigImpl {
         bind: format!(":::{port}"),
         address: format!("https://localhost:{port}"),

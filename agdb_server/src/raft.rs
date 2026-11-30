@@ -3441,6 +3441,16 @@ mod tests {
     mod cluster {
         use super::*;
 
+        fn env_var(key: &str) -> Option<String> {
+            use agplatform::Env;
+            use agplatform::Platform;
+
+            agplatform::platform()
+                .env()
+                .var(key)
+                .and_then(|value| value.into_string().ok())
+        }
+
         #[test]
         fn cluster_calm_network_should_hold_invariants() {
             explore(|| CALM, 3, 20, 3000, 1000);
@@ -3646,8 +3656,7 @@ mod tests {
         #[test]
         #[ignore = "compares the step-down windows over thousands of simulated runs"]
         fn cluster_step_down_windows_should_be_compared() {
-            let seeds: u64 = std::env::var("RAFT_SEEDS")
-                .ok()
+            let seeds: u64 = env_var("RAFT_SEEDS")
                 .and_then(|seeds| seeds.parse().ok())
                 .unwrap_or(100);
             let profiles: [(&str, Faults, u64, u64, u64); 9] = [
@@ -3701,8 +3710,7 @@ mod tests {
         #[test]
         #[ignore = "compares the vote rules over thousands of simulated runs"]
         fn cluster_vote_rules_should_be_compared() {
-            let seeds: u64 = std::env::var("RAFT_SEEDS")
-                .ok()
+            let seeds: u64 = env_var("RAFT_SEEDS")
                 .and_then(|seeds| seeds.parse().ok())
                 .unwrap_or(100);
             let profiles: [(&str, Faults, u64, u64, u64); 12] = [
@@ -3741,7 +3749,7 @@ mod tests {
             );
 
             for (name, faults, size, steps, max_log) in profiles {
-                if std::env::var("RAFT_PROFILE").is_ok_and(|only| only != name) {
+                if env_var("RAFT_PROFILE").is_some_and(|only| only != name) {
                     continue;
                 }
 

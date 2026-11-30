@@ -5,6 +5,7 @@ use crate::test_server::TestServer;
 use crate::test_server::audit_dir;
 use crate::test_server::audit_entries;
 use crate::test_server::backup_audit_dir;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
@@ -37,7 +38,7 @@ async fn audit_trim() -> Result<(), TestError> {
     assert_eq!(status, 200);
     assert_eq!(audit_entries(&audit)?, 1);
     assert_eq!(audit_entries(&backup_audit)?, 1);
-    assert!(!Path::new(&audit).join("2020-01-01.log").exists());
+    assert!(!exists(Path::new(&audit).join("2020-01-01.log")));
     let (_, entries) = server.api.admin_db_audit(owner, db).await?;
     assert_eq!(entries.0.len(), 1);
     assert_eq!(entries.0[0].query, queries[0]);

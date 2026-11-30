@@ -10,15 +10,24 @@ use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
 use agdb_api::config_impl::config_to_str;
+use agplatform::CommandExt as _;
+use agplatform::CommandOutput;
+use agplatform::Env;
+use agplatform::Fs;
+use agplatform::OutputStream;
+use agplatform::Platform;
+use agplatform::PlatformImpl;
+use agplatform::Process as _;
+use agplatform::Request as _;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::ExitStatus;
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::process::Child;
-use tokio::process::Command;
+use tokio::task::JoinHandle;
 
 pub const ADMIN: &str = "admin";
 pub const CONFIG_FILE: &str = "agdb_server.yaml";
@@ -36,17 +45,37 @@ pub struct TestServerImpl {
     pub dir: String,
     pub data_dir: String,
     pub address: String,
-    pub process: Option<Child>,
+    pub process: Option<ServerProcess>,
+}
+
+/// The platform of the harness and the tests, shared so that it is set up once.
+pub fn platform() -> &'static PlatformImpl {
+    static PLATFORM: std::sync::OnceLock<PlatformImpl> = std::sync::OnceLock::new();
+
+    PLATFORM.get_or_init(agplatform::platform)
+}
+
+/// The value of the environment variable `key`, unset when not Unicode.
+pub fn env_var(key: &str) -> Option<String> {
+    platform()
+        .env()
+        .var(key)
+        .and_then(|value| value.into_string().ok())
 }
 
 fn server_bin() -> Result<PathBuf, TestError> {
     // test executables are in `<profile>/deps` or, since Rust 1.100, `<profile>/build/<package>/<hash>/out`
-    let exe = std::env::current_exe()?;
+    let exe = platform().env().current_exe();
     let name = format!("{BINARY}{}", std::env::consts::EXE_SUFFIX);
     exe.ancestors()
         .skip(1)
         .map(|dir| dir.join(&name))
-        .find(|path| path.is_file())
+        .find(|path| {
+            platform()
+                .fs()
+                .metadata(path)
+                .is_ok_and(|metadata| metadata.file_type.is_file())
+        })
         .ok_or_else(|| {
             TestError::new(format!(
                 "{name} not found above {}, build it first: cargo build -p agdb_server",
@@ -55,21 +84,107 @@ fn server_bin() -> Result<PathBuf, TestError> {
         })
 }
 
-/// Starts the server binary in `dir`, the server reads its config from there.
-pub fn spawn(dir: &str) -> Result<Child, TestError> {
-    Ok(Command::new(server_bin()?)
-        .current_dir(dir)
-        .kill_on_drop(true)
-        .spawn()?)
+/// The runtime of the server processes and their shutdown, which outlives
+/// the runtimes of the tests sharing the servers.
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+
+    RUNTIME.get_or_init(|| tokio::runtime::Runtime::new().unwrap())
+}
+
+/// A server process run to completion in the background, killed with its
+/// process group when dropped or when the harness dies.
+pub struct ServerProcess {
+    run: Option<JoinHandle<agplatform::Result<CommandOutput>>>,
+    exit: Option<String>,
+}
+
+impl ServerProcess {
+    /// Starts the server binary in `dir`, the server reads its config from there.
+    pub fn spawn(dir: &str) -> Result<Self, TestError> {
+        let mut command = Command::new(server_bin()?);
+        command.current_dir(dir);
+        // WHY: a timeout makes the server lead its own process group, killed when the harness dies.
+        let run = command.timeout(Duration::MAX);
+
+        Ok(Self {
+            run: Some(runtime().spawn(async move {
+                let mut sink = |stream: OutputStream, chunk: &[u8]| {
+                    let _ = match stream {
+                        OutputStream::Stdout => std::io::stdout().write_all(chunk),
+                        OutputStream::Stderr => std::io::stderr().write_all(chunk),
+                    };
+                    Ok(())
+                };
+                platform()
+                    .process()
+                    .run_async_with_sink(run, &mut sink)
+                    .await
+            })),
+            exit: None,
+        })
+    }
+
+    /// How the process exited, `None` while it runs.
+    pub async fn try_wait(&mut self) -> Option<String> {
+        if self.run.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.wait().await;
+        }
+
+        self.exit.clone()
+    }
+
+    /// Waits for the process to exit and returns how it did.
+    pub async fn wait(&mut self) -> String {
+        if let Some(run) = self.run.take() {
+            self.exit = Some(match run.await {
+                Ok(Ok(output)) => exit_description(&output),
+                Ok(Err(error)) => error
+                    .command_output()
+                    .map_or_else(|| error.to_string(), exit_description),
+                Err(error) if error.is_cancelled() => "killed".to_string(),
+                Err(error) => error.to_string(),
+            });
+        }
+
+        self.exit.clone().unwrap_or_default()
+    }
+
+    /// Kills the process and waits for it to exit.
+    pub async fn kill(&mut self) -> String {
+        if let Some(run) = &self.run {
+            run.abort();
+        }
+
+        self.wait().await
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        if let Some(run) = &self.run {
+            run.abort();
+        }
+    }
+}
+
+fn exit_description(output: &CommandOutput) -> String {
+    match (output.status, output.signal) {
+        (Some(status), _) => format!("exit status: {status}"),
+        (None, Some(signal)) => format!("signal: {signal}"),
+        (None, None) => "no exit status".to_string(),
+    }
 }
 
 pub fn server_dir(port: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("{BINARY}.{port}.test"))
+    platform()
+        .env()
+        .tmp_dir()
+        .join(format!("{BINARY}.{port}.test"))
 }
 
 pub fn test_agent_name() -> String {
-    std::env::var("NEXTEST_TEST_NAME")
-        .ok()
+    env_var("NEXTEST_TEST_NAME")
         .filter(|name| !name.is_empty())
         .or_else(|| {
             std::thread::current()
@@ -88,22 +203,27 @@ pub fn api_for_test(address: &str) -> AgdbApi<ReqwestClient> {
 }
 
 #[cfg(feature = "tls")]
-pub fn root_ca() -> reqwest::Certificate {
-    static ROOT_CA: std::sync::OnceLock<reqwest::Certificate> = std::sync::OnceLock::new();
+pub fn root_ca() -> agplatform::reqwest::Certificate {
+    static ROOT_CA: std::sync::OnceLock<agplatform::reqwest::Certificate> =
+        std::sync::OnceLock::new();
 
     ROOT_CA
         .get_or_init(|| {
-            let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-            let root_ca_buf =
-                std::fs::read(format!("{manifest_dir}/tests/test_root_ca.pem")).unwrap();
-            reqwest::Certificate::from_pem(&root_ca_buf).unwrap()
+            let manifest_dir = env_var("CARGO_MANIFEST_DIR").unwrap();
+            let root_ca_buf = platform()
+                .fs()
+                .read(format!("{manifest_dir}/tests/test_root_ca.pem"))
+                .unwrap();
+            agplatform::reqwest::Certificate::from_pem(&root_ca_buf).unwrap()
         })
         .clone()
 }
 
 #[cfg(feature = "tls")]
-pub fn reqwest_client() -> reqwest::Client {
-    reqwest::Client::builder()
+pub fn reqwest_client() -> agplatform::reqwest::Client {
+    platform()
+        .request()
+        .client_builder()
         .add_root_certificate(root_ca())
         .use_rustls_tls()
         .timeout(CLIENT_TIMEOUT)
@@ -112,8 +232,10 @@ pub fn reqwest_client() -> reqwest::Client {
 }
 
 #[cfg(not(feature = "tls"))]
-pub fn reqwest_client() -> reqwest::Client {
-    reqwest::Client::builder()
+pub fn reqwest_client() -> agplatform::reqwest::Client {
+    platform()
+        .request()
+        .client_builder()
         .timeout(CLIENT_TIMEOUT)
         .build()
         .unwrap()
@@ -153,7 +275,7 @@ pub fn default_config() -> ConfigImpl {
 
 enum Start {
     Running(Box<TestServerImpl>),
-    Exited(ExitStatus),
+    Exited(String),
 }
 
 impl TestServerImpl {
@@ -203,18 +325,20 @@ impl TestServerImpl {
             .to_string();
 
         Self::remove_dir_if_exists(&dir)?;
-        std::fs::create_dir(&dir)?;
-        std::fs::write(Path::new(&dir).join(CONFIG_FILE), config_to_str(config))?;
+        platform().fs().create_dir(&dir)?;
+        platform()
+            .fs()
+            .write(Path::new(&dir).join(CONFIG_FILE), config_to_str(config))?;
 
         let api_address = config.server_url();
 
-        let mut process = spawn(&dir)?;
+        let mut process = ServerProcess::spawn(&dir)?;
         let api = api_for_test(&api_address);
 
         for _ in 0..RETRY_ATTEMPS {
             let status = api.status().await;
 
-            if let Some(exit) = process.try_wait()? {
+            if let Some(exit) = process.try_wait().await {
                 Self::remove_dir_if_exists(&dir)?;
                 return Ok(Start::Exited(exit));
             }
@@ -257,8 +381,11 @@ impl TestServerImpl {
         }
     }
 
-    async fn shutdown_server(mut process: Child, mut address: String) -> Result<(), TestError> {
-        if process.try_wait()?.is_some() {
+    async fn shutdown_server(
+        mut process: ServerProcess,
+        mut address: String,
+    ) -> Result<(), TestError> {
+        if process.try_wait().await.is_some() {
             return Ok(());
         }
 
@@ -272,44 +399,33 @@ impl TestServerImpl {
 
         let client = reqwest_client();
 
-        let token: String = client
+        let login = client
             .post(format!("{address}/api/v1/user/login"))
             .json(&admin)
-            .timeout(CLIENT_TIMEOUT)
-            .send()
-            .await?
-            .json()
-            .await?;
-
-        client
+            .timeout(CLIENT_TIMEOUT);
+        let token: String =
+            serde_json::from_slice(&platform().request().send_async(login).await?.body)?;
+        let shutdown = client
             .post(format!("{address}/api/v1/admin/shutdown"))
             .timeout(CLIENT_TIMEOUT)
-            .bearer_auth(token)
-            .send()
-            .await?;
+            .bearer_auth(token);
+        platform().request().send_async(shutdown).await?;
 
         for _ in 0..SHUTDOWN_RETRY_ATTEMPTS {
-            if process.try_wait()?.is_some() {
+            if process.try_wait().await.is_some() {
                 return Ok(());
             }
             std::thread::sleep(SHUTDOWN_RETRY_TIMEOUT);
         }
 
-        process.kill().await?;
+        process.kill().await;
 
-        for _ in 0..SHUTDOWN_RETRY_ATTEMPTS {
-            if process.try_wait()?.is_some() {
-                return Ok(());
-            }
-            std::thread::sleep(SHUTDOWN_RETRY_TIMEOUT);
-        }
-
-        Err(TestError::new("Failed to shutdown server"))
+        Ok(())
     }
 
     fn remove_dir_if_exists(dir: &str) -> Result<(), TestError> {
-        if Path::new(dir).exists() {
-            std::fs::remove_dir_all(dir)?;
+        if platform().fs().exists(dir)? {
+            platform().fs().remove_dir_all(dir)?;
         }
 
         Ok(())
@@ -318,20 +434,15 @@ impl TestServerImpl {
 
 impl Drop for TestServerImpl {
     fn drop(&mut self) {
-        static DROP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
-            std::sync::OnceLock::new();
-
         if let Some(p) = self.process.take() {
             let address = self.address.clone();
             let dir = self.dir.clone();
 
-            let f = DROP_RUNTIME
-                .get_or_init(|| tokio::runtime::Runtime::new().unwrap())
-                .spawn(async move {
-                    let _ = Self::shutdown_server(p, address)
-                        .await
-                        .inspect_err(|e| println!("{e:?}"));
-                });
+            let f = runtime().spawn(async move {
+                let _ = Self::shutdown_server(p, address)
+                    .await
+                    .inspect_err(|e| println!("{e:?}"));
+            });
 
             for _ in 0..SHUTDOWN_RETRY_ATTEMPTS {
                 if f.is_finished() {

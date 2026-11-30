@@ -1,7 +1,9 @@
 use crate::runner::Test;
 use crate::runner::tests;
 use crate::test_server::ADMIN;
+use crate::test_server::platform;
 use crate::test_server::reqwest_client;
+use crate::test_server::send;
 use crate::test_server::test_cluster::create_cluster;
 use crate::test_server::test_cluster::create_cluster_with_max_log_entries;
 use crate::test_server::test_cluster::wait_for_leader;
@@ -11,6 +13,10 @@ use agdb::QueryBuilder;
 use agdb_api::AgdbApi;
 use agdb_api::DbKind;
 use agdb_api::ReqwestClient;
+use agplatform::Clock;
+use agplatform::Fs;
+use agplatform::OpenWriteOptions;
+use agplatform::Platform;
 
 async fn snapshot_transfer() -> Result<(), TestError> {
     let mut servers = create_cluster_with_max_log_entries(3, 1).await?;
@@ -573,16 +579,14 @@ async fn per_db_resync_after_file_corruption() -> Result<(), TestError> {
     // UnexpectedEof → the Raft exec fails on this node.
     let db_path = format!("{}/admin/per_db_resync", servers[1].data_dir);
     let wal_path = format!("{}/admin/.per_db_resync", servers[1].data_dir);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(&db_path)
+    platform()
+        .fs()
+        .open_write_options(&db_path, OpenWriteOptions::new().truncate())
         .expect("truncate db file");
     // WAL may already be empty/cleared; ignore missing file.
-    let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(&wal_path);
+    let _ = platform()
+        .fs()
+        .open_write_options(&wal_path, OpenWriteOptions::new().truncate());
 
     // Trigger a new mutation that touches the truncated DB.
     // On the follower the storage read fails → LOG_FAILED →
@@ -680,8 +684,11 @@ async fn server_db_resync_after_corruption() -> Result<(), TestError> {
 
     let server_db_path = format!("{}/agdb_server.agdb", servers[1].data_dir);
     let server_db_wal = format!("{}/.agdb_server.agdb", servers[1].data_dir);
-    std::fs::remove_file(&server_db_path).expect("remove server_db");
-    let _ = std::fs::remove_file(&server_db_wal); // WAL may not exist
+    platform()
+        .fs()
+        .remove_file(&server_db_path)
+        .expect("remove server_db");
+    let _ = platform().fs().remove_file(&server_db_wal); // WAL may not exist
 
     servers[1].restart()?;
     follower = AgdbApi::new(
@@ -867,7 +874,7 @@ async fn executed_index_advances_after_snapshot_resync() -> Result<(), TestError
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    let start = std::time::Instant::now();
+    let start = platform().clock().instant();
     follower
         .db_exec_mut(
             ADMIN,
@@ -895,7 +902,7 @@ async fn executed_index_advances_after_snapshot_resync() -> Result<(), TestError
         "resynced node executed index {follower_executed} reaches leader's {leader_executed}"
     );
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(10),
+        platform().clock().instant().duration_since(start) < std::time::Duration::from_secs(10),
         "forwarded write on resynced node does not wait for the timeout"
     );
     assert_eq!(count, 21, "forwarded write is visible on the resynced node");
@@ -955,57 +962,55 @@ async fn cluster_endpoint_negotiates_encoding() -> Result<(), TestError> {
 
     // Older leaders send JSON and must get JSON back. The hash does not
     // match, so the node answers without changing any state.
-    let json = client
-        .post(&url)
-        .bearer_auth("test")
-        .json(&serde_json::json!({
-            "hash": 0, "index": 0, "target": 0, "term": 0, "log_index": 0,
-            "log_term": 0, "log_commit": 0, "prune_index": 0,
-            "exec_reconciled": 0, "data": "Heartbeat"
-        }))
-        .send()
-        .await?;
-    assert_eq!(json.status(), 200);
+    let json = send(
+        client
+            .post(&url)
+            .bearer_auth("test")
+            .json(&serde_json::json!({
+                "hash": 0, "index": 0, "target": 0, "term": 0, "log_index": 0,
+                "log_term": 0, "log_commit": 0, "prune_index": 0,
+                "exec_reconciled": 0, "data": "Heartbeat"
+            })),
+    )
+    .await?;
+    assert_eq!(json.status, 200);
     assert!(
-        json.headers()["content-type"]
+        json.headers["content-type"]
             .to_str()
             .unwrap_or_default()
             .starts_with("application/json")
     );
-    let body: serde_json::Value = json.json().await?;
+    let body: serde_json::Value = serde_json::from_slice(&json.body)?;
     assert!(body["result"].is_object() || body["result"].is_string());
 
     // agdb serialization of a Request: nine u64 header fields, then the
     // RequestType::Heartbeat variant index.
     let mut binary_request = vec![0u8; 9 * 8];
     binary_request.push(1);
-    let binary = client
-        .post(&url)
-        .bearer_auth("test")
-        .header("content-type", WIRE)
-        .body(binary_request.clone())
-        .send()
-        .await?;
-    assert_eq!(binary.status(), 200);
-    assert_eq!(binary.headers()["content-type"], WIRE);
-    assert!(!binary.bytes().await?.is_empty());
+    let binary = send(
+        client
+            .post(&url)
+            .bearer_auth("test")
+            .header("content-type", WIRE)
+            .body(binary_request.clone()),
+    )
+    .await?;
+    assert_eq!(binary.status, 200);
+    assert_eq!(binary.headers["content-type"], WIRE);
+    assert!(!binary.body.is_empty());
 
-    let truncated = client
-        .post(&url)
-        .bearer_auth("test")
-        .header("content-type", WIRE)
-        .body(binary_request[..10].to_vec())
-        .send()
-        .await?;
-    assert_eq!(truncated.status(), 400);
+    let truncated = send(
+        client
+            .post(&url)
+            .bearer_auth("test")
+            .header("content-type", WIRE)
+            .body(binary_request[..10].to_vec()),
+    )
+    .await?;
+    assert_eq!(truncated.status, 400);
 
-    let unknown = client
-        .post(&url)
-        .bearer_auth("test")
-        .body(binary_request)
-        .send()
-        .await?;
-    assert_eq!(unknown.status(), 415);
+    let unknown = send(client.post(&url).bearer_auth("test").body(binary_request)).await?;
+    assert_eq!(unknown.status, 415);
 
     Ok(())
 }

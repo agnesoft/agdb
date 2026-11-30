@@ -12,6 +12,8 @@ pub use server::CONFIG_FILE;
 pub use server::SERVER_DATA_DIR;
 pub use server::TestServerImpl;
 pub use server::api_for_test;
+pub use server::env_var;
+pub use server::platform;
 pub use server::reqwest_client;
 pub use server::test_agent_name;
 
@@ -19,6 +21,11 @@ use agdb_api::AgdbApi;
 use agdb_api::QueryAudit;
 use agdb_api::ReqwestClient;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
+use agplatform::Env;
+use agplatform::Fs;
+use agplatform::Platform;
+use agplatform::Request;
+use agplatform::RequestOutput;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU16;
@@ -92,13 +99,13 @@ impl TestServerImpl {
     }
 
     pub fn restart(&mut self) -> Result<(), TestError> {
-        self.process = Some(server::spawn(&self.dir)?);
+        self.process = Some(server::ServerProcess::spawn(&self.dir)?);
         Ok(())
     }
 
     pub async fn wait(&mut self) -> Result<(), TestError> {
         if let Some(p) = self.process.as_mut() {
-            p.wait().await?;
+            p.wait().await;
         }
 
         Ok(())
@@ -112,10 +119,28 @@ pub fn api_with_agent(address: &str, agent: &str) -> AgdbApi<ReqwestClient> {
     )
 }
 
+/// Whether `path` exists, `false` when it cannot be checked, like [`Path::exists`].
+pub fn exists(path: impl AsRef<Path>) -> bool {
+    platform().fs().exists(path).unwrap_or(false)
+}
+
+/// Sends `request` through the platform and returns its response whatever its status.
+pub async fn send(
+    request: agplatform::reqwest::RequestBuilder,
+) -> Result<RequestOutput, TestError> {
+    match platform().request().send_async(request).await {
+        Ok(output) => Ok(output),
+        Err(error) => match error.request_output() {
+            Some(output) => Ok(output.clone()),
+            None => Err(error.into()),
+        },
+    }
+}
+
 pub fn next_user_name() -> String {
     format!(
         "db_user{}_{}",
-        std::process::id(),
+        platform().env().process_id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     )
 }
@@ -123,7 +148,7 @@ pub fn next_user_name() -> String {
 pub fn next_db_name() -> String {
     format!(
         "db{}_{}",
-        std::process::id(),
+        platform().env().process_id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     )
 }
@@ -148,8 +173,8 @@ pub fn backup_audit_dir(data_dir: &str, owner: &str, db: &str) -> String {
 
 pub fn audit_entries(path: &str) -> Result<usize, TestError> {
     let mut entries = 0;
-    for file in std::fs::read_dir(path)? {
-        let data = std::fs::read_to_string(file?.path())?;
+    for file in platform().fs().read_dir(path)? {
+        let data = platform().fs().read_to_string(file?.path())?;
         for line in data.lines().filter(|line| !line.is_empty()) {
             serde_json::from_str::<QueryAudit>(line).map_err(|e| {
                 std::io::Error::new(
@@ -166,7 +191,7 @@ pub fn audit_entries(path: &str) -> Result<usize, TestError> {
 /// Appends an audit entry with the given `timestamp` to the day file
 /// `{day}.log` (`YYYY-MM-DD`) of the audit directory `dir`.
 pub fn write_audit_entry(dir: &str, day: &str, timestamp: u64) -> Result<(), TestError> {
-    std::fs::create_dir_all(dir)?;
+    platform().fs().create_dir_all(dir)?;
     let entry = QueryAudit {
         timestamp,
         username: ADMIN.to_string(),
@@ -177,10 +202,10 @@ pub fn write_audit_entry(dir: &str, day: &str, timestamp: u64) -> Result<(), Tes
     })?;
     let line = format!("{json}\n");
     std::io::Write::write_all(
-        &mut std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(Path::new(dir).join(format!("{day}.log")))?,
+        &mut platform().fs().open_write_options(
+            Path::new(dir).join(format!("{day}.log")),
+            agplatform::OpenWriteOptions::new().create().append(),
+        )?,
         line.as_bytes(),
     )?;
     Ok(())

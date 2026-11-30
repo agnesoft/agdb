@@ -4,6 +4,7 @@ use crate::test_server::ADMIN;
 use crate::test_server::audit_dir;
 use crate::test_server::audit_entries;
 use crate::test_server::backup_audit_dir;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_cluster::TestCluster;
@@ -27,8 +28,8 @@ async fn admin_db_backup_restore() -> Result<(), TestError> {
     let backup_audit = backup_audit_dir(&data_dir, owner, db);
 
     client.admin_db_backup(owner, db).await?;
-    assert!(!Path::new(&audit).exists());
-    assert!(!Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&audit)));
+    assert!(!exists(Path::new(&backup_audit)));
 
     client
         .admin_db_exec_mut(
@@ -37,7 +38,7 @@ async fn admin_db_backup_restore() -> Result<(), TestError> {
             &[QueryBuilder::insert().nodes().count(1).query().into()],
         )
         .await?;
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 1);
 
     let node_count_query = &[QueryBuilder::select().node_count().query().into()];
@@ -45,8 +46,8 @@ async fn admin_db_backup_restore() -> Result<(), TestError> {
     assert_eq!(node_count, 1);
 
     client.admin_db_restore(owner, db).await?;
-    assert!(!Path::new(&backup_audit).exists());
-    assert!(!Path::new(&audit).exists());
+    assert!(!exists(Path::new(&backup_audit)));
+    assert!(!exists(Path::new(&audit)));
 
     let node_count = client.admin_db_exec(owner, db, node_count_query).await?.1[0].result;
 
@@ -68,8 +69,8 @@ async fn admin_db_rollback() -> Result<(), TestError> {
     let backup_audit = backup_audit_dir(&data_dir, owner, db);
 
     client.admin_db_backup(owner, db).await?;
-    assert!(!Path::new(&audit).exists());
-    assert!(!Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&audit)));
+    assert!(!exists(Path::new(&backup_audit)));
 
     client
         .admin_db_exec_mut(
@@ -78,7 +79,7 @@ async fn admin_db_rollback() -> Result<(), TestError> {
             &[QueryBuilder::insert().nodes().count(1).query().into()],
         )
         .await?;
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 1);
 
     let node_count_query = &[QueryBuilder::select().node_count().query().into()];
@@ -86,17 +87,17 @@ async fn admin_db_rollback() -> Result<(), TestError> {
     assert_eq!(node_count, 1);
 
     client.admin_db_rollback(owner, db).await?;
-    assert!(!Path::new(&audit).exists());
-    assert!(Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&audit)));
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&backup_audit)?, 1);
 
     let node_count = client.admin_db_exec(owner, db, node_count_query).await?.1[0].result;
     assert_eq!(node_count, 0);
 
     client.admin_db_rollback(owner, db).await?;
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 1);
-    assert!(!Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&backup_audit)));
 
     let node_count = client.admin_db_exec(owner, db, node_count_query).await?.1[0].result;
     assert_eq!(node_count, 1);
@@ -130,7 +131,7 @@ async fn admin_db_audit_trim() -> Result<(), TestError> {
     client.admin_db_audit_trim(owner, db, 1).await?;
 
     for audit in &audits {
-        assert!(!Path::new(audit).join("2020-01-01.log").exists());
+        assert!(!exists(Path::new(audit).join("2020-01-01.log")));
         assert_eq!(audit_entries(audit)?, 1);
     }
     Ok(())
@@ -187,8 +188,8 @@ async fn admin_db_convert() -> Result<(), TestError> {
     let data_dir = cluster.data_dir(client.address());
     let audit = audit_dir(&data_dir, owner, db);
     let backup_audit = backup_audit_dir(&data_dir, owner, db);
-    assert!(Path::new(&audit).exists());
-    assert!(Path::new(&backup_audit).exists());
+    assert!(exists(Path::new(&audit)));
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&audit)?, 1);
     assert_eq!(audit_entries(&backup_audit)?, 1);
 
@@ -236,8 +237,8 @@ async fn db_backup() -> Result<(), TestError> {
     let backup_audit = backup_audit_dir(&data_dir, owner, db);
 
     client.db_backup(owner, db).await?;
-    assert!(!Path::new(&audit).exists());
-    assert!(!Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&audit)));
+    assert!(!exists(Path::new(&backup_audit)));
 
     client
         .db_exec_mut(
@@ -246,7 +247,7 @@ async fn db_backup() -> Result<(), TestError> {
             &[QueryBuilder::insert().nodes().count(1).query().into()],
         )
         .await?;
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 1);
 
     let node_count_query = &[QueryBuilder::select().node_count().query().into()];
@@ -254,8 +255,8 @@ async fn db_backup() -> Result<(), TestError> {
     assert_eq!(node_count, 1);
 
     client.db_restore(owner, db).await?;
-    assert!(!Path::new(&backup_audit).exists());
-    assert!(!Path::new(&audit).exists());
+    assert!(!exists(Path::new(&backup_audit)));
+    assert!(!exists(Path::new(&audit)));
 
     let node_count = client.db_exec(owner, db, node_count_query).await?.1[0].result;
     assert_eq!(node_count, 0);
@@ -277,8 +278,8 @@ async fn db_rollback() -> Result<(), TestError> {
     let backup_audit = backup_audit_dir(&data_dir, owner, db);
 
     client.db_backup(owner, db).await?;
-    assert!(!Path::new(&audit).exists());
-    assert!(!Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&audit)));
+    assert!(!exists(Path::new(&backup_audit)));
 
     client
         .db_exec_mut(
@@ -287,7 +288,7 @@ async fn db_rollback() -> Result<(), TestError> {
             &[QueryBuilder::insert().nodes().count(1).query().into()],
         )
         .await?;
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 1);
 
     let node_count_query = &[QueryBuilder::select().node_count().query().into()];
@@ -295,17 +296,17 @@ async fn db_rollback() -> Result<(), TestError> {
     assert_eq!(node_count, 1);
 
     client.db_rollback(owner, db).await?;
-    assert!(!Path::new(&audit).exists());
-    assert!(Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&audit)));
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&backup_audit)?, 1);
 
     let node_count = client.db_exec(owner, db, node_count_query).await?.1[0].result;
     assert_eq!(node_count, 0);
 
     client.db_rollback(owner, db).await?;
-    assert!(Path::new(&audit).exists());
+    assert!(exists(Path::new(&audit)));
     assert_eq!(audit_entries(&audit)?, 1);
-    assert!(!Path::new(&backup_audit).exists());
+    assert!(!exists(Path::new(&backup_audit)));
 
     let node_count = client.db_exec(owner, db, node_count_query).await?.1[0].result;
     assert_eq!(node_count, 1);
@@ -361,8 +362,8 @@ async fn db_convert() -> Result<(), TestError> {
     let data_dir = cluster.data_dir(client.address());
     let audit = audit_dir(&data_dir, owner, db);
     let backup_audit = backup_audit_dir(&data_dir, owner, db);
-    assert!(Path::new(&audit).exists());
-    assert!(Path::new(&backup_audit).exists());
+    assert!(exists(Path::new(&audit)));
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&audit)?, 1);
     assert_eq!(audit_entries(&backup_audit)?, 1);
 

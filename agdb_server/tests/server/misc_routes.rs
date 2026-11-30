@@ -6,7 +6,9 @@ use crate::test_server::SERVER_DATA_DIR;
 use crate::test_server::TestServer;
 use crate::test_server::TestServerImpl;
 use crate::test_server::next_db_name;
+use crate::test_server::platform;
 use crate::test_server::reqwest_client;
+use crate::test_server::send;
 use crate::test_server::test_dir::TestDir;
 use crate::test_server::test_error::TestError;
 use crate::test_server::wait_for_ready;
@@ -22,18 +24,23 @@ use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
-use reqwest::StatusCode;
+use agplatform::Fs;
+use agplatform::Platform;
+#[cfg(feature = "studio")]
+use agplatform::Request;
 use std::path::Path;
+
 async fn shutdown_bad_token() -> anyhow::Result<()> {
     let server = TestServer::new().await?;
     let client = reqwest_client();
-    let status = client
-        .post(server.full_url("/admin/shutdown"))
-        .bearer_auth("bad")
-        .send()
-        .await?
-        .status();
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let status = send(
+        client
+            .post(server.full_url("/admin/shutdown"))
+            .bearer_auth("bad"),
+    )
+    .await?
+    .status;
+    assert_eq!(status, 401);
     Ok(())
 }
 
@@ -102,7 +109,9 @@ async fn db_list_after_shutdown_corrupted_data() -> anyhow::Result<()> {
         server.wait().await?;
     }
 
-    std::fs::remove_dir_all(Path::new(&server.data_dir).join("userx"))?;
+    platform()
+        .fs()
+        .remove_dir_all(Path::new(&server.data_dir).join("userx"))?;
 
     server.restart()?;
     wait_for_ready(&client).await?;
@@ -151,11 +160,10 @@ async fn basepath_test() -> anyhow::Result<()> {
 
     let server = TestServerImpl::with_config(config).await?;
 
-    reqwest_client()
-        .get(format!("{}/studio", server.address))
-        .send()
-        .await?
-        .error_for_status()?;
+    platform()
+        .request()
+        .send_async(reqwest_client().get(format!("{}/studio", server.address)))
+        .await?;
 
     Ok(())
 }
@@ -198,13 +206,12 @@ async fn studio_basepath_rewrite_test() -> anyhow::Result<()> {
 
     let server = TestServerImpl::with_config(config).await?;
 
-    let index = reqwest_client()
-        .get(format!("{}/studio", server.address))
-        .send()
+    let index = platform()
+        .request()
+        .send_async(reqwest_client().get(format!("{}/studio", server.address)))
         .await?
-        .error_for_status()?
-        .text()
-        .await?;
+        .text_lossy()
+        .into_owned();
 
     let mut js_paths: Vec<String> = Vec::new();
 
@@ -243,13 +250,12 @@ async fn studio_basepath_rewrite_test() -> anyhow::Result<()> {
             js_path.strip_prefix("/public").unwrap_or(js_path)
         );
 
-        let js = reqwest_client()
-            .get(js_url)
-            .send()
+        let js = platform()
+            .request()
+            .send_async(reqwest_client().get(js_url))
             .await?
-            .error_for_status()?
-            .text()
-            .await?;
+            .text_lossy()
+            .into_owned();
 
         assert!(
             !js.contains("https://localhost:3000"),
@@ -338,9 +344,11 @@ async fn reset_admin_password() -> anyhow::Result<()> {
     }
 
     let config_file = Path::new(&server.dir).join(CONFIG_FILE);
-    let new_config =
-        std::fs::read_to_string(&config_file)?.replace("admin: admin", "admin: NEW_ADMIN");
-    std::fs::write(config_file, new_config)?;
+    let new_config = platform()
+        .fs()
+        .read_to_string(&config_file)?
+        .replace("admin: admin", "admin: NEW_ADMIN");
+    platform().fs().write(config_file, new_config)?;
 
     server.restart()?;
     wait_for_ready(&client).await?;
@@ -402,11 +410,10 @@ async fn memory_db_from_backup() -> anyhow::Result<()> {
 #[cfg(feature = "studio")]
 async fn studio() -> anyhow::Result<()> {
     let server = TestServer::new().await?;
-    reqwest_client()
-        .get(server.url("/studio"))
-        .send()
-        .await?
-        .error_for_status()?;
+    platform()
+        .request()
+        .send_async(reqwest_client().get(server.url("/studio")))
+        .await?;
 
     Ok(())
 }
@@ -504,11 +511,19 @@ async fn static_files() -> anyhow::Result<()> {
         static_roots: vec![
             format!(
                 "/test:{}",
-                test_dir1.dir.canonicalize()?.to_string_lossy().to_string()
+                platform()
+                    .fs()
+                    .canonicalize(&test_dir1.dir)?
+                    .to_string_lossy()
+                    .to_string()
             ),
             format!(
                 "/test2/nested:{}",
-                test_dir2.dir.canonicalize()?.to_string_lossy().to_string()
+                platform()
+                    .fs()
+                    .canonicalize(&test_dir2.dir)?
+                    .to_string_lossy()
+                    .to_string()
             ),
         ],
         admin: ADMIN.to_string(),
@@ -537,28 +552,37 @@ async fn static_files() -> anyhow::Result<()> {
     };
 
     let path1 = test_dir1.dir.join("index.html");
-    std::fs::write(path1, "Hello, World!")?;
+    platform().fs().write(path1, "Hello, World!")?;
 
     let path2 = test_dir2.dir.join("index.html");
-    std::fs::write(path2, "Hello, World2!")?;
+    platform().fs().write(path2, "Hello, World2!")?;
 
     let dir = test_dir1.dir.join("sub");
-    std::fs::create_dir_all(dir)?;
+    platform().fs().create_dir_all(dir)?;
     let path3 = test_dir1.dir.join("sub/index.html");
-    std::fs::write(path3, "Hello, World3!")?;
+    platform().fs().write(path3, "Hello, World3!")?;
 
     let server = TestServerImpl::with_config(config).await?;
 
     let url = format!("{}/test/index.html", server.address);
-    let content = reqwest::get(url).await?.text().await?;
+    let content = send(reqwest_client().get(url))
+        .await?
+        .text_lossy()
+        .into_owned();
     assert_eq!(content, "Hello, World!");
 
     let url = format!("{}/test2/nested/index.html", server.address);
-    let content = reqwest::get(url).await?.text().await?;
+    let content = send(reqwest_client().get(url))
+        .await?
+        .text_lossy()
+        .into_owned();
     assert_eq!(content, "Hello, World2!");
 
     let url = format!("{}/test/sub/index.html", server.address);
-    let content = reqwest::get(url).await?.text().await?;
+    let content = send(reqwest_client().get(url))
+        .await?
+        .text_lossy()
+        .into_owned();
     assert_eq!(content, "Hello, World3!");
 
     Ok(())
@@ -575,11 +599,19 @@ async fn static_files_with_basepath() -> anyhow::Result<()> {
         static_roots: vec![
             format!(
                 "/test:{}",
-                test_dir1.dir.canonicalize()?.to_string_lossy().to_string()
+                platform()
+                    .fs()
+                    .canonicalize(&test_dir1.dir)?
+                    .to_string_lossy()
+                    .to_string()
             ),
             format!(
                 "/test2/nested:{}",
-                test_dir2.dir.canonicalize()?.to_string_lossy().to_string()
+                platform()
+                    .fs()
+                    .canonicalize(&test_dir2.dir)?
+                    .to_string_lossy()
+                    .to_string()
             ),
         ],
         admin: ADMIN.to_string(),
@@ -608,28 +640,37 @@ async fn static_files_with_basepath() -> anyhow::Result<()> {
     };
 
     let path1 = test_dir1.dir.join("index.html");
-    std::fs::write(path1, "Hello, World!")?;
+    platform().fs().write(path1, "Hello, World!")?;
 
     let path2 = test_dir2.dir.join("index.html");
-    std::fs::write(path2, "Hello, World2!")?;
+    platform().fs().write(path2, "Hello, World2!")?;
 
     let dir = test_dir1.dir.join("sub");
-    std::fs::create_dir_all(dir)?;
+    platform().fs().create_dir_all(dir)?;
     let path3 = test_dir1.dir.join("sub/index.html");
-    std::fs::write(path3, "Hello, World3!")?;
+    platform().fs().write(path3, "Hello, World3!")?;
 
     let server = TestServerImpl::with_config(config).await?;
 
     let url = format!("{}/test/index.html", server.address);
-    let content = reqwest::get(url).await?.text().await?;
+    let content = send(reqwest_client().get(url))
+        .await?
+        .text_lossy()
+        .into_owned();
     assert_eq!(content, "Hello, World!");
 
     let url = format!("{}/test2/nested/index.html", server.address);
-    let content = reqwest::get(url).await?.text().await?;
+    let content = send(reqwest_client().get(url))
+        .await?
+        .text_lossy()
+        .into_owned();
     assert_eq!(content, "Hello, World2!");
 
     let url = format!("{}/test/sub/index.html", server.address);
-    let content = reqwest::get(url).await?.text().await?;
+    let content = send(reqwest_client().get(url))
+        .await?
+        .text_lossy()
+        .into_owned();
     assert_eq!(content, "Hello, World3!");
 
     Ok(())
@@ -638,23 +679,17 @@ async fn static_files_with_basepath() -> anyhow::Result<()> {
 async fn missing() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let client = reqwest_client();
-    let status = client
-        .get(server.full_url("/missing"))
-        .send()
-        .await?
-        .status();
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let status = send(client.get(server.full_url("/missing"))).await?.status;
+    assert_eq!(status, 404);
     Ok(())
 }
 
 async fn openapi() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let client = reqwest_client();
-    let status = client
-        .get(server.full_url("/openapi.json"))
-        .send()
+    let status = send(client.get(server.full_url("/openapi.json")))
         .await?
-        .status();
+        .status;
     assert_eq!(status, 200);
     Ok(())
 }

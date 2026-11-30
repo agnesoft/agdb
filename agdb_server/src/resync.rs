@@ -172,7 +172,7 @@ async fn catchup_logs_from_leader<P: ServerPlatform>(
         .http_client()
         .get(&logs_url)
         .bearer_auth(&config.cluster_token)
-        .header(reqwest::header::ACCEPT, wire::CONTENT_TYPE)
+        .header(axum::http::header::ACCEPT, wire::CONTENT_TYPE)
         .timeout(Duration::from_secs(600));
     let mut sink = CatchupSink::new(from_index);
     cluster
@@ -321,7 +321,7 @@ impl Sink<HttpRequest> for CatchupSink {
     fn head<'a>(&'a mut self, head: &'a RequestOutput) -> BoxFuture<'a, agplatform::Result> {
         self.binary = head
             .headers
-            .get(reqwest::header::CONTENT_TYPE)
+            .get(axum::http::header::CONTENT_TYPE)
             .is_some_and(|value| value == wire::CONTENT_TYPE);
         Box::pin(std::future::ready(Ok(())))
     }

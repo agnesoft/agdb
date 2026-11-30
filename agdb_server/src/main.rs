@@ -48,11 +48,17 @@ async fn main() -> ServerResult {
     password::init(config.pepper);
     resync::recover_snapshot_install(platform.fs(), std::path::Path::new(&config.data_dir))
         .map_err(|e| ServerError::from(e.description))?;
-    routes::resync::remove_snapshot_stagings(std::path::Path::new(&config.data_dir), None, 0);
+    routes::resync::remove_snapshot_stagings(
+        platform.fs(),
+        std::path::Path::new(&config.data_dir),
+        None,
+        0,
+        std::time::SystemTime::now(),
+    );
 
     let (shutdown_sender, shutdown_receiver) = broadcast::channel::<()>(1);
-    let server_db = server_db::new(&config, shutdown_sender.subscribe()).await?;
-    let cluster_log = cluster_log::new(&config).await?;
+    let server_db = server_db::new(platform.clone(), &config, shutdown_sender.subscribe()).await?;
+    let cluster_log = cluster_log::new(platform.clone(), &config).await?;
 
     cluster_log::migrate_from_server_db(&server_db, &cluster_log).await?;
 
@@ -87,9 +93,11 @@ async fn main() -> ServerResult {
             .install_default()
             .expect("Default Crypto Provider failed to install");
 
-        let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(
-            std::path::PathBuf::from(config.tls_certificate.clone()),
-            std::path::PathBuf::from(config.tls_key.clone()),
+        use agplatform::Fs;
+
+        let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem(
+            platform.fs().read(&config.tls_certificate)?,
+            platform.fs().read(&config.tls_key)?,
         )
         .await?;
         let handle = axum_server::Handle::new();

@@ -1,11 +1,15 @@
 use crate::db_pool::ErrorCode;
 use crate::db_pool::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use crate::utilities::log_migration;
-use agdb::DbAny;
-use agdb::DbAnyTransaction;
-use agdb::DbAnyTransactionMut;
+use agdb::AnyStorageImpl;
 use agdb::DbError;
+use agdb::DbErrorType;
+use agdb::DbImpl;
+use agdb::FileStorageImpl;
+use agdb::FileStorageMemoryMappedImpl;
+use agdb::MemoryStorageImpl;
 use agdb::QueryConditionData;
 use agdb::QueryId;
 use agdb::QueryIds;
@@ -13,25 +17,55 @@ use agdb::QueryResult;
 use agdb::QueryType;
 use agdb::SearchQuery;
 use agdb::StorageConfig;
+use agdb::Transaction;
+use agdb::TransactionMut;
 use agdb_api::DbKind;
 use agdb_api::Queries;
 use agdb_api::QueryAudit;
+use agplatform::PlatformImpl;
 use std::sync::Arc;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-#[derive(Clone)]
-pub(crate) struct UserDb(pub(crate) Arc<DbAny>);
+pub(crate) type UserStorage<P> = AnyStorageImpl<P>;
 
-impl UserDb {
-    pub(crate) fn new(name: &str, db_type: DbKind, config: StorageConfig) -> ServerResult<Self> {
-        let db = match db_type {
-            DbKind::Memory => DbAny::new_memory(name)?,
-            DbKind::File => DbAny::new_file(name)?,
-            DbKind::Mapped => DbAny::new_mapped(name)?,
-        };
+pub(crate) struct UserDb<P: ServerPlatform = PlatformImpl>(pub(crate) Arc<DbImpl<UserStorage<P>>>);
+
+// WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
+impl<P: ServerPlatform> Clone for UserDb<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P: ServerPlatform> UserDb<P> {
+    pub(crate) fn new(
+        platform: &Arc<P>,
+        name: &str,
+        db_type: DbKind,
+        config: StorageConfig,
+    ) -> ServerResult<Self> {
+        let db = open(platform, name, db_type).map_err(|e| {
+            DbError::db(
+                DbErrorType::DbCreate,
+                format!("Failed to create database: {name}"),
+            )
+            .caused_by(e)
+        })?;
         db.set_storage_config(config);
         log_migration(name, &db);
+        Ok(Self(Arc::new(db)))
+    }
+
+    pub(crate) fn empty(
+        platform: &Arc<P>,
+        name: &str,
+        config: StorageConfig,
+    ) -> ServerResult<Self> {
+        let db = DbImpl::with_data(UserStorage::Memory(
+            MemoryStorageImpl::from_buffer_with_platform(platform.clone(), name, Vec::new()),
+        ))?;
+        db.set_storage_config(config);
         Ok(Self(Arc::new(db)))
     }
 
@@ -83,8 +117,23 @@ impl UserDb {
     }
 }
 
-fn t_exec(
-    t: &DbAnyTransaction,
+fn open<P: ServerPlatform>(
+    platform: &Arc<P>,
+    name: &str,
+    db_type: DbKind,
+) -> Result<DbImpl<UserStorage<P>>, DbError> {
+    let platform = platform.clone();
+    DbImpl::with_data(match db_type {
+        DbKind::Memory => UserStorage::Memory(MemoryStorageImpl::with_platform(platform, name)?),
+        DbKind::File => UserStorage::File(FileStorageImpl::with_platform(platform, name)?),
+        DbKind::Mapped => {
+            UserStorage::MemoryMapped(FileStorageMemoryMappedImpl::with_platform(platform, name)?)
+        }
+    })
+}
+
+fn t_exec<P: ServerPlatform>(
+    t: &Transaction<UserStorage<P>>,
     q: &mut QueryType,
     results: &[QueryResult],
 ) -> ServerResult<QueryResult> {
@@ -133,8 +182,8 @@ fn audit_query(user: &str, audit: &mut Vec<QueryAudit>, query: QueryType) {
     });
 }
 
-fn t_exec_mut(
-    t: &mut DbAnyTransactionMut,
+fn t_exec_mut<P: ServerPlatform>(
+    t: &mut TransactionMut<UserStorage<P>>,
     mut q: QueryType,
     results: &[QueryResult],
     audit: &mut Vec<QueryAudit>,

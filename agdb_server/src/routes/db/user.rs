@@ -5,6 +5,7 @@ use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_error::permission_denied;
+use crate::server_state::ServerPlatform;
 use crate::user_id::UserId;
 use agdb_api::DbUser;
 use agdb_api::DbUserRole;
@@ -41,10 +42,10 @@ pub(crate) struct DbUserRoleParam {
          (status = 404, description = "user / db not found"),
     )
 )]
-pub(crate) async fn add(
+pub(crate) async fn add<P: ServerPlatform>(
     user: UserId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path((owner, db, username)): Path<(String, String, String)>,
     request: Query<DbUserRoleParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -90,9 +91,9 @@ pub(crate) async fn add(
          (status = 404, description = "db not found"),
     )
 )]
-pub(crate) async fn list(
+pub(crate) async fn list<P: ServerPlatform>(
     user: UserId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<Vec<DbUser>>)> {
     let db_id = server_db.user_db_id(user.0, &owner, &db).await?;
@@ -117,10 +118,10 @@ pub(crate) async fn list(
          (status = 404, description = "user / db not found"),
     )
 )]
-pub(crate) async fn remove(
+pub(crate) async fn remove<P: ServerPlatform>(
     user: UserId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path((owner, db, username)): Path<(String, String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     if owner == username {

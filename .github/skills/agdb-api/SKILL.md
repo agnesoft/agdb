@@ -154,6 +154,7 @@ Admin users have server-wide admin access and are required for user and server o
 | `464` | User not found                                              |
 | `465` | Database already exists                                     |
 | `467` | Invalid database name                                       |
+| `471` | Storage error (the server failed to read or write its disk) |
 
 ## Client libraries
 

@@ -3,6 +3,7 @@ use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use agdb_api::Queries;
 use serde::Deserialize;
@@ -17,7 +18,11 @@ pub(crate) struct DbExec {
 }
 
 impl Action for DbExec {
-    async fn exec(self, _db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        _db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         Ok(ClusterActionResult::QueryResults(
             db_pool
                 .exec_mut(&self.owner, &self.db, &self.user, self.queries)

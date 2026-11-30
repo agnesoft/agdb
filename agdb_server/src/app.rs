@@ -7,8 +7,8 @@ use crate::logger;
 use crate::routes;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
-use agplatform::PlatformImpl;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
@@ -21,13 +21,13 @@ use tower_http::services::ServeDir;
 use utoipa::OpenApi;
 use utoipa_rapidoc::RapiDoc;
 
-pub(crate) fn app(
-    cluster: Cluster,
+pub(crate) fn app<P: ServerPlatform>(
+    cluster: Cluster<P>,
     config: Config,
-    db_pool: DbPool,
-    server_db: ServerDb,
+    db_pool: DbPool<P>,
+    server_db: ServerDb<P>,
     shutdown_sender: Sender<()>,
-    platform: Arc<PlatformImpl>,
+    platform: Arc<P>,
 ) -> ServerResult<Router> {
     #[cfg(feature = "studio")]
     routes::studio::init(&config)?;
@@ -48,7 +48,7 @@ pub(crate) fn app(
 
     let api_v1 = Router::new()
         .route("/admin/shutdown", routing::post(routes::admin::shutdown))
-        .route("/admin/status", routing::get(routes::admin::status))
+        .route("/admin/status", routing::get(routes::admin::status::<P>))
         .route(
             "/admin/set_log_level",
             routing::post(routes::admin::set_log_level),
@@ -64,76 +64,76 @@ pub(crate) fn app(
         )
         .route(
             "/admin/user/{username}/add",
-            routing::post(routes::admin::user::add),
+            routing::post(routes::admin::user::add::<P>),
         )
         .route(
             "/admin/user/{username}/change_password",
-            routing::put(routes::admin::user::change_password),
+            routing::put(routes::admin::user::change_password::<P>),
         )
         .route(
             "/admin/user/{username}/delete",
-            routing::delete(routes::admin::user::delete),
+            routing::delete(routes::admin::user::delete::<P>),
         )
-        .route("/admin/db/list", routing::get(routes::admin::db::list))
+        .route("/admin/db/list", routing::get(routes::admin::db::list::<P>))
         .route(
             "/admin/db/{owner}/{db}/add",
-            routing::post(routes::admin::db::add),
+            routing::post(routes::admin::db::add::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/audit",
-            routing::get(routes::admin::db::audit),
+            routing::get(routes::admin::db::audit::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/audit/trim",
-            routing::post(routes::admin::db::audit_trim),
+            routing::post(routes::admin::db::audit_trim::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/backup",
-            routing::post(routes::admin::db::backup),
+            routing::post(routes::admin::db::backup::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/clear",
-            routing::post(routes::admin::db::clear),
+            routing::post(routes::admin::db::clear::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/convert",
-            routing::post(routes::admin::db::convert),
+            routing::post(routes::admin::db::convert::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/copy",
-            routing::post(routes::admin::db::copy),
+            routing::post(routes::admin::db::copy::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/delete",
-            routing::delete(routes::admin::db::delete),
+            routing::delete(routes::admin::db::delete::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/exec",
-            routing::post(routes::admin::db::exec),
+            routing::post(routes::admin::db::exec::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/exec_mut",
-            routing::post(routes::admin::db::exec_mut),
+            routing::post(routes::admin::db::exec_mut::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/optimize",
-            routing::post(routes::admin::db::optimize),
+            routing::post(routes::admin::db::optimize::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/remove",
-            routing::delete(routes::admin::db::remove),
+            routing::delete(routes::admin::db::remove::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/rename",
-            routing::post(routes::admin::db::rename),
+            routing::post(routes::admin::db::rename::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/restore",
-            routing::post(routes::admin::db::restore),
+            routing::post(routes::admin::db::restore::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/rollback",
-            routing::post(routes::admin::db::rollback),
+            routing::post(routes::admin::db::rollback::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/user/list",
@@ -141,11 +141,11 @@ pub(crate) fn app(
         )
         .route(
             "/admin/db/{owner}/{db}/user/{username}/add",
-            routing::put(routes::admin::db::user::add),
+            routing::put(routes::admin::db::user::add::<P>),
         )
         .route(
             "/admin/db/{owner}/{db}/user/{username}/remove",
-            routing::delete(routes::admin::db::user::remove),
+            routing::delete(routes::admin::db::user::remove::<P>),
         )
         .route(
             "/admin/dashboard/list",
@@ -157,23 +157,23 @@ pub(crate) fn app(
         )
         .route(
             "/admin/dashboard/{owner}/{name}/add",
-            routing::post(routes::admin::dashboard::add),
+            routing::post(routes::admin::dashboard::add::<P>),
         )
         .route(
             "/admin/dashboard/{owner}/{name}/public",
-            routing::put(routes::admin::dashboard::public),
+            routing::put(routes::admin::dashboard::public::<P>),
         )
         .route(
             "/admin/dashboard/{owner}/{name}/remove",
-            routing::delete(routes::admin::dashboard::remove),
+            routing::delete(routes::admin::dashboard::remove::<P>),
         )
         .route(
             "/admin/dashboard/{owner}/{name}/rename",
-            routing::post(routes::admin::dashboard::rename),
+            routing::post(routes::admin::dashboard::rename::<P>),
         )
         .route(
             "/admin/dashboard/{owner}/{name}/save",
-            routing::put(routes::admin::dashboard::save),
+            routing::put(routes::admin::dashboard::save::<P>),
         )
         .route(
             "/admin/dashboard/{owner}/{name}/user/list",
@@ -181,11 +181,11 @@ pub(crate) fn app(
         )
         .route(
             "/admin/dashboard/{owner}/{name}/user/{username}/add",
-            routing::put(routes::admin::dashboard::user::add),
+            routing::put(routes::admin::dashboard::user::add::<P>),
         )
         .route(
             "/admin/dashboard/{owner}/{name}/user/{username}/remove",
-            routing::delete(routes::admin::dashboard::user::remove),
+            routing::delete(routes::admin::dashboard::user::remove::<P>),
         )
         .route("/dashboard/list", routing::get(routes::dashboard::list))
         .route(
@@ -194,23 +194,23 @@ pub(crate) fn app(
         )
         .route(
             "/dashboard/{owner}/{name}/add",
-            routing::post(routes::dashboard::add),
+            routing::post(routes::dashboard::add::<P>),
         )
         .route(
             "/dashboard/{owner}/{name}/save",
-            routing::put(routes::dashboard::save),
+            routing::put(routes::dashboard::save::<P>),
         )
         .route(
             "/dashboard/{owner}/{name}/rename",
-            routing::post(routes::dashboard::rename),
+            routing::post(routes::dashboard::rename::<P>),
         )
         .route(
             "/dashboard/{owner}/{name}/public",
-            routing::put(routes::dashboard::public),
+            routing::put(routes::dashboard::public::<P>),
         )
         .route(
             "/dashboard/{owner}/{name}/remove",
-            routing::delete(routes::dashboard::remove),
+            routing::delete(routes::dashboard::remove::<P>),
         )
         .route(
             "/dashboard/{owner}/{name}/user/list",
@@ -218,51 +218,69 @@ pub(crate) fn app(
         )
         .route(
             "/dashboard/{owner}/{name}/user/{username}/add",
-            routing::put(routes::dashboard::user::add),
+            routing::put(routes::dashboard::user::add::<P>),
         )
         .route(
             "/dashboard/{owner}/{name}/user/{username}/remove",
-            routing::delete(routes::dashboard::user::remove),
+            routing::delete(routes::dashboard::user::remove::<P>),
         )
-        .route("/db/list", routing::get(routes::db::list))
-        .route("/db/{owner}/{db}/add", routing::post(routes::db::add))
-        .route("/db/{owner}/{db}/audit", routing::get(routes::db::audit))
+        .route("/db/list", routing::get(routes::db::list::<P>))
+        .route("/db/{owner}/{db}/add", routing::post(routes::db::add::<P>))
+        .route(
+            "/db/{owner}/{db}/audit",
+            routing::get(routes::db::audit::<P>),
+        )
         .route(
             "/db/{owner}/{db}/audit/trim",
-            routing::post(routes::db::audit_trim),
+            routing::post(routes::db::audit_trim::<P>),
         )
-        .route("/db/{owner}/{db}/backup", routing::post(routes::db::backup))
-        .route("/db/{owner}/{db}/clear", routing::post(routes::db::clear))
+        .route(
+            "/db/{owner}/{db}/backup",
+            routing::post(routes::db::backup::<P>),
+        )
+        .route(
+            "/db/{owner}/{db}/clear",
+            routing::post(routes::db::clear::<P>),
+        )
         .route(
             "/db/{owner}/{db}/convert",
-            routing::post(routes::db::convert),
+            routing::post(routes::db::convert::<P>),
         )
-        .route("/db/{owner}/{db}/copy", routing::post(routes::db::copy))
+        .route(
+            "/db/{owner}/{db}/copy",
+            routing::post(routes::db::copy::<P>),
+        )
         .route(
             "/db/{owner}/{db}/delete",
-            routing::delete(routes::db::delete),
+            routing::delete(routes::db::delete::<P>),
         )
-        .route("/db/{owner}/{db}/exec", routing::post(routes::db::exec))
+        .route(
+            "/db/{owner}/{db}/exec",
+            routing::post(routes::db::exec::<P>),
+        )
         .route(
             "/db/{owner}/{db}/exec_mut",
-            routing::post(routes::db::exec_mut),
+            routing::post(routes::db::exec_mut::<P>),
         )
         .route(
             "/db/{owner}/{db}/optimize",
-            routing::post(routes::db::optimize),
+            routing::post(routes::db::optimize::<P>),
         )
         .route(
             "/db/{owner}/{db}/remove",
-            routing::delete(routes::db::remove),
+            routing::delete(routes::db::remove::<P>),
         )
-        .route("/db/{owner}/{db}/rename", routing::post(routes::db::rename))
+        .route(
+            "/db/{owner}/{db}/rename",
+            routing::post(routes::db::rename::<P>),
+        )
         .route(
             "/db/{owner}/{db}/restore",
-            routing::post(routes::db::restore),
+            routing::post(routes::db::restore::<P>),
         )
         .route(
             "/db/{owner}/{db}/rollback",
-            routing::post(routes::db::rollback),
+            routing::post(routes::db::rollback::<P>),
         )
         .route(
             "/db/{owner}/{db}/user/list",
@@ -270,49 +288,58 @@ pub(crate) fn app(
         )
         .route(
             "/db/{owner}/{db}/user/{username}/add",
-            routing::put(routes::db::user::add),
+            routing::put(routes::db::user::add::<P>),
         )
         .route(
             "/db/{owner}/{db}/user/{username}/remove",
-            routing::delete(routes::db::user::remove),
+            routing::delete(routes::db::user::remove::<P>),
         )
-        .route("/cluster", routing::post(routes::cluster::cluster))
-        .route("/cluster/user/login", routing::post(routes::cluster::login))
+        .route("/cluster", routing::post(routes::cluster::cluster::<P>))
+        .route(
+            "/cluster/user/login",
+            routing::post(routes::cluster::login::<P>),
+        )
         .route(
             "/cluster/user/logout",
-            routing::post(routes::cluster::logout),
+            routing::post(routes::cluster::logout::<P>),
         )
         .route(
             "/cluster/admin/user/{username}/logout",
-            routing::post(routes::cluster::admin_logout),
+            routing::post(routes::cluster::admin_logout::<P>),
         )
         .route(
             "/cluster/admin/user/logout_all",
-            routing::post(routes::cluster::admin_logout_all),
+            routing::post(routes::cluster::admin_logout_all::<P>),
         )
-        .route("/cluster/logs", routing::get(routes::resync::logs))
-        .route("/cluster/snapshot", routing::get(routes::resync::snapshot))
+        .route("/cluster/logs", routing::get(routes::resync::logs::<P>))
+        .route(
+            "/cluster/snapshot",
+            routing::get(routes::resync::snapshot::<P>),
+        )
         .route(
             "/cluster/snapshot/{owner}/{db}",
-            routing::get(routes::resync::snapshot_db),
+            routing::get(routes::resync::snapshot_db::<P>),
         )
         .route(
             "/cluster/snapshot/server_db",
-            routing::get(routes::resync::snapshot_server_db),
+            routing::get(routes::resync::snapshot_server_db::<P>),
         )
-        .route("/cluster/status", routing::get(routes::cluster::status))
+        .route(
+            "/cluster/status",
+            routing::get(routes::cluster::status::<P>),
+        )
         .route("/user/login", routing::post(routes::user::login))
         .route("/user/logout", routing::post(routes::user::logout))
         .route(
             "/user/change_password",
-            routing::put(routes::user::change_password),
+            routing::put(routes::user::change_password::<P>),
         )
         .route("/user/status", routing::get(routes::user::status))
         .route(
             "/user/home_dashboard",
             routing::get(routes::user::home_dashboard)
-                .put(routes::user::home_dashboard_set)
-                .delete(routes::user::home_dashboard_clear),
+                .put(routes::user::home_dashboard_set::<P>)
+                .delete(routes::user::home_dashboard_clear::<P>),
         );
 
     let cors = CorsLayer::new()
@@ -351,7 +378,7 @@ pub(crate) fn app(
         .nest("/api/v1", api_v1)
         .layer(middleware::from_fn_with_state(
             state.clone(),
-            forward::forward_to_leader,
+            forward::forward_to_leader::<P>,
         ))
         .layer(DefaultBodyLimit::max(request_body_limit as usize))
         .with_state(state.clone());
@@ -376,7 +403,7 @@ pub(crate) fn app(
     )
     .layer(middleware::from_fn_with_state(
         state.clone(),
-        logger::logger,
+        logger::logger::<P>,
     ))
     .layer(cors))
 }

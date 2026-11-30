@@ -3,6 +3,7 @@ use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use agdb_api::DbUserRole;
 use serde::Deserialize;
@@ -17,7 +18,11 @@ pub(crate) struct DbRename {
 }
 
 impl Action for DbRename {
-    async fn exec(self, db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         let owner_id = db.user_id(&self.owner).await?;
         let mut database = db.user_db(owner_id, &self.owner, &self.db).await?;
         db_pool

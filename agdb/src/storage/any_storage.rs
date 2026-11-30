@@ -154,6 +154,14 @@ impl<P: Platform + Default + 'static> StorageData for AnyStorageImpl<P> {
         Ok(Self::MemoryMapped(FileStorageMemoryMappedImpl::new(name)?))
     }
 
+    fn open(&self, name: &str) -> Result<Self, DbError> {
+        match self {
+            Self::MemoryMapped(s) => s.open(name).map(Self::MemoryMapped),
+            Self::Memory(s) => s.open(name).map(Self::Memory),
+            Self::File(s) => s.open(name).map(Self::File),
+        }
+    }
+
     fn read(&'_ self, pos: u64, value_len: u64) -> Result<StorageSlice<'_>, DbError> {
         match self {
             Self::MemoryMapped(s) => s.read(pos, value_len),
@@ -317,6 +325,31 @@ mod tests {
                         let created = std::mem::discriminant(&storage.create("/created").unwrap());
 
                         assert_eq!(created, variant);
+                    }
+                }
+            }
+
+            mod open {
+                use super::*;
+
+                #[test]
+                fn open_should_load_name_from_the_same_platform() {
+                    for (storage, _, _) in variants() {
+                        crate::storage::tests::storage_data::open::open_should_load_name_from_the_same_platform(
+                            storage,
+                            "/opened",
+                        );
+                    }
+                }
+
+                #[test]
+                fn open_should_keep_variant() {
+                    for (storage, _, _) in variants() {
+                        let variant = std::mem::discriminant(&storage);
+
+                        let opened = std::mem::discriminant(&storage.open("/opened").unwrap());
+
+                        assert_eq!(opened, variant);
                     }
                 }
             }

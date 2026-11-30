@@ -436,7 +436,10 @@ impl<Store: StorageData> DbImpl<Store> {
     /// Returns an error if the new database has a different page layout or
     /// is in a legacy format that requires migration.
     pub fn restore(&self, filename: &str) -> Result<(), DbError> {
-        let data = Store::new(filename).map_err(|e| create_error(filename, e))?;
+        let data = self
+            .root
+            .with_storage(|storage| storage.open(filename))
+            .map_err(|e| create_error(filename, e))?;
         let root = Root::open(data, Layout::default())?;
         self.root.restore(root)
     }
@@ -2078,6 +2081,56 @@ mod tests {
                 let db = DbFile::new(test_file.file_name()).unwrap();
 
                 assert!(db.restore(invalid.file_name()).is_err());
+            }
+
+            fn any_node_ids(db: &DbImpl<Any>) -> Vec<DbId> {
+                db.exec(QueryBuilder::select().ids("n").query())
+                    .unwrap()
+                    .ids()
+            }
+
+            fn kind(db: &DbImpl<Any>) -> std::mem::Discriminant<Any> {
+                db.root.with_storage(std::mem::discriminant)
+            }
+
+            #[test]
+            fn restore_should_load_the_file_from_the_platform_of_the_database() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let source = DbImpl::with_data(mapped(&platform)).unwrap();
+                source
+                    .exec_mut(QueryBuilder::insert().nodes().aliases("n").query())
+                    .unwrap();
+                source.backup("/backup").unwrap();
+                let db = DbImpl::with_data(AnyStorageImpl::File(
+                    FileStorageImpl::with_platform(platform.clone(), "/target").unwrap(),
+                ))
+                .unwrap();
+                let file_kind = kind(&db);
+
+                // WHEN
+                db.restore("/backup").unwrap();
+
+                // THEN
+                assert_eq!(any_node_ids(&db), vec![DbId(1)]);
+                assert_eq!(kind(&db), file_kind);
+            }
+
+            #[test]
+            fn restore_invalid_file_on_the_platform_should_fail_and_keep_the_database() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform.fs().write("/garbage", [1_u8, 2, 3]).unwrap();
+                let db = DbImpl::with_data(mapped(&platform)).unwrap();
+                db.exec_mut(QueryBuilder::insert().nodes().aliases("n").query())
+                    .unwrap();
+
+                // WHEN
+                let result = db.restore("/garbage");
+
+                // THEN
+                assert!(result.is_err());
+                assert_eq!(any_node_ids(&db), vec![DbId(1)]);
             }
         }
     }

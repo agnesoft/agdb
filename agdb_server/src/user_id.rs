@@ -1,6 +1,7 @@
 use crate::config::Config;
-use crate::server_db::ServerDb;
 use crate::server_error::ServerError;
+use crate::server_state::ServerPlatform;
+use crate::server_state::ServerState;
 use crate::utilities;
 use agdb::DbId;
 use axum::RequestPartsExt;
@@ -27,18 +28,18 @@ pub(crate) struct UserName(pub(crate) String);
 #[derive(Default)]
 pub(crate) struct UserAgent(pub(crate) String);
 
-impl<S: Sync + Send> FromRequestParts<S> for UserToken
-where
-    S: Send + Sync,
-    ServerDb: FromRef<S>,
-{
+impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserToken {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ServerState<P>,
+    ) -> Result<Self, Self::Rejection> {
         let bearer: TypedHeader<Authorization<Bearer>> =
             parts.extract().await.map_err(unauthorized)?;
         let token = utilities::unquote(bearer.token());
-        ServerDb::from_ref(state)
+        state
+            .server_db
             .user_id_from_token(token)
             .await
             .map_err(unauthorized)?;
@@ -46,16 +47,15 @@ where
     }
 }
 
-impl<S: Sync + Send> FromRequestParts<S> for UserName
-where
-    S: Send + Sync,
-    ServerDb: FromRef<S>,
-{
+impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserName {
     type Rejection = ServerError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ServerState<P>,
+    ) -> Result<Self, Self::Rejection> {
         if let Ok(bearer) = parts.extract::<TypedHeader<Authorization<Bearer>>>().await {
-            let server_db = ServerDb::from_ref(state);
+            let server_db = &state.server_db;
             let id = server_db
                 .user_id_from_token(utilities::unquote(bearer.token()))
                 .await?;
@@ -83,17 +83,17 @@ where
     }
 }
 
-impl<S: Sync + Send> FromRequestParts<S> for UserId
-where
-    S: Send + Sync,
-    ServerDb: FromRef<S>,
-{
+impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserId {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ServerState<P>,
+    ) -> Result<Self, Self::Rejection> {
         let bearer: TypedHeader<Authorization<Bearer>> =
             parts.extract().await.map_err(unauthorized)?;
-        let id = ServerDb::from_ref(state)
+        let id = state
+            .server_db
             .user_id_from_token(utilities::unquote(bearer.token()))
             .await
             .map_err(unauthorized)?;
@@ -101,19 +101,18 @@ where
     }
 }
 
-impl<S: Sync + Send> FromRequestParts<S> for AdminId
-where
-    S: Send + Sync,
-    ServerDb: FromRef<S>,
-    Config: FromRef<S>,
-{
+impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for AdminId {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ServerState<P>,
+    ) -> Result<Self, Self::Rejection> {
         let bearer: TypedHeader<Authorization<Bearer>> =
             parts.extract().await.map_err(unauthorized)?;
 
-        if !ServerDb::from_ref(state)
+        if !state
+            .server_db
             .is_admin(utilities::unquote(bearer.token()))
             .await
             .map_err(unauthorized)?

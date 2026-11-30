@@ -1,3 +1,4 @@
+use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
 use axum::extract::Request;
 use axum::extract::State;
@@ -41,8 +42,8 @@ fn is_redirect_path(request: &Request) -> bool {
         || (path.ends_with("/user/home_dashboard") && request.method() != Method::GET)
 }
 
-pub(crate) async fn forward_to_leader(
-    state: State<ServerState>,
+pub(crate) async fn forward_to_leader<P: ServerPlatform>(
+    state: State<ServerState<P>>,
     request: Request,
     next: Next,
 ) -> Response {

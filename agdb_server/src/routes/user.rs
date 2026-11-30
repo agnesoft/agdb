@@ -9,6 +9,7 @@ use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResponse;
+use crate::server_state::ServerPlatform;
 use crate::user_id::UserAgent;
 use crate::user_id::UserId;
 use crate::user_id::UserName;
@@ -43,8 +44,8 @@ pub struct HomeDashboardParam {
     pub name: String,
 }
 
-pub(crate) async fn do_login(
-    server_db: &ServerDb,
+pub(crate) async fn do_login<P: ServerPlatform>(
+    server_db: &ServerDb<P>,
     username: &str,
     password: &str,
 ) -> ServerResult<(DbId, String, String)> {
@@ -80,9 +81,9 @@ pub(crate) async fn do_login(
          (status = 401, description = "invalid credentials"),
     )
 )]
-pub(crate) async fn login(
+pub(crate) async fn login<P: ServerPlatform>(
     agent: UserAgent,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     Json(request): Json<UserLogin>,
 ) -> ServerResponse<(StatusCode, Json<String>)> {
     let (user_id, token, session) =
@@ -106,11 +107,11 @@ pub(crate) async fn login(
          (status = 401, description = "invalid credentials")
     )
 )]
-pub(crate) async fn logout(
+pub(crate) async fn logout<P: ServerPlatform>(
     user: UserId,
     token: UserToken,
     Query(request): Query<LogoutQuery>,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse {
     match request.session.as_deref() {
         None => {
@@ -144,10 +145,10 @@ pub(crate) async fn logout(
          (status = 461, description = "password too short (<8)"),
     )
 )]
-pub(crate) async fn change_password(
+pub(crate) async fn change_password<P: ServerPlatform>(
     user: UserId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Json(request): Json<ChangePassword>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let user = server_db.user_by_id(user.0).await?;
@@ -187,10 +188,10 @@ pub(crate) async fn change_password(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn status(
+pub(crate) async fn status<P: ServerPlatform>(
     user: UserId,
     username: UserName,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     State(config): State<Config>,
 ) -> ServerResponse<(StatusCode, Json<UserStatus>)> {
     let sessions = server_db.user_sessions(user.0).await?;
@@ -215,9 +216,9 @@ pub(crate) async fn status(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn home_dashboard(
+pub(crate) async fn home_dashboard<P: ServerPlatform>(
     user: UserId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Option<DashboardName>>)> {
     Ok((
         StatusCode::OK,
@@ -237,11 +238,11 @@ pub(crate) async fn home_dashboard(
          (status = 404, description = "dashboard not found"),
     )
 )]
-pub(crate) async fn home_dashboard_set(
+pub(crate) async fn home_dashboard_set<P: ServerPlatform>(
     user: UserId,
     username: UserName,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     request: Query<HomeDashboardParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _ = server_db
@@ -271,9 +272,9 @@ pub(crate) async fn home_dashboard_set(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn home_dashboard_clear(
+pub(crate) async fn home_dashboard_clear<P: ServerPlatform>(
     username: UserName,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let (commit_index, _result) = cluster
         .exec(DashboardHomeSet {

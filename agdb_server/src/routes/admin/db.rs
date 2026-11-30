@@ -26,6 +26,7 @@ use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_error::permission_denied;
+use crate::server_state::ServerPlatform;
 use crate::user_id::AdminId;
 use crate::utilities::required_role;
 use crate::wire::Negotiated;
@@ -69,10 +70,10 @@ pub struct ServerDatabaseAdminRename {
          (status = 465, description = "db exists"),
     )
 )]
-pub(crate) async fn add(
+pub(crate) async fn add<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<DbTypeParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -114,10 +115,10 @@ pub(crate) async fn add(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn audit(
+pub(crate) async fn audit<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool>,
-    State(server_db): State<ServerDb>,
+    State(db_pool): State<DbPool<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<DbAudit>)> {
     let owner_id = server_db.user_id(&owner).await?;
@@ -142,10 +143,10 @@ pub(crate) async fn audit(
          (status = 404, description = "user / db not found"),
     )
 )]
-pub(crate) async fn audit_trim(
+pub(crate) async fn audit_trim<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<AuditTrimParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -181,10 +182,10 @@ pub(crate) async fn audit_trim(
          (status = 404, description = "db / user not found"),
     )
 )]
-pub(crate) async fn backup(
+pub(crate) async fn backup<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let owner_id = server_db.user_id(&owner).await?;
@@ -214,11 +215,11 @@ pub(crate) async fn backup(
          (status = 404, description = "user / db not found"),
     )
 )]
-pub(crate) async fn clear(
+pub(crate) async fn clear<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool>,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(db_pool): State<DbPool<P>>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<ServerDatabaseResource>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader, Json<ServerDatabase>)> {
@@ -268,10 +269,10 @@ pub(crate) async fn clear(
          (status = 404, description = "user / db not found"),
     )
 )]
-pub(crate) async fn convert(
+pub(crate) async fn convert<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<DbTypeParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -314,10 +315,10 @@ pub(crate) async fn convert(
          (status = 467, description = "invalid db"),
     )
 )]
-pub(crate) async fn copy(
+pub(crate) async fn copy<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<ServerDatabaseAdminRename>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -364,10 +365,10 @@ pub(crate) async fn copy(
          (status = 404, description = "db not found"),
     )
 )]
-pub(crate) async fn delete(
+pub(crate) async fn delete<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let user_id = server_db.user_id(&owner).await?;
@@ -398,9 +399,9 @@ pub(crate) async fn delete(
          (status = 404, description = "db not found"),
     )
 )]
-pub(crate) async fn exec(
+pub(crate) async fn exec<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool>,
+    State(db_pool): State<DbPool<P>>,
     Path((owner, db)): Path<(String, String)>,
     Negotiated {
         value: queries,
@@ -439,10 +440,10 @@ pub(crate) async fn exec(
          (status = 404, description = "db not found"),
     )
 )]
-pub(crate) async fn exec_mut(
+pub(crate) async fn exec_mut<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool>,
-    State(cluster): State<Cluster>,
+    State(db_pool): State<DbPool<P>>,
+    State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
     Path((owner, db)): Path<(String, String)>,
     Negotiated {
@@ -494,10 +495,10 @@ pub(crate) async fn exec_mut(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn list(
+pub(crate) async fn list<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool>,
-    State(server_db): State<ServerDb>,
+    State(db_pool): State<DbPool<P>>,
+    State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Vec<ServerDatabase>>)> {
     let databases = server_db.dbs().await?;
     let mut dbs = Vec::with_capacity(databases.len());
@@ -531,11 +532,11 @@ pub(crate) async fn list(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn optimize(
+pub(crate) async fn optimize<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool>,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(db_pool): State<DbPool<P>>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader, Json<ServerDatabase>)> {
     let owner_id = server_db.user_id(&owner).await?;
@@ -580,10 +581,10 @@ pub(crate) async fn optimize(
          (status = 404, description = "db not found"),
     )
 )]
-pub(crate) async fn remove(
+pub(crate) async fn remove<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let user_id = server_db.user_id(&owner).await?;
@@ -615,10 +616,10 @@ pub(crate) async fn remove(
          (status = 467, description = "invalid db"),
     )
 )]
-pub(crate) async fn rename(
+pub(crate) async fn rename<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<ServerDatabaseAdminRename>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -668,10 +669,10 @@ pub(crate) async fn rename(
          (status = 404, description = "db or backup not found"),
     )
 )]
-pub(crate) async fn restore(
+pub(crate) async fn restore<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let owner_id = server_db.user_id(&owner).await?;
@@ -700,10 +701,10 @@ pub(crate) async fn restore(
          (status = 404, description = "db or backup not found"),
     )
 )]
-pub(crate) async fn rollback(
+pub(crate) async fn rollback<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let owner_id = server_db.user_id(&owner).await?;

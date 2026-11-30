@@ -65,6 +65,7 @@ use crate::db_pool::DbName;
 use crate::db_pool::DbPool;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use agdb::QueryResult;
 use serde::Deserialize;
@@ -157,7 +158,11 @@ pub(crate) fn optional_trailing_string(bytes: &[u8]) -> Result<String, agdb::DbE
 }
 
 pub(crate) trait Action: Sized {
-    async fn exec(self, db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult>;
+    async fn exec<P: ServerPlatform>(
+        self,
+        db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult>;
 }
 
 impl ClusterAction {
@@ -326,10 +331,10 @@ impl ClusterAction {
         }
     }
 
-    pub(crate) async fn exec(
+    pub(crate) async fn exec<P: ServerPlatform>(
         self,
-        db: ServerDb,
-        db_pool: DbPool,
+        db: ServerDb<P>,
+        db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
         match self {
             ClusterAction::UserAdd(action) => action.exec(db, db_pool).await,

@@ -3,6 +3,7 @@ use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use serde::Deserialize;
 use serde::Serialize;
@@ -15,7 +16,11 @@ pub(crate) struct DbAuditTrim {
 }
 
 impl Action for DbAuditTrim {
-    async fn exec(self, _db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        _db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         db_pool
             .audit_trim(&self.owner, &self.db, self.first_day)
             .await?;

@@ -13,6 +13,7 @@ use crate::server_error::ServerError;
 use crate::server_error::ServerResponse;
 use crate::server_error::ServerResult;
 use crate::server_error::permission_denied;
+use crate::server_state::ServerPlatform;
 use crate::user_id::UserId;
 use crate::user_id::UserName;
 use agdb_api::Dashboard;
@@ -101,9 +102,9 @@ pub(crate) fn dashboard_response(
 }
 
 /// Adds a dashboard for `owner` (an existing user); returns the commit index.
-pub(crate) async fn add_dashboard(
-    cluster: &Cluster,
-    server_db: &ServerDb,
+pub(crate) async fn add_dashboard<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    server_db: &ServerDb<P>,
     owner: String,
     name: String,
     config: String,
@@ -128,8 +129,8 @@ pub(crate) async fn add_dashboard(
 }
 
 /// Replaces the config of an existing dashboard; returns the commit index.
-pub(crate) async fn save_dashboard(
-    cluster: &Cluster,
+pub(crate) async fn save_dashboard<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     owner: String,
     name: String,
     config: String,
@@ -146,9 +147,9 @@ pub(crate) async fn save_dashboard(
     Ok(commit_index)
 }
 
-pub(crate) async fn rename_dashboard(
-    cluster: &Cluster,
-    server_db: &ServerDb,
+pub(crate) async fn rename_dashboard<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    server_db: &ServerDb<P>,
     owner: String,
     name: String,
     new_name: String,
@@ -170,8 +171,8 @@ pub(crate) async fn rename_dashboard(
     Ok(commit_index)
 }
 
-pub(crate) async fn remove_dashboard(
-    cluster: &Cluster,
+pub(crate) async fn remove_dashboard<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     owner: String,
     name: String,
 ) -> ServerResult<u64> {
@@ -179,8 +180,8 @@ pub(crate) async fn remove_dashboard(
     Ok(commit_index)
 }
 
-pub(crate) async fn set_dashboard_public(
-    cluster: &Cluster,
+pub(crate) async fn set_dashboard_public<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     owner: String,
     name: String,
     public: bool,
@@ -205,9 +206,9 @@ pub(crate) async fn set_dashboard_public(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn list(
+pub(crate) async fn list<P: ServerPlatform>(
     user: UserId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Vec<DashboardSummary>>)> {
     let dashboards = server_db.user_dashboards(user.0).await?;
     Ok((StatusCode::OK, Json(dashboards)))
@@ -228,9 +229,9 @@ pub(crate) async fn list(
          (status = 404, description = "dashboard not found"),
     )
 )]
-pub(crate) async fn get(
+pub(crate) async fn get<P: ServerPlatform>(
     user: UserId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<Dashboard>)> {
     let access = server_db.user_dashboard(user.0, &owner, &name).await?;
@@ -263,10 +264,10 @@ pub(crate) async fn get(
          (status = 413, description = "dashboard config too large"),
     )
 )]
-pub(crate) async fn add(
+pub(crate) async fn add<P: ServerPlatform>(
     username: UserName,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
     Json(request): Json<DashboardConfig>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -300,10 +301,10 @@ pub(crate) async fn add(
          (status = 413, description = "dashboard config too large"),
     )
 )]
-pub(crate) async fn save(
+pub(crate) async fn save<P: ServerPlatform>(
     user: UserId,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
     Json(request): Json<DashboardConfig>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -342,11 +343,11 @@ pub(crate) async fn save(
          (status = 409, description = "target dashboard already exists"),
     )
 )]
-pub(crate) async fn rename(
+pub(crate) async fn rename<P: ServerPlatform>(
     user: UserId,
     username: UserName,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
     request: Query<DashboardRenameParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -381,11 +382,11 @@ pub(crate) async fn rename(
          (status = 404, description = "dashboard not found"),
     )
 )]
-pub(crate) async fn remove(
+pub(crate) async fn remove<P: ServerPlatform>(
     user: UserId,
     username: UserName,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _ = server_db.user_dashboard(user.0, &owner, &name).await?;
@@ -419,11 +420,11 @@ pub(crate) async fn remove(
          (status = 404, description = "dashboard not found"),
     )
 )]
-pub(crate) async fn public(
+pub(crate) async fn public<P: ServerPlatform>(
     user: UserId,
     username: UserName,
-    State(cluster): State<Cluster>,
-    State(server_db): State<ServerDb>,
+    State(cluster): State<Cluster<P>>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
     request: Query<DashboardPublicParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {

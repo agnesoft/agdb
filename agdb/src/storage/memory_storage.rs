@@ -109,6 +109,10 @@ impl<P: Platform + Default + 'static> StorageData for MemoryStorageImpl<P> {
         Self::with_platform(Arc::new(P::default()), name)
     }
 
+    fn open(&self, name: &str) -> Result<Self, DbError> {
+        Self::with_platform(self.platform.clone(), name)
+    }
+
     fn read(&'_ self, pos: u64, value_len: u64) -> Result<StorageSlice<'_>, DbError> {
         let end = pos.saturating_add(value_len);
 
@@ -344,6 +348,18 @@ mod tests {
                     crate::storage::tests::storage_data::create::create_should_replace_name_with_empty_storage(
                         open(&platform()),
                         "/created",
+                    );
+                }
+            }
+
+            mod open {
+                use super::*;
+
+                #[test]
+                fn open_should_load_name_from_the_same_platform() {
+                    crate::storage::tests::storage_data::open::open_should_load_name_from_the_same_platform(
+                        open(&platform()),
+                        "/opened",
                     );
                 }
             }

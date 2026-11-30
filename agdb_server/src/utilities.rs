@@ -321,7 +321,6 @@ pub(crate) fn civil_from_unix_days(days: u64) -> (u64, u64, u64) {
 mod tests {
     use super::*;
     use agplatform::Platform;
-    use agplatform::TestDir;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_fs::FsOp;
     use agplatform::test_platform::test_platform;
@@ -398,7 +397,10 @@ mod tests {
 
             let error = get_size(platform.fs(), Path::new("/missing")).unwrap_err();
 
-            assert_eq!(error.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(
+                error.status,
+                axum::http::StatusCode::from(crate::error_code::ErrorCode::StorageError)
+            );
             assert!(error.description.contains("/missing"));
         }
 
@@ -1087,18 +1089,30 @@ mod tests {
 
         #[test]
         fn log_migration_should_report_the_conversion_only_once() {
-            let dir = TestDir::temp();
-            let file = dir.path().join("v1.agdb");
-            std::fs::copy("../agdb/tests/test_db_v1.agdb", &file).unwrap();
-            let name = file.to_string_lossy().to_string();
-            let db = agdb::Db::new(&name).unwrap();
+            // GIVEN
+            let platform = std::sync::Arc::new(test_platform());
+            let name = "/v1.agdb";
+            platform
+                .fs
+                .write(name, include_bytes!("../../agdb/tests/test_db_v1.agdb"))
+                .unwrap();
+            let open = || {
+                agdb::DbImpl::with_data(
+                    agdb::FileStorageMemoryMappedImpl::with_platform(platform.clone(), name)
+                        .unwrap(),
+                )
+                .unwrap()
+            };
+            let db = open();
 
-            log_migration(&name, &db);
+            // WHEN
+            log_migration(name, &db);
 
+            // THEN
             assert_eq!(db.migration().map(|m| m.fixed.len()), Some(3));
             drop(db);
-            let db = agdb::Db::new(&name).unwrap();
-            log_migration(&name, &db);
+            let db = open();
+            log_migration(name, &db);
             assert_eq!(db.migration(), None);
         }
     }

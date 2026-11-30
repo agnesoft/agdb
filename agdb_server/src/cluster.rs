@@ -19,9 +19,13 @@ use crate::server_db::SERVER_DB_FILE;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use crate::wire;
 use agdb::DbId;
 use agdb::StableHash;
+use agplatform::Fs;
+use agplatform::Platform;
+use agplatform::PlatformImpl;
 use axum::body::Body;
 use axum::extract::Request as AxumRequest;
 use axum::http::HeaderMap;
@@ -48,7 +52,7 @@ use tokio::sync::oneshot::Sender;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-pub(crate) type Cluster = Arc<ClusterImpl>;
+pub(crate) type Cluster<P = PlatformImpl> = Arc<ClusterImpl<P>>;
 
 type ClusterNode = Arc<ClusterNodeImpl>;
 type ResultNotifier = Sender<ServerResult<(u64, ClusterActionResult)>>;
@@ -86,19 +90,21 @@ pub(crate) struct PeerState {
     pub(crate) resync: bool,
 }
 
-pub(crate) struct ClusterImpl {
+pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) index: usize,
     pub(crate) nodes: Vec<ClusterNode>,
-    pub(crate) raft: Arc<RwLock<raft::Cluster<ClusterAction, ResultNotifier, ClusterStorage>>>,
+    pub(crate) raft: Arc<RwLock<raft::Cluster<ClusterAction, ResultNotifier, ClusterStorage<P>>>>,
     pub(crate) responses: Option<RwLock<ClusterResponseReceiver>>,
     pub(crate) resync: Arc<AtomicBool>,
     pub(crate) snapshot_in_flight: Arc<AtomicUsize>,
     pub(crate) poisoned: Arc<AtomicBool>,
     pub(crate) resync_in_progress: Arc<Mutex<std::collections::HashSet<(String, String)>>>,
     pub(crate) executed: watch::Receiver<Executed>,
+    pub(crate) platform: Arc<P>,
+    pub(crate) client: reqwest::Client,
 }
 
-impl ClusterImpl {
+impl<P: ServerPlatform> ClusterImpl<P> {
     pub(crate) async fn exec<T: Action + Into<ClusterAction>>(
         &self,
         action: T,
@@ -128,6 +134,7 @@ impl ClusterNodeImpl {
         token: &str,
         responses: UnboundedSender<(Request<ClusterAction>, Response)>,
         config: &Config,
+        client: reqwest::Client,
     ) -> ServerResult<Self> {
         let base = if address.starts_with("http") || address.starts_with("https") {
             address.to_string()
@@ -139,7 +146,7 @@ impl ClusterNodeImpl {
         let base_url = base.trim_end_matches("/").to_string();
 
         Ok(Self {
-            client: reqwest_client(config)?,
+            client,
             url: format!("{base_url}/api/v1/cluster"),
             base_url,
             base_path: config.basepath.clone(),
@@ -368,12 +375,12 @@ impl ClusterNodeImpl {
     }
 }
 
-pub(crate) async fn new(
+pub(crate) async fn new<P: ServerPlatform>(
     config: &Config,
-    db: &ServerDb,
-    cluster_log: &ClusterLog,
-    db_pool: &DbPool,
-) -> ServerResult<Cluster> {
+    db: &ServerDb<P>,
+    cluster_log: &ClusterLog<P>,
+    db_pool: &DbPool<P>,
+) -> ServerResult<Cluster<P>> {
     let index = config
         .cluster
         .iter()
@@ -415,6 +422,7 @@ pub(crate) async fn new(
     let executed = storage.executed.subscribe();
     let raft = Arc::new(RwLock::new(raft::Cluster::new(storage, settings)));
     let mut nodes = vec![];
+    let client = reqwest_client(db_pool.platform.fs(), config)?;
 
     let responses = if !sorted_cluster.is_empty() {
         let (requests, responses) = tokio::sync::mpsc::unbounded_channel();
@@ -425,6 +433,7 @@ pub(crate) async fn new(
                 &config.cluster_token,
                 requests.clone(),
                 config,
+                client.clone(),
             )?));
         }
 
@@ -443,11 +452,13 @@ pub(crate) async fn new(
         poisoned,
         resync_in_progress: Arc::new(Mutex::new(std::collections::HashSet::new())),
         executed,
+        platform: db_pool.platform.clone(),
+        client,
     }))
 }
 
-async fn start_cluster(
-    cluster: Cluster,
+async fn start_cluster<P: ServerPlatform>(
+    cluster: Cluster<P>,
     shutdown_signal: Arc<AtomicBool>,
     config: Config,
 ) -> ServerResult<()> {
@@ -601,8 +612,8 @@ async fn start_cluster(
     Ok(())
 }
 
-pub(crate) async fn start_with_shutdown(
-    cluster: Cluster,
+pub(crate) async fn start_with_shutdown<P: ServerPlatform>(
+    cluster: Cluster<P>,
     config: Config,
     mut shutdown_receiver: broadcast::Receiver<()>,
 ) {
@@ -797,7 +808,7 @@ impl<T> Schedule<T> {
     }
 }
 
-pub(crate) struct ClusterStorage {
+pub(crate) struct ClusterStorage<P: ServerPlatform = PlatformImpl> {
     result_notifiers: HashMap<DbId, ResultNotifier>,
 
     exec_sender: tokio::sync::mpsc::UnboundedSender<ExecTask>,
@@ -815,20 +826,20 @@ pub(crate) struct ClusterStorage {
     pub(crate) snapshot_in_flight: Arc<AtomicUsize>,
     pub(crate) snapshot_lock: Arc<RwLock<()>>,
     pub(crate) poisoned: Arc<AtomicBool>,
-    pub(crate) db: ServerDb,
-    pub(crate) cluster_log: ClusterLog,
-    pub(crate) db_pool: DbPool,
+    pub(crate) db: ServerDb<P>,
+    pub(crate) cluster_log: ClusterLog<P>,
+    pub(crate) db_pool: DbPool<P>,
     pub(crate) failed_indices: Arc<StdRwLock<Vec<u64>>>,
 }
 
-impl ClusterStorage {
+impl<P: ServerPlatform> ClusterStorage<P> {
     #[allow(clippy::too_many_arguments)]
     async fn new(
         node: usize,
         log_body_limit: u64,
-        db: ServerDb,
-        cluster_log: ClusterLog,
-        db_pool: DbPool,
+        db: ServerDb<P>,
+        cluster_log: ClusterLog<P>,
+        db_pool: DbPool<P>,
         max_log_entries: u64,
         exec_parallelism: u64,
         snapshot_in_flight: Arc<AtomicUsize>,
@@ -876,7 +887,7 @@ impl ClusterStorage {
 
     fn spawn_exec_worker(
         mut exec_rx: UnboundedReceiver<ExecTask>,
-        ctx: Arc<ExecContext>,
+        ctx: Arc<ExecContext<P>>,
         parallelism: usize,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
@@ -1050,19 +1061,19 @@ fn truncate(s: String, limit: usize) -> String {
     }
 }
 
-struct ExecContext {
+struct ExecContext<P: ServerPlatform> {
     node: usize,
     log_body_limit: usize,
     snapshot_lock: Arc<RwLock<()>>,
-    db: ServerDb,
-    db_pool: DbPool,
-    cluster_log: ClusterLog,
+    db: ServerDb<P>,
+    db_pool: DbPool<P>,
+    cluster_log: ClusterLog<P>,
     executed: watch::Sender<Executed>,
     failed_indices: Arc<StdRwLock<Vec<u64>>>,
     poisoned: Arc<AtomicBool>,
 }
 
-impl ExecContext {
+impl<P: ServerPlatform> ExecContext<P> {
     async fn run(&self, log: Log<ClusterAction>, result_notifier: Option<ResultNotifier>) {
         let _snapshot_guard = self.snapshot_lock.read().await;
         let action_name = log.data.name();
@@ -1137,7 +1148,7 @@ impl ExecContext {
     }
 }
 
-impl Storage<ClusterAction, ResultNotifier> for ClusterStorage {
+impl<P: ServerPlatform> Storage<ClusterAction, ResultNotifier> for ClusterStorage<P> {
     async fn append(
         &mut self,
         log: Log<ClusterAction>,
@@ -1280,7 +1291,7 @@ impl Storage<ClusterAction, ResultNotifier> for ClusterStorage {
     }
 }
 
-impl ClusterStorage {
+impl<P: ServerPlatform> ClusterStorage<P> {
     /// Remove failed indices that map to the given resync target (owner, db).
     /// Called after a successful per-DB resync to prevent re-detection.
     pub(crate) async fn clear_resolved_indices(&self, owner: &str, db: &str) {
@@ -1326,37 +1337,26 @@ impl ClusterStorage {
 }
 
 #[cfg(feature = "tls")]
-pub(crate) fn root_ca(config: &Config) -> ServerResult<Option<reqwest::Certificate>> {
-    static ROOT_CA: std::sync::OnceLock<Option<reqwest::Certificate>> = std::sync::OnceLock::new();
-
-    Ok(ROOT_CA
-        .get_or_init(|| {
-            if config.tls_root.is_empty() {
-                return None;
-            }
-
-            let cert_data = std::fs::read(Path::new(&config.tls_root))
-                .expect("root certificate could not be read");
-            let cert = reqwest::Certificate::from_pem(&cert_data)
-                .expect("root certificate data is invalid");
-            Some(cert)
-        })
-        .clone())
-}
-
-#[cfg(feature = "tls")]
-pub(crate) fn reqwest_client(config: &Config) -> ServerResult<reqwest::Client> {
+pub(crate) fn reqwest_client(fs: &impl Fs, config: &Config) -> ServerResult<reqwest::Client> {
     let mut builder = reqwest::Client::builder().timeout(CLUSTER_REQUEST_TIMEOUT);
 
-    if let Some(root_ca) = root_ca(config)? {
-        builder = builder.add_root_certificate(root_ca).use_rustls_tls();
+    if !config.tls_root.is_empty() {
+        let cert = fs.read(&config.tls_root).map_err(|e| {
+            ServerError::from(format!(
+                "root certificate '{}' could not be read: {e}",
+                config.tls_root
+            ))
+        })?;
+        builder = builder
+            .add_root_certificate(reqwest::Certificate::from_pem(&cert)?)
+            .use_rustls_tls();
     }
 
     Ok(builder.build()?)
 }
 
 #[cfg(not(feature = "tls"))]
-pub(crate) fn reqwest_client(_config: &Config) -> ServerResult<reqwest::Client> {
+pub(crate) fn reqwest_client(_fs: &impl Fs, _config: &Config) -> ServerResult<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(CLUSTER_REQUEST_TIMEOUT)
         .build()?)
@@ -1366,13 +1366,80 @@ pub(crate) fn reqwest_client(_config: &Config) -> ServerResult<reqwest::Client> 
 mod tests {
     use super::*;
     use crate::db_pool::DbName;
+    use agplatform::test_platform::TestPlatform;
     use axum::response::IntoResponse;
     use tokio::io::AsyncReadExt;
+
+    #[cfg(feature = "tls")]
+    mod reqwest_client {
+        use super::*;
+        use agplatform::test_platform::test_platform;
+
+        fn config(tls_root: &str) -> Config {
+            Config::new(agdb_api::config_impl::ConfigImpl {
+                tls_root: tls_root.to_string(),
+                ..crate::config::default_config()
+            })
+        }
+
+        #[test]
+        fn reqwest_client_should_trust_the_root_certificate() {
+            // GIVEN
+            let platform = test_platform();
+            platform
+                .fs
+                .write("/root_ca.pem", include_bytes!("../tests/test_root_ca.pem"))
+                .unwrap();
+
+            // WHEN
+            let client = reqwest_client(platform.fs(), &config("/root_ca.pem"));
+
+            // THEN
+            assert!(client.is_ok());
+        }
+
+        #[test]
+        fn reqwest_client_missing_root_certificate_should_fail() {
+            // GIVEN
+            let platform = test_platform();
+
+            // WHEN
+            let error = reqwest_client(platform.fs(), &config("/root_ca.pem")).unwrap_err();
+
+            // THEN
+            assert!(
+                error
+                    .description
+                    .starts_with("root certificate '/root_ca.pem' could not be read"),
+                "{}",
+                error.description
+            );
+        }
+
+        #[test]
+        fn reqwest_client_invalid_root_certificate_should_fail() {
+            // GIVEN
+            let platform = test_platform();
+            platform
+                .fs
+                .write(
+                    "/root_ca.pem",
+                    "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
+                )
+                .unwrap();
+
+            // WHEN
+            let client = reqwest_client(platform.fs(), &config("/root_ca.pem"));
+
+            // THEN
+            assert!(client.is_err());
+        }
+    }
 
     fn node(address: &str) -> ClusterNodeImpl {
         let config = Config::new(crate::config::default_config());
         let (responses, _) = tokio::sync::mpsc::unbounded_channel();
-        ClusterNodeImpl::new(address, "token", responses, &config).unwrap()
+        ClusterNodeImpl::new(address, "token", responses, &config, reqwest::Client::new()).unwrap()
     }
 
     // An older node: rejects the binary protocol, speaks JSON, and can be
@@ -1584,18 +1651,9 @@ mod tests {
         assert!(!executed.is_executed(4));
     }
 
-    struct TestDir(std::path::PathBuf);
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     struct TestStorage {
-        storage: ClusterStorage,
+        storage: ClusterStorage<TestPlatform>,
         _shutdown: broadcast::Sender<()>,
-        _dir: TestDir,
     }
 
     type Notified = tokio::sync::oneshot::Receiver<ServerResult<(u64, ClusterActionResult)>>;
@@ -1609,23 +1667,18 @@ mod tests {
     // WHY: the logs are committed and those flagged as executed were executed before the restart.
     async fn restarted_storage(name: &str, logs: Vec<(ClusterAction, bool)>) -> TestStorage {
         crate::password::init(None);
-        let dir = std::env::temp_dir().join(format!(
-            "agdb_cluster_{name}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let platform = Arc::new(agplatform::test_platform::test_platform());
         let config = Config::new(agdb_api::config_impl::ConfigImpl {
-            data_dir: dir.to_string_lossy().to_string(),
+            data_dir: format!("/{name}"),
             ..crate::config::default_config()
         });
         let (shutdown, shutdown_receiver) = broadcast::channel(1);
-        let db = crate::server_db::new(&config, shutdown_receiver)
+        let db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
             .await
             .unwrap();
-        let cluster_log = crate::cluster_log::new(&config).await.unwrap();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config)
+            .await
+            .unwrap();
         for (i, (action, executed)) in logs.into_iter().enumerate() {
             let log = Log {
                 db_id: None,
@@ -1639,13 +1692,9 @@ mod tests {
                 cluster_log.log_executed(log_id).await.unwrap();
             }
         }
-        let db_pool = crate::db_pool::new(
-            std::sync::Arc::new(agplatform::platform()),
-            config.clone(),
-            &db,
-        )
-        .await
-        .unwrap();
+        let db_pool = crate::db_pool::new(platform, config.clone(), &db)
+            .await
+            .unwrap();
         let storage = ClusterStorage::new(
             0,
             0,
@@ -1663,11 +1712,13 @@ mod tests {
         TestStorage {
             storage,
             _shutdown: shutdown,
-            _dir: TestDir(dir),
         }
     }
 
-    async fn commit(storage: &mut ClusterStorage, action: impl Into<ClusterAction>) -> Notified {
+    async fn commit(
+        storage: &mut ClusterStorage<TestPlatform>,
+        action: impl Into<ClusterAction>,
+    ) -> Notified {
         let index = storage.index + 1;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let log = Log {
@@ -1738,7 +1789,10 @@ mod tests {
     }
 
     // WHY: holds the writer of the database, a log on it blocks until the returned sender is dropped.
-    async fn block_db(storage: &ClusterStorage, db: &str) -> std::sync::mpsc::Sender<()> {
+    async fn block_db(
+        storage: &ClusterStorage<TestPlatform>,
+        db: &str,
+    ) -> std::sync::mpsc::Sender<()> {
         let user_db = storage.db_pool.pool.read().await[&DbName::new("admin", db)].clone();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let (locked, is_locked) = std::sync::mpsc::channel();
@@ -1757,7 +1811,7 @@ mod tests {
     }
 
     // WHY: replaces the worker the way reinit does, with the given number of logs running at once.
-    async fn restart_worker(storage: &mut ClusterStorage, parallelism: usize) {
+    async fn restart_worker(storage: &mut ClusterStorage<TestPlatform>, parallelism: usize) {
         let (exec_sender, exec_rx) = tokio::sync::mpsc::unbounded_channel();
         storage.exec_sender = exec_sender;
         if let Some(handle) = storage.exec_worker.take() {

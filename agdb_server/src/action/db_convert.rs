@@ -3,6 +3,7 @@ use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use agdb_api::DbKind;
 use serde::Deserialize;
@@ -16,7 +17,11 @@ pub(crate) struct DbConvert {
 }
 
 impl Action for DbConvert {
-    async fn exec(self, db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         let user = db.user_id(&self.owner).await?;
         let mut database = db.user_db(user, &self.owner, &self.db).await?;
         db_pool

@@ -6,6 +6,8 @@ use crate::config::Config;
 use crate::logger;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResponse;
+use crate::server_state::ServerPlatform;
+use crate::server_state::ServerState;
 use crate::user_id::AdminId;
 use crate::utilities::get_size;
 #[cfg(target_os = "linux")]
@@ -15,14 +17,12 @@ use agdb_api::LogLevelFilter;
 #[cfg(target_os = "windows")]
 use agplatform::Fs;
 use agplatform::Platform;
-use agplatform::PlatformImpl;
 use axum::Json;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use tokio::sync::broadcast::Sender;
@@ -65,14 +65,14 @@ pub(crate) async fn shutdown(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn status(
+pub(crate) async fn status<P: ServerPlatform>(
     _admin_id: AdminId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     State(config): State<Config>,
-    State(platform): State<Arc<PlatformImpl>>,
+    State(state): State<ServerState<P>>,
 ) -> ServerResponse<(StatusCode, Json<AdminStatus>)> {
     let data_dir = config.data_dir.clone();
-    let blocking_platform = platform.clone();
+    let blocking_platform = state.platform.clone();
     let (memory, size) = tokio::task::spawn_blocking(move || {
         let fs = blocking_platform.fs();
         (get_process_memory(fs), get_size(fs, Path::new(&data_dir)))
@@ -143,8 +143,10 @@ fn get_process_memory(_fs: &impl Fs) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agdb_api::config_impl::ConfigImpl;
-    use agplatform::TestDir;
+    use crate::error_code::ErrorCode;
+    use crate::server_state::test_state;
+    use agplatform::Fs;
+    use agplatform::test_platform::test_fs::FsOp;
 
     mod shutdown {
         use super::*;
@@ -171,32 +173,56 @@ mod tests {
     mod status {
         use super::*;
 
-        #[tokio::test]
-        async fn status_should_report_the_server_state() {
-            crate::password::init(None);
-            let dir = TestDir::temp();
-            let config: Config = Arc::new(ConfigImpl {
-                data_dir: dir.path().to_string_lossy().to_string(),
-                ..crate::config::default_config()
-            });
-            let server_db =
-                crate::server_db::new(&config, tokio::sync::broadcast::channel(1).0.subscribe())
-                    .await
-                    .unwrap();
-
-            let (code, Json(status)) = status(
+        async fn admin_status(
+            state: &ServerState<agplatform::test_platform::TestPlatform>,
+        ) -> ServerResponse<(StatusCode, Json<AdminStatus>)> {
+            status(
                 AdminId(),
-                State(server_db),
-                State(config),
-                State(Arc::new(agplatform::platform())),
+                State(state.server_db.clone()),
+                State(state.config.clone()),
+                State(state.clone()),
             )
             .await
-            .unwrap();
+        }
 
+        #[tokio::test]
+        async fn status_should_report_the_server_state() {
+            // GIVEN
+            let state = test_state().await;
+            state
+                .platform
+                .fs
+                .write(format!("{}/file", state.config.data_dir), "12345")
+                .unwrap();
+            let size = get_size(&state.platform.fs, Path::new(&state.config.data_dir)).unwrap();
+
+            // WHEN
+            let (code, Json(status)) = admin_status(&state).await.unwrap();
+
+            // THEN
             assert_eq!(code, StatusCode::OK);
             assert_eq!(status.dbs, 0);
             assert_eq!(status.users, 1);
-            assert!(status.size > 0);
+            assert_eq!(status.size, size);
+            assert!(status.size >= 5);
+        }
+
+        #[tokio::test]
+        async fn status_with_failing_storage_should_fail() {
+            // GIVEN
+            let state = test_state().await;
+            state
+                .platform
+                .fs
+                .set_io_error(FsOp::Metadata, "", std::io::ErrorKind::Other);
+
+            // WHEN
+            let error = admin_status(&state).await.unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+            state.platform.fs.clear_faults();
+            assert!(admin_status(&state).await.is_ok());
         }
     }
 }

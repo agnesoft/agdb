@@ -7,6 +7,7 @@ use crate::server_db::dashboard_not_found;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_error::permission_denied;
+use crate::server_state::ServerPlatform;
 use crate::user_id::AdminId;
 use agdb_api::DbUser;
 use axum::Json;
@@ -33,10 +34,10 @@ use axum::http::StatusCode;
          (status = 404, description = "user / dashboard not found"),
     )
 )]
-pub(crate) async fn add(
+pub(crate) async fn add<P: ServerPlatform>(
     _admin: AdminId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path((owner, name, username)): Path<(String, String, String)>,
     request: Query<DbUserRoleParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -69,9 +70,9 @@ pub(crate) async fn add(
          (status = 404, description = "dashboard not found"),
     )
 )]
-pub(crate) async fn list(
+pub(crate) async fn list<P: ServerPlatform>(
     _admin: AdminId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<Vec<DbUser>>)> {
     let dashboard = server_db.dashboard(&owner, &name).await?;
@@ -99,10 +100,10 @@ pub(crate) async fn list(
          (status = 404, description = "user / dashboard not found"),
     )
 )]
-pub(crate) async fn remove(
+pub(crate) async fn remove<P: ServerPlatform>(
     _admin: AdminId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path((owner, name, username)): Path<(String, String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     if owner == username {

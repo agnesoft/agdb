@@ -118,6 +118,10 @@ impl<P: Platform + Default + 'static> StorageData for FileStorageMemoryMappedImp
         Self::with_platform(Arc::new(P::default()), name)
     }
 
+    fn open(&self, name: &str) -> Result<Self, DbError> {
+        Self::with_platform(self.file.platform().clone(), name)
+    }
+
     fn read(&'_ self, pos: u64, value_len: u64) -> Result<StorageSlice<'_>, DbError> {
         self.memory.read(pos, value_len)
     }
@@ -346,6 +350,18 @@ mod tests {
                         .set_io_error(FsOp::Open, "/created", ErrorKind::Other);
 
                     assert!(storage.create("/created").is_err());
+                }
+            }
+
+            mod open {
+                use super::*;
+
+                #[test]
+                fn open_should_load_name_from_the_same_platform() {
+                    crate::storage::tests::storage_data::open::open_should_load_name_from_the_same_platform(
+                        open(&platform()),
+                        "/opened",
+                    );
                 }
             }
 

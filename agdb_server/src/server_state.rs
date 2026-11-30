@@ -68,12 +68,20 @@ impl<P: ServerPlatform> FromRef<ServerState<P>> for ServerDb<P> {
 
 #[cfg(test)]
 pub(crate) async fn test_state() -> ServerState<agplatform::test_platform::TestPlatform> {
-    crate::password::init(None);
-    let platform = Arc::new(agplatform::test_platform::test_platform());
-    let config: Config = Arc::new(agdb_api::config_impl::ConfigImpl {
+    test_state_with(agdb_api::config_impl::ConfigImpl {
         data_dir: "/data".to_string(),
         ..crate::config::default_config()
-    });
+    })
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn test_state_with(
+    config: agdb_api::config_impl::ConfigImpl,
+) -> ServerState<agplatform::test_platform::TestPlatform> {
+    crate::password::init(None);
+    let platform = Arc::new(agplatform::test_platform::test_platform());
+    let config: Config = Arc::new(config);
     let (shutdown_sender, shutdown_receiver) = tokio::sync::broadcast::channel(1);
     let server_db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
         .await

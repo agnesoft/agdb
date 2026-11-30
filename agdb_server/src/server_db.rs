@@ -204,7 +204,11 @@ pub(crate) async fn new<P: ServerPlatform>(
 }
 
 impl<P: ServerPlatform> ServerDb<P> {
-    fn new(platform: Arc<P>, name: &str, token_expiry_seconds: u64) -> ServerResult<Self> {
+    pub(crate) fn new(
+        platform: Arc<P>,
+        name: &str,
+        token_expiry_seconds: u64,
+    ) -> ServerResult<Self> {
         let db = DbImpl::with_data(ServerStorage::with_platform(platform.clone(), name)?)?;
         crate::utilities::log_migration(name, &db);
 

@@ -4,25 +4,30 @@ use crate::config::Config;
 use crate::raft::Log;
 use crate::raft::Storage;
 use crate::server_db::SERVER_DB_FILE;
+use crate::server_db::ServerDb;
 use crate::server_db::ServerStorage;
 use crate::server_error::ServerError;
 use crate::server_state::ServerPlatform;
 use crate::utilities::finish_swap_entries;
 use crate::utilities::remove_any;
+use crate::utilities::remove_file_if_exists;
 use crate::utilities::rename_durable;
 use crate::utilities::swap_entries;
-use crate::utilities::unique_temp_dir;
 use crate::wire;
 use agdb_api::DbKind;
+use agplatform::BoxFuture;
 use agplatform::Clock;
 use agplatform::Fs;
+use agplatform::HttpRequest;
 use agplatform::OpenWriteOptions;
 use agplatform::Platform;
+use agplatform::Request;
+use agplatform::RequestOutput;
 use agplatform::WriteFile;
+use agplatform::interceptor::Sink;
 use axum::http::StatusCode;
 use crc::CRC_64_XZ;
 use crc::Crc;
-use futures::StreamExt;
 use std::collections::BTreeSet;
 use std::io::BufReader;
 use std::io::Read;
@@ -163,114 +168,21 @@ async fn catchup_logs_from_leader<P: ServerPlatform>(
         cluster.nodes[leader_index].base_url()
     );
 
-    let client = cluster.nodes[leader_index].http_client();
-    let response = client
+    let request = cluster.nodes[leader_index]
+        .http_client()
         .get(&logs_url)
         .bearer_auth(&config.cluster_token)
         .header(reqwest::header::ACCEPT, wire::CONTENT_TYPE)
-        .timeout(Duration::from_secs(600))
-        .send()
+        .timeout(Duration::from_secs(600));
+    let mut sink = CatchupSink::new(from_index);
+    cluster
+        .platform
+        .request()
+        .send_async_with_sink(request, &mut sink)
         .await
-        .map_err(|e| ResyncError::from(format!("log catch-up request failed: {e:?}")))?;
-
-    let status = response.status().as_u16();
-    if status != 200 {
-        let body = response.text().await.unwrap_or_default();
-        return Err(ResyncError::from(format!(
-            "log catch-up endpoint returned {status}: {body}",
-        )));
-    }
-
-    // Older leaders ignore the Accept header and send JSON entries.
-    let binary = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .is_some_and(|value| value == wire::CONTENT_TYPE);
-    let mut stream = response.bytes_stream();
-    let mut buf: Vec<u8> = Vec::new();
-
-    while buf.len() < 16 {
-        match stream.next().await {
-            Some(Ok(chunk)) => buf.extend_from_slice(&chunk),
-            Some(Err(e)) => {
-                return Err(ResyncError::from(format!(
-                    "log catch-up stream error: {e:?}"
-                )));
-            }
-            None => {
-                return Err(ResyncError::from(
-                    "log catch-up response too small (missing header)",
-                ));
-            }
-        }
-    }
-
-    let entry_count = u64::from_le_bytes(buf[0..8].try_into().unwrap());
-    let commit_index = u64::from_le_bytes(buf[8..16].try_into().unwrap());
-
-    const MAX_CATCHUP_ENTRIES: u64 = 100_000;
-    if entry_count > MAX_CATCHUP_ENTRIES {
-        return Err(ResyncError::from(format!(
-            "log catch-up entry count {entry_count} exceeds limit {MAX_CATCHUP_ENTRIES}",
-        )));
-    }
-
-    buf.drain(0..16);
-
-    let mut entries = Vec::with_capacity(entry_count as usize);
-    let mut prev_index = from_index;
-
-    for _ in 0..entry_count {
-        while buf.len() < 8 {
-            match stream.next().await {
-                Some(Ok(chunk)) => buf.extend_from_slice(&chunk),
-                Some(Err(e)) => {
-                    return Err(ResyncError::from(format!(
-                        "log catch-up stream error: {e:?}"
-                    )));
-                }
-                None => return Err(ResyncError::from("log catch-up truncated (entry_len)")),
-            }
-        }
-        let entry_len = u64::from_le_bytes(buf[0..8].try_into().unwrap()) as usize;
-        buf.drain(0..8);
-
-        while buf.len() < entry_len {
-            match stream.next().await {
-                Some(Ok(chunk)) => buf.extend_from_slice(&chunk),
-                Some(Err(e)) => {
-                    return Err(ResyncError::from(format!(
-                        "log catch-up stream error: {e:?}"
-                    )));
-                }
-                None => return Err(ResyncError::from("log catch-up truncated (entry_bytes)")),
-            }
-        }
-        let log: Log<ClusterAction> = if binary {
-            wire::decode(&buf[..entry_len]).map_err(|e| {
-                ResyncError::from(format!(
-                    "log catch-up deserialization error: {}",
-                    e.description
-                ))
-            })?
-        } else {
-            serde_json::from_slice(&buf[..entry_len]).map_err(|e| {
-                ResyncError::from(format!("log catch-up deserialization error: {e}"))
-            })?
-        };
-        buf.drain(0..entry_len);
-
-        if log.index != prev_index + 1 {
-            return Err(ResyncError::from(format!(
-                "log catch-up non-contiguous: expected index {}, got {}",
-                prev_index + 1,
-                log.index
-            )));
-        }
-
-        prev_index = log.index;
-        entries.push(log);
-    }
+        .map_err(|e| request_error("log catch-up", e))?;
+    let (entries, commit_index) = sink.finish()?;
+    let entry_count = entries.len();
 
     let mut raft = cluster.raft.write().await;
     let last_index = entries.last().map(|log| log.index);
@@ -303,6 +215,185 @@ async fn catchup_logs_from_leader<P: ServerPlatform>(
     Ok(())
 }
 
+const MAX_CATCHUP_ENTRIES: u64 = 100_000;
+
+/// Decodes the entries of a log catch-up response as its body arrives.
+struct CatchupSink {
+    from_index: u64,
+    binary: bool,
+    buf: Vec<u8>,
+    header: Option<(u64, u64)>,
+    entries: Vec<Log<ClusterAction>>,
+}
+
+impl CatchupSink {
+    fn new(from_index: u64) -> Self {
+        Self {
+            from_index,
+            binary: false,
+            buf: Vec::new(),
+            header: None,
+            entries: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) -> ResyncResult<()> {
+        self.buf.extend_from_slice(data);
+        let mut pos = 0;
+
+        let (entry_count, _) = match self.header {
+            Some(header) => header,
+            None if self.buf.len() < 16 => return Ok(()),
+            None => {
+                let entry_count = u64::from_le_bytes(self.buf[0..8].try_into().unwrap());
+                let commit_index = u64::from_le_bytes(self.buf[8..16].try_into().unwrap());
+                if entry_count > MAX_CATCHUP_ENTRIES {
+                    return Err(ResyncError::from(format!(
+                        "log catch-up entry count {entry_count} exceeds limit {MAX_CATCHUP_ENTRIES}",
+                    )));
+                }
+                pos = 16;
+                *self.header.insert((entry_count, commit_index))
+            }
+        };
+
+        while (self.entries.len() as u64) < entry_count {
+            let Some(len) = self.buf.get(pos..pos + 8) else {
+                break;
+            };
+            let start = pos + 8;
+            let end = start.saturating_add(u64::from_le_bytes(len.try_into().unwrap()) as usize);
+            let Some(bytes) = self.buf.get(start..end) else {
+                break;
+            };
+            let log = self.decode(bytes)?;
+            let expected = self.entries.last().map_or(self.from_index, |log| log.index) + 1;
+
+            if log.index != expected {
+                return Err(ResyncError::from(format!(
+                    "log catch-up non-contiguous: expected index {expected}, got {}",
+                    log.index
+                )));
+            }
+
+            self.entries.push(log);
+            pos = end;
+        }
+
+        self.buf.drain(..pos);
+        Ok(())
+    }
+
+    fn decode(&self, bytes: &[u8]) -> ResyncResult<Log<ClusterAction>> {
+        // WHY: older leaders ignore the Accept header and send JSON entries.
+        if self.binary {
+            wire::decode(bytes).map_err(|e| {
+                ResyncError::from(format!(
+                    "log catch-up deserialization error: {}",
+                    e.description
+                ))
+            })
+        } else {
+            serde_json::from_slice(bytes)
+                .map_err(|e| ResyncError::from(format!("log catch-up deserialization error: {e}")))
+        }
+    }
+
+    fn finish(self) -> ResyncResult<(Vec<Log<ClusterAction>>, u64)> {
+        let Some((entry_count, commit_index)) = self.header else {
+            return Err(ResyncError::from(
+                "log catch-up response too small (missing header)",
+            ));
+        };
+
+        if (self.entries.len() as u64) < entry_count {
+            return Err(ResyncError::from(format!(
+                "log catch-up truncated: {} of {entry_count} entries",
+                self.entries.len()
+            )));
+        }
+
+        Ok((self.entries, commit_index))
+    }
+}
+
+impl Sink<HttpRequest> for CatchupSink {
+    fn head<'a>(&'a mut self, head: &'a RequestOutput) -> BoxFuture<'a, agplatform::Result> {
+        self.binary = head
+            .headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_some_and(|value| value == wire::CONTENT_TYPE);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn write<'a>(&'a mut self, (): (), data: &'a [u8]) -> BoxFuture<'a, agplatform::Result> {
+        Box::pin(std::future::ready(self.push(data).map_err(sink_error)))
+    }
+}
+
+/// Writes the body of a download to the file that `open` returns for its head.
+struct FileSink<W, O> {
+    open: O,
+    file: Option<W>,
+    written: u64,
+}
+
+impl<W, O> FileSink<W, O> {
+    fn new(open: O) -> Self {
+        Self {
+            open,
+            file: None,
+            written: 0,
+        }
+    }
+}
+
+impl<W, O> Sink<HttpRequest> for FileSink<W, O>
+where
+    W: Write + Send + 'static,
+    O: FnMut(&RequestOutput) -> ResyncResult<W> + Send,
+{
+    fn head<'a>(&'a mut self, head: &'a RequestOutput) -> BoxFuture<'a, agplatform::Result> {
+        let opened = (self.open)(head).map(|file| self.file = Some(file));
+        Box::pin(std::future::ready(opened.map_err(sink_error)))
+    }
+
+    fn write<'a>(&'a mut self, (): (), data: &'a [u8]) -> BoxFuture<'a, agplatform::Result> {
+        Box::pin(async move {
+            let mut file = self
+                .file
+                .take()
+                .ok_or_else(|| agplatform::Error::other("download body before its head"))?;
+            let data = data.to_vec();
+            let len = data.len() as u64;
+            let file = tokio::task::spawn_blocking(move || file.write_all(&data).map(|()| file))
+                .await
+                .map_err(agplatform::Error::other)
+                .and_then(|written| written.map_err(agplatform::Error::other))?;
+            self.file = Some(file);
+            self.written += len;
+            Ok(())
+        })
+    }
+}
+
+fn sink_error(error: ResyncError) -> agplatform::Error {
+    agplatform::Error::other(error.description)
+}
+
+/// The error of a request for `what`: its status and body when the response
+/// is not a success, the failure to send or receive it otherwise.
+fn request_error(what: &str, error: agplatform::Error) -> ResyncError {
+    match error.request_output() {
+        Some(output) if !output.success => ResyncError::from(format!(
+            "{what} returned {}: {}",
+            output.status,
+            output.text_lossy()
+        )),
+        _ => ResyncError::from(format!("{what} failed: {}", error.description())),
+    }
+}
+
 fn validate_snapshot_header(
     fs: &impl Fs,
     partial_file: &Path,
@@ -322,15 +413,10 @@ fn validate_snapshot_header(
 }
 
 fn snapshot_dirs(data_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let dir_name = data_dir
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
     (
-        data_dir.with_file_name(format!("{dir_name}.snapshot_partial")),
-        data_dir.with_file_name(format!("{dir_name}.snapshot_install")),
-        data_dir.with_file_name(format!("{dir_name}.snapshot_bak")),
+        sibling(data_dir, "snapshot_partial"),
+        sibling(data_dir, "snapshot_install"),
+        sibling(data_dir, "snapshot_bak"),
     )
 }
 
@@ -339,6 +425,42 @@ pub(crate) fn recover_snapshot_install(fs: &impl Fs, data_dir: &Path) -> ResyncR
     finish_swap_entries(fs, data_dir, &install_dir, &backup_dir)?;
     if fs.exists(&install_dir)? {
         remove_any(fs, &install_dir)?;
+    }
+    Ok(())
+}
+
+/// The temp dir of a per-DB resync: `{data_dir}.resync/{owner}/{db}`, or
+/// `{data_dir}.resync_server_db` for the server_db, as a username may be
+/// `server_db` too.
+fn resync_temp_dir(data_dir: &Path, owner: &str, db: &str, is_server_db: bool) -> PathBuf {
+    let (users, server_db) = resync_dirs(data_dir);
+    if is_server_db {
+        server_db
+    } else {
+        users.join(owner).join(db)
+    }
+}
+
+fn resync_dirs(data_dir: &Path) -> (PathBuf, PathBuf) {
+    (
+        sibling(data_dir, "resync"),
+        sibling(data_dir, "resync_server_db"),
+    )
+}
+
+fn sibling(data_dir: &Path, suffix: &str) -> PathBuf {
+    let dir_name = data_dir.file_name().unwrap_or_default().to_string_lossy();
+    data_dir.with_file_name(format!("{dir_name}.{suffix}"))
+}
+
+/// Removes the temp dirs that per-DB resyncs left behind, e.g. by a crash.
+/// Only at startup, when no resync runs.
+pub(crate) fn remove_resync_temp_dirs(fs: &impl Fs, data_dir: &Path) -> ResyncResult<()> {
+    let (users, server_db) = resync_dirs(data_dir);
+    for dir in [users, server_db] {
+        if fs.exists(&dir)? {
+            remove_any(fs, &dir)?;
+        }
     }
     Ok(())
 }
@@ -415,8 +537,8 @@ where
         cluster.nodes[node_index].base_url()
     );
 
-    let client = cluster.nodes[node_index].http_client();
-    let mut request = client
+    let mut request = cluster.nodes[node_index]
+        .http_client()
         .get(&snapshot_url)
         .bearer_auth(&config.cluster_token)
         .timeout(Duration::from_secs(600));
@@ -427,20 +549,20 @@ where
             .header("x-snapshot-resume-id", &resume_id);
     }
 
-    let response = request
-        .send()
+    let mut sink = FileSink::new(|head: &RequestOutput| {
+        let server_id = head
+            .headers
+            .get("x-snapshot-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        open_partial(fs, partial_dir, head.status, &resume_id, server_id)
+    });
+    cluster
+        .platform
+        .request()
+        .send_async_with_sink(request, &mut sink)
         .await
-        .map_err(|e| ResyncError::from(format!("snapshot request failed: {e:?}")))?;
-
-    let http_status = response.status().as_u16();
-    let server_id = response
-        .headers()
-        .get("x-snapshot-id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let file = open_partial(fs, partial_dir, http_status, &resume_id, &server_id)?;
-    write_stream(file, response.bytes_stream(), "snapshot").await?;
+        .map_err(|e| request_error("snapshot request", e))?;
     Ok(())
 }
 
@@ -501,28 +623,6 @@ fn open_partial<F: Fs>(
         partial_dir.join(SNAPSHOT_PARTIAL_FILE),
         OpenWriteOptions::new().create().append().write_only(),
     )?)
-}
-
-async fn write_stream<W, S, B, E>(mut file: W, stream: S, what: &str) -> ResyncResult<u64>
-where
-    W: Write + Send + 'static,
-    S: futures::Stream<Item = Result<B, E>>,
-    B: AsRef<[u8]> + Send + 'static,
-    E: std::fmt::Debug,
-{
-    let mut stream = std::pin::pin!(stream);
-    let mut total = 0;
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| ResyncError::from(format!("{what} stream error: {e:?}")))?;
-        total += chunk.as_ref().len() as u64;
-        file = tokio::task::spawn_blocking(move || file.write_all(chunk.as_ref()).map(|()| file))
-            .await
-            .map_err(ResyncError::from)
-            .and_then(|written| written.map_err(ResyncError::from))?;
-    }
-
-    Ok(total)
 }
 
 async fn extract_snapshot<P: ServerPlatform>(
@@ -740,74 +840,79 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
         format!("{leader_base_url}/api/v1/cluster/snapshot/{owner}/{db}")
     };
 
-    let client = cluster.nodes[leader_index].http_client();
-    let response = client
-        .get(&url)
-        .bearer_auth(&config.cluster_token)
-        .timeout(Duration::from_secs(600))
-        .send()
-        .await
-        .map_err(|e| ResyncError::from(format!("per-DB resync download failed: {e:?}")))?;
-
-    let status = response.status().as_u16();
-
-    if status == 404 && !is_server_db {
-        crate::info!(
-            "[{}] per-DB resync: {}/{} not found on leader, removing locally",
-            cluster.index,
-            owner,
-            db,
-        );
-        let _snapshot_guard = snapshot_lock.write().await;
-
-        match db_pool.delete_db(owner, db).await {
-            Ok(()) => {}
-            Err(e) if e.status == StatusCode::NOT_FOUND => {}
-            Err(e) => return Err(e.into()),
-        }
-        return Ok(());
+    let temp_dir = resync_temp_dir(Path::new(&config.data_dir), owner, db, is_server_db);
+    if fs.exists(&temp_dir)? {
+        remove_any(fs, &temp_dir)?;
     }
-    if status != 200 {
-        let body = response.text().await.unwrap_or_default();
-        return Err(ResyncError::from(format!(
-            "per-DB resync endpoint returned {status}: {body}",
-        )));
-    }
-
-    let db_type_str = response
-        .headers()
-        .get("x-db-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("mapped")
-        .to_string();
-
-    let db_type = match db_type_str.as_str() {
-        "memory" => DbKind::Memory,
-        "file" => DbKind::File,
-        _ => DbKind::Mapped,
-    };
-
-    let temp_dir = unique_temp_dir(cluster.platform.env(), &format!("agdb_resync_{owner}_{db}"));
     fs.create_dir_all(&temp_dir)?;
     let _temp_guard = TempDirGuard {
         fs,
         dir: temp_dir.clone(),
     };
     let data_bin = temp_dir.join(SNAPSHOT_PARTIAL_FILE);
-    let file = fs
-        .open_write_options(
+
+    let request = cluster.nodes[leader_index]
+        .http_client()
+        .get(&url)
+        .bearer_auth(&config.cluster_token)
+        .timeout(Duration::from_secs(600));
+    let mut sink = FileSink::new(|_: &RequestOutput| {
+        fs.open_write_options(
             &data_bin,
             OpenWriteOptions::new().create().truncate().write_only(),
         )
-        .map_err(|e| ResyncError::from(format!("per-DB resync create temp file failed: {e:?}")))?;
-    let total_bytes = write_stream(file, response.bytes_stream(), "per-DB resync").await?;
+        .map_err(ResyncError::from)
+    });
+    let response = match cluster
+        .platform
+        .request()
+        .send_async_with_sink(request, &mut sink)
+        .await
+    {
+        Ok(response) => response,
+        Err(e)
+            if !is_server_db
+                && e.request_output()
+                    .is_some_and(|output| output.status == StatusCode::NOT_FOUND.as_u16()) =>
+        {
+            crate::info!(
+                "[{}] per-DB resync: {}/{} not found on leader, removing locally",
+                cluster.index,
+                owner,
+                db,
+            );
+            let _snapshot_guard = snapshot_lock.write().await;
+
+            match db_pool.delete_db(owner, db).await {
+                Ok(()) => {}
+                Err(e) if e.status == StatusCode::NOT_FOUND => {}
+                Err(e) => return Err(e.into()),
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(request_error("per-DB resync download", e)),
+    };
+
+    let db_type = match response
+        .headers
+        .get("x-db-type")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("memory") => DbKind::Memory,
+        Some("file") => DbKind::File,
+        _ => DbKind::Mapped,
+    };
+
+    let written = sink.written;
+    // WHY: closes the download, the extraction reads it.
+    drop(sink);
 
     crate::info!(
         "[{}] per-DB resync downloaded: {}/{} ({} bytes)",
         cluster.index,
         owner,
         db,
-        total_bytes
+        written
     );
 
     let install_dir = temp_dir.join("install");
@@ -822,44 +927,11 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
     let _snapshot_guard = snapshot_lock.write().await;
 
     if is_server_db {
-        let server_db_src = install_dir.join(SERVER_DB_FILE);
-        if !fs.exists(&server_db_src)? {
-            return Err(ResyncError::from(
-                "per-DB resync: server_db not found in snapshot",
-            ));
-        }
-        let data_dir = std::path::Path::new(&config.data_dir);
-        let server_db_dst = data_dir.join(SERVER_DB_FILE);
-        let server_db_tmp = data_dir.join(".server_db_resync_tmp");
-
-        // Copy to temp, validate, then rename — so if Db::new fails
-        // the original server_db is still intact.
-        fs.copy(&server_db_src, &server_db_tmp)?;
-        fs.open_write_options(&server_db_tmp, OpenWriteOptions::new().write_only())?
-            .sync_all()?;
-        let tmp_str = server_db_tmp
-            .to_str()
-            .ok_or_else(|| ResyncError::from("invalid server_db path"))?;
-
-        // Validate by opening the copy; drop the handle before renaming
-        // to avoid two live Db instances on the same underlying file.
-        match ServerStorage::with_platform(cluster.platform.clone(), tmp_str)
-            .and_then(agdb::DbImpl::with_data)
-        {
-            Ok(db) => crate::utilities::log_migration(tmp_str, &db),
-            Err(e) => {
-                let _ = fs.remove_file(&server_db_tmp);
-                return Err(ResyncError::from(format!(
-                    "per-DB resync: downloaded server_db is invalid: {e}"
-                )));
-            }
-        }
-
-        rename_durable(fs, &server_db_tmp, &server_db_dst)?;
-        server_db.db.restore(
-            server_db_dst
-                .to_str()
-                .ok_or_else(|| ResyncError::from("invalid server_db path"))?,
+        install_server_db(
+            &cluster.platform,
+            &install_dir,
+            &config.data_dir,
+            &server_db,
         )?;
     } else {
         db_pool
@@ -877,9 +949,250 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
     Ok(())
 }
 
+/// Replaces the server_db in `data_dir` with the validated one of an
+/// extracted snapshot and switches the live `server_db` to it.
+fn install_server_db<P: ServerPlatform>(
+    platform: &Arc<P>,
+    install_dir: &Path,
+    data_dir: &str,
+    server_db: &ServerDb<P>,
+) -> ResyncResult<()> {
+    let fs = platform.fs();
+    let server_db_src = install_dir.join(SERVER_DB_FILE);
+    if !fs.exists(&server_db_src)? {
+        return Err(ResyncError::from(
+            "per-DB resync: server_db not found in snapshot",
+        ));
+    }
+    let server_db_dst = format!("{data_dir}/{SERVER_DB_FILE}");
+    let server_db_tmp = format!("{data_dir}/.server_db_resync_tmp");
+    let server_db_live = format!("{data_dir}/.server_db_resync_live");
+
+    // WHY: validating a synced copy keeps the original intact when the download is unusable.
+    fs.copy(&server_db_src, &server_db_tmp)?;
+    fs.open_write_options(&server_db_tmp, OpenWriteOptions::new().write_only())?
+        .sync_all()?;
+
+    // WHY: the handle is dropped before the rename so no two live Db instances share the file.
+    match ServerStorage::with_platform(platform.clone(), &server_db_tmp)
+        .and_then(agdb::DbImpl::with_data)
+    {
+        Ok(db) => crate::utilities::log_migration(&server_db_tmp, &db),
+        Err(e) => {
+            let _ = fs.remove_file(&server_db_tmp);
+            return Err(ResyncError::from(format!(
+                "per-DB resync: downloaded server_db is invalid: {e}"
+            )));
+        }
+    }
+
+    // WHY: an open file cannot be replaced on every platform, the live db moves to a copy meanwhile and is never empty.
+    let replaced = fs
+        .copy(&server_db_tmp, &server_db_live)
+        .map_err(ResyncError::from)
+        .and_then(|_| Ok(server_db.db.restore(&server_db_live)?))
+        .and_then(|()| {
+            rename_durable(fs, Path::new(&server_db_tmp), Path::new(&server_db_dst))
+                .map_err(ResyncError::from)
+        });
+    let restored = server_db.db.restore(&server_db_dst);
+    let _ = remove_file_if_exists(fs, Path::new(&server_db_tmp));
+    let _ = remove_file_if_exists(fs, Path::new(&server_db_live));
+    replaced?;
+    Ok(restored?)
+}
+
+/// Two nodes on their own test platforms: a follower of the node at
+/// [`LEADER`](test_cluster::LEADER), whose requests the tests answer with
+/// the responses of the handlers of a single node, the leader.
+#[cfg(test)]
+pub(crate) mod test_cluster {
+    use crate::raft::RequestType;
+    use crate::server_state::ServerState;
+    use crate::server_state::test_state;
+    use crate::server_state::test_state_with;
+    use crate::user_id::ClusterId;
+    use crate::user_id::UserId;
+    use agdb::QueryBuilder;
+    use agdb_api::DbKind;
+    use agdb_api::Queries;
+    use agdb_api::config_impl::ConfigImpl;
+    use agplatform::RequestOutput;
+    use agplatform::test_platform::TestPlatform;
+    use axum::extract::Path;
+    use axum::extract::Query;
+    use axum::extract::State;
+
+    pub(crate) const LEADER: &str = "http://leader:3000";
+    pub(crate) const DB_SNAPSHOT: &str = "GET http://leader:3000/api/v1/cluster/snapshot/admin/db";
+    pub(crate) const SERVER_DB_SNAPSHOT: &str =
+        "GET http://leader:3000/api/v1/cluster/snapshot/server_db";
+    pub(crate) const SNAPSHOT: &str = "GET http://leader:3000/api/v1/cluster/snapshot";
+    pub(crate) const LOGS: &str = "GET http://leader:3000/api/v1/cluster/logs";
+
+    pub(crate) type Node = ServerState<TestPlatform>;
+
+    pub(crate) async fn follower() -> Node {
+        let config = crate::config::default_config();
+        let node = test_state_with(ConfigImpl {
+            data_dir: "/data".to_string(),
+            cluster: vec![config.server_url(), LEADER.to_string()],
+            ..config
+        })
+        .await;
+        let mut raft = node.cluster.raft.write().await;
+        let request = raft.request_from(1, RequestType::ResyncDbs(Vec::new()));
+        raft.request(&request).await;
+        drop(raft);
+        node
+    }
+
+    /// A leader with `admin/db` of `nodes` nodes, added by its log.
+    pub(crate) async fn leader(nodes: u64) -> Node {
+        let leader = test_state().await;
+        let admin = leader
+            .server_db
+            .find_user_id("admin")
+            .await
+            .unwrap()
+            .unwrap();
+        crate::routes::db::add(
+            UserId(admin),
+            State(leader.cluster.clone()),
+            State(leader.server_db.clone()),
+            Path(("admin".to_string(), "db".to_string())),
+            Query(crate::routes::db::DbTypeParam {
+                db_type: DbKind::Mapped,
+            }),
+        )
+        .await
+        .unwrap();
+        insert_nodes(&leader, nodes).await;
+        leader
+    }
+
+    pub(crate) async fn add_db(node: &Node, nodes: u64) {
+        node.db_pool
+            .add_db("admin", "db", DbKind::Mapped)
+            .await
+            .unwrap();
+        insert_nodes(node, nodes).await;
+    }
+
+    async fn insert_nodes(node: &Node, nodes: u64) {
+        node.db_pool
+            .exec_mut(
+                "admin",
+                "db",
+                "admin",
+                Queries(vec![
+                    QueryBuilder::insert().nodes().count(nodes).query().into(),
+                ]),
+            )
+            .await
+            .unwrap();
+    }
+
+    pub(crate) async fn node_count(node: &Node) -> u64 {
+        node.db_pool
+            .exec(
+                "admin",
+                "db",
+                Queries(vec![QueryBuilder::select().node_count().query().into()]),
+            )
+            .await
+            .unwrap()[0]
+            .result
+    }
+
+    pub(crate) async fn output(response: axum::response::Response) -> RequestOutput {
+        let (parts, body) = response.into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        RequestOutput {
+            headers: parts.headers,
+            ..RequestOutput::status(parts.status.as_u16()).body(body.to_vec())
+        }
+    }
+
+    pub(crate) async fn db_snapshot(leader: &Node) -> RequestOutput {
+        output(
+            crate::routes::resync::snapshot_db(
+                ClusterId(),
+                State(leader.cluster.clone()),
+                State(leader.config.clone()),
+                State(leader.server_db.clone()),
+                Path(("admin".to_string(), "db".to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+    }
+
+    pub(crate) async fn server_db_snapshot(leader: &Node) -> RequestOutput {
+        output(
+            crate::routes::resync::snapshot_server_db(
+                ClusterId(),
+                State(leader.cluster.clone()),
+                State(leader.config.clone()),
+                State(leader.server_db.clone()),
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+    }
+
+    pub(crate) async fn snapshot(leader: &Node) -> RequestOutput {
+        output(
+            crate::routes::resync::snapshot(
+                ClusterId(),
+                State(leader.cluster.clone()),
+                State(leader.config.clone()),
+                axum::http::HeaderMap::new(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+    }
+
+    pub(crate) async fn logs(leader: &Node, from_index: u64) -> RequestOutput {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::ACCEPT,
+            crate::wire::CONTENT_TYPE.parse().unwrap(),
+        );
+        output(
+            crate::routes::resync::logs(
+                ClusterId(),
+                State(leader.cluster.clone()),
+                State(leader.config.clone()),
+                Query(crate::routes::resync::LogsQuery { from_index }),
+                headers,
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+    }
+
+    /// Waits until `done`, failing after about 10 seconds.
+    pub(crate) async fn until(mut done: impl AsyncFnMut() -> bool) {
+        for _ in 0..10_000 {
+            if done().await {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        panic!("timed out");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agplatform::TestFs;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_fs::FsOp;
     use agplatform::test_platform::test_platform;
@@ -959,6 +1272,213 @@ mod tests {
                         assert_eq!(data, "new", "{name}");
                         break;
                     }
+                }
+            }
+        }
+    }
+
+    mod install_server_db {
+        use super::*;
+        use agdb::DbImpl;
+        use agdb::QueryBuilder;
+
+        const DATA: &str = "/data";
+        const INSTALL: &str = "/install";
+
+        fn insert_alias(db: &DbImpl<ServerStorage<TestPlatform>>, alias: &str) {
+            db.exec_mut(QueryBuilder::insert().nodes().aliases(alias).query())
+                .unwrap();
+        }
+
+        fn aliases(db: &DbImpl<ServerStorage<TestPlatform>>) -> Vec<String> {
+            let mut aliases: Vec<String> = db
+                .exec(QueryBuilder::select().aliases().query())
+                .unwrap()
+                .elements
+                .iter()
+                .map(|e| e.values[0].value.to_string())
+                .filter(|alias| ["old", "new", "after"].contains(&alias.as_str()))
+                .collect();
+            aliases.sort();
+            aliases
+        }
+
+        fn stored_aliases(platform: &Arc<TestPlatform>) -> Vec<String> {
+            aliases(
+                &DbImpl::with_data(
+                    ServerStorage::with_platform(
+                        platform.clone(),
+                        &format!("{DATA}/{SERVER_DB_FILE}"),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+            )
+        }
+
+        /// The live server_db with "old" and an extracted snapshot with "new".
+        fn staged() -> (Arc<TestPlatform>, ServerDb<TestPlatform>) {
+            let platform = Arc::new(test_platform());
+            platform.fs.create_dir_all(DATA).unwrap();
+            platform.fs.create_dir_all(INSTALL).unwrap();
+            let server_db =
+                ServerDb::new(platform.clone(), &format!("{DATA}/{SERVER_DB_FILE}"), 0).unwrap();
+            insert_alias(&server_db.db, "old");
+            insert_alias(
+                &DbImpl::with_data(
+                    ServerStorage::with_platform(
+                        platform.clone(),
+                        &format!("{INSTALL}/{SERVER_DB_FILE}"),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                "new",
+            );
+            platform.fs.sync();
+            (platform, server_db)
+        }
+
+        fn install(
+            platform: &Arc<TestPlatform>,
+            server_db: &ServerDb<TestPlatform>,
+        ) -> ResyncResult {
+            install_server_db(platform, Path::new(INSTALL), DATA, server_db)
+        }
+
+        fn temp_files_left(platform: &Arc<TestPlatform>) -> bool {
+            platform.fs.exists("/data/.server_db_resync_tmp").unwrap()
+                || platform.fs.exists("/data/.server_db_resync_live").unwrap()
+        }
+
+        #[test]
+        fn install_server_db_should_replace_the_live_server_db() {
+            // GIVEN
+            let (platform, server_db) = staged();
+
+            // WHEN
+            install(&platform, &server_db).unwrap();
+
+            // THEN
+            assert_eq!(aliases(&server_db.db), ["new"]);
+            insert_alias(&server_db.db, "after");
+            drop(server_db);
+            assert_eq!(stored_aliases(&platform), ["after", "new"]);
+            assert!(!temp_files_left(&platform));
+        }
+
+        #[test]
+        fn install_server_db_without_a_server_db_should_fail_and_keep_the_original() {
+            // GIVEN
+            let (platform, server_db) = staged();
+            platform
+                .fs
+                .remove_file(format!("{INSTALL}/{SERVER_DB_FILE}"))
+                .unwrap();
+
+            // WHEN
+            let result = install(&platform, &server_db);
+
+            // THEN
+            assert!(
+                result
+                    .unwrap_err()
+                    .description
+                    .contains("server_db not found in snapshot")
+            );
+            assert_eq!(aliases(&server_db.db), ["old"]);
+        }
+
+        #[test]
+        fn install_server_db_invalid_should_fail_and_keep_the_original() {
+            // GIVEN
+            let (platform, server_db) = staged();
+            platform
+                .fs
+                .write(format!("{INSTALL}/{SERVER_DB_FILE}"), b"not a database")
+                .unwrap();
+
+            // WHEN
+            let result = install(&platform, &server_db);
+
+            // THEN
+            assert!(
+                result
+                    .unwrap_err()
+                    .description
+                    .contains("downloaded server_db is invalid")
+            );
+            assert_eq!(aliases(&server_db.db), ["old"]);
+            assert!(!temp_files_left(&platform));
+        }
+
+        #[test]
+        fn install_server_db_failing_rename_should_fail_and_keep_the_live_original() {
+            // GIVEN
+            let (platform, server_db) = staged();
+            platform.fs.set_io_error(FsOp::Rename, "", ErrorKind::Other);
+
+            // WHEN
+            let result = install(&platform, &server_db);
+
+            // THEN
+            assert!(result.is_err());
+            assert_eq!(aliases(&server_db.db), ["old"]);
+            insert_alias(&server_db.db, "after");
+            drop(server_db);
+            assert_eq!(stored_aliases(&platform), ["after", "old"]);
+            assert!(!temp_files_left(&platform));
+        }
+
+        #[test]
+        fn install_server_db_should_leave_the_old_or_new_server_db_after_a_failure_or_crash_at_every_call()
+         {
+            for op in [
+                FsOp::Open,
+                FsOp::Read,
+                FsOp::Write,
+                FsOp::Flush,
+                FsOp::Seek,
+                FsOp::SetLen,
+                FsOp::SyncAll,
+                FsOp::SyncData,
+                FsOp::Lock,
+                FsOp::Metadata,
+                FsOp::Rename,
+                FsOp::SyncDir,
+                FsOp::Remove,
+            ] {
+                let mut before = 0;
+                loop {
+                    // GIVEN: directory entries survive a crash only once synced
+                    let (platform, server_db) = staged();
+                    platform.fs.set_entries_durable(false);
+                    platform.fs.set_io_errors(
+                        op,
+                        "",
+                        (0..before).map(|_| None).chain([Some(ErrorKind::Other)]),
+                    );
+
+                    // WHEN: the install fails there and the system crashes
+                    let result = install(&platform, &server_db);
+                    let live = aliases(&server_db.db);
+                    drop(server_db);
+                    platform.fs.crash();
+                    platform.fs.clear_faults();
+
+                    // THEN: the server_db opens with exactly the old or the new content
+                    let name = format!("{op:?} {before}");
+                    let stored = stored_aliases(&platform);
+                    assert!(stored == ["old"] || stored == ["new"], "{name}: {stored:?}");
+
+                    if result.is_ok() {
+                        assert_eq!(live, ["new"], "{name}");
+                        assert_eq!(stored, ["new"], "{name}");
+                        break;
+                    }
+
+                    before += 1;
+                    assert!(before < 1000, "{name}: never succeeded");
                 }
             }
         }
@@ -1262,66 +1782,1067 @@ mod tests {
         }
     }
 
-    mod write_stream {
+    mod file_sink {
         use super::*;
 
         const FILE: &str = "/f";
 
-        fn chunks(
-            items: Vec<Result<&'static [u8], &'static str>>,
-        ) -> impl futures::Stream<Item = Result<&'static [u8], &'static str>> {
-            futures::stream::iter(items)
+        fn sink(
+            platform: &TestPlatform,
+        ) -> FileSink<
+            <TestFs as Fs>::WriteHandle,
+            impl FnMut(&RequestOutput) -> ResyncResult<<TestFs as Fs>::WriteHandle> + Send + '_,
+        > {
+            FileSink::new(|_: &RequestOutput| Ok(platform.fs.open_write(FILE)?))
+        }
+
+        mod sink {
+            use super::*;
+
+            mod head {
+                use super::*;
+
+                #[tokio::test]
+                async fn head_failing_open_should_fail() {
+                    // GIVEN
+                    let mut sink = FileSink::new(|head: &RequestOutput| {
+                        Err::<<TestFs as Fs>::WriteHandle, _>(ResyncError::from(format!(
+                            "refused {}",
+                            head.status
+                        )))
+                    });
+
+                    // WHEN
+                    let error = sink.head(&RequestOutput::status(200)).await.unwrap_err();
+
+                    // THEN
+                    assert_eq!(error.description(), "refused 200");
+                }
+            }
+
+            mod write {
+                use super::*;
+
+                #[tokio::test]
+                async fn write_should_write_every_chunk_in_order() {
+                    // GIVEN
+                    let platform = test_platform();
+                    let mut sink = sink(&platform);
+                    sink.head(&RequestOutput::status(200)).await.unwrap();
+
+                    // WHEN
+                    for chunk in [&b"ab"[..], b"", b"cde"] {
+                        sink.write((), chunk).await.unwrap();
+                    }
+
+                    // THEN
+                    assert_eq!(sink.written, 5);
+                    drop(sink);
+                    assert_eq!(platform.fs.read_to_string(FILE).unwrap(), "abcde");
+                }
+
+                #[tokio::test]
+                async fn write_before_head_should_fail() {
+                    // GIVEN
+                    let platform = test_platform();
+                    let mut sink = sink(&platform);
+
+                    // WHEN
+                    let error = sink.write((), b"ab").await.unwrap_err();
+
+                    // THEN
+                    assert_eq!(error.description(), "download body before its head");
+                    assert!(!platform.fs.exists(FILE).unwrap());
+                }
+
+                #[tokio::test]
+                async fn write_failing_file_should_fail() {
+                    // GIVEN
+                    let platform = test_platform();
+                    let mut sink = sink(&platform);
+                    sink.head(&RequestOutput::status(200)).await.unwrap();
+                    platform
+                        .fs
+                        .set_io_error(FsOp::Write, FILE, ErrorKind::Other);
+
+                    // WHEN
+                    let result = sink.write((), b"ab").await;
+
+                    // THEN
+                    assert!(result.is_err());
+                    assert_eq!(sink.written, 0);
+                }
+            }
+        }
+    }
+
+    mod catchup_sink {
+        use super::*;
+        use crate::action::db_add::DbAdd;
+
+        fn log(index: u64) -> Log<ClusterAction> {
+            Log {
+                db_id: None,
+                index,
+                term: 1,
+                data: ClusterAction::DbAdd(DbAdd {
+                    owner: "admin".to_string(),
+                    db: format!("db{index}"),
+                    db_type: DbKind::Memory,
+                }),
+            }
+        }
+
+        fn body(count: u64, commit: u64, logs: &[Log<ClusterAction>], binary: bool) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&count.to_le_bytes());
+            bytes.extend_from_slice(&commit.to_le_bytes());
+            for log in logs {
+                let entry = if binary {
+                    wire::encode(log)
+                } else {
+                    serde_json::to_vec(log).unwrap()
+                };
+                bytes.extend_from_slice(&(entry.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(&entry);
+            }
+            bytes
+        }
+
+        fn binary(sink: &mut CatchupSink) {
+            sink.binary = true;
+        }
+
+        mod push {
+            use super::*;
+
+            #[test]
+            fn push_split_at_every_byte_should_decode_every_entry() {
+                let logs = [log(4), log(5)];
+                for binary_entries in [true, false] {
+                    let bytes = body(2, 5, &logs, binary_entries);
+                    for split in 0..=bytes.len() {
+                        // GIVEN
+                        let mut sink = CatchupSink::new(3);
+                        if binary_entries {
+                            binary(&mut sink);
+                        }
+
+                        // WHEN
+                        sink.push(&bytes[..split]).unwrap();
+                        sink.push(&bytes[split..]).unwrap();
+
+                        // THEN
+                        let (entries, commit) = sink.finish().unwrap();
+                        assert_eq!(
+                            entries.iter().map(|log| log.index).collect::<Vec<_>>(),
+                            [4, 5]
+                        );
+                        assert_eq!(commit, 5);
+                    }
+                }
+            }
+
+            #[test]
+            fn push_too_many_entries_should_fail() {
+                // GIVEN
+                let mut sink = CatchupSink::new(0);
+
+                // WHEN
+                let error = sink
+                    .push(&body(MAX_CATCHUP_ENTRIES + 1, 0, &[], true))
+                    .unwrap_err();
+
+                // THEN
+                assert!(error.description.contains("exceeds limit"));
+            }
+
+            #[test]
+            fn push_non_contiguous_entry_should_fail() {
+                // GIVEN
+                let mut sink = CatchupSink::new(3);
+                binary(&mut sink);
+
+                // WHEN
+                let error = sink.push(&body(1, 5, &[log(5)], true)).unwrap_err();
+
+                // THEN
+                assert_eq!(
+                    error.description,
+                    "log catch-up non-contiguous: expected index 4, got 5"
+                );
+            }
+
+            #[test]
+            fn push_undecodable_entry_should_fail() {
+                for binary_entries in [true, false] {
+                    // GIVEN
+                    let mut sink = CatchupSink::new(0);
+                    if binary_entries {
+                        binary(&mut sink);
+                    }
+                    let mut bytes = body(1, 1, &[], true);
+                    bytes.extend_from_slice(&1u64.to_le_bytes());
+                    bytes.push(0xff);
+
+                    // WHEN
+                    let error = sink.push(&bytes).unwrap_err();
+
+                    // THEN
+                    assert!(
+                        error
+                            .description
+                            .starts_with("log catch-up deserialization error")
+                    );
+                }
+            }
+        }
+
+        mod finish {
+            use super::*;
+
+            #[test]
+            fn finish_without_a_header_should_fail() {
+                // GIVEN
+                let mut sink = CatchupSink::new(0);
+                sink.push(&[0; 15]).unwrap();
+
+                // WHEN
+                let error = sink.finish().err().unwrap();
+
+                // THEN
+                assert_eq!(
+                    error.description,
+                    "log catch-up response too small (missing header)"
+                );
+            }
+
+            #[test]
+            fn finish_with_missing_entries_should_fail() {
+                // GIVEN
+                let mut sink = CatchupSink::new(3);
+                binary(&mut sink);
+                let bytes = body(2, 5, &[log(4), log(5)], true);
+                sink.push(&bytes[..bytes.len() - 1]).unwrap();
+
+                // WHEN
+                let error = sink.finish().err().unwrap();
+
+                // THEN
+                assert_eq!(error.description, "log catch-up truncated: 1 of 2 entries");
+            }
+        }
+
+        mod sink {
+            use super::*;
+
+            mod head {
+                use super::*;
+
+                #[tokio::test]
+                async fn head_should_detect_the_binary_protocol() {
+                    for (content_type, binary) in [
+                        (wire::CONTENT_TYPE, true),
+                        ("application/octet-stream", false),
+                    ] {
+                        // GIVEN
+                        let mut sink = CatchupSink::new(0);
+
+                        // WHEN
+                        sink.head(&RequestOutput::status(200).header("content-type", content_type))
+                            .await
+                            .unwrap();
+
+                        // THEN
+                        assert_eq!(sink.binary, binary);
+                    }
+                }
+            }
+
+            mod write {
+                use super::*;
+
+                #[tokio::test]
+                async fn write_invalid_entries_should_fail() {
+                    // GIVEN
+                    let mut sink = CatchupSink::new(0);
+
+                    // WHEN
+                    let error = sink
+                        .write((), &body(MAX_CATCHUP_ENTRIES + 1, 0, &[], true))
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert!(error.description().contains("exceeds limit"));
+                }
+            }
+        }
+    }
+
+    mod request_error {
+        use super::*;
+        use agplatform::TestRequest;
+        use agplatform::TransportErrorKind;
+
+        async fn send(request: &TestRequest) -> agplatform::Error {
+            let get = request.client().unwrap().get("http://leader:3000");
+            request.send_async(get).await.unwrap_err()
         }
 
         #[tokio::test]
-        async fn write_stream_should_write_every_chunk_in_order() {
-            // GIVEN: an empty file
-            let platform = test_platform();
-            let file = platform.fs.open_write(FILE).unwrap();
+        async fn request_error_failed_status_should_name_the_status_and_body() {
+            // GIVEN
+            let request = TestRequest::new();
+            request.set_response("", RequestOutput::status(503).body("resyncing"));
 
-            // WHEN: a stream of chunks is written to it
-            let total = write_stream(file, chunks(vec![Ok(b"ab"), Ok(b""), Ok(b"cde")]), "test")
-                .await
+            // WHEN
+            let error = request_error("snapshot request", send(&request).await);
+
+            // THEN
+            assert_eq!(
+                error.description,
+                "snapshot request returned 503: resyncing"
+            );
+        }
+
+        #[tokio::test]
+        async fn request_error_transport_error_should_name_it() {
+            // GIVEN
+            let request = TestRequest::new();
+            request.set_transport_error("", TransportErrorKind::Connect);
+
+            // WHEN
+            let error = request_error("snapshot request", send(&request).await);
+
+            // THEN
+            assert!(
+                error.description.starts_with("snapshot request failed: "),
+                "{}",
+                error.description
+            );
+        }
+    }
+
+    mod resync_temp_dir {
+        use super::*;
+
+        #[test]
+        fn resync_temp_dir_should_be_a_sibling_of_the_data_dir() {
+            // GIVEN
+            let data_dir = Path::new("/var/agdb/data");
+
+            // WHEN
+            let user_db = resync_temp_dir(data_dir, "alice", "db", false);
+            let server_db = resync_temp_dir(data_dir, "", "server_db", true);
+
+            // THEN
+            assert_eq!(user_db, Path::new("/var/agdb/data.resync/alice/db"));
+            assert_eq!(server_db, Path::new("/var/agdb/data.resync_server_db"));
+        }
+    }
+
+    mod remove_resync_temp_dirs {
+        use super::*;
+
+        #[test]
+        fn remove_resync_temp_dirs_should_remove_the_leftovers_and_keep_the_data() {
+            // GIVEN
+            let platform = test_platform();
+            for file in [
+                "/data/server_db",
+                "/data.resync/alice/db/data.bin",
+                "/data.resync_server_db/data.bin",
+            ] {
+                platform
+                    .fs
+                    .create_dir_all(Path::new(file).parent().unwrap())
+                    .unwrap();
+                platform.fs.write(file, "x").unwrap();
+            }
+
+            // WHEN
+            remove_resync_temp_dirs(&platform.fs, Path::new("/data")).unwrap();
+
+            // THEN
+            assert!(!platform.fs.exists("/data.resync").unwrap());
+            assert!(!platform.fs.exists("/data.resync_server_db").unwrap());
+            assert!(platform.fs.exists("/data/server_db").unwrap());
+        }
+
+        #[test]
+        fn remove_resync_temp_dirs_without_leftovers_should_do_nothing() {
+            // GIVEN
+            let platform = test_platform();
+
+            // WHEN
+            let result = remove_resync_temp_dirs(&platform.fs, Path::new("/data"));
+
+            // THEN
+            assert!(result.is_ok());
+        }
+
+        #[test]
+        fn remove_resync_temp_dirs_failing_fs_should_fail() {
+            for op in [FsOp::Metadata, FsOp::Remove] {
+                // GIVEN
+                let platform = test_platform();
+                platform.fs.create_dir_all("/data.resync").unwrap();
+                platform.fs.set_io_error(op, "", ErrorKind::Other);
+
+                // WHEN
+                let result = remove_resync_temp_dirs(&platform.fs, Path::new("/data"));
+
+                // THEN
+                assert!(result.is_err(), "{op:?}");
+            }
+        }
+    }
+
+    mod resync_single_db {
+        use super::*;
+        use crate::resync::test_cluster::*;
+        use crate::server_state::test_state_with;
+        use agdb_api::config_impl::ConfigImpl;
+        use agplatform::TransportErrorKind;
+
+        async fn resync(node: &Node) -> ResyncResult {
+            resync_single_db(&node.cluster, &node.config, "admin", "db").await
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_should_replace_the_db_with_the_leaders() {
+            // GIVEN
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
+
+            // WHEN
+            resync(&follower).await.unwrap();
+
+            // THEN
+            assert_eq!(node_count(&follower).await, 2);
+            assert!(
+                !follower
+                    .platform
+                    .fs
+                    .exists("/data.resync/admin/db")
+                    .unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_with_a_leftover_temp_dir_should_start_over() {
+            // GIVEN
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
+            let fs = &follower.platform.fs;
+            fs.create_dir_all("/data.resync/admin/db/install/admin")
+                .unwrap();
+            fs.write("/data.resync/admin/db/data.bin", "old").unwrap();
+            fs.write("/data.resync/admin/db/install/admin/stale", "old")
                 .unwrap();
 
-            // THEN: the file holds every chunk in order
-            assert_eq!(total, 5);
-            assert_eq!(platform.fs.read_to_string(FILE).unwrap(), "abcde");
+            // WHEN
+            resync(&follower).await.unwrap();
+
+            // THEN
+            assert_eq!(node_count(&follower).await, 2);
+            assert!(!fs.exists("/data.resync/admin/db").unwrap());
         }
 
         #[tokio::test]
-        async fn write_stream_should_fail_on_a_stream_error() {
-            // GIVEN: a stream that breaks after one chunk
-            let platform = test_platform();
-            let file = platform.fs.open_write(FILE).unwrap();
+        async fn resync_single_db_during_a_log_execution_should_install_after_it() {
+            // GIVEN
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
+            let snapshot_lock = follower
+                .cluster
+                .raft
+                .read()
+                .await
+                .storage
+                .snapshot_lock
+                .clone();
+            // WHY: a log holds the snapshot lock for reading while it executes, see ExecContext::run.
+            let executing = snapshot_lock.read_owned().await;
 
-            // WHEN: it is written to a file
-            let result = write_stream(file, chunks(vec![Ok(b"ab"), Err("reset")]), "test").await;
+            // WHEN
+            let resync = tokio::spawn({
+                let follower = follower.clone();
+                async move { resync(&follower).await }
+            });
+            let platform = follower.platform.clone();
+            until(async || {
+                resync.is_finished() || platform.fs.exists("/data.resync/admin/db/install").unwrap()
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-            // THEN: the error names the stream and the first chunk is kept for a resume
-            assert!(
-                result
-                    .unwrap_err()
-                    .description
-                    .contains("test stream error: \"reset\"")
+            // THEN
+            assert!(!resync.is_finished());
+            assert_eq!(node_count(&follower).await, 1);
+            drop(executing);
+            resync.await.unwrap().unwrap();
+            assert_eq!(node_count(&follower).await, 2);
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_memory_and_file_db_should_replace_the_db() {
+            for db_type in ["memory", "file"] {
+                // GIVEN
+                let follower = follower().await;
+                add_db(&follower, 1).await;
+                let leader = leader(2).await;
+                let mut snapshot = db_snapshot(&leader).await;
+                snapshot
+                    .headers
+                    .insert("x-db-type", db_type.parse().unwrap());
+                follower
+                    .platform
+                    .request
+                    .set_response(DB_SNAPSHOT, snapshot);
+
+                // WHEN
+                resync(&follower).await.unwrap();
+
+                // THEN
+                assert_eq!(node_count(&follower).await, 2, "{db_type}");
+            }
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_invalid_name_should_fail() {
+            for (owner, db) in [("../x", "db"), ("admin", "a/b")] {
+                // GIVEN
+                let follower = follower().await;
+
+                // WHEN
+                let error = resync_single_db(&follower.cluster, &follower.config, owner, db)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert!(error.description.starts_with("per-DB resync: invalid"));
+                assert!(follower.platform.request.calls().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_without_a_leader_or_on_it_should_fail() {
+            // GIVEN
+            let without_leader = test_state_with(ConfigImpl {
+                data_dir: "/data".to_string(),
+                cluster: vec![
+                    crate::config::default_config().server_url(),
+                    LEADER.to_string(),
+                ],
+                ..crate::config::default_config()
+            })
+            .await;
+            let on_leader = leader(0).await;
+
+            // WHEN
+            let without_leader = resync(&without_leader).await.unwrap_err();
+            let on_leader = resync(&on_leader).await.unwrap_err();
+
+            // THEN
+            assert_eq!(
+                without_leader.description,
+                "per-DB resync: no leader available"
             );
-            assert_eq!(platform.fs.read_to_string(FILE).unwrap(), "ab");
+            assert_eq!(
+                on_leader.description,
+                "per-DB resync: this node is the leader"
+            );
         }
 
         #[tokio::test]
-        async fn write_stream_should_fail_on_a_write_error() {
-            // GIVEN: a file that cannot be written
-            let platform = test_platform();
-            let file = platform.fs.open_write(FILE).unwrap();
-            platform
+        async fn resync_single_db_not_found_on_the_leader_should_remove_the_local_db() {
+            // GIVEN
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, RequestOutput::status(404));
+
+            // WHEN
+            resync(&follower).await.unwrap();
+
+            // THEN
+            assert!(follower.db_pool.db_size("admin", "db").await.is_err());
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_not_found_on_the_leader_or_locally_should_succeed() {
+            // GIVEN
+            let follower = follower().await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, RequestOutput::status(404));
+
+            // WHEN
+            let result = resync(&follower).await;
+
+            // THEN
+            assert!(result.is_ok());
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_not_found_on_the_leader_failing_removal_should_fail() {
+            // GIVEN
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, RequestOutput::status(404));
+            follower
+                .platform
                 .fs
-                .set_io_error(FsOp::Write, FILE, ErrorKind::Other);
+                .set_io_error(FsOp::Remove, "", ErrorKind::Other);
 
-            // WHEN: a stream is written to it
-            let result = write_stream(file, chunks(vec![Ok(b"ab")]), "test").await;
+            // WHEN
+            let result = resync(&follower).await;
 
-            // THEN: the error is reported
+            // THEN
             assert!(result.is_err());
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_failing_download_should_fail_and_keep_the_db() {
+            for fail in [
+                |request: &agplatform::TestRequest| {
+                    request.set_response(DB_SNAPSHOT, RequestOutput::status(503).body("busy"))
+                },
+                |request: &agplatform::TestRequest| {
+                    request.set_transport_error(DB_SNAPSHOT, TransportErrorKind::Connect)
+                },
+            ] {
+                // GIVEN
+                let follower = follower().await;
+                add_db(&follower, 1).await;
+                fail(&follower.platform.request);
+
+                // WHEN
+                let error = resync(&follower).await.unwrap_err();
+
+                // THEN
+                assert!(
+                    error.description.starts_with("per-DB resync download "),
+                    "{}",
+                    error.description
+                );
+                assert_eq!(node_count(&follower).await, 1);
+                assert!(
+                    !follower
+                        .platform
+                        .fs
+                        .exists("/data.resync/admin/db")
+                        .unwrap()
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_failing_temp_dir_should_fail() {
+            for op in [FsOp::Metadata, FsOp::Remove, FsOp::CreateDir] {
+                // GIVEN: a leftover temp dir that cannot be replaced
+                let follower = follower().await;
+                add_db(&follower, 1).await;
+                let fs = &follower.platform.fs;
+                fs.create_dir_all("/data.resync/admin/db").unwrap();
+                fs.write("/data.resync/admin/db/data.bin", "old").unwrap();
+                fs.set_io_error(op, "/data.resync", ErrorKind::Other);
+
+                // WHEN
+                let result = resync(&follower).await;
+
+                // THEN
+                assert!(result.is_err(), "{op:?}");
+                assert!(follower.platform.request.calls().is_empty(), "{op:?}");
+                assert_eq!(node_count(&follower).await, 1, "{op:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_unusable_snapshot_should_fail_and_keep_the_db() {
+            let leader = leader(2).await;
+            let mut corrupt = db_snapshot(&leader).await;
+            *corrupt.body.last_mut().unwrap() ^= 0xff;
+            let server_db = server_db_snapshot(&leader).await;
+
+            for (snapshot, error) in [
+                (corrupt, "CRC64 mismatch"),
+                (server_db, "snapshot missing main DB file"),
+            ] {
+                // GIVEN
+                let follower = follower().await;
+                add_db(&follower, 1).await;
+                follower
+                    .platform
+                    .request
+                    .set_response(DB_SNAPSHOT, snapshot);
+
+                // WHEN
+                let result = resync(&follower).await;
+
+                // THEN
+                let description = result.unwrap_err().description;
+                assert!(description.contains(error), "{description}");
+                assert_eq!(node_count(&follower).await, 1);
+                assert!(
+                    !follower
+                        .platform
+                        .fs
+                        .exists("/data.resync/admin/db")
+                        .unwrap()
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_failing_temp_file_should_fail() {
+            // GIVEN
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
+            follower.platform.fs.set_io_error(
+                FsOp::Open,
+                "/data.resync/admin/db/data.bin",
+                ErrorKind::Other,
+            );
+
+            // WHEN
+            let result = resync(&follower).await;
+
+            // THEN
+            assert!(result.is_err());
+            assert_eq!(node_count(&follower).await, 1);
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_server_db_should_replace_the_server_db() {
+            // GIVEN
+            let follower = follower().await;
+            let leader = leader(0).await;
+            follower
+                .platform
+                .request
+                .set_response(SERVER_DB_SNAPSHOT, server_db_snapshot(&leader).await);
+
+            // WHEN
+            resync_single_db(
+                &follower.cluster,
+                &follower.config,
+                RESYNC_SERVER_DB_OWNER,
+                RESYNC_SERVER_DB_NAME,
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            let dbs = follower.server_db.dbs().await.unwrap();
+            assert_eq!(dbs.len(), 1);
+            assert_eq!(dbs[0].db, "db");
+            assert!(
+                !follower
+                    .platform
+                    .fs
+                    .exists("/data.resync_server_db")
+                    .unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_server_db_snapshot_without_a_server_db_should_fail() {
+            // GIVEN
+            let follower = follower().await;
+            let leader = leader(0).await;
+            follower
+                .platform
+                .request
+                .set_response(SERVER_DB_SNAPSHOT, db_snapshot(&leader).await);
+
+            // WHEN
+            let error = resync_single_db(
+                &follower.cluster,
+                &follower.config,
+                RESYNC_SERVER_DB_OWNER,
+                RESYNC_SERVER_DB_NAME,
+            )
+            .await
+            .unwrap_err();
+
+            // THEN
+            assert!(
+                error
+                    .description
+                    .contains("server_db not found in snapshot")
+            );
+            assert!(follower.server_db.dbs().await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn resync_single_db_server_db_not_found_on_the_leader_should_fail() {
+            // GIVEN
+            let follower = follower().await;
+            follower
+                .platform
+                .request
+                .set_response(SERVER_DB_SNAPSHOT, RequestOutput::status(404));
+
+            // WHEN
+            let error = resync_single_db(
+                &follower.cluster,
+                &follower.config,
+                RESYNC_SERVER_DB_OWNER,
+                RESYNC_SERVER_DB_NAME,
+            )
+            .await
+            .unwrap_err();
+
+            // THEN
+            assert!(error.description.contains("returned 404"));
+        }
+    }
+
+    mod resync_from_leader {
+        use super::*;
+        use crate::resync::test_cluster::*;
+
+        async fn resync(node: &Node, force_snapshot: bool) -> ResyncResult {
+            resync_from_leader(&node.cluster, &node.config, force_snapshot).await
+        }
+
+        async fn commit(node: &Node) -> u64 {
+            node.cluster.raft.read().await.storage.commit
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_should_catch_up_the_logs_of_the_leader() {
+            // GIVEN
+            let follower = follower().await;
+            let leader = leader(0).await;
+            follower
+                .platform
+                .request
+                .set_response(LOGS, logs(&leader, 0).await);
+
+            // WHEN
+            resync(&follower, false).await.unwrap();
+
+            // THEN
+            assert_eq!(commit(&follower).await, commit(&leader).await);
+            assert!(!follower.cluster.resync.load(Ordering::Relaxed));
+            assert_eq!(follower.platform.request.calls().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_uncommitted_logs_should_append_without_committing() {
+            // GIVEN
+            let follower = follower().await;
+            let leader = leader(2).await;
+            let mut uncommitted = logs(&leader, 0).await;
+            uncommitted.body[8..16].copy_from_slice(&0_u64.to_le_bytes());
+            follower.platform.request.set_response(LOGS, uncommitted);
+
+            // WHEN
+            resync(&follower, false).await.unwrap();
+
+            // THEN
+            let raft = follower.cluster.raft.read().await;
+            assert_eq!(raft.storage.commit, 0);
+            assert_eq!(
+                raft.storage.log_index(),
+                leader.cluster.raft.read().await.storage.log_index()
+            );
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failing_catch_up_should_fall_back_to_a_snapshot() {
+            let leader = leader(2).await;
+            let mut truncated = logs(&leader, 0).await;
+            truncated.body.pop();
+            let mut commit_ahead = logs(&leader, 0).await;
+            commit_ahead.body[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+
+            for failure in [
+                RequestOutput::status(404).body("no entries available"),
+                truncated,
+                commit_ahead,
+            ] {
+                // GIVEN
+                let follower = follower().await;
+                follower.platform.request.set_response(LOGS, failure);
+                follower
+                    .platform
+                    .request
+                    .set_response(SNAPSHOT, snapshot(&leader).await);
+
+                // WHEN
+                resync(&follower, false).await.unwrap();
+
+                // THEN
+                let calls = follower.platform.request.calls();
+                assert!(calls[0].starts_with(LOGS), "{calls:?}");
+                assert_eq!(calls[1], SNAPSHOT);
+                assert_eq!(calls.len(), 2);
+                assert_eq!(node_count(&follower).await, 2);
+                assert_eq!(commit(&follower).await, commit(&leader).await);
+                assert!(!follower.cluster.resync.load(Ordering::Relaxed));
+            }
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_with_a_partial_download_should_resume_it() {
+            // GIVEN: the first half of the snapshot of the leader downloaded
+            let follower = follower().await;
+            let leader = leader(2).await;
+            let whole = snapshot(&leader).await;
+            let id = whole.headers["x-snapshot-id"].to_str().unwrap().to_string();
+            let half = whole.body.len() / 2;
+            let fs = &follower.platform.fs;
+            fs.create_dir_all("/data.snapshot_partial").unwrap();
+            fs.write("/data.snapshot_partial/data.bin", &whole.body[..half])
+                .unwrap();
+            fs.write("/data.snapshot_partial/.id", &id).unwrap();
+            follower.platform.request.set_response(
+                SNAPSHOT,
+                RequestOutput {
+                    headers: whole.headers.clone(),
+                    ..RequestOutput::status(206).body(whole.body[half..].to_vec())
+                },
+            );
+
+            // WHEN
+            resync(&follower, true).await.unwrap();
+
+            // THEN: only the rest was asked for
+            let call = &follower.platform.request.call_details()[0];
+            assert_eq!(call.headers["range"], format!("bytes={half}-").as_str());
+            assert_eq!(call.headers["x-snapshot-resume-id"], id.as_str());
+            assert_eq!(node_count(&follower).await, 2);
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failed_extraction_should_drop_the_partial() {
+            // GIVEN
+            let follower = follower().await;
+            let leader = leader(2).await;
+            let good = snapshot(&leader).await;
+            let mut corrupt = good.clone();
+            *corrupt.body.last_mut().unwrap() ^= 0xff;
+            follower.platform.request.set_response(SNAPSHOT, corrupt);
+
+            // WHEN
+            let error = resync(&follower, true).await.unwrap_err();
+
+            // THEN
+            assert!(error.description.contains("CRC64 mismatch"));
+            let fs = &follower.platform.fs;
+            assert!(!fs.exists("/data.snapshot_partial").unwrap());
+            assert!(!fs.exists("/data.snapshot_install").unwrap());
+            assert!(!follower.cluster.resync.load(Ordering::Relaxed));
+
+            // AND
+            follower.platform.request.set_response(SNAPSHOT, good);
+            resync(&follower, true).await.unwrap();
+            let calls = follower.platform.request.call_details();
+            assert!(calls[1].headers.get("range").is_none());
+            assert_eq!(node_count(&follower).await, 2);
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failing_log_storage_should_fall_back_and_retry() {
+            let leader = leader(0).await;
+            let entries = logs(&leader, 0).await;
+            let mut before = 0;
+
+            loop {
+                // GIVEN: the cluster log fails at its write
+                let follower = follower().await;
+                follower
+                    .platform
+                    .request
+                    .set_response(LOGS, entries.clone());
+                follower.platform.fs.set_io_errors(
+                    FsOp::Write,
+                    "/data/agdb_server.log",
+                    (0..before).map(|_| None).chain([Some(ErrorKind::Other)]),
+                );
+
+                // WHEN
+                let result = resync(&follower, false).await;
+
+                // THEN: a failed catch-up falls back to a snapshot, none here
+                if result.is_ok() {
+                    assert_eq!(commit(&follower).await, commit(&leader).await);
+                    break;
+                }
+                assert_eq!(follower.platform.request.calls().len(), 2, "{before}");
+                before += 1;
+                assert!(before < 1000, "never succeeded");
+            }
+
+            assert!(before > 1);
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failing_download_should_fail() {
+            // GIVEN
+            let follower = follower().await;
+            follower
+                .platform
+                .request
+                .set_response(SNAPSHOT, RequestOutput::status(503).body("resyncing"));
+
+            // WHEN
+            let error = resync(&follower, true).await.unwrap_err();
+
+            // THEN
+            assert_eq!(
+                error.description,
+                "snapshot request returned 503: resyncing"
+            );
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failing_partial_dir_should_fail() {
+            // GIVEN
+            let follower = follower().await;
+            follower.platform.fs.set_io_error(
+                FsOp::CreateDir,
+                "/data.snapshot_partial",
+                ErrorKind::Other,
+            );
+
+            // WHEN
+            let result = resync(&follower, true).await;
+
+            // THEN
+            assert!(result.is_err());
+            assert!(follower.platform.request.calls().is_empty());
         }
     }
 

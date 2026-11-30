@@ -8,8 +8,10 @@ use crate::server_db::ServerDb;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
+use crate::utilities::copy_durable;
 use crate::utilities::finish_swap_entries;
 use crate::utilities::now_secs;
+use crate::utilities::remove_file_durable;
 use crate::utilities::remove_file_if_exists;
 use crate::utilities::swap_entries;
 use crate::utilities::swap_marker;
@@ -569,47 +571,49 @@ impl<P: ServerPlatform> DbPool<P> {
         install_dir: &Path,
         config: &Config,
     ) -> ServerResult {
-        match self.delete_db(owner, db).await {
-            Ok(_) => {}
-            Err(e) if e.status == StatusCode::NOT_FOUND => {}
-            Err(e) => return Err(e),
-        }
-
+        let fs = self.fs();
         let data_dir = Path::new(&config.data_dir);
-        let db_src = install_dir.join(owner).join(db);
+        let installed = |path: &Path| install_dir.join(path.strip_prefix(data_dir).unwrap_or(path));
         let db_dst = db_file(owner, db, config);
+        let db_src = installed(&db_dst);
+        let has_main = fs.exists(&db_src)?;
 
-        db_dst
-            .parent()
-            .map(|parent| self.fs().create_dir_all(parent))
-            .transpose()?;
-
-        if self.fs().exists(&db_src)? {
-            self.fs().copy(&db_src, &db_dst)?;
-        } else if db_type != DbKind::Memory {
+        if !has_main && db_type != DbKind::Memory {
             return Err(ServerError::from(format!(
                 "resync_db: snapshot missing main DB file for {owner}/{db}"
             )));
         }
 
-        let installed = |path: &Path| install_dir.join(path.strip_prefix(data_dir).unwrap_or(path));
+        self.pool.write().await.remove(&DbName::new(owner, db));
+        self.finish_db_swap(owner, db)?;
+        let temp = db_swap_dir(owner, config).join(format!("{db}.resync"));
+        fs.create_dir_all(db_swap_dir(owner, config))?;
+
+        // WHY: every file is replaced durably on its own, the leader repeats the resync until one succeeds.
+        let backup = db_backup_file(owner, db, config);
+        let backup_src = installed(&backup);
+        if fs
+            .metadata(&backup_src)
+            .is_ok_and(|m| m.file_type.is_file())
+        {
+            copy_durable(fs, &backup_src, &backup, &temp)?;
+        } else {
+            remove_file_durable(fs, &backup)?;
+        }
 
         for dst_path in [
-            db_backup_file(owner, db, config),
             db_audit_legacy_file(owner, db, config),
             db_backup_audit_legacy_file(owner, db, config),
         ] {
             let src_path = installed(&dst_path);
-            if self
-                .fs()
-                .metadata(&src_path)
-                .is_ok_and(|m| m.file_type.is_file())
-            {
+            if fs.metadata(&src_path).is_ok_and(|m| m.file_type.is_file()) {
                 dst_path
                     .parent()
-                    .map(|parent| self.fs().create_dir_all(parent))
+                    .map(|parent| fs.create_dir_all(parent))
                     .transpose()?;
-                self.fs().copy(&src_path, &dst_path)?;
+                fs.copy(&src_path, &dst_path)?;
+            } else {
+                remove_file_if_exists(fs, &dst_path)?;
             }
         }
 
@@ -617,7 +621,15 @@ impl<P: ServerPlatform> DbPool<P> {
             db_audit_dir(owner, db, config),
             db_backup_audit_dir(owner, db, config),
         ] {
-            audit::sync(self.fs(), &installed(&dst_path), &dst_path)?;
+            audit::sync(fs, &installed(&dst_path), &dst_path)?;
+        }
+
+        // WHY: the write ahead log of the old file would be rolled back into the new one.
+        remove_file_durable(fs, &db_file(owner, &format!(".{db}"), config))?;
+        if has_main {
+            copy_durable(fs, &db_src, &db_dst, &temp)?;
+        } else {
+            remove_file_durable(fs, &db_dst)?;
         }
 
         self.migrate_audit(owner, db)?;
@@ -630,7 +642,7 @@ impl<P: ServerPlatform> DbPool<P> {
             self.config.storage,
         )?;
         if db_type == DbKind::Memory {
-            remove_file_if_exists(self.fs(), &db_dst)?;
+            remove_file_if_exists(fs, &db_dst)?;
         }
         self.pool.write().await.insert(db_name, user_db);
         Ok(())
@@ -2976,6 +2988,76 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn resync_db_should_leave_the_old_or_new_db_after_a_failure_or_crash_at_every_call()
+             {
+                for (op, entries_durable) in
+                    ALL_OPS.into_iter().flat_map(|op| [(op, false), (op, true)])
+                {
+                    let mut before = 0;
+                    loop {
+                        // GIVEN: a db with 1 node and a snapshot with 2
+                        let pool = fake();
+                        pool.add_db("alice", "db", DbKind::Mapped).await.unwrap();
+                        pool.exec_mut("alice", "db", "admin", insert_node())
+                            .await
+                            .unwrap();
+                        put_db(
+                            fs(&pool),
+                            &Path::new("/install").join("alice").join("db"),
+                            2,
+                        );
+                        fs(&pool).sync();
+                        fs(&pool).set_entries_durable(entries_durable);
+                        fs(&pool).set_io_errors(
+                            op,
+                            "",
+                            (0..before).map(|_| None).chain([Some(Kind::Other)]),
+                        );
+
+                        // WHEN: the resync fails there and the system crashes
+                        let result = pool
+                            .resync_db(
+                                "alice",
+                                "db",
+                                DbKind::Mapped,
+                                Path::new("/install"),
+                                &pool.config.clone(),
+                            )
+                            .await;
+                        let platform = pool.platform.clone();
+                        drop(pool);
+                        platform.fs.crash();
+                        platform.fs.clear_faults();
+
+                        // THEN: the db opens with exactly the old or the new content
+                        let name = format!("{op:?} {before} entries durable: {entries_durable}");
+                        let db = UserDb::new(
+                            &platform,
+                            db_file("alice", "db", &config(data_dir()))
+                                .to_string_lossy()
+                                .as_ref(),
+                            DbKind::Mapped,
+                            agdb::StorageConfig::default(),
+                        )
+                        .unwrap();
+                        let nodes =
+                            db.0.exec(QueryBuilder::select().node_count().query())
+                                .unwrap()
+                                .result;
+                        assert!(nodes == 1 || nodes == 2, "{name}: {nodes} nodes");
+
+                        if result.is_ok() {
+                            assert_eq!(nodes, 2, "{name}");
+                            break;
+                        }
+
+                        before += 1;
+                        assert!(before < 1000, "{name}: never succeeded");
+                    }
+                }
+            }
+
+            #[tokio::test]
             async fn resync_db_missing_main_file_should_fail_for_a_file_db() {
                 let pool = fake();
 
@@ -2991,6 +3073,27 @@ mod tests {
                     .unwrap_err();
 
                 assert!(error.description.contains("snapshot missing main DB file"));
+            }
+
+            #[tokio::test]
+            async fn resync_db_missing_main_file_should_keep_the_local_db() {
+                let pool = fake();
+                pool.add_db("alice", "db", DbKind::File).await.unwrap();
+                pool.exec_mut("alice", "db", "admin", insert_node())
+                    .await
+                    .unwrap();
+
+                pool.resync_db(
+                    "alice",
+                    "db",
+                    DbKind::File,
+                    Path::new("/install"),
+                    &pool.config.clone(),
+                )
+                .await
+                .unwrap_err();
+
+                assert_eq!(count(&pool, "alice", "db").await, 1);
             }
 
             #[tokio::test]

@@ -1307,11 +1307,8 @@ impl<P: ServerPlatform> ClusterStorage<P> {
     /// Remove failed indices that map to the given resync target (owner, db).
     /// Called after a successful per-DB resync to prevent re-detection.
     pub(crate) async fn clear_resolved_indices(&self, owner: &str, db: &str) {
-        let indices: Vec<u64> = self
-            .failed_indices
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        // WHY: the request already drained them from memory, only the persisted markers still name them.
+        let indices = self.cluster_log.failed_indices().await.unwrap_or_default();
         let mut to_remove = Vec::new();
 
         for idx in &indices {

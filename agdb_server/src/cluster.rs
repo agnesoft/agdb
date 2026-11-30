@@ -314,7 +314,10 @@ impl<P: ServerPlatform> ClusterNodeImpl<P> {
                             "[{local_index}] Forward to leader failed to connect (attempt {attempt}/{FORWARD_CONNECT_ATTEMPTS}): {}",
                             error_chain(&e)
                         );
-                        tokio::time::sleep(FORWARD_CONNECT_BACKOFF * attempt).await;
+                        self.platform
+                            .clock()
+                            .sleep(FORWARD_CONNECT_BACKOFF * attempt)
+                            .await;
                         attempt += 1;
                     } else if connect {
                         return Err(Self::error_response(
@@ -710,7 +713,11 @@ async fn start_cluster<P: ServerPlatform>(
                     });
             }
         } else {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            cluster
+                .platform
+                .clock()
+                .sleep(Duration::from_millis(10))
+                .await;
         }
     }
 

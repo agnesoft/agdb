@@ -3,14 +3,12 @@ use crate::server_error::ServerResult;
 use agdb::AgdbSerialize;
 use agdb::DbId;
 use agdb::DbSerialize;
+use agplatform::Clock;
 use axum::http::StatusCode;
-#[cfg(test)]
-use clock::Instant;
 use serde::Deserialize;
 use serde::Serialize;
 use std::marker::PhantomData;
 use std::time::Duration;
-#[cfg(not(test))]
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,8 +193,9 @@ pub(crate) trait Storage<T, N> {
     fn abandon_pending(&mut self);
 }
 
-pub(crate) struct Cluster<T, N, S: Storage<T, N>> {
+pub(crate) struct Cluster<T, N, S: Storage<T, N>, C: Clock> {
     pub(crate) storage: S,
+    clock: C,
     nodes: Vec<Node>,
     state: ClusterState,
     hash: u64,
@@ -226,8 +225,10 @@ pub(crate) struct ClusterSettings {
     pub(crate) in_flight_timeout: Duration,
 }
 
-impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
-    pub(crate) fn new(storage: S, settings: ClusterSettings) -> Self {
+impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C> {
+    pub(crate) fn new(storage: S, settings: ClusterSettings, clock: C) -> Self {
+        let now = clock.instant();
+
         Self {
             state: if settings.size == 1 {
                 ClusterState::Leader
@@ -252,7 +253,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                     } else {
                         0
                     },
-                    timer: Instant::now(),
+                    timer: now,
                     voted: i == settings.index,
                     append_failures: 0,
                     force_resync: false,
@@ -263,7 +264,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                     resynced_through: 0,
                     resync_floor: 0,
                     resync_retry: None,
-                    heard: Instant::now(),
+                    heard: now,
                 })
                 .collect(),
             hash: settings.hash,
@@ -287,6 +288,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
             in_flight_timeout: settings.in_flight_timeout,
             needs_resync: false,
             storage,
+            clock,
             phantom_data: PhantomData {},
         }
     }
@@ -335,7 +337,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
             })
             .collect();
         requests.iter().for_each(|request| {
-            self.node_mut(request.target).in_flight = Some(Instant::now());
+            self.node_mut(request.target).in_flight = Some(self.clock.instant());
         });
 
         if self.size == 1 {
@@ -394,20 +396,20 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
             return Some(requests);
         } else {
             if let ClusterState::Election = self.state
-                && self.local().timer.elapsed() >= self.election_timeout
+                && self.clock.instant().duration_since(self.local().timer) >= self.election_timeout
             {
                 let requests = self.pre_election();
-                self.local_mut().timer = Instant::now();
+                self.local_mut().timer = self.clock.instant();
                 self.election_timeout = self.heartbeat_timeout;
                 return Some(requests);
             }
 
             // WHY: re-arming an election that waits longer than the term timeout keeps it from ever starting.
             if !matches!(self.state, ClusterState::Election)
-                && self.local().timer.elapsed() > self.term_timeout
+                && self.clock.instant().duration_since(self.local().timer) > self.term_timeout
             {
                 self.state = ClusterState::Election;
-                self.local_mut().timer = Instant::now();
+                self.local_mut().timer = self.clock.instant();
                 self.election_timeout = self.first_election_timeout;
             }
         }
@@ -426,7 +428,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
         };
 
         if !matches!(request.data, RequestType::PreVote) {
-            self.local_mut().timer = Instant::now();
+            self.local_mut().timer = self.clock.instant();
         }
 
         let mut response = match response {
@@ -484,6 +486,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
         if let Leader = self.state
             && matches!(request.data, Heartbeat | Append(_))
         {
+            let now = self.clock.instant();
             let node = self.node_mut(request.target);
             node.in_flight = None;
 
@@ -492,7 +495,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                 response.result,
                 Unreachable | ResponseType::ClusterMismatch(_)
             ) {
-                node.heard = Instant::now();
+                node.heard = now;
             }
         }
 
@@ -551,7 +554,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                 let resynced_through = node.resynced_through;
                 let backing_off = node
                     .resync_retry
-                    .is_some_and(|at| at.elapsed() < self.term_timeout);
+                    .is_some_and(|at| self.clock.instant().duration_since(at) < self.term_timeout);
                 // WHY: a failure already handed to a resync is not forced again on every heartbeat.
                 let need_force = !backing_off
                     && leader_failed.iter().any(|&idx| {
@@ -601,10 +604,11 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
 
                 // WHY: an unanswered resync is retried, but only after a term timeout.
                 if matches!(request.data, Resync) && !matches!(response.result, OK) {
+                    let now = self.clock.instant();
                     let node = self.node_mut(request.target);
                     node.resynced_through = 0;
                     node.exec_reconciled = node.exec_reconciled.min(node.resync_floor);
-                    node.resync_retry = Some(Instant::now());
+                    node.resync_retry = Some(now);
                 }
                 Ok(None)
             }
@@ -626,7 +630,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                     self.abandon_leadership();
                     self.term = remote_term;
                     self.state = ClusterState::Election;
-                    self.local_mut().timer = Instant::now();
+                    self.local_mut().timer = self.clock.instant();
                     self.election_timeout = self.first_election_timeout;
                 }
                 Ok(None)
@@ -797,8 +801,9 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
         }
         request.data = RequestType::Append(logs);
 
+        let now = self.clock.instant();
         let node = self.node_mut(target);
-        node.timer = Instant::now();
+        node.timer = now;
         node.in_flight = Some(node.timer);
         let resync_dbs = std::mem::take(&mut node.pending_resync_dbs);
         let force_resync = node.force_resync;
@@ -889,7 +894,9 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                     requested: None,
                 }),
             )),
-            ClusterState::Follower(leader) if self.local().timer.elapsed() <= self.term_timeout => {
+            ClusterState::Follower(leader)
+                if self.clock.instant().duration_since(self.local().timer) <= self.term_timeout =>
+            {
                 Err(Response::new(
                     request.index,
                     ResponseType::LeaderMismatch(MismatchedValues {
@@ -912,7 +919,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
         let quorum = self.size / 2;
 
         if votes > quorum {
-            self.local_mut().timer = Instant::now();
+            self.local_mut().timer = self.clock.instant();
 
             return match self.election().await {
                 Ok(requests) => Some(requests),
@@ -1063,7 +1070,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
             .filter(|node| {
                 self.index != node.index
                     && !self.is_in_flight(node)
-                    && node.timer.elapsed() > self.heartbeat_timeout
+                    && self.clock.instant().duration_since(node.timer) > self.heartbeat_timeout
             })
             .map(|node| node.index)
             .collect();
@@ -1107,7 +1114,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
         let force_resync = node.force_resync;
         let exec_reconciled = node.exec_reconciled;
         node.force_resync = false;
-        node.timer = Instant::now();
+        node.timer = self.clock.instant();
         node.in_flight = Some(node.timer);
 
         let mut requests = vec![Request {
@@ -1263,7 +1270,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
                     node.log_commit = 0;
                     node.resynced_through = 0;
                     node.resync_retry = None;
-                    node.heard = Instant::now();
+                    node.heard = self.clock.instant();
                 });
 
             // WHY: an entry of the new term is the only one that can commit the earlier-term entries.
@@ -1300,7 +1307,8 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
             .nodes
             .iter()
             .filter(|node| {
-                node.index == self.index || node.heard.elapsed() <= self.step_down_window()
+                node.index == self.index
+                    || self.clock.instant().duration_since(node.heard) <= self.step_down_window()
             })
             .count() as u64;
 
@@ -1313,7 +1321,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
 
         self.abandon_leadership();
         self.state = ClusterState::Election;
-        self.local_mut().timer = Instant::now();
+        self.local_mut().timer = self.clock.instant();
         self.election_timeout = self.first_election_timeout;
     }
 
@@ -1533,7 +1541,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>> Cluster<T, N, S> {
 
     fn is_in_flight(&self, node: &Node) -> bool {
         node.in_flight
-            .is_some_and(|sent| sent.elapsed() < self.in_flight_timeout)
+            .is_some_and(|sent| self.clock.instant().duration_since(sent) < self.in_flight_timeout)
     }
 
     fn node(&self, index: u64) -> &Node {
@@ -1590,34 +1598,9 @@ pub(crate) mod rule {
 }
 
 #[cfg(test)]
-pub(crate) mod clock {
-    use std::cell::Cell;
-    use std::time::Duration;
-
-    thread_local! {
-        static NOW: Cell<u64> = const { Cell::new(0) };
-    }
-
-    #[derive(Clone, Copy)]
-    pub(crate) struct Instant(u64);
-
-    impl Instant {
-        pub(crate) fn now() -> Self {
-            Self(NOW.get())
-        }
-
-        pub(crate) fn elapsed(&self) -> Duration {
-            Duration::from_nanos(NOW.get() - self.0)
-        }
-    }
-
-    pub(crate) fn advance(duration: Duration) {
-        NOW.set(NOW.get() + duration.as_nanos() as u64);
-    }
-}
-#[cfg(test)]
 mod tests {
     use super::*;
+    use agplatform::TestClock;
     use std::collections::BTreeMap;
     use std::future::Future;
     use std::task::Context;
@@ -1819,7 +1802,16 @@ mod tests {
         }
     }
 
-    type TestCluster = Cluster<u64, (), MemStorage>;
+    type TestCluster = Cluster<u64, (), MemStorage, TestClock>;
+
+    thread_local! {
+        // WHY: the nodes of a test or a simulation run share one time, which only the test moves.
+        static CLOCK: TestClock = TestClock::new();
+    }
+
+    fn clock() -> TestClock {
+        CLOCK.with(TestClock::clone)
+    }
 
     fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
@@ -1861,7 +1853,7 @@ mod tests {
     }
 
     fn node(index: u64, size: u64, storage: MemStorage) -> TestCluster {
-        Cluster::new(storage, settings(index, size))
+        Cluster::new(storage, settings(index, size), clock())
     }
 
     fn leader(index: u64, size: u64, term: u64, storage: MemStorage) -> TestCluster {
@@ -2303,6 +2295,7 @@ mod tests {
             let mut cluster = Cluster::new(
                 storage,
                 settings_with(i as u64, self.size, self.max_log_entries),
+                clock(),
             );
             cluster.max_append_size = self.append_budget;
             cluster
@@ -2369,7 +2362,7 @@ mod tests {
 
         fn tick(&mut self) {
             self.now_ms += 10;
-            clock::advance(ms(10));
+            clock().advance(ms(10));
 
             for i in 0..self.nodes.len() {
                 if self.nodes[i].up
@@ -3873,7 +3866,7 @@ mod tests {
             let mut leader = leader(0, 3, 1, full_log(1));
 
             for _ in 0..100 {
-                clock::advance(ms(100));
+                clock().advance(ms(100));
                 leader.process();
             }
 
@@ -3924,7 +3917,7 @@ mod tests {
                 cluster.node_mut(2).log_term = 1;
                 cluster.node_mut(3).log_index = 2;
                 cluster.node_mut(3).log_term = 1;
-                cluster.node_mut(3).in_flight = Some(Instant::now());
+                cluster.node_mut(3).in_flight = Some(clock().instant());
 
                 let requests = block_on(cluster.append(3, None)).unwrap();
 
@@ -4032,11 +4025,11 @@ mod tests {
             #[test]
             fn process_leader_should_heartbeat_only_when_due() {
                 let mut cluster = leader(0, 3, 1, full_log(1));
-                cluster.node_mut(1).in_flight = Some(Instant::now());
-                cluster.node_mut(2).in_flight = Some(Instant::now());
+                cluster.node_mut(1).in_flight = Some(clock().instant());
+                cluster.node_mut(2).in_flight = Some(clock().instant());
                 assert!(cluster.process().is_none());
 
-                clock::advance(ms(150));
+                clock().advance(ms(150));
                 cluster.node_mut(1).in_flight = None;
                 cluster.node_mut(2).in_flight = None;
                 let requests = cluster.process().unwrap();
@@ -4060,7 +4053,7 @@ mod tests {
             #[test]
             fn process_follower_should_fall_back_to_election_after_term_timeout() {
                 let mut cluster = follower(1, 3, 1, 0, MemStorage::default());
-                clock::advance(ms(301));
+                clock().advance(ms(301));
 
                 assert!(cluster.process().is_none());
                 assert!(matches!(cluster.state, ClusterState::Election));
@@ -4073,9 +4066,9 @@ mod tests {
                 let mut cluster = node(4, 5, MemStorage::default());
 
                 // WHEN
-                clock::advance(ms(310));
+                clock().advance(ms(310));
                 let early = cluster.process();
-                clock::advance(ms(90));
+                clock().advance(ms(90));
                 let due = cluster.process();
 
                 // THEN
@@ -4098,9 +4091,9 @@ mod tests {
                 let mut beyond = leader(0, 3, 1, full_log(1));
 
                 // WHEN
-                clock::advance(ms(900));
+                clock().advance(ms(900));
                 at_the_boundary.process();
-                clock::advance(ms(1));
+                clock().advance(ms(1));
                 beyond.process();
 
                 // THEN
@@ -4117,9 +4110,9 @@ mod tests {
 
                 // WHEN
                 for _ in 0..10 {
-                    clock::advance(ms(600));
+                    clock().advance(ms(600));
                     cluster.process();
-                    cluster.node_mut(1).heard = Instant::now();
+                    cluster.node_mut(1).heard = clock().instant();
                 }
 
                 // THEN
@@ -4132,7 +4125,7 @@ mod tests {
                 cluster.storage.pending = vec![2];
 
                 for _ in 0..20 {
-                    clock::advance(ms(100));
+                    clock().advance(ms(100));
 
                     for request in cluster.process().unwrap_or_default() {
                         if request.target == 1 {
@@ -4151,7 +4144,7 @@ mod tests {
                 cluster.storage.pending = vec![2, 3];
 
                 for _ in 0..10 {
-                    clock::advance(ms(100));
+                    clock().advance(ms(100));
 
                     for request in cluster.process().unwrap_or_default() {
                         respond(&mut cluster, &request, &reply(ResponseType::Unreachable));
@@ -4168,7 +4161,7 @@ mod tests {
                 let mut cluster = leader(0, 3, 1, full_log(1));
 
                 for _ in 0..10 {
-                    clock::advance(ms(100));
+                    clock().advance(ms(100));
 
                     for request in cluster.process().unwrap_or_default() {
                         let answer = ResponseType::ClusterMismatch(MismatchedValues {
@@ -4187,7 +4180,7 @@ mod tests {
                 let mut cluster = leader(0, 5, 1, full_log(1));
 
                 for _ in 0..10 {
-                    clock::advance(ms(100));
+                    clock().advance(ms(100));
 
                     for request in cluster.process().unwrap_or_default() {
                         if request.target == 1 {
@@ -4201,7 +4194,7 @@ mod tests {
                 let mut cluster = leader(0, 5, 1, full_log(1));
 
                 for _ in 0..10 {
-                    clock::advance(ms(100));
+                    clock().advance(ms(100));
 
                     for request in cluster.process().unwrap_or_default() {
                         if request.target <= 2 {
@@ -4550,7 +4543,7 @@ mod tests {
                     ResponseType::LeaderMismatch(_)
                 ));
 
-                clock::advance(ms(400));
+                clock().advance(ms(400));
                 assert_eq!(
                     serve(&mut following, &pre_vote(2, 1, 2, (0, 0), 0)),
                     ResponseType::Ok
@@ -4851,7 +4844,7 @@ mod tests {
                 // WHEN
                 respond(&mut cluster, &sent, &report(vec![], 5));
                 let immediately = cluster.node(1).force_resync;
-                clock::advance(ms(301));
+                clock().advance(ms(301));
                 respond(&mut cluster, &sent, &report(vec![], 5));
 
                 // THEN
@@ -4892,7 +4885,7 @@ mod tests {
                 let mut cluster = node(0, 3, full_log(2));
                 cluster.node_mut(1).log_index = 2;
                 cluster.node_mut(1).log_term = 1;
-                cluster.node_mut(1).in_flight = Some(Instant::now());
+                cluster.node_mut(1).in_flight = Some(clock().instant());
                 let votes = block_on(cluster.election()).unwrap();
                 let ok = Response::new(1, ResponseType::Ok);
 
@@ -5343,11 +5336,11 @@ mod tests {
             #[test]
             fn heartbeat_should_resend_after_the_in_flight_timeout() {
                 let mut cluster = synced_leader();
-                clock::advance(ms(150));
+                clock().advance(ms(150));
                 assert!(!cluster.heartbeat().is_empty());
                 assert!(cluster.heartbeat().is_empty());
 
-                clock::advance(Duration::from_secs(3));
+                clock().advance(Duration::from_secs(3));
                 assert_eq!(cluster.heartbeat().len(), 2);
             }
         }

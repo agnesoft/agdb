@@ -1097,6 +1097,7 @@ mod tests {
         #[test]
         fn sync_should_copy_a_rewritten_day_of_the_same_size() {
             let p = platform();
+            p.clock.advance(std::time::Duration::from_secs(1));
             put(&p.fs, "/src", &[DAY_2020_01_01]);
             sync(&p.fs, Path::new("/src"), Path::new("/dst")).unwrap();
             p.fs.remove_file("/src/2020-01-01.log").unwrap();
@@ -1112,6 +1113,7 @@ mod tests {
         #[test]
         fn sync_should_replace_target_days_and_keep_other_files() {
             let p = platform();
+            p.clock.advance(std::time::Duration::from_secs(1));
             put(&p.fs, "/src", &[DAY_2020_01_01]);
             put(&p.fs, "/dst", &[DAY_2020_01_01 + 1, DAY_2020_01_02]);
             p.fs.set_modified("/dst/2020-01-01.log", SystemTime::UNIX_EPOCH)

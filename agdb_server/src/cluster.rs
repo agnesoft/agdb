@@ -23,6 +23,7 @@ use crate::server_state::ServerPlatform;
 use crate::wire;
 use agdb::DbId;
 use agdb::StableHash;
+use agplatform::Clock;
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
@@ -43,6 +44,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 use tokio::signal;
 use tokio::sync::RwLock;
 use tokio::sync::broadcast;
@@ -50,13 +52,14 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot::Sender;
 use tokio::sync::watch;
-use tokio::time::Instant;
 
 pub(crate) type Cluster<P = PlatformImpl> = Arc<ClusterImpl<P>>;
 
 type ClusterNode = Arc<ClusterNodeImpl>;
 type ResultNotifier = Sender<ServerResult<(u64, ClusterActionResult)>>;
 type ClusterResponseReceiver = UnboundedReceiver<(Request<ClusterAction>, Response)>;
+pub(crate) type Raft<P> =
+    raft::Cluster<ClusterAction, ResultNotifier, ClusterStorage<P>, <P as Platform>::Clock>;
 
 const FORWARD_CONNECT_ATTEMPTS: u32 = 3;
 const FORWARD_CONNECT_BACKOFF: Duration = Duration::from_millis(200);
@@ -93,7 +96,7 @@ pub(crate) struct PeerState {
 pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) index: usize,
     pub(crate) nodes: Vec<ClusterNode>,
-    pub(crate) raft: Arc<RwLock<raft::Cluster<ClusterAction, ResultNotifier, ClusterStorage<P>>>>,
+    pub(crate) raft: Arc<RwLock<Raft<P>>>,
     pub(crate) responses: Option<RwLock<ClusterResponseReceiver>>,
     pub(crate) resync: Arc<AtomicBool>,
     pub(crate) snapshot_in_flight: Arc<AtomicUsize>,
@@ -163,9 +166,9 @@ impl ClusterNodeImpl {
         *self.peer.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn record_peer_state(&self, response: &Response) {
+    fn record_peer_state(&self, response: &Response, now: Instant) {
         *self.peer.lock().unwrap_or_else(|e| e.into_inner()) = PeerState {
-            last_response: Some(Instant::now()),
+            last_response: Some(now),
             executed_index: response.executed_index,
             resync: response.result == raft::ResponseType::Resyncing,
         };
@@ -420,7 +423,11 @@ pub(crate) async fn new<P: ServerPlatform>(
         in_flight_timeout: CLUSTER_REQUEST_TIMEOUT * 2,
     };
     let executed = storage.executed.subscribe();
-    let raft = Arc::new(RwLock::new(raft::Cluster::new(storage, settings)));
+    let raft = Arc::new(RwLock::new(raft::Cluster::new(
+        storage,
+        settings,
+        db_pool.platform.clock().clone(),
+    )));
     let mut nodes = vec![];
     let client = reqwest_client(db_pool.platform.fs(), config)?;
 
@@ -471,12 +478,13 @@ async fn start_cluster<P: ServerPlatform>(
     for (node_index, node) in cluster.nodes.iter().enumerate() {
         let node = node.clone();
         let shutdown_signal = shutdown_signal.clone();
+        let clock = cluster.platform.clock().clone();
         tokio::spawn(async move {
             while !shutdown_signal.load(Ordering::Relaxed) {
                 if let Some(request) = node.requests_receiver.write().await.recv().await {
                     match node.send(&request).await {
                         Ok(response) => {
-                            node.record_peer_state(&response);
+                            node.record_peer_state(&response, clock.instant());
                             match node.responses.send((request, response)) {
                                 Ok(_) => {}
                                 Err(e) => crate::warn!(
@@ -555,7 +563,9 @@ async fn start_cluster<P: ServerPlatform>(
 
         if (cluster.raft.read().await.needs_resync() || is_poisoned)
             && !cluster.resync.load(Ordering::Relaxed)
-            && resync_retry_at.map(|t| Instant::now() >= t).unwrap_or(true)
+            && resync_retry_at
+                .map(|t| cluster.platform.clock().instant() >= t)
+                .unwrap_or(true)
         {
             if is_poisoned {
                 if panic_resync_done {
@@ -586,7 +596,8 @@ async fn start_cluster<P: ServerPlatform>(
                     }
                 }
                 Err(e) => {
-                    resync_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    resync_retry_at =
+                        Some(cluster.platform.clock().instant() + Duration::from_secs(5));
                     crate::error!("[{index}] Resync attempt failed: {}", e.description);
                 }
             }
@@ -1079,9 +1090,10 @@ impl<P: ServerPlatform> ExecContext<P> {
         let action_name = log.data.name();
         let log_index = log.index;
         let log_id = log.db_id.expect("log should have db_id");
-        let now = std::time::Instant::now();
+        let clock = self.db_pool.platform.clock();
+        let start = clock.instant();
         let result = log.data.exec(self.db.clone(), self.db_pool.clone()).await;
-        let duration_us = now.elapsed().as_micros();
+        let duration_us = clock.instant().duration_since(start).as_micros();
 
         let success = result.is_ok();
 

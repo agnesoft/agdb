@@ -24,8 +24,6 @@ use agdb_api::Queries;
 use agdb_api::QueryAudit;
 use agplatform::PlatformImpl;
 use std::sync::Arc;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 pub(crate) type UserStorage<P> = AnyStorageImpl<P>;
 
@@ -86,6 +84,7 @@ impl<P: ServerPlatform> UserDb<P> {
         &self,
         mut queries: Queries,
         username: &str,
+        timestamp: u64,
     ) -> ServerResult<(Vec<QueryResult>, Vec<QueryAudit>)> {
         self.0.transaction_mut(|t| {
             let mut audit = vec![];
@@ -94,7 +93,7 @@ impl<P: ServerPlatform> UserDb<P> {
             std::mem::swap(&mut queries.0, &mut qs);
 
             for q in qs {
-                let result = t_exec_mut(t, q, &results, &mut audit, username)?;
+                let result = t_exec_mut(t, q, &results, &mut audit, username, timestamp)?;
                 results.push(result);
             }
 
@@ -171,12 +170,9 @@ fn t_exec<P: ServerPlatform>(
     .map_err(|e| ServerError::new(ErrorCode::DbError.into(), &e.description))
 }
 
-fn audit_query(user: &str, audit: &mut Vec<QueryAudit>, query: QueryType) {
+fn audit_query(user: &str, audit: &mut Vec<QueryAudit>, query: QueryType, timestamp: u64) {
     audit.push(QueryAudit {
-        timestamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
+        timestamp,
         username: user.to_string(),
         query,
     });
@@ -188,6 +184,7 @@ fn t_exec_mut<P: ServerPlatform>(
     results: &[QueryResult],
     audit: &mut Vec<QueryAudit>,
     username: &str,
+    timestamp: u64,
 ) -> ServerResult<QueryResult> {
     let mut do_audit = false;
 
@@ -265,7 +262,7 @@ fn t_exec_mut<P: ServerPlatform>(
     };
 
     if do_audit {
-        audit_query(username, audit, q);
+        audit_query(username, audit, q, timestamp);
     }
 
     r.map_err(|e| ServerError::new(ErrorCode::DbError.into(), &e.description))

@@ -29,6 +29,7 @@ mod user_id;
 mod utilities;
 mod wire;
 
+use agplatform::Clock;
 use agplatform::Env;
 use agplatform::Platform;
 use server_error::ServerError;
@@ -53,7 +54,7 @@ async fn main() -> ServerResult {
         std::path::Path::new(&config.data_dir),
         None,
         0,
-        std::time::SystemTime::now(),
+        platform.clock().now(),
     );
 
     let (shutdown_sender, shutdown_receiver) = broadcast::channel::<()>(1);
@@ -74,7 +75,7 @@ async fn main() -> ServerResult {
     )?;
     let cluster_handle = cluster::start_with_shutdown(cluster, config.clone(), shutdown_receiver);
 
-    crate::info!("Process id: {}", std::process::id());
+    crate::info!("Process id: {}", platform.env().process_id());
     crate::info!("Log level: {}", config.log_level);
     crate::info!(
         "Data directory: {}",

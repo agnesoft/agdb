@@ -5,7 +5,7 @@
     agplatform
 </h1>
 <h3 align="center">
-    Env, fs, process and HTTP you can test.
+    Env, clock, fs, process and HTTP you can test.
 </h3>
 
 <p align="center">
@@ -32,8 +32,8 @@ The Agnesoft Platform (aka _agplatform_) is the environment, file system, proces
 
 ## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agnesoft logo">&nbsp;&nbsp;Key Features
 
-- One `Platform` for `Env`, `Fs`, `Process` and `Request`, swapped as a whole in tests.
-- In-memory doubles `TestEnv`, `TestFs`, `TestProcess` and `TestRequest`: deterministic, thread-safe, no I/O.
+- One `Platform` for `Env`, `Clock`, `Fs`, `Process` and `Request`, swapped as a whole in tests.
+- In-memory doubles `TestEnv`, `TestClock`, `TestFs`, `TestProcess` and `TestRequest`: deterministic, thread-safe, no I/O. The test clock moves only when the test moves it.
 - The real and the in-memory implementations run the same contract test cases, so the doubles behave like the real thing.
 - No sleeping in tests: retry delays and timeouts are recorded instead of waited for.
 - The platform owns its environment: changing variables or the current directory never touches the process, so tests run in parallel safely.
@@ -108,7 +108,7 @@ The test runs no `git` and writes no file. A run that fails (`CommandOutput::fai
 
 | Feature     | Default | Description                                                                                                              |
 | ----------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| env         | no      | Enables `Env`, `Platform` and `platform()`.                                                                              |
+| env         | no      | Enables `Env`, `Clock`, `Platform` and `platform()`.                                                                     |
 | fs          | no      | Enables `Fs` (+ `env`).                                                                                                  |
 | process     | no      | Enables `Process` and `CommandExt` (+ `env`, `interceptor`).                                                             |
 | request     | no      | Enables `Request` with the blocking [`reqwest`](https://github.com/seanmonstar/reqwest) client (+ `env`, `interceptor`). |
@@ -116,7 +116,7 @@ The test runs no `git` and writes no file. A run that fails (`CommandOutput::fai
 | native-tls  | no      | Enables the OS TLS for `request`.                                                                                        |
 | tokio       | no      | Enables `run_async`, `send_async` and the async `client()`.                                                              |
 | interceptor | no      | Enables `agplatform::interceptor` (pulled in by `process` and `request`).                                                |
-| testing     | no      | Enables `test_platform()`, `TestEnv`, `TestFs`, `TestProcess`, `TestRequest`, `TestDir` and `TestFile`.                  |
+| testing     | no      | Enables `test_platform()`, `TestEnv`, `TestClock`, `TestFs`, `TestProcess`, `TestRequest`, `TestDir` and `TestFile`.     |
 
 ```toml
 [dependencies]
@@ -131,12 +131,13 @@ agplatform = { version = "...", features = ["fs", "process", "request", "tls", "
 Snippets for the common tasks, free of setup. Each one assumes the code takes the platform (or one of its interfaces) as a parameter, returns `agplatform::Result`, and has these in scope:
 
 ```rust
-use agplatform::*; // the traits must be in scope: Env, Fs, Process, CommandExt, Request, ...
+use agplatform::*; // the traits must be in scope: Env, Clock, Fs, Process, CommandExt, Request, ...
 use std::process::Command;
 use std::time::Duration;
 
 let platform = agplatform::platform(); // tests: agplatform::test_platform::test_platform()
 let env = platform.env();
+let clock = platform.clock();
 let fs = platform.fs();
 let process = platform.process();
 let request = platform.request();
@@ -144,10 +145,10 @@ let request = platform.request();
 
 Rules of thumb:
 
-- Never call `std::env`, `std::fs`, `std::process` or `reqwest` sending directly. Go through the platform so that tests can swap in the in-memory doubles.
+- Never call `std::env`, `std::fs`, `std::process`, `SystemTime::now`, `Instant::now` or `reqwest` sending directly. Go through the platform so that tests can swap in the in-memory doubles.
 - Prefer taking the platform over the interfaces: `&impl Platform` or `&Arc<impl Platform>`.
 - Platforms are `Send + Sync`, and `Arc<P: Platform>` is a `Platform` too.
-- The interfaces are associated types (`P::Env`, `P::Fs`, `P::Process`, `P::Request`), so their types can be named, e.g. a handle kept in a struct: `<P::Fs as Fs>::WriteHandle`. The production platform is `PlatformImpl` (`platform()`).
+- The interfaces are associated types (`P::Env`, `P::Clock`, `P::Fs`, `P::Process`, `P::Request`), so their types can be named, e.g. a handle kept in a struct: `<P::Fs as Fs>::WriteHandle`. The production platform is `PlatformImpl` (`platform()`).
 - All errors are `agplatform::Error`. Check them with `error.kind()` (`ErrorKind::{Env, Fs, Process, Request, Other}`).
 - You can get the source error with convenience `Error::command_output()`, `Error::request_output()` when the respective interface calls fail to get the error output.
 
@@ -200,8 +201,25 @@ let previous: PathBuf = env.set_current_dir("sub/dir")?;        // relative to c
 let home: Option<PathBuf> = env.home_dir();                      // HOME / USERPROFILE, None if unset/empty
 let tmp: PathBuf = env.tmp_dir();
 let exe: &Path = env.current_exe();
+let pid: u32 = env.process_id();                                // TestEnv: 0, or with_process_id
 
 Err(agplatform::Error::env("HOME is not set"))?;                  // own Env error
+```
+
+### Clock
+
+The wall clock and the monotonic clock. A clock is a cheap handle, clones read the same time, so a state machine can keep its own `P::Clock`. Measure durations against another instant of the same clock, not with `Instant::elapsed`, which reads the OS clock. Timers (`sleep`, `timeout`, `interval`) stay with the async runtime; tokio's paused clock drives them in tests.
+
+```rust
+let now: SystemTime = clock.now();                               // can go backwards
+let start: Instant = clock.instant();                            // monotonic
+let elapsed: Duration = clock.instant().duration_since(start);
+
+// Tests: time moves only when the test moves it, a new clock is at UNIX_EPOCH
+let clock = TestClock::new();
+let platform = test_platform().with_clock(clock.clone());
+clock.advance(Duration::from_secs(30));                          // both clocks
+clock.set_now(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)); // wall clock only, also backwards
 ```
 
 ### Fs

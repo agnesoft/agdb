@@ -4,6 +4,8 @@ use agdb::QueryType;
 use agdb::StorageData;
 use agdb_api::DbUserRole;
 use agdb_api::Queries;
+use agplatform::Clock;
+use agplatform::Env;
 use agplatform::Fs;
 use agplatform::OpenWriteOptions;
 use agplatform::WriteFile;
@@ -11,8 +13,12 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static TIMESTAMP_CACHE: RefCell<(u64, String)> = const { RefCell::new((u64::MAX, String::new())) };
@@ -242,34 +248,31 @@ pub(crate) fn unquote(value: &str) -> &str {
     value.trim_start_matches('"').trim_end_matches('"')
 }
 
-pub(crate) fn unix_secs() -> ServerResult<u64> {
-    unix_secs_at(now())
+pub(crate) fn unix_secs(clock: &impl Clock) -> ServerResult<u64> {
+    Ok(clock.now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-#[cfg(not(test))]
-fn now() -> SystemTime {
-    SystemTime::now()
+/// A path in the temporary dir unique within this process (its id and a
+/// counter). A leftover of a dead process with the same id may exist.
+pub(crate) fn unique_temp_dir(env: &impl Env, prefix: &str) -> PathBuf {
+    env.tmp_dir().join(format!(
+        "{prefix}_{}_{}",
+        env.process_id(),
+        TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static CLOCK: std::cell::Cell<Option<SystemTime>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-fn now() -> SystemTime {
-    CLOCK.get().unwrap_or_else(SystemTime::now)
-}
-
-fn unix_secs_at(time: SystemTime) -> ServerResult<u64> {
-    Ok(time.duration_since(UNIX_EPOCH)?.as_secs())
-}
-
-pub(crate) fn timestamp() -> String {
-    let secs = SystemTime::now()
+/// The seconds since the Unix epoch, 0 for a clock before it.
+pub(crate) fn now_secs(clock: &impl Clock) -> u64 {
+    clock
+        .now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_secs()
+}
+
+pub(crate) fn timestamp(now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 
     TIMESTAMP_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -1120,39 +1123,85 @@ mod tests {
     mod unix_secs {
         use super::*;
 
+        use agplatform::TestClock;
+
         #[test]
         fn unix_secs_should_return_the_seconds_since_the_epoch() {
-            assert!(unix_secs().unwrap() > 1_600_000_000);
-        }
+            let clock = TestClock::new();
+            clock.advance(std::time::Duration::from_millis(7_900));
 
-        #[test]
-        fn unix_secs_clock_before_the_epoch_should_fail() {
-            CLOCK.set(Some(UNIX_EPOCH - std::time::Duration::from_secs(1)));
-
-            let result = unix_secs();
-            CLOCK.set(None);
-
-            result.unwrap_err();
-        }
-
-        #[test]
-        fn unix_secs_clock_set_should_return_its_seconds() {
-            CLOCK.set(Some(UNIX_EPOCH + std::time::Duration::from_secs(7)));
-
-            let result = unix_secs();
-            CLOCK.set(None);
-
-            assert_eq!(result.unwrap(), 7);
+            assert_eq!(unix_secs(&clock).unwrap(), 7);
         }
 
         #[test]
         fn unix_secs_at_epoch_should_be_zero() {
-            assert_eq!(unix_secs_at(UNIX_EPOCH).unwrap(), 0);
+            assert_eq!(unix_secs(&TestClock::new()).unwrap(), 0);
         }
 
         #[test]
-        fn unix_secs_at_before_the_epoch_should_fail() {
-            unix_secs_at(UNIX_EPOCH - std::time::Duration::from_secs(1)).unwrap_err();
+        fn unix_secs_clock_before_the_epoch_should_fail() {
+            let clock = TestClock::new();
+            clock.set_now(UNIX_EPOCH - std::time::Duration::from_secs(1));
+
+            unix_secs(&clock).unwrap_err();
+        }
+
+        #[test]
+        fn unix_secs_of_os_clock_should_be_after_2020() {
+            assert!(unix_secs(&agplatform::ClockImpl).unwrap() > 1_600_000_000);
+        }
+    }
+
+    mod unique_temp_dir {
+        use super::*;
+        use agplatform::TestEnv;
+
+        #[test]
+        fn unique_temp_dir_should_be_in_tmp_dir_with_process_id() {
+            let env = TestEnv::new()
+                .with_process_id(42)
+                .with_vars(vec![("TMPDIR", "/tmp")]);
+
+            let dir = unique_temp_dir(&env, "agdb_x");
+
+            assert_eq!(dir.parent(), Some(Path::new("/tmp")));
+            assert!(
+                dir.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("agdb_x_42_")
+            );
+        }
+
+        #[test]
+        fn unique_temp_dir_should_differ_on_each_call() {
+            let env = TestEnv::new();
+
+            let first = unique_temp_dir(&env, "agdb_x");
+            let second = unique_temp_dir(&env, "agdb_x");
+
+            assert_ne!(first, second);
+        }
+    }
+
+    mod now_secs {
+        use super::*;
+        use agplatform::TestClock;
+
+        #[test]
+        fn now_secs_should_return_the_seconds_since_the_epoch() {
+            let clock = TestClock::new();
+            clock.advance(std::time::Duration::from_millis(7_900));
+
+            assert_eq!(now_secs(&clock), 7);
+        }
+
+        #[test]
+        fn now_secs_clock_before_the_epoch_should_be_zero() {
+            let clock = TestClock::new();
+            clock.set_now(UNIX_EPOCH - std::time::Duration::from_secs(1));
+
+            assert_eq!(now_secs(&clock), 0);
         }
     }
 
@@ -1226,10 +1275,16 @@ mod tests {
 
         #[test]
         fn timestamp_should_be_utc_iso_8601() {
-            let ts = timestamp();
+            let ts = timestamp(UNIX_EPOCH + std::time::Duration::from_secs(86_400 + 3_661));
 
-            assert!(ts.ends_with('Z'));
-            assert_eq!(ts.len(), 20);
+            assert_eq!(ts, "1970-01-02T01:01:01Z");
+        }
+
+        #[test]
+        fn timestamp_before_the_epoch_should_be_epoch() {
+            let ts = timestamp(UNIX_EPOCH - std::time::Duration::from_secs(1));
+
+            assert_eq!(ts, "1970-01-01T00:00:00Z");
         }
     }
 

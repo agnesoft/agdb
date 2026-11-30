@@ -16,18 +16,18 @@ use crate::server_error::permission_denied;
 use crate::server_state::ServerPlatform;
 use crate::user_id::UserId;
 use crate::user_id::UserName;
+use crate::utilities::now_secs;
 use agdb_api::Dashboard;
 use agdb_api::DashboardConfig;
 use agdb_api::DashboardSummary;
 use agdb_api::DbUserRole;
+use agplatform::Platform;
 use axum::Json;
 use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 use utoipa::IntoParams;
 use utoipa::ToSchema;
 
@@ -79,13 +79,6 @@ pub(crate) fn validate_config(config: &str) -> ServerResult {
     Ok(())
 }
 
-pub(crate) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 pub(crate) fn dashboard_response(
     dashboard: ServerDashboard,
     role: DbUserRole,
@@ -122,7 +115,7 @@ pub(crate) async fn add_dashboard<P: ServerPlatform>(
             name,
             config,
             create: true,
-            updated: now(),
+            updated: now_secs(cluster.platform.clock()),
         })
         .await?;
     Ok(commit_index)
@@ -141,7 +134,7 @@ pub(crate) async fn save_dashboard<P: ServerPlatform>(
             name,
             config,
             create: false,
-            updated: now(),
+            updated: now_secs(cluster.platform.clock()),
         })
         .await?;
     Ok(commit_index)
@@ -165,7 +158,7 @@ pub(crate) async fn rename_dashboard<P: ServerPlatform>(
             owner,
             name,
             new_name,
-            updated: now(),
+            updated: now_secs(cluster.platform.clock()),
         })
         .await?;
     Ok(commit_index)

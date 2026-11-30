@@ -1,5 +1,6 @@
 #[cfg(any(feature = "process", feature = "request"))]
 mod gate;
+pub mod test_clock;
 pub mod test_env;
 #[cfg(feature = "fs")]
 pub mod test_fs;
@@ -9,6 +10,7 @@ pub mod test_process;
 pub mod test_request;
 
 use crate::Platform;
+use crate::TestClock;
 use crate::TestEnv;
 
 /// The root directory of a new [`TestEnv`], `TestFs` and `TestProcess`.
@@ -36,6 +38,7 @@ pub const ROOT: &str = "C:\\";
 /// do_something(&test_platform);
 /// ```
 pub struct TestPlatform {
+    pub clock: TestClock,
     pub env: TestEnv,
     #[cfg(feature = "fs")]
     pub fs: crate::TestFs,
@@ -77,10 +80,36 @@ impl TestPlatform {
         self
     }
 
+    /// Creates a test platform with the specified test clock, e.g. a clone
+    /// of one the test keeps to move the time. The file system takes the
+    /// times of its changes from it.
+    ///
+    /// See [`crate::TestClock`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::{Clock, Platform, TestClock};
+    /// use agplatform::test_platform::test_platform;
+    /// use std::time::{Duration, SystemTime};
+    ///
+    /// let clock = TestClock::new();
+    /// let test_platform = test_platform().with_clock(clock.clone());
+    /// clock.advance(Duration::from_secs(1));
+    /// assert_eq!(test_platform.clock().now(), SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+    /// ```
+    pub fn with_clock(mut self, clock: TestClock) -> Self {
+        #[cfg(feature = "fs")]
+        self.fs.set_clock(clock.clone());
+        self.clock = clock;
+        self
+    }
+
     /// Enabled by the `fs` feature flag.
     ///
     /// Creates a test platform with the specified test file system, whose
-    /// current directory is set to that of the environment.
+    /// current directory is set to that of the environment and whose
+    /// changes are timed by the clock.
     ///
     /// See [`crate::TestFs`].
     ///
@@ -96,6 +125,7 @@ impl TestPlatform {
     #[cfg(feature = "fs")]
     pub fn with_fs(mut self, mut fs: crate::TestFs) -> Self {
         fs.set_env(self.env.share());
+        fs.set_clock(self.clock.clone());
         self.fs = fs;
         self
     }
@@ -148,6 +178,7 @@ impl TestPlatform {
 }
 
 impl Platform for TestPlatform {
+    type Clock = TestClock;
     type Env = TestEnv;
     #[cfg(feature = "fs")]
     type Fs = crate::TestFs;
@@ -155,6 +186,23 @@ impl Platform for TestPlatform {
     type Process = crate::TestProcess;
     #[cfg(feature = "request")]
     type Request = crate::TestRequest;
+
+    /// Returns a reference to the test clock.
+    ///
+    /// See [`crate::Platform::clock`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::{Clock, Platform};
+    /// use agplatform::test_platform::test_platform;
+    ///
+    /// let platform = test_platform();
+    /// assert_eq!(platform.clock().now(), std::time::SystemTime::UNIX_EPOCH);
+    /// ```
+    fn clock(&self) -> &TestClock {
+        &self.clock
+    }
 
     /// Returns a reference to the test environment.
     ///
@@ -261,6 +309,7 @@ impl Default for TestPlatform {
 /// ```
 pub fn test_platform() -> TestPlatform {
     TestPlatform {
+        clock: TestClock::new(),
         env: TestEnv::new(),
         #[cfg(feature = "fs")]
         fs: crate::TestFs::new(),
@@ -270,6 +319,7 @@ pub fn test_platform() -> TestPlatform {
         request: crate::TestRequest::new(),
     }
     .with_env(TestEnv::new())
+    .with_clock(TestClock::new())
 }
 
 #[cfg(test)]
@@ -444,7 +494,21 @@ mod tests {
         #[cfg(feature = "fs")]
         mod with_fs {
             use super::*;
+            use crate::Clock;
             use crate::Fs;
+
+            #[test]
+            fn with_fs_should_time_changes_by_platform_clock() {
+                let platform = test_platform().with_fs(crate::TestFs::new());
+
+                platform.clock.advance(std::time::Duration::from_secs(3));
+                platform.fs().write("/a.txt", "a").unwrap();
+
+                assert_eq!(
+                    platform.fs().metadata("/a.txt").unwrap().modified,
+                    platform.clock().now()
+                );
+            }
 
             #[test]
             fn with_fs_should_set_custom_test_filesystem() {
@@ -481,6 +545,41 @@ mod tests {
             }
         }
 
+        mod with_clock {
+            use super::*;
+            use crate::Clock;
+
+            #[test]
+            fn with_clock_should_set_shared_test_clock() {
+                let clock = TestClock::new();
+                let platform = test_platform().with_clock(clock.clone());
+
+                clock.advance(std::time::Duration::from_secs(2));
+
+                assert_eq!(
+                    platform.clock().now(),
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2)
+                );
+            }
+
+            #[cfg(feature = "fs")]
+            #[test]
+            fn with_clock_should_time_fs_changes() {
+                use crate::Fs;
+
+                let clock = TestClock::new();
+                let platform = test_platform().with_clock(clock.clone());
+
+                clock.advance(std::time::Duration::from_secs(2));
+                platform.fs().write("/a.txt", "a").unwrap();
+
+                assert_eq!(
+                    platform.fs().metadata("/a.txt").unwrap().modified,
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2)
+                );
+            }
+        }
+
         mod default {
             use super::*;
 
@@ -495,6 +594,20 @@ mod tests {
 
         mod platform {
             use super::*;
+
+            mod clock {
+                use super::*;
+
+                #[test]
+                fn clock_should_be_shared_by_arc() {
+                    let clock = TestClock::new();
+
+                    crate::platform::tests::platform::clock::clock_should_be_shared_by_arc(
+                        test_platform().with_clock(clock.clone()),
+                        |d| clock.advance(d),
+                    );
+                }
+            }
 
             mod env {
                 use super::*;

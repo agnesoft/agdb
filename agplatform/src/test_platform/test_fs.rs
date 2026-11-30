@@ -23,9 +23,11 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
+use crate::Clock;
 use crate::Fs;
 use crate::ReadFile;
 use crate::Result;
+use crate::TestClock;
 use crate::WriteFile;
 use crate::env::EnvImpl;
 use crate::fs::DirEntry;
@@ -212,19 +214,25 @@ impl TestFsFile {
         }
     }
 
-    fn set_len(&mut self, len: u64) {
+    fn set_len(&mut self, len: u64, now: SystemTime) {
         if len < self.data.len() as u64 {
             self.data.truncate(len as usize);
         }
 
         self.len = len;
-        self.modified = SystemTime::now();
+        self.modified = now;
         self.dirty = true;
     }
 
     /// Writes the `bufs` one after another at `pos` up to `end_pos`, which
     /// is at most [`MAX_FILE_LEN`] and at least `pos`.
-    fn write_at<B: Deref<Target = [u8]>>(&mut self, bufs: &[B], pos: u64, end_pos: u64) {
+    fn write_at<B: Deref<Target = [u8]>>(
+        &mut self,
+        bufs: &[B],
+        pos: u64,
+        end_pos: u64,
+        now: SystemTime,
+    ) {
         if end_pos > self.data.len() as u64 {
             self.data.resize(end_pos as usize, 0);
         }
@@ -238,7 +246,7 @@ impl TestFsFile {
         }
 
         self.len = self.len.max(end_pos);
-        self.modified = SystemTime::now();
+        self.modified = now;
         self.dirty = true;
     }
 
@@ -581,12 +589,20 @@ struct Shared {
     /// Incremented by [`TestFs::crash`], which closes the handles opened
     /// before.
     epoch: AtomicU64,
+    /// The clock of the modification and creation times, that of the
+    /// [`TestPlatform`](crate::test_platform::TestPlatform) of the fs.
+    clock: Mutex<TestClock>,
 }
 
 /// The [`Shared::capacity`] of no limit, which no total length exceeds.
 const NO_CAPACITY: u64 = u64::MAX;
 
 impl Shared {
+    /// The time of a change, see [`Shared::clock`].
+    fn now(&self) -> SystemTime {
+        lock(&self.clock).now()
+    }
+
     /// Returns the bytes a read or write `op` on the resolved `path` is
     /// limited to, if any, or its injected error, see [`TestFs::set_io_error`].
     fn inject(&self, op: FsOp, path: &Path) -> std::io::Result<Option<usize>> {
@@ -709,6 +725,11 @@ impl TestFs {
     /// [`WriteFile::set_len`] or [`set_len`](TestFs::set_len) extend them
     /// by zeros not held in memory, like sparse files.
     ///
+    /// The modification and creation times come from a [`TestClock`], its
+    /// own at the epoch or that of the
+    /// [`TestPlatform`](crate::test_platform::TestPlatform), so they move only
+    /// when the test moves the clock.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -718,7 +739,8 @@ impl TestFs {
     /// ```
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        let root = TestFsEntry::Dir(TestFsDir::new(SystemTime::now()));
+        let clock = TestClock::new();
+        let root = TestFsEntry::Dir(TestFsDir::new(clock.now()));
 
         TestFs {
             env: EnvImpl::new(Vec::new(), PathBuf::from(ROOT)),
@@ -732,6 +754,7 @@ impl TestFs {
                 has_faults: AtomicBool::new(false),
                 capacity: AtomicU64::new(NO_CAPACITY),
                 epoch: AtomicU64::new(0),
+                clock: Mutex::new(clock),
             }),
         }
     }
@@ -1063,7 +1086,7 @@ impl TestFs {
                 Err(invalid_len_error(&normalized_path))
             }
             Some(TestFsEntry::File(file)) => {
-                lock_file_write(file).set_len(len);
+                lock_file_write(file).set_len(len, self.shared.now());
                 Ok(())
             }
             Some(TestFsEntry::Dir(_)) => Err(fs_error!(
@@ -1132,6 +1155,14 @@ impl TestFs {
     /// instead, e.g. of a [`TestPlatform`](crate::test_platform::TestPlatform).
     pub(crate) fn set_env(&mut self, env: EnvImpl) {
         self.env = env;
+    }
+
+    /// [internal]
+    ///
+    /// Takes the modification and creation times of the changes from now on
+    /// from `clock`, e.g. of a [`TestPlatform`](crate::test_platform::TestPlatform).
+    pub(crate) fn set_clock(&self, clock: TestClock) {
+        *lock(&self.shared.clock) = clock;
     }
 
     /// [internal]
@@ -1641,7 +1672,7 @@ impl TestFileHandle {
             .filter(|&end_pos| end_pos <= MAX_FILE_LEN)
             .ok_or_else(file_too_large_error)?;
         self.check_capacity(&tree, &file, end_pos)?;
-        file.write_at(bufs, pos, end_pos);
+        file.write_at(bufs, pos, end_pos, self.shared.now());
 
         Ok((len, end_pos))
     }
@@ -1932,7 +1963,7 @@ impl WriteFile for TestFileWrite {
         self.handle
             .check_capacity(&tree, &file, len)
             .map_err(fs_error_at(&self.handle.path))?;
-        file.set_len(len);
+        file.set_len(len, self.handle.shared.now());
         Ok(())
     }
 
@@ -2171,12 +2202,12 @@ fn has_children(tree: &Tree, path: &Path) -> bool {
 
 /// Inserts the `entry` at `path`, adds it to the children of its parent
 /// directory and updates the modification time of the parent.
-fn insert_entry(tree: &mut Tree, path: PathBuf, entry: TestFsEntry) {
+fn insert_entry(tree: &mut Tree, path: PathBuf, entry: TestFsEntry, now: SystemTime) {
     if let Some((parent, name)) = parent_dir(tree, &path) {
         parent
             .children
             .insert((name_hash(name), name.to_os_string()));
-        parent.modified = SystemTime::now();
+        parent.modified = now;
     }
 
     let new_is_symlink = matches!(entry, TestFsEntry::Symlink(_));
@@ -2192,12 +2223,12 @@ fn insert_entry(tree: &mut Tree, path: PathBuf, entry: TestFsEntry) {
 
 /// Removes the entry at `path`, removes it from the children of its parent
 /// directory and updates the modification time of the parent.
-fn remove_entry(tree: &mut Tree, path: &Path) -> Option<TestFsEntry> {
+fn remove_entry(tree: &mut Tree, path: &Path, now: SystemTime) -> Option<TestFsEntry> {
     if let Some((parent, name)) = parent_dir(tree, path) {
         parent
             .children
             .remove(&(name_hash(name), name.to_os_string()));
-        parent.modified = SystemTime::now();
+        parent.modified = now;
     }
 
     let removed = tree.remove(path);
@@ -2333,7 +2364,7 @@ impl Fs for TestFs {
                 inode.state = BorrowState::Write;
 
                 if options.truncate {
-                    inode.set_len(0);
+                    inode.set_len(0, self.shared.now());
                 }
 
                 file.clone()
@@ -2362,13 +2393,14 @@ impl Fs for TestFs {
                 )?;
 
                 let mut new_file =
-                    TestFsFile::new(SystemTime::now(), new_file_attributes(&options));
+                    TestFsFile::new(self.shared.now(), new_file_attributes(&options));
                 new_file.state = BorrowState::Write;
                 let new_file = Arc::new(RwLock::new(new_file));
                 insert_entry(
                     &mut tree,
                     resolved_path.clone(),
                     TestFsEntry::File(new_file.clone()),
+                    self.shared.now(),
                 );
                 new_file
             }
@@ -2431,7 +2463,8 @@ impl Fs for TestFs {
         insert_entry(
             &mut tree,
             link_path,
-            TestFsEntry::Dir(TestFsDir::new(SystemTime::now())),
+            TestFsEntry::Dir(TestFsDir::new(self.shared.now())),
+            self.shared.now(),
         );
 
         Ok(())
@@ -2491,7 +2524,8 @@ impl Fs for TestFs {
                     insert_entry(
                         &mut tree,
                         dir.clone(),
-                        TestFsEntry::Dir(TestFsDir::new(SystemTime::now())),
+                        TestFsEntry::Dir(TestFsDir::new(self.shared.now())),
+                        self.shared.now(),
                     );
                 }
             }
@@ -2629,7 +2663,7 @@ impl Fs for TestFs {
                 ));
             }
         };
-        insert_entry(&mut tree, link_path, entry);
+        insert_entry(&mut tree, link_path, entry, self.shared.now());
 
         Ok(())
     }
@@ -2771,16 +2805,17 @@ impl Fs for TestFs {
             Some((target, _)) => {
                 let mut target = lock_file_write(&target);
                 target.set_content(data, len);
-                target.modified = SystemTime::now();
+                target.modified = self.shared.now();
                 target.attributes = overwritten_attributes(target.attributes, attributes);
             }
             None => {
-                let mut copy = TestFsFile::new(SystemTime::now(), copied_attributes(attributes));
+                let mut copy = TestFsFile::new(self.shared.now(), copied_attributes(attributes));
                 copy.set_content(data, len);
                 insert_entry(
                     &mut tree,
                     target_path,
                     TestFsEntry::File(Arc::new(RwLock::new(copy))),
+                    self.shared.now(),
                 );
             }
         }
@@ -2833,7 +2868,7 @@ impl Fs for TestFs {
             }
         }
 
-        remove_entry(&mut tree, &link_path);
+        remove_entry(&mut tree, &link_path, self.shared.now());
 
         Ok(())
     }
@@ -2886,7 +2921,7 @@ impl Fs for TestFs {
             }
         }
 
-        remove_entry(&mut tree, &link_path);
+        remove_entry(&mut tree, &link_path, self.shared.now());
 
         Ok(())
     }
@@ -2938,7 +2973,7 @@ impl Fs for TestFs {
         }
 
         for path in removed.iter().rev() {
-            remove_entry(&mut tree, path);
+            remove_entry(&mut tree, path, self.shared.now());
         }
 
         Ok(())
@@ -3013,7 +3048,7 @@ impl Fs for TestFs {
                 // WHY: POSIX `rename` does nothing for two links of the same
                 // file, Windows removes the source.
                 #[cfg(windows)]
-                remove_entry(&mut tree, &source_path);
+                remove_entry(&mut tree, &source_path, self.shared.now());
 
                 return Ok(());
             }
@@ -3050,7 +3085,7 @@ impl Fs for TestFs {
             (_, Some(TestFsEntry::Symlink(_))) => {}
         }
 
-        remove_entry(&mut tree, &target_path);
+        remove_entry(&mut tree, &target_path, self.shared.now());
 
         let moved: Vec<PathBuf> = tree
             .range::<Path, _>((Bound::Included(source_path.as_path()), Bound::Unbounded))
@@ -3059,12 +3094,14 @@ impl Fs for TestFs {
             .collect();
         let entries: Vec<(PathBuf, TestFsEntry)> = moved
             .into_iter()
-            .filter_map(|path| remove_entry(&mut tree, &path).map(|entry| (path, entry)))
+            .filter_map(|path| {
+                remove_entry(&mut tree, &path, self.shared.now()).map(|entry| (path, entry))
+            })
             .collect();
 
         for (path, entry) in entries {
             let moved = target_path.join(path.strip_prefix(&source_path).unwrap_or(&path));
-            insert_entry(&mut tree, moved, entry);
+            insert_entry(&mut tree, moved, entry, self.shared.now());
         }
 
         Ok(())
@@ -3207,7 +3244,8 @@ impl TestFs {
         insert_entry(
             &mut tree,
             link_path,
-            TestFsEntry::Symlink(TestFsSymlink::new(target, dir, SystemTime::now())),
+            TestFsEntry::Symlink(TestFsSymlink::new(target, dir, self.shared.now())),
+            self.shared.now(),
         );
 
         Ok(())
@@ -3313,6 +3351,16 @@ mod tests {
         root(path).display().to_string().replace('\\', "/")
     }
 
+    /// Returns a filesystem whose clock is past the epoch, so that its
+    /// changes are timed after it.
+    fn after_epoch() -> TestFs {
+        let fs = TestFs::new();
+        let clock = TestClock::new();
+        clock.advance(std::time::Duration::from_secs(1));
+        fs.set_clock(clock);
+        fs
+    }
+
     /// Returns a filesystem with the symlink `/loop` to itself, which no
     /// path through it resolves.
     fn looped() -> TestFs {
@@ -3394,10 +3442,16 @@ mod tests {
                 file.data = b"hello".to_vec();
                 file.len = 5;
 
-                file.set_len(2);
+                file.set_len(
+                    2,
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(3),
+                );
 
                 assert_eq!(file.data, b"he");
-                assert!(file.modified > SystemTime::UNIX_EPOCH);
+                assert_eq!(
+                    file.modified,
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(3)
+                );
             }
         }
 
@@ -3408,11 +3462,20 @@ mod tests {
             fn write_at_should_write_bufs_in_order_up_to_end_pos() {
                 let mut file = TestFsFile::new(SystemTime::UNIX_EPOCH, new_dir_attributes());
 
-                file.write_at(&[&b"ab"[..], b"cd", b"ef"], 1, 4);
+                file.write_at(
+                    &[&b"ab"[..], b"cd", b"ef"],
+                    1,
+                    4,
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(3),
+                );
 
                 assert_eq!(file.data, b"\0abc");
                 assert_eq!(file.len, 4);
                 assert!(file.dirty);
+                assert_eq!(
+                    file.modified,
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(3)
+                );
             }
         }
 
@@ -3421,7 +3484,7 @@ mod tests {
 
             #[test]
             fn sync_should_snapshot_changed_content() {
-                let mut file = TestFsFile::new(SystemTime::now(), new_dir_attributes());
+                let mut file = TestFsFile::new(SystemTime::UNIX_EPOCH, new_dir_attributes());
                 file.set_content(b"ab".to_vec(), 4);
 
                 file.sync();
@@ -3433,7 +3496,7 @@ mod tests {
             #[test]
             fn sync_unchanged_content_should_keep_snapshot() {
                 // GIVEN: a synced file whose data is not marked as changed
-                let mut file = TestFsFile::new(SystemTime::now(), new_dir_attributes());
+                let mut file = TestFsFile::new(SystemTime::UNIX_EPOCH, new_dir_attributes());
                 file.set_content(b"ab".to_vec(), 2);
                 file.sync();
                 file.data.push(b'c');
@@ -3451,10 +3514,10 @@ mod tests {
 
             #[test]
             fn revert_should_restore_synced_content() {
-                let mut file = TestFsFile::new(SystemTime::now(), new_dir_attributes());
+                let mut file = TestFsFile::new(SystemTime::UNIX_EPOCH, new_dir_attributes());
                 file.set_content(b"ab".to_vec(), 2);
                 file.sync();
-                file.set_len(8);
+                file.set_len(8, SystemTime::UNIX_EPOCH);
 
                 file.revert();
 
@@ -3465,7 +3528,7 @@ mod tests {
             #[test]
             fn revert_unchanged_content_should_keep_content() {
                 // GIVEN: a synced file whose data is not marked as changed
-                let mut file = TestFsFile::new(SystemTime::now(), new_dir_attributes());
+                let mut file = TestFsFile::new(SystemTime::UNIX_EPOCH, new_dir_attributes());
                 file.set_content(b"ab".to_vec(), 2);
                 file.sync();
                 file.data.push(b'c');
@@ -3745,6 +3808,19 @@ mod tests {
                 assert_eq!(fs.current_dir(), Path::new(ROOT));
                 assert!(fs.metadata(ROOT).unwrap().file_type.is_dir());
                 assert_eq!(fs.read_dir(ROOT).unwrap().count(), 0);
+            }
+
+            #[test]
+            fn new_should_time_changes_at_the_epoch() {
+                let fs = TestFs::new();
+
+                fs.write("/a.txt", "a").unwrap();
+
+                assert_eq!(fs.metadata(ROOT).unwrap().modified, SystemTime::UNIX_EPOCH);
+                assert_eq!(
+                    fs.metadata("/a.txt").unwrap().modified,
+                    SystemTime::UNIX_EPOCH
+                );
             }
         }
 
@@ -4290,6 +4366,42 @@ mod tests {
             }
         }
 
+        mod set_clock {
+            use super::*;
+
+            #[test]
+            fn set_clock_should_time_changes_by_it() {
+                let fs = TestFs::new();
+                let clock = TestClock::new();
+                fs.set_clock(clock.clone());
+                clock.advance(std::time::Duration::from_secs(5));
+
+                fs.create_dir("/dir").unwrap();
+                fs.write("/dir/a.txt", "a").unwrap();
+
+                let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5);
+                assert_eq!(fs.metadata("/dir/a.txt").unwrap().modified, at);
+                assert_eq!(fs.metadata("/dir/a.txt").unwrap().created, at);
+                assert_eq!(fs.metadata("/dir").unwrap().modified, at);
+            }
+
+            #[test]
+            fn set_clock_should_time_writes_of_open_handles() {
+                let fs = TestFs::new();
+                let file = fs.open_write("/a.txt").unwrap();
+                let clock = TestClock::new();
+                clock.advance(std::time::Duration::from_secs(5));
+
+                fs.set_clock(clock);
+                file.write_all_at(b"a", 0).unwrap();
+
+                assert_eq!(
+                    fs.metadata("/a.txt").unwrap().modified,
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5)
+                );
+            }
+        }
+
         mod set_env {
             use super::*;
 
@@ -4574,13 +4686,13 @@ mod tests {
 
                 #[test]
                 fn write_should_update_modified_time() {
-                    crate::fs::tests::fs::write::write_should_update_modified_time(&TestFs::new());
+                    crate::fs::tests::fs::write::write_should_update_modified_time(&after_epoch());
                 }
 
                 #[test]
                 fn write_new_file_should_update_modified_time_of_parent() {
                     crate::fs::tests::fs::write::write_new_file_should_update_modified_time_of_parent(
-                        &TestFs::new(),
+                        &after_epoch(),
                     );
                 }
 
@@ -7141,7 +7253,8 @@ mod tests {
             insert_entry(
                 &mut tree,
                 PathBuf::from(ROOT),
-                TestFsEntry::Dir(TestFsDir::new(SystemTime::now())),
+                TestFsEntry::Dir(TestFsDir::new(SystemTime::UNIX_EPOCH)),
+                SystemTime::UNIX_EPOCH,
             );
 
             assert!(is_dir(&tree, Path::new(ROOT)));
@@ -7156,18 +7269,19 @@ mod tests {
                 TestFsEntry::Symlink(TestFsSymlink::new(
                     PathBuf::from("target"),
                     false,
-                    SystemTime::now(),
+                    SystemTime::UNIX_EPOCH,
                 ))
             };
-            insert_entry(&mut tree, link.clone(), symlink());
+            insert_entry(&mut tree, link.clone(), symlink(), SystemTime::UNIX_EPOCH);
 
             // WHEN replacing it with a symlink and then with a directory
-            insert_entry(&mut tree, link.clone(), symlink());
+            insert_entry(&mut tree, link.clone(), symlink(), SystemTime::UNIX_EPOCH);
             let replaced_by_symlink = tree.symlinks;
             insert_entry(
                 &mut tree,
                 link,
-                TestFsEntry::Dir(TestFsDir::new(SystemTime::now())),
+                TestFsEntry::Dir(TestFsDir::new(SystemTime::UNIX_EPOCH)),
+                SystemTime::UNIX_EPOCH,
             );
 
             // THEN only the entry left is counted
@@ -7181,7 +7295,10 @@ mod tests {
 
         #[test]
         fn lock_file_read_poisoned_should_recover() {
-            let file = RwLock::new(TestFsFile::new(SystemTime::now(), new_dir_attributes()));
+            let file = RwLock::new(TestFsFile::new(
+                SystemTime::UNIX_EPOCH,
+                new_dir_attributes(),
+            ));
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
@@ -7202,7 +7319,10 @@ mod tests {
 
         #[test]
         fn lock_file_write_poisoned_should_recover() {
-            let file = RwLock::new(TestFsFile::new(SystemTime::now(), new_dir_attributes()));
+            let file = RwLock::new(TestFsFile::new(
+                SystemTime::UNIX_EPOCH,
+                new_dir_attributes(),
+            ));
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {

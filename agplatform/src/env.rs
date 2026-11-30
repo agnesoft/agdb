@@ -98,6 +98,19 @@ pub trait Env: Send + Sync {
     /// ```
     fn home_dir(&self) -> Option<PathBuf>;
 
+    /// Returns the OS-assigned identifier of the current process, like
+    /// [`std::process::id`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::{Env, Platform};
+    ///
+    /// let platform = agplatform::platform();
+    /// assert_eq!(platform.env().process_id(), std::process::id());
+    /// ```
+    fn process_id(&self) -> u32;
+
     /// Removes the environment variable with the given key and returns
     /// its value if it existed. On Windows the key is matched ASCII case
     /// insensitively like in the Windows environment.
@@ -334,6 +347,7 @@ struct EnvState {
     args: OnceLock<Vec<OsString>>,
     current_dir: OnceLock<RwLock<Arc<Path>>>,
     current_exe: OnceLock<PathBuf>,
+    process_id: OnceLock<u32>,
     vars: OnceLock<RwLock<Vars>>,
 }
 
@@ -354,6 +368,7 @@ impl EnvImpl {
             args: OnceLock::from(Vec::new()),
             current_dir: OnceLock::from(RwLock::new(current_dir.into())),
             current_exe: OnceLock::from(PathBuf::new()),
+            process_id: OnceLock::from(0),
             vars: OnceLock::from(RwLock::new(Vars {
                 list: last_of_each_key(vars),
                 generation: 1,
@@ -368,6 +383,7 @@ impl EnvImpl {
             args: OnceLock::new(),
             current_dir: OnceLock::new(),
             current_exe: OnceLock::new(),
+            process_id: OnceLock::new(),
             vars: OnceLock::new(),
         }))
     }
@@ -400,6 +416,12 @@ impl EnvImpl {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn replace_current_exe(&mut self, current_exe: PathBuf) {
         self.state_mut().current_exe = OnceLock::from(current_exe);
+    }
+
+    /// Replaces the process id of an env that is not shared yet.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn replace_process_id(&mut self, process_id: u32) {
+        self.state_mut().process_id = OnceLock::from(process_id);
     }
 
     /// Sets the variables to `vars`, the last of those with the same key
@@ -695,6 +717,10 @@ impl Env for EnvImpl {
             .map(PathBuf::from)
     }
 
+    fn process_id(&self) -> u32 {
+        *self.0.process_id.get_or_init(std::process::id)
+    }
+
     fn remove_var<K: AsRef<OsStr>>(&self, key: K) -> Option<OsString> {
         let mut vars = write(self.vars_lock());
         let pos = vars
@@ -871,6 +897,15 @@ pub(crate) mod tests {
                 expected: &Path,
             ) {
                 assert_eq!(env.current_exe(), expected);
+            }
+        }
+
+        pub(crate) mod process_id {
+            use super::*;
+
+            /// `env` is of the process `expected`.
+            pub(crate) fn process_id_should_return_process_id(env: &impl Env, expected: u32) {
+                assert_eq!(env.process_id(), expected);
             }
         }
 
@@ -1516,6 +1551,7 @@ pub(crate) mod tests {
                 assert!(env.0.args.get().is_none());
                 assert!(env.0.current_dir.get().is_none());
                 assert!(env.0.current_exe.get().is_none());
+                assert!(env.0.process_id.get().is_none());
                 assert!(env.0.vars.get().is_none());
             }
 
@@ -1542,6 +1578,8 @@ pub(crate) mod tests {
                     env.current_exe(),
                     std::env::current_exe().unwrap_or_default()
                 );
+                assert!(env.0.process_id.get().is_none());
+                assert_eq!(env.process_id(), std::process::id());
             }
         }
 
@@ -1598,6 +1636,19 @@ pub(crate) mod tests {
                 env.replace_current_exe(PathBuf::from("/app"));
 
                 assert_eq!(env.current_exe(), Path::new("/app"));
+            }
+        }
+
+        mod replace_process_id {
+            use super::*;
+
+            #[test]
+            fn replace_process_id_should_replace_process_id() {
+                let mut env = EnvImpl::new(Vec::new(), PathBuf::new());
+
+                env.replace_process_id(7);
+
+                assert_eq!(env.process_id(), 7);
             }
         }
 
@@ -1886,6 +1937,27 @@ pub(crate) mod tests {
                     assert!(env.0.current_exe.get().is_none());
                     let expected = std::env::current_exe().unwrap_or_default();
                     assert_eq!(env.current_exe(), expected.as_path());
+                }
+            }
+
+            mod process_id {
+                use super::*;
+
+                #[test]
+                fn process_id_should_return_process_id() {
+                    let mut env = empty();
+                    env.replace_process_id(7);
+
+                    crate::env::tests::env::process_id::process_id_should_return_process_id(
+                        &env, 7,
+                    );
+                }
+
+                #[test]
+                fn process_id_should_return_id_of_process() {
+                    let env = EnvImpl::new_from_std();
+                    assert!(env.0.process_id.get().is_none());
+                    assert_eq!(env.process_id(), std::process::id());
                 }
             }
 

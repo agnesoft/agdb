@@ -1,5 +1,6 @@
 use crate::server_state::ServerPlatform;
-use std::time::SystemTime;
+use crate::utilities::now_secs;
+use agplatform::Platform;
 
 use super::DbPool;
 use super::ServerDb;
@@ -36,10 +37,7 @@ impl Action for DbAdd {
                 owner: self.owner,
                 db_type: self.db_type,
                 backup,
-                created: SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
+                created: now_secs(db_pool.platform.clock()),
             },
         )
         .await?;

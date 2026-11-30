@@ -109,6 +109,24 @@ impl TestEnv {
         self
     }
 
+    /// Sets the process id used by this test environment, 0 by default.
+    ///
+    /// See [`crate::Env::process_id`] for the read-side API.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::Env;
+    /// use agplatform::TestEnv;
+    ///
+    /// let env = TestEnv::new().with_process_id(7);
+    /// assert_eq!(env.process_id(), 7);
+    /// ```
+    pub fn with_process_id(mut self, process_id: u32) -> Self {
+        self.0.replace_process_id(process_id);
+        self
+    }
+
     /// Sets the environment variables used by this test environment.
     ///
     /// See [`crate::Env::vars`] and [`crate::Env::var`] for the read-side APIs.
@@ -172,6 +190,13 @@ impl Env for TestEnv {
     /// See [`crate::Env::home_dir`].
     fn home_dir(&self) -> Option<PathBuf> {
         self.0.home_dir()
+    }
+
+    /// Returns the process id stored in the test environment.
+    ///
+    /// See [`crate::Env::process_id`].
+    fn process_id(&self) -> u32 {
+        self.0.process_id()
     }
 
     /// Removes an environment variable from the test environment.
@@ -273,6 +298,23 @@ mod tests {
                         &env,
                         Path::new("/app"),
                     );
+                }
+            }
+
+            mod process_id {
+                use super::*;
+
+                #[test]
+                fn process_id_should_return_process_id() {
+                    crate::env::tests::env::process_id::process_id_should_return_process_id(
+                        &TestEnv::new().with_process_id(7),
+                        7,
+                    );
+                }
+
+                #[test]
+                fn process_id_default_should_be_zero() {
+                    assert_eq!(TestEnv::new().process_id(), 0);
                 }
             }
 

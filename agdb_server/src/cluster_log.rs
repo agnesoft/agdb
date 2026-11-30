@@ -496,8 +496,6 @@ mod tests {
     use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_platform;
-    use std::time::SystemTime;
-    use std::time::UNIX_EPOCH;
 
     fn test_config() -> (Config, Arc<TestPlatform>) {
         password::init(None);
@@ -526,10 +524,7 @@ mod tests {
             cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
             cluster_max_parallel_logs: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
             cluster_node_id: 0,
-            start_time: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time should be after unix epoch")
-                .as_secs(),
+            start_time: 0,
             token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
             storage: agdb::StorageConfig::default(),
             pepper: None,

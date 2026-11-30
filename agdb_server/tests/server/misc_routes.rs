@@ -26,8 +26,10 @@ use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
 use agplatform::Fs;
 use agplatform::Platform;
+#[cfg(feature = "studio")]
 use agplatform::Request;
 use std::path::Path;
+
 async fn shutdown_bad_token() -> anyhow::Result<()> {
     let server = TestServer::new().await?;
     let client = reqwest_client();

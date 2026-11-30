@@ -583,7 +583,7 @@ pub(crate) fn remove_snapshot_stagings(
 
 #[derive(serde::Deserialize)]
 pub(crate) struct LogsQuery {
-    from_index: u64,
+    pub(crate) from_index: u64,
 }
 
 pub(crate) async fn logs<P: ServerPlatform>(

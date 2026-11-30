@@ -524,3 +524,180 @@ async fn probe_view<P: ServerPlatform>(
 
     Ok(statuses)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::db_add::DbAdd;
+    use crate::raft::Log;
+    use crate::raft::RequestType;
+    use crate::resync::test_cluster::*;
+    use agdb_api::DbKind;
+
+    async fn resync_dbs(node: &Node) {
+        resync(node, "admin", "db").await;
+    }
+
+    async fn resync(node: &Node, owner: &str, db: &str) {
+        let request = node.cluster.raft.read().await.request_from(
+            1,
+            RequestType::ResyncDbs(vec![(owner.to_string(), db.to_string())]),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        cluster(
+            ClusterId(),
+            State(node.cluster.clone()),
+            State(node.config.clone()),
+            headers,
+            Bytes::from(serde_json::to_vec(&request).unwrap()),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn failed_log(node: &Node, index: u64, db: &str) {
+        failed_action(
+            node,
+            index,
+            ClusterAction::DbAdd(DbAdd {
+                owner: "admin".to_string(),
+                db: db.to_string(),
+                db_type: DbKind::Mapped,
+            }),
+        )
+        .await;
+    }
+
+    async fn failed_action(node: &Node, index: u64, data: ClusterAction) {
+        let storage = &node.cluster.raft.read().await.storage;
+        let log = Log {
+            db_id: None,
+            index,
+            term: 1,
+            data,
+        };
+        let id = storage.cluster_log.append_log(&log).await.unwrap();
+        storage.cluster_log.set_log_failed(id).await.unwrap();
+        *storage.failed_indices.write().unwrap() =
+            storage.cluster_log.failed_indices().await.unwrap();
+    }
+
+    async fn failed_indices(node: &Node) -> (Vec<u64>, Vec<u64>) {
+        let storage = &node.cluster.raft.read().await.storage;
+        let local = storage.failed_indices.read().unwrap().clone();
+        (local, storage.cluster_log.failed_indices().await.unwrap())
+    }
+
+    fn resyncing(node: &Node) -> bool {
+        !node.cluster.resync_in_progress.lock().unwrap().is_empty()
+    }
+
+    mod cluster {
+        use super::*;
+
+        #[tokio::test]
+        async fn cluster_resync_dbs_during_a_resync_of_the_db_should_not_download_it_again() {
+            // GIVEN: a follower resyncing admin/db, its download waiting
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            let leader = leader(2).await;
+            let download = follower
+                .platform
+                .request
+                .set_pending(DB_SNAPSHOT, db_snapshot(&leader).await);
+            resync_dbs(&follower).await;
+            until(async || follower.platform.request.calls().len() == 1).await;
+
+            // WHEN: the leader asks for it again meanwhile
+            resync_dbs(&follower).await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            download.release();
+            until(async || !resyncing(&follower)).await;
+
+            // THEN: it was downloaded once
+            assert_eq!(follower.platform.request.calls().len(), 1);
+            assert_eq!(node_count(&follower).await, 2);
+
+            // AND: once done, a new request resyncs it again
+            resync_dbs(&follower).await;
+            until(async || follower.platform.request.calls().len() == 2).await;
+            until(async || !resyncing(&follower)).await;
+        }
+
+        #[tokio::test]
+        async fn cluster_resync_dbs_should_drain_the_failed_indices_of_the_db_at_once() {
+            // GIVEN: failed logs of admin/db and admin/other, the download waiting
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            failed_log(&follower, 1, "db").await;
+            failed_log(&follower, 2, "other").await;
+            let leader = leader(2).await;
+            let download = follower
+                .platform
+                .request
+                .set_pending(DB_SNAPSHOT, db_snapshot(&leader).await);
+
+            // WHEN
+            resync_dbs(&follower).await;
+
+            // THEN: the next report omits admin/db before its resync is done
+            assert_eq!(failed_indices(&follower).await.0, [2]);
+
+            // AND: its persisted failure is cleared once the resync succeeds
+            until(async || follower.platform.request.calls().len() == 1).await;
+            download.release();
+            until(async || !resyncing(&follower)).await;
+            assert_eq!(failed_indices(&follower).await, (vec![2], vec![2]));
+        }
+
+        #[tokio::test]
+        async fn cluster_resync_dbs_server_db_should_drain_and_clear_its_failed_indices() {
+            // GIVEN: failed logs of the server_db and of admin/db
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            failed_action(
+                &follower,
+                1,
+                ClusterAction::RemoveAllTokens(RemoveAllTokens {}),
+            )
+            .await;
+            failed_log(&follower, 2, "db").await;
+            let leader = leader(0).await;
+            follower
+                .platform
+                .request
+                .set_response(SERVER_DB_SNAPSHOT, server_db_snapshot(&leader).await);
+
+            // WHEN
+            resync(&follower, RESYNC_SERVER_DB_OWNER, RESYNC_SERVER_DB_NAME).await;
+
+            // THEN
+            assert_eq!(failed_indices(&follower).await.0, [2]);
+            until(async || follower.platform.request.calls().len() == 1).await;
+            until(async || !resyncing(&follower)).await;
+            assert_eq!(failed_indices(&follower).await, (vec![2], vec![2]));
+        }
+
+        #[tokio::test]
+        async fn cluster_resync_dbs_failing_resync_should_report_the_failed_indices_again() {
+            // GIVEN: a failed log of admin/db whose download fails
+            let follower = follower().await;
+            add_db(&follower, 1).await;
+            failed_log(&follower, 1, "db").await;
+            follower
+                .platform
+                .request
+                .set_response(DB_SNAPSHOT, agplatform::RequestOutput::status(503));
+
+            // WHEN
+            resync_dbs(&follower).await;
+            until(async || follower.platform.request.calls().len() == 1).await;
+            until(async || !resyncing(&follower)).await;
+
+            // THEN: the leader is asked to retry by the next report
+            assert_eq!(failed_indices(&follower).await, (vec![1], vec![1]));
+            assert_eq!(node_count(&follower).await, 1);
+        }
+    }
+}

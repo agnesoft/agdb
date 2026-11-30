@@ -88,6 +88,38 @@ pub(crate) fn rename_durable(fs: &impl Fs, source: &Path, target: &Path) -> Serv
     sync_parents(fs, &[target, source])
 }
 
+/// Replaces `target` with a copy of `source` staged at `temp`. The copy is
+/// durable before it takes the name, so a crash leaves the old or the new
+/// file, never a partial one.
+pub(crate) fn copy_durable(
+    fs: &impl Fs,
+    source: &Path,
+    target: &Path,
+    temp: &Path,
+) -> ServerResult {
+    fs.copy(source, temp)?;
+    fs.open_write_options(temp, OpenWriteOptions::new().write_only())?
+        .sync_all()?;
+    rename_durable(fs, temp, target)
+}
+
+/// Removes `file` if it exists and makes its absence durable.
+pub(crate) fn remove_file_durable(fs: &impl Fs, file: &Path) -> ServerResult {
+    remove_file_if_exists(fs, file)?;
+
+    let dir = file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+
+    // WHY: a removal that an earlier failed attempt left unsynced must be made durable too.
+    if fs.exists(dir)? {
+        fs.sync_dir(dir)?;
+    }
+
+    Ok(())
+}
+
 /// Removes the file, directory or symlink at `path`, a missing path is fine.
 pub(crate) fn remove_any(fs: &impl Fs, path: &Path) -> ServerResult {
     match fs.symlink_metadata(path) {
@@ -592,6 +624,107 @@ mod tests {
             let platform = test_platform();
 
             sync_parents(platform.fs(), &[Path::new("/missing/b")]).unwrap_err();
+        }
+    }
+
+    mod copy_durable {
+        use super::*;
+
+        #[test]
+        fn copy_durable_should_replace_the_target_with_the_whole_copy_after_a_crash() {
+            // GIVEN: a synced source and target
+            let platform = strict(test_platform());
+            platform.fs.create_dir_all("/tmp").unwrap();
+            platform.fs.write("/source", "new").unwrap();
+            platform.fs.write("/target", "old").unwrap();
+            platform.fs.sync();
+
+            // WHEN
+            copy_durable(
+                platform.fs(),
+                Path::new("/source"),
+                Path::new("/target"),
+                Path::new("/tmp/copy"),
+            )
+            .unwrap();
+            platform.fs.crash();
+
+            // THEN
+            assert_eq!(platform.fs.read_to_string("/target").unwrap(), "new");
+            assert!(!platform.fs.exists("/tmp/copy").unwrap());
+        }
+
+        #[test]
+        fn copy_durable_failing_sync_should_keep_the_target() {
+            // GIVEN
+            let platform = strict(test_platform());
+            platform.fs.write("/source", "new").unwrap();
+            platform.fs.write("/target", "old").unwrap();
+            platform.fs.sync();
+            platform
+                .fs
+                .set_io_error(FsOp::SyncAll, "/copy", ErrorKind::Other);
+
+            // WHEN
+            let result = copy_durable(
+                platform.fs(),
+                Path::new("/source"),
+                Path::new("/target"),
+                Path::new("/copy"),
+            );
+
+            // THEN
+            result.unwrap_err();
+            assert_eq!(platform.fs.read_to_string("/target").unwrap(), "old");
+        }
+    }
+
+    mod remove_file_durable {
+        use super::*;
+
+        #[test]
+        fn remove_file_durable_should_survive_a_crash() {
+            // GIVEN
+            let platform = strict(test_platform());
+            platform.fs.create_dir_all("/a").unwrap();
+            platform.fs.write("/a/f", "content").unwrap();
+            platform.fs.sync();
+
+            // WHEN
+            remove_file_durable(platform.fs(), Path::new("/a/f")).unwrap();
+            platform.fs.crash();
+
+            // THEN
+            assert!(!platform.fs.exists("/a/f").unwrap());
+        }
+
+        #[test]
+        fn remove_file_durable_should_make_an_earlier_unsynced_removal_durable() {
+            // GIVEN: a removal that was not synced
+            let platform = strict(test_platform());
+            platform.fs.create_dir_all("/a").unwrap();
+            platform.fs.write("/a/f", "content").unwrap();
+            platform.fs.sync();
+            platform.fs.remove_file("/a/f").unwrap();
+
+            // WHEN
+            remove_file_durable(platform.fs(), Path::new("/a/f")).unwrap();
+            platform.fs.crash();
+
+            // THEN
+            assert!(!platform.fs.exists("/a/f").unwrap());
+        }
+
+        #[test]
+        fn remove_file_durable_in_a_missing_dir_should_be_fine() {
+            // GIVEN
+            let platform = strict(test_platform());
+
+            // WHEN
+            let result = remove_file_durable(platform.fs(), Path::new("/a/f"));
+
+            // THEN
+            assert!(result.is_ok());
         }
     }
 

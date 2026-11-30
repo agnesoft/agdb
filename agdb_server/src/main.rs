@@ -49,6 +49,8 @@ async fn main() -> ServerResult {
     password::init(config.pepper);
     resync::recover_snapshot_install(platform.fs(), std::path::Path::new(&config.data_dir))
         .map_err(|e| ServerError::from(e.description))?;
+    resync::remove_resync_temp_dirs(platform.fs(), std::path::Path::new(&config.data_dir))
+        .map_err(|e| ServerError::from(e.description))?;
     routes::resync::remove_snapshot_stagings(
         platform.fs(),
         std::path::Path::new(&config.data_dir),

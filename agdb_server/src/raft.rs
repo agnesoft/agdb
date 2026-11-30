@@ -373,6 +373,24 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         None
     }
 
+    /// A request of the node `from` of this cluster in the next term, e.g.
+    /// to make this node its follower.
+    #[cfg(test)]
+    pub(crate) fn request_from(&self, from: u64, data: RequestType<T>) -> Request<T> {
+        Request {
+            hash: self.hash,
+            index: from,
+            target: self.index,
+            term: self.term + 1,
+            log_index: 0,
+            log_term: 0,
+            log_commit: 0,
+            prune_index: 0,
+            exec_reconciled: 0,
+            data,
+        }
+    }
+
     pub(crate) fn process(&mut self) -> Option<Vec<Request<T>>> {
         if let ClusterState::Leader = self.state
             && !self.has_quorum()

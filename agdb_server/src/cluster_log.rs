@@ -3,17 +3,29 @@ use crate::action::ClusterAction;
 use crate::config::Config;
 use crate::raft::Log;
 use crate::server_db::ServerDb;
+use crate::server_db::ServerStorage;
 use crate::server_error::ServerError;
-use agdb::Db;
+use crate::server_state::ServerPlatform;
 use agdb::DbId;
+use agdb::DbImpl;
 use agdb::DbKeyOrder;
 use agdb::QueryBuilder;
 use agdb::StorageData;
 use agdb::Transaction;
+use agplatform::Fs;
+use agplatform::PlatformImpl;
 use std::sync::Arc;
 
-#[derive(Clone)]
-pub(crate) struct ClusterLog(pub(crate) Arc<Db>);
+pub(crate) struct ClusterLog<P: ServerPlatform = PlatformImpl>(
+    pub(crate) Arc<DbImpl<ServerStorage<P>>>,
+);
+
+// WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
+impl<P: ServerPlatform> Clone for ClusterLog<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
 const CLUSTER_LOG: &str = "cluster_log";
 const EXECUTED: &str = "executed";
@@ -25,19 +37,22 @@ const CURRENT_TERM: &str = "current_term";
 
 pub(crate) const CLUSTER_LOG_FILE: &str = "agdb_server.log";
 
-pub(crate) async fn new(config: &Config) -> ServerResult<ClusterLog> {
-    std::fs::create_dir_all(&config.data_dir)?;
+pub(crate) async fn new<P: ServerPlatform>(
+    platform: Arc<P>,
+    config: &Config,
+) -> ServerResult<ClusterLog<P>> {
+    platform.fs().create_dir_all(&config.data_dir)?;
     let file = format!("{}/{}", config.data_dir, CLUSTER_LOG_FILE);
-    let log = ClusterLog::new(&file)?;
+    let log = ClusterLog::new(platform, &file)?;
     log.0
         .set_storage_config(crate::config::server_storage(config));
 
     Ok(log)
 }
 
-impl ClusterLog {
-    fn new(name: &str) -> ServerResult<Self> {
-        let db = Db::new(name)?;
+impl<P: ServerPlatform> ClusterLog<P> {
+    fn new(platform: Arc<P>, name: &str) -> ServerResult<Self> {
+        let db = DbImpl::with_data(ServerStorage::with_platform(platform, name)?)?;
         crate::utilities::log_migration(name, &db);
 
         db.transaction_mut(|t| -> ServerResult<()> {
@@ -69,8 +84,8 @@ impl ClusterLog {
     }
 
     pub(crate) async fn append_log(&self, log: &Log<ClusterAction>) -> ServerResult<DbId> {
-        self.0.transaction_mut(
-            |t: &mut agdb::TransactionMut<'_, agdb::FileStorageMemoryMapped>| {
+        self.0
+            .transaction_mut(|t: &mut agdb::TransactionMut<'_, ServerStorage<P>>| {
                 let log_id = t
                     .exec_mut(QueryBuilder::insert().element(log).query())?
                     .elements[0]
@@ -89,8 +104,7 @@ impl ClusterLog {
                         .query(),
                 )?;
                 Ok(log_id)
-            },
-        )
+            })
     }
 
     pub(crate) async fn cluster_log(&self) -> ServerResult<(u64, u64, u64)> {
@@ -392,9 +406,9 @@ fn logs<T: StorageData>(
     .try_into()?)
 }
 
-pub(crate) async fn migrate_from_server_db(
-    server_db: &ServerDb,
-    cluster_log: &ClusterLog,
+pub(crate) async fn migrate_from_server_db<P: ServerPlatform>(
+    server_db: &ServerDb<P>,
+    cluster_log: &ClusterLog<P>,
 ) -> ServerResult<()> {
     if server_db
         .db
@@ -480,32 +494,13 @@ mod tests {
     use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
     use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
     use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
-    use std::path::PathBuf;
+    use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_platform;
     use std::time::SystemTime;
     use std::time::UNIX_EPOCH;
 
-    struct TestDir {
-        directory: PathBuf,
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.directory);
-        }
-    }
-
-    fn test_config(test_name: &str) -> (Config, TestDir) {
+    fn test_config() -> (Config, Arc<TestPlatform>) {
         password::init(None);
-
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time should be after unix epoch")
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
-            "agdb_cluster_log_{test_name}_{}_{}",
-            std::process::id(),
-            timestamp
-        ));
 
         let config = Config::new(ConfigImpl {
             bind: ":::3000".to_string(),
@@ -516,11 +511,7 @@ mod tests {
             log_level: LogLevelFilter::Info,
             log_body_limit: DEFAULT_LOG_BODY_LIMIT,
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
-            data_dir: format!(
-                "{}{sep}",
-                directory.to_string_lossy(),
-                sep = std::path::MAIN_SEPARATOR
-            ),
+            data_dir: "/data/".to_string(),
             pepper_path: String::new(),
             tls_certificate: String::new(),
             tls_key: String::new(),
@@ -544,7 +535,7 @@ mod tests {
             pepper: None,
         });
 
-        (config, TestDir { directory })
+        (config, Arc::new(test_platform()))
     }
 
     fn test_log(index: u64, term: u64, suffix: &str) -> Log<ClusterAction> {
@@ -561,7 +552,7 @@ mod tests {
     }
 
     async fn seed_legacy_server_logs(
-        server_db: &ServerDb,
+        server_db: &ServerDb<TestPlatform>,
         logs: &[Log<ClusterAction>],
     ) -> ServerResult<()> {
         server_db.db.transaction_mut(|t| -> ServerResult<()> {
@@ -612,7 +603,7 @@ mod tests {
         Ok(())
     }
 
-    async fn legacy_server_log_exists(server_db: &ServerDb) -> bool {
+    async fn legacy_server_log_exists(server_db: &ServerDb<TestPlatform>) -> bool {
         server_db
             .db
             .exec(QueryBuilder::select().ids(CLUSTER_LOG).query())
@@ -621,11 +612,14 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_from_server_db_noop_when_nothing_to_migrate() -> ServerResult<()> {
-        let (config, _directory) = test_config("noop");
-        let server_db =
-            crate::server_db::new(&config, tokio::sync::broadcast::channel(1).0.subscribe())
-                .await?;
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let server_db = crate::server_db::new(
+            platform.clone(),
+            &config,
+            tokio::sync::broadcast::channel(1).0.subscribe(),
+        )
+        .await?;
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         migrate_from_server_db(&server_db, &cluster_log).await?;
 
@@ -637,11 +631,14 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_from_server_db_moves_logs_in_order() -> ServerResult<()> {
-        let (config, _directory) = test_config("moves_logs");
-        let server_db =
-            crate::server_db::new(&config, tokio::sync::broadcast::channel(1).0.subscribe())
-                .await?;
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let server_db = crate::server_db::new(
+            platform.clone(),
+            &config,
+            tokio::sync::broadcast::channel(1).0.subscribe(),
+        )
+        .await?;
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
         let logs = vec![
             test_log(1, 1, "first"),
             test_log(2, 1, "second"),
@@ -668,11 +665,14 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_from_server_db_errors_when_both_logs_exist() -> ServerResult<()> {
-        let (config, _directory) = test_config("both_have_logs");
-        let server_db =
-            crate::server_db::new(&config, tokio::sync::broadcast::channel(1).0.subscribe())
-                .await?;
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let server_db = crate::server_db::new(
+            platform.clone(),
+            &config,
+            tokio::sync::broadcast::channel(1).0.subscribe(),
+        )
+        .await?;
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         seed_legacy_server_logs(&server_db, &[test_log(1, 1, "server")]).await?;
         cluster_log.append_log(&test_log(2, 1, "cluster")).await?;
@@ -692,8 +692,8 @@ mod tests {
 
     #[tokio::test]
     async fn prune_removes_entries_up_to_index() -> ServerResult<()> {
-        let (config, _directory) = test_config("prune_basic");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         for i in 1..=10 {
             let db_id = cluster_log
@@ -714,8 +714,8 @@ mod tests {
 
     #[tokio::test]
     async fn prune_is_idempotent() -> ServerResult<()> {
-        let (config, _directory) = test_config("prune_idempotent");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         for i in 1..=5 {
             let db_id = cluster_log
@@ -736,8 +736,8 @@ mod tests {
 
     #[tokio::test]
     async fn logs_since_after_prune() -> ServerResult<()> {
-        let (config, _directory) = test_config("logs_since_pruned");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         for i in 1..=10 {
             let db_id = cluster_log
@@ -764,8 +764,8 @@ mod tests {
 
     #[tokio::test]
     async fn logs_since_sorted_ascending() -> ServerResult<()> {
-        let (config, _directory) = test_config("logs_since_sorted");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         for i in 1..=5 {
             cluster_log
@@ -782,8 +782,8 @@ mod tests {
 
     #[tokio::test]
     async fn cluster_log_state_after_prune() -> ServerResult<()> {
-        let (config, _directory) = test_config("state_after_prune");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         for i in 1..=10 {
             cluster_log
@@ -803,8 +803,8 @@ mod tests {
 
     #[tokio::test]
     async fn prune_all_entries_but_one() -> ServerResult<()> {
-        let (config, _directory) = test_config("prune_all");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         for i in 1..=5 {
             let db_id = cluster_log
@@ -826,8 +826,8 @@ mod tests {
 
     #[tokio::test]
     async fn set_and_query_failed_indices() -> ServerResult<()> {
-        let (config, _directory) = test_config("failed_roundtrip");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         let db_id1 = cluster_log.append_log(&test_log(1, 1, "a")).await?;
         let db_id2 = cluster_log.append_log(&test_log(2, 1, "b")).await?;
@@ -845,8 +845,8 @@ mod tests {
 
     #[tokio::test]
     async fn failed_indices_empty_when_none_failed() -> ServerResult<()> {
-        let (config, _directory) = test_config("failed_empty");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         cluster_log.append_log(&test_log(1, 1, "a")).await?;
         cluster_log.append_log(&test_log(2, 1, "b")).await?;
@@ -859,8 +859,8 @@ mod tests {
 
     #[tokio::test]
     async fn clear_log_failed_removes_subset() -> ServerResult<()> {
-        let (config, _directory) = test_config("clear_failed_subset");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         let db_id1 = cluster_log.append_log(&test_log(1, 1, "a")).await?;
         let db_id2 = cluster_log.append_log(&test_log(2, 1, "b")).await?;
@@ -881,8 +881,8 @@ mod tests {
 
     #[tokio::test]
     async fn clear_log_failed_empty_slice_is_noop() -> ServerResult<()> {
-        let (config, _directory) = test_config("clear_failed_empty");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         let db_id1 = cluster_log.append_log(&test_log(1, 1, "a")).await?;
         cluster_log.set_log_failed(db_id1).await?;
@@ -897,8 +897,8 @@ mod tests {
 
     #[tokio::test]
     async fn action_at_index_returns_correct_action() -> ServerResult<()> {
-        let (config, _directory) = test_config("action_at_index");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         cluster_log.append_log(&test_log(1, 1, "first")).await?;
         cluster_log.append_log(&test_log(2, 1, "second")).await?;
@@ -921,8 +921,8 @@ mod tests {
 
     #[tokio::test]
     async fn action_at_index_returns_none_for_missing() -> ServerResult<()> {
-        let (config, _directory) = test_config("action_at_missing");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         cluster_log.append_log(&test_log(1, 1, "only")).await?;
 
@@ -934,8 +934,8 @@ mod tests {
 
     #[tokio::test]
     async fn set_log_failed_idempotent() -> ServerResult<()> {
-        let (config, _directory) = test_config("failed_idempotent");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         let db_id1 = cluster_log.append_log(&test_log(1, 1, "a")).await?;
         cluster_log.set_log_failed(db_id1).await?;
@@ -949,8 +949,8 @@ mod tests {
 
     #[tokio::test]
     async fn current_term_is_zero_in_a_log_stored_before_it_was_kept() -> ServerResult<()> {
-        let (config, _directory) = test_config("current_term_legacy");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
         cluster_log.append_log(&test_log(1, 3, "entry")).await?;
 
         assert_eq!(cluster_log.current_term().await?, 0);
@@ -961,14 +961,14 @@ mod tests {
 
     #[tokio::test]
     async fn current_term_survives_reopen_and_leaves_the_log_untouched() -> ServerResult<()> {
-        let (config, _directory) = test_config("current_term_reopen");
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let (config, platform) = test_config();
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
         cluster_log.append_log(&test_log(1, 3, "entry")).await?;
         cluster_log.set_current_term(5).await?;
         cluster_log.set_current_term(6).await?;
         drop(cluster_log);
 
-        let cluster_log = crate::cluster_log::new(&config).await?;
+        let cluster_log = crate::cluster_log::new(platform.clone(), &config).await?;
 
         assert_eq!(cluster_log.current_term().await?, 6);
         assert_eq!(cluster_log.cluster_log().await?, (1, 3, 0));

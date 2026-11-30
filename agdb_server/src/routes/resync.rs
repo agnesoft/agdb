@@ -9,10 +9,15 @@ use crate::server_db::SERVER_DB_FILE;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_error::storage_error;
+use crate::server_state::ServerPlatform;
 use crate::user_id::ClusterId;
 use crate::wire;
 use agdb_api::DbKind;
+use agplatform::Env;
+use agplatform::Fs;
 use agplatform::Platform;
+use agplatform::ReadFile;
 use axum::body::Body;
 use axum::extract::Path;
 use axum::extract::Query;
@@ -22,14 +27,19 @@ use axum::http::StatusCode;
 use axum::http::header;
 use crc::CRC_64_XZ;
 use crc::Crc;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-const SNAPSHOT_STAGING_TTL_SECS: u64 = 600;
+use std::time::SystemTime;
 
-struct SnapshotInFlightGuard {
+const SNAPSHOT_STAGING_TTL_SECS: u64 = 600;
+const SNAPSHOT_ID_FILE: &str = ".id";
+
+struct SnapshotInFlightGuard<P: ServerPlatform> {
+    platform: Arc<P>,
     counter: Arc<AtomicUsize>,
     /// Optional staging dir to remove when the stream completes.
     staging_cleanup: Option<PathBuf>,
@@ -41,14 +51,14 @@ struct SnapshotInFlightGuard {
 /// scheduled by the last one removes the reusable staging dir.
 static STAGING_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-impl Drop for SnapshotInFlightGuard {
+impl<P: ServerPlatform> Drop for SnapshotInFlightGuard<P> {
     fn drop(&mut self) {
         let remaining = self
             .counter
             .fetch_sub(1, Ordering::AcqRel)
             .saturating_sub(1);
         if let Some(dir) = self.staging_cleanup.take() {
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = self.platform.fs().remove_dir_all(dir);
         }
         if let Some(dir) = self.staging_expiry.take()
             && let generation = STAGING_GENERATION.fetch_add(1, Ordering::AcqRel) + 1
@@ -56,12 +66,13 @@ impl Drop for SnapshotInFlightGuard {
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let counter = self.counter.clone();
+            let platform = self.platform.clone();
             runtime.spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(SNAPSHOT_STAGING_TTL_SECS)).await;
                 if counter.load(Ordering::Acquire) == 0
                     && STAGING_GENERATION.load(Ordering::Acquire) == generation
                 {
-                    let _ = std::fs::remove_dir_all(dir);
+                    let _ = platform.fs().remove_dir_all(dir);
                 }
             });
         }
@@ -72,9 +83,9 @@ impl Drop for SnapshotInFlightGuard {
 // Full-cluster snapshot endpoint
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn snapshot(
+pub(crate) async fn snapshot<P: ServerPlatform>(
     _cluster_id: ClusterId,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
     headers: axum::http::HeaderMap,
 ) -> ServerResult<axum::response::Response> {
@@ -93,7 +104,12 @@ pub(crate) async fn snapshot(
     };
 
     if cluster.snapshot_in_flight.load(Ordering::Acquire) == 0 {
-        cleanup_stale_snapshot_stagings(data_dir, log_commit_curr, log_term_curr);
+        cleanup_stale_snapshot_stagings(
+            cluster.platform.fs(),
+            data_dir,
+            log_commit_curr,
+            log_term_curr,
+        );
     }
 
     cluster.snapshot_in_flight.fetch_add(1, Ordering::Release);
@@ -106,15 +122,14 @@ pub(crate) async fn snapshot(
         }
     };
 
-    let snapshot_meta = std::fs::read_to_string(staging_dir.join(".id")).unwrap_or_default();
-    let snapshot_meta = snapshot_meta.trim().to_string();
-    let (log_index, log_term, log_commit) = match parse_snapshot_meta(&snapshot_meta) {
-        Ok(v) => v,
-        Err(e) => {
-            cluster.snapshot_in_flight.fetch_sub(1, Ordering::Release);
-            return Err(e);
-        }
-    };
+    let (snapshot_meta, log_index, log_term, log_commit) =
+        match read_snapshot_meta(cluster.platform.fs(), &staging_dir) {
+            Ok(v) => v,
+            Err(e) => {
+                cluster.snapshot_in_flight.fetch_sub(1, Ordering::Release);
+                return Err(e);
+            }
+        };
 
     let resume_id = headers
         .get("x-snapshot-resume-id")
@@ -142,6 +157,7 @@ pub(crate) async fn snapshot(
 
     let staging_expiry = Some(staging_dir.clone());
     let body = match snapshot_body_stream(
+        cluster.platform.clone(),
         staging_dir,
         SnapshotStreamParams {
             start_offset,
@@ -169,17 +185,28 @@ pub(crate) async fn snapshot(
         .map_err(|e| ServerError::from(e.to_string()))
 }
 
-fn parse_snapshot_meta(meta: &str) -> ServerResult<(u64, u64, u64)> {
+fn read_snapshot_meta(
+    fs: &impl Fs,
+    staging_dir: &std::path::Path,
+) -> ServerResult<(String, u64, u64, u64)> {
+    let meta = fs
+        .read_to_string(staging_dir.join(SNAPSHOT_ID_FILE))?
+        .trim()
+        .to_string();
     let parts: Vec<u64> = meta.split('_').filter_map(|s| s.parse().ok()).collect();
     match parts.as_slice() {
-        [log_index, log_term, log_commit] => Ok((*log_index, *log_term, *log_commit)),
-        _ => Err(ServerError::from(format!(
-            "malformed snapshot .id: {meta:?}"
-        ))),
+        [log_index, log_term, log_commit] => {
+            let (log_index, log_term, log_commit) = (*log_index, *log_term, *log_commit);
+            Ok((meta, log_index, log_term, log_commit))
+        }
+        _ => Err(storage_error(&format!("malformed snapshot .id: {meta:?}"))),
     }
 }
 
-async fn ensure_snapshot_staged(cluster: &Cluster, config: &Config) -> ServerResult<PathBuf> {
+async fn ensure_snapshot_staged<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    config: &Config,
+) -> ServerResult<PathBuf> {
     let data_dir = std::path::Path::new(&config.data_dir);
     let (log_index, log_term, log_commit) = {
         let raft = cluster.raft.read().await;
@@ -187,15 +214,17 @@ async fn ensure_snapshot_staged(cluster: &Cluster, config: &Config) -> ServerRes
     };
 
     let staging_dir = data_dir.with_file_name(format!(".snapshot_staging_{log_commit}_{log_term}"));
+    let fs = cluster.platform.fs();
 
-    if staging_dir.join(SERVER_DB_FILE).exists() {
+    // WHY: the id is written last, a staging without it is incomplete and is rebuilt.
+    if fs.exists(staging_dir.join(SNAPSHOT_ID_FILE))? {
         return Ok(staging_dir);
     }
 
-    if staging_dir.exists() {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+    if fs.exists(&staging_dir)? {
+        let _ = fs.remove_dir_all(&staging_dir);
     }
-    std::fs::create_dir_all(&staging_dir)?;
+    fs.create_dir_all(&staging_dir)?;
 
     if let Err(e) = stage_snapshot_files(
         cluster,
@@ -207,15 +236,15 @@ async fn ensure_snapshot_staged(cluster: &Cluster, config: &Config) -> ServerRes
     )
     .await
     {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = fs.remove_dir_all(&staging_dir);
         return Err(e);
     }
 
     Ok(staging_dir)
 }
 
-async fn stage_snapshot_files(
-    cluster: &Cluster,
+async fn stage_snapshot_files<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     config: &Config,
     staging_dir: &std::path::Path,
     log_index: u64,
@@ -271,7 +300,7 @@ async fn stage_snapshot_files(
         let db_staging = staging_dir.join(db_rel);
 
         if let Some(parent) = db_staging.parent() {
-            std::fs::create_dir_all(parent)?;
+            cluster.platform.fs().create_dir_all(parent)?;
         }
 
         {
@@ -291,7 +320,15 @@ async fn stage_snapshot_files(
             }
         }
 
-        stage_db_files(config, data_dir, staging_dir, owner, db_name).await?;
+        stage_db_files(
+            cluster.platform.clone(),
+            config,
+            data_dir,
+            staging_dir,
+            owner,
+            db_name,
+        )
+        .await?;
     }
 
     let cluster_log_staging_str = staging_dir
@@ -309,10 +346,10 @@ async fn stage_snapshot_files(
         .to_string();
     let db_ref = server_db.db.clone();
     tokio::task::spawn_blocking(move || db_ref.backup(&server_db_tmp_str)).await??;
-    std::fs::rename(&server_db_tmp, staging_dir.join(SERVER_DB_FILE))?;
-
-    std::fs::write(
-        staging_dir.join(".id"),
+    let fs = cluster.platform.fs();
+    fs.rename(&server_db_tmp, staging_dir.join(SERVER_DB_FILE))?;
+    fs.write(
+        staging_dir.join(SNAPSHOT_ID_FILE),
         format!("{log_index}_{log_term}_{log_commit}"),
     )?;
 
@@ -330,17 +367,34 @@ struct SnapshotStreamParams {
     staging_expiry: Option<PathBuf>,
 }
 
-fn snapshot_body_stream(staging_dir: PathBuf, params: SnapshotStreamParams) -> ServerResult<Body> {
-    let files = list_snapshot_files(&staging_dir)?;
-    Ok(Body::from_stream(snapshot_file_stream(files, params)))
+fn snapshot_body_stream<P: ServerPlatform>(
+    platform: Arc<P>,
+    staging_dir: PathBuf,
+    params: SnapshotStreamParams,
+) -> ServerResult<Body> {
+    let files = list_snapshot_files(platform.fs(), &staging_dir)?;
+    Ok(Body::from_stream(snapshot_file_stream(
+        platform, files, params,
+    )))
 }
 
-fn snapshot_file_stream(
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> agplatform::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)
+}
+
+fn snapshot_file_stream<P: ServerPlatform>(
+    platform: Arc<P>,
     files: Vec<(String, PathBuf)>,
     params: SnapshotStreamParams,
 ) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + 'static {
     let file_count = files.len() as u64;
     let guard = SnapshotInFlightGuard {
+        platform: platform.clone(),
         counter: params.in_flight.clone(),
         staging_cleanup: params.staging_cleanup,
         staging_expiry: params.staging_expiry,
@@ -374,10 +428,14 @@ fn snapshot_file_stream(
         let mut buf = vec![0u8; chunk_size.max(1)];
 
         for (rel_path, abs_path) in files {
-            use tokio::io::AsyncReadExt;
-
             let path_bytes = rel_path.as_bytes();
-            let file_len = tokio::fs::metadata(&abs_path).await?.len();
+            let platform = platform.clone();
+            let (mut file, file_len) = blocking(move || {
+                let file = platform.fs().open_read(&abs_path)?;
+                let len = file.metadata()?.len;
+                Ok((file, len))
+            })
+            .await?;
 
             let mut meta = Vec::with_capacity(4 + path_bytes.len() + 8);
             meta.extend_from_slice(&(path_bytes.len() as u32).to_le_bytes());
@@ -390,12 +448,21 @@ fn snapshot_file_stream(
             }
 
             // WHY: the CRC covers the whole snapshot so a resumed download is verified too, the skipped bytes are read but not sent.
-            let mut f = tokio::fs::File::open(&abs_path).await?.take(file_len);
-            loop {
-                let n = f.read(&mut buf).await?;
+            let mut remaining = file_len;
+            while remaining > 0 {
+                let want = buf.len().min(usize::try_from(remaining).unwrap_or(usize::MAX));
+                let read;
+                (file, buf, read) = tokio::task::spawn_blocking(move || {
+                    let read = file.read(&mut buf[..want]);
+                    (file, buf, read)
+                })
+                .await
+                .map_err(std::io::Error::other)?;
+                let n = read?;
                 if n == 0 {
                     break;
                 }
+                remaining -= n as u64;
                 digest.update(&buf[..n]);
                 if let Some(chunk) = unsent(&buf[..n], &mut pos, start_offset) {
                     yield chunk;
@@ -416,49 +483,54 @@ fn unsent(chunk: &[u8], pos: &mut u64, start_offset: u64) -> Option<bytes::Bytes
     (skip < chunk.len()).then(|| bytes::Bytes::copy_from_slice(&chunk[skip..]))
 }
 
-fn list_snapshot_files(staging_dir: &std::path::Path) -> ServerResult<Vec<(String, PathBuf)>> {
+fn list_snapshot_files(
+    fs: &impl Fs,
+    staging_dir: &std::path::Path,
+) -> ServerResult<Vec<(String, PathBuf)>> {
     let mut files = Vec::new();
-    collect_staging_files(staging_dir, staging_dir, &mut files)?;
+    collect_staging_files(fs, staging_dir, "", &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
 }
 
+// WHY: entry paths are absolute on the real fs while the staging dir may be relative.
 fn collect_staging_files(
+    fs: &impl Fs,
     dir: &std::path::Path,
-    base: &std::path::Path,
+    prefix: &str,
     files: &mut Vec<(String, PathBuf)>,
 ) -> ServerResult<()> {
-    for entry in std::fs::read_dir(dir)? {
+    for entry in fs.read_dir(dir)? {
         let entry = entry?;
-        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
 
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        if name.starts_with('.') {
             continue;
         }
 
-        if path.is_dir() {
-            collect_staging_files(&path, base, files)?;
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(base)
-                .map_err(|e| ServerError::from(e.to_string()))?
-                .to_string_lossy()
-                .replace('\\', "/");
-            files.push((rel, path));
+        let rel = format!("{prefix}{name}");
+
+        if entry.file_type().is_dir() {
+            collect_staging_files(fs, entry.path(), &format!("{rel}/"), files)?;
+        } else if entry.file_type().is_file() {
+            files.push((rel, entry.path().to_path_buf()));
         }
     }
     Ok(())
 }
 
 fn cleanup_stale_snapshot_stagings(
+    fs: &impl Fs,
     data_dir: &std::path::Path,
     current_commit: u64,
     current_term: u64,
 ) {
     remove_snapshot_stagings(
+        fs,
         data_dir,
         Some(&format!("{current_commit}_{current_term}")),
         SNAPSHOT_STAGING_TTL_SECS,
+        SystemTime::now(),
     );
 }
 
@@ -466,20 +538,20 @@ fn cleanup_stale_snapshot_stagings(
 /// `min_age_secs` old, except the one of the current raft state (`keep`) that
 /// may be serving or about to be built.
 pub(crate) fn remove_snapshot_stagings(
+    fs: &impl Fs,
     data_dir: &std::path::Path,
     keep: Option<&str>,
     min_age_secs: u64,
+    now: SystemTime,
 ) {
     let parent = match data_dir.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
 
-    let Ok(entries) = std::fs::read_dir(parent) else {
+    let Ok(entries) = fs.read_dir(parent) else {
         return;
     };
-
-    let now = std::time::SystemTime::now();
 
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -490,15 +562,14 @@ pub(crate) fn remove_snapshot_stagings(
         else {
             continue;
         };
-        if keep == Some(suffix.as_str()) || !entry.path().is_dir() {
+        if keep == Some(suffix.as_str()) || !entry.file_type().is_dir() {
             continue;
         }
-        if let Ok(metadata) = entry.metadata()
-            && let Ok(modified) = metadata.modified()
-            && let Ok(age) = now.duration_since(modified)
+        if let Ok(metadata) = fs.metadata(entry.path())
+            && let Ok(age) = now.duration_since(metadata.modified)
             && age.as_secs() >= min_age_secs
         {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = fs.remove_dir_all(entry.path());
         }
     }
 }
@@ -512,9 +583,9 @@ pub(crate) struct LogsQuery {
     from_index: u64,
 }
 
-pub(crate) async fn logs(
+pub(crate) async fn logs<P: ServerPlatform>(
     _cluster_id: ClusterId,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
     Query(params): Query<LogsQuery>,
     headers: HeaderMap,
@@ -612,11 +683,11 @@ fn log_entries_byte_stream(
 // Single-DB snapshot endpoints
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn snapshot_db(
+pub(crate) async fn snapshot_db<P: ServerPlatform>(
     _cluster_id: ClusterId,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResult<axum::response::Response> {
     if cluster.resync.load(Ordering::Acquire) {
@@ -634,17 +705,18 @@ pub(crate) async fn snapshot_db(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let staging_dir = std::env::temp_dir().join(format!(
+    let fs = cluster.platform.fs();
+    let staging_dir = cluster.platform.env().tmp_dir().join(format!(
         "agdb_snapshot_db_{}_{}_{}_{}",
         owner,
         db,
         std::process::id(),
         unique_id
     ));
-    if staging_dir.exists() {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+    if fs.exists(&staging_dir)? {
+        let _ = fs.remove_dir_all(&staging_dir);
     }
-    std::fs::create_dir_all(&staging_dir)?;
+    fs.create_dir_all(&staging_dir)?;
 
     let result = stage_single_db(
         &cluster,
@@ -657,7 +729,7 @@ pub(crate) async fn snapshot_db(
     )
     .await;
     if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = fs.remove_dir_all(&staging_dir);
         return Err(e);
     }
 
@@ -677,6 +749,7 @@ pub(crate) async fn snapshot_db(
 
     let staging_cleanup = staging_dir.clone();
     let body = match snapshot_body_stream(
+        cluster.platform.clone(),
         staging_dir,
         SnapshotStreamParams {
             start_offset: 0,
@@ -704,10 +777,10 @@ pub(crate) async fn snapshot_db(
         .map_err(|e| ServerError::from(e.to_string()))
 }
 
-async fn stage_single_db(
-    cluster: &Cluster,
+async fn stage_single_db<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     config: &Config,
-    server_db: &ServerDb,
+    server_db: &ServerDb<P>,
     staging_dir: &std::path::Path,
     data_dir: &std::path::Path,
     owner: &str,
@@ -739,7 +812,7 @@ async fn stage_single_db(
     let db_staging = staging_dir.join(db_rel);
 
     if let Some(parent) = db_staging.parent() {
-        std::fs::create_dir_all(parent)?;
+        cluster.platform.fs().create_dir_all(parent)?;
     }
 
     let db_type = server_db
@@ -768,10 +841,19 @@ async fn stage_single_db(
         }
     }
 
-    stage_db_files(config, data_dir, staging_dir, owner, db).await
+    stage_db_files(
+        cluster.platform.clone(),
+        config,
+        data_dir,
+        staging_dir,
+        owner,
+        db,
+    )
+    .await
 }
 
-async fn stage_db_files(
+async fn stage_db_files<P: ServerPlatform>(
+    platform: Arc<P>,
     config: &Config,
     data_dir: &std::path::Path,
     staging_dir: &std::path::Path,
@@ -786,14 +868,7 @@ async fn stage_db_files(
     };
 
     let backup = db_pool::db_backup_file(owner, db, config);
-    if backup.exists() {
-        let dst = staged(&backup)?;
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        tokio::fs::copy(&backup, &dst).await?;
-    }
-
+    let backup_target = staged(&backup)?;
     let dirs = [
         db_pool::db_audit_dir(owner, db, config),
         db_pool::db_backup_audit_dir(owner, db, config),
@@ -802,20 +877,25 @@ async fn stage_db_files(
     .into_iter()
     .collect::<ServerResult<Vec<_>>>()?;
 
-    // WHY: the resync routes are not on the platform yet.
     tokio::task::spawn_blocking(move || {
-        let platform = agplatform::platform();
+        let fs = platform.fs();
+        if fs.exists(&backup)? {
+            if let Some(parent) = backup_target.parent() {
+                fs.create_dir_all(parent)?;
+            }
+            fs.copy(&backup, &backup_target)?;
+        }
         dirs.iter()
-            .try_for_each(|(dir, target)| db_pool::audit::sync(platform.fs(), dir, target))
+            .try_for_each(|(dir, target)| db_pool::audit::sync(fs, dir, target))
     })
     .await?
 }
 
-pub(crate) async fn snapshot_server_db(
+pub(crate) async fn snapshot_server_db<P: ServerPlatform>(
     _cluster_id: ClusterId,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
 ) -> ServerResult<axum::response::Response> {
     if cluster.resync.load(Ordering::Acquire) {
         return axum::response::Response::builder()
@@ -831,15 +911,16 @@ pub(crate) async fn snapshot_server_db(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let staging_dir = std::env::temp_dir().join(format!(
+    let fs = cluster.platform.fs();
+    let staging_dir = cluster.platform.env().tmp_dir().join(format!(
         "agdb_snapshot_server_db_{}_{}",
         std::process::id(),
         unique_id
     ));
-    if staging_dir.exists() {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+    if fs.exists(&staging_dir)? {
+        let _ = fs.remove_dir_all(&staging_dir);
     }
-    std::fs::create_dir_all(&staging_dir)?;
+    fs.create_dir_all(&staging_dir)?;
 
     let server_db_staging = staging_dir.join(SERVER_DB_FILE);
     let staging_path = server_db_staging
@@ -854,6 +935,7 @@ pub(crate) async fn snapshot_server_db(
 
     let staging_cleanup = staging_dir.clone();
     let body = match snapshot_body_stream(
+        cluster.platform.clone(),
         staging_dir,
         SnapshotStreamParams {
             start_offset: 0,
@@ -883,8 +965,12 @@ pub(crate) async fn snapshot_server_db(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agplatform::TestDir;
+    use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_platform;
     use futures::TryStreamExt;
+    use std::path::Path;
+
+    const STAGING: &str = "/staging";
 
     const FILES: [(&str, &[u8]); 3] = [
         ("server_db", b"server"),
@@ -893,18 +979,21 @@ mod tests {
     ];
 
     #[track_caller]
-    fn staging() -> TestDir {
-        let dir = TestDir::temp();
+    fn staging() -> Arc<TestPlatform> {
+        let platform = Arc::new(test_platform());
         for (path, data) in FILES {
-            let path = dir.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, data).unwrap();
+            let path = Path::new(STAGING).join(path);
+            platform.fs.create_dir_all(path.parent().unwrap()).unwrap();
+            platform.fs.write(path, data).unwrap();
         }
-        std::fs::write(dir.path().join(".id"), "3_2_1").unwrap();
-        dir
+        platform
+            .fs
+            .write(Path::new(STAGING).join(".id"), "3_2_1")
+            .unwrap();
+        platform
     }
 
-    async fn stream(dir: &TestDir, start_offset: u64) -> Vec<u8> {
+    async fn stream(platform: &Arc<TestPlatform>, start_offset: u64) -> Vec<u8> {
         let params = SnapshotStreamParams {
             start_offset,
             log_index: 3,
@@ -915,7 +1004,8 @@ mod tests {
             staging_cleanup: None,
             staging_expiry: None,
         };
-        snapshot_file_stream(list_snapshot_files(dir.path()).unwrap(), params)
+        let files = list_snapshot_files(platform.fs(), Path::new(STAGING)).unwrap();
+        snapshot_file_stream(platform.clone(), files, params)
             .try_fold(Vec::new(), |mut bytes, chunk| async move {
                 bytes.extend_from_slice(&chunk);
                 Ok(bytes)
@@ -926,17 +1016,14 @@ mod tests {
 
     mod snapshot_file_stream {
         use super::*;
-        use agplatform::Fs;
-        use agplatform::test_platform::test_platform;
-        use std::path::Path;
 
         #[tokio::test]
         async fn snapshot_file_stream_should_end_with_the_crc_of_the_whole_snapshot() {
             // GIVEN
-            let dir = staging();
+            let platform = staging();
 
             // WHEN
-            let bytes = stream(&dir, 0).await;
+            let bytes = stream(&platform, 0).await;
 
             // THEN
             let (body, trailer) = bytes.split_at(bytes.len() - 8);
@@ -944,7 +1031,6 @@ mod tests {
                 u64::from_le_bytes(trailer.try_into().unwrap()),
                 Crc::<u64>::new(&CRC_64_XZ).checksum(body)
             );
-            let platform = test_platform();
             platform.fs.write("/data.bin", &bytes).unwrap();
             crate::resync::extract_snapshot_binary(
                 platform.fs(),
@@ -963,16 +1049,376 @@ mod tests {
         async fn snapshot_file_stream_resumed_at_every_offset_should_send_the_rest_of_the_snapshot()
         {
             // GIVEN
-            let dir = staging();
-            let full = stream(&dir, 0).await;
+            let platform = staging();
+            let full = stream(&platform, 0).await;
 
             for start_offset in 0..=full.len() + 1 {
                 // WHEN
-                let rest = stream(&dir, start_offset as u64).await;
+                let rest = stream(&platform, start_offset as u64).await;
 
                 // THEN
                 assert_eq!(rest, full[start_offset.min(full.len())..], "{start_offset}");
             }
+        }
+    }
+
+    mod list_snapshot_files {
+        use super::*;
+
+        #[test]
+        fn list_snapshot_files_relative_staging_dir_should_list_paths_relative_to_it() {
+            // GIVEN
+            let platform = staging();
+            let relative = Path::new(STAGING).strip_prefix("/").unwrap();
+
+            // WHEN
+            let files = list_snapshot_files(platform.fs(), relative).unwrap();
+
+            // THEN
+            let mut expected = FILES.map(|(path, _)| path.to_string());
+            expected.sort();
+            assert_eq!(
+                files.iter().map(|(rel, _)| rel.clone()).collect::<Vec<_>>(),
+                expected
+            );
+            for (rel, path) in &files {
+                assert_eq!(*path, platform.env.current_dir().join(STAGING).join(rel));
+            }
+        }
+    }
+
+    mod read_snapshot_meta {
+        use super::*;
+
+        #[test]
+        fn read_snapshot_meta_should_parse_the_id() {
+            // GIVEN
+            let platform = staging();
+
+            // WHEN
+            let meta = read_snapshot_meta(platform.fs(), Path::new(STAGING)).unwrap();
+
+            // THEN
+            assert_eq!(meta, ("3_2_1".to_string(), 3, 2, 1));
+        }
+
+        #[test]
+        fn read_snapshot_meta_malformed_id_should_report_storage_error() {
+            // GIVEN
+            let platform = staging();
+            platform
+                .fs
+                .write(Path::new(STAGING).join(SNAPSHOT_ID_FILE), "3_2")
+                .unwrap();
+
+            // WHEN
+            let error = read_snapshot_meta(platform.fs(), Path::new(STAGING)).unwrap_err();
+
+            // THEN
+            assert_eq!(
+                error.status,
+                StatusCode::from(crate::error_code::ErrorCode::StorageError)
+            );
+        }
+
+        #[test]
+        fn read_snapshot_meta_missing_id_should_report_storage_error() {
+            // GIVEN
+            let platform = staging();
+            platform
+                .fs
+                .remove_file(Path::new(STAGING).join(SNAPSHOT_ID_FILE))
+                .unwrap();
+
+            // WHEN
+            let error = read_snapshot_meta(platform.fs(), Path::new(STAGING)).unwrap_err();
+
+            // THEN
+            assert_eq!(
+                error.status,
+                StatusCode::from(crate::error_code::ErrorCode::StorageError)
+            );
+        }
+    }
+
+    mod remove_snapshot_stagings {
+        use super::*;
+        use std::time::Duration;
+
+        const NOW: Duration = Duration::from_secs(1_000_000);
+
+        fn entry(platform: &TestPlatform, name: &str, dir: bool, age_secs: u64) {
+            let path = Path::new("/").join(name);
+            if dir {
+                platform.fs.create_dir_all(path.join("sub")).unwrap();
+            } else {
+                platform.fs.write(&path, "x").unwrap();
+            }
+            platform
+                .fs
+                .set_modified(
+                    &path,
+                    SystemTime::UNIX_EPOCH + NOW - Duration::from_secs(age_secs),
+                )
+                .unwrap();
+        }
+
+        #[test]
+        fn remove_snapshot_stagings_should_remove_only_old_stagings_except_the_kept_one() {
+            // GIVEN
+            let platform = test_platform();
+            entry(&platform, "data", true, 1000);
+            entry(&platform, ".snapshot_staging_1_1", true, 1000);
+            entry(&platform, ".snapshot_staging_2_1", true, 1000);
+            entry(&platform, ".snapshot_staging_3_1", true, 10);
+            entry(&platform, ".snapshot_staging_4_1", false, 1000);
+            entry(&platform, "other", true, 1000);
+
+            // WHEN
+            remove_snapshot_stagings(
+                platform.fs(),
+                Path::new("/data"),
+                Some("2_1"),
+                600,
+                SystemTime::UNIX_EPOCH + NOW,
+            );
+
+            // THEN
+            let mut names = platform
+                .fs
+                .read_dir("/")
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect::<Vec<_>>();
+            names.sort();
+            assert_eq!(
+                names,
+                [
+                    ".snapshot_staging_2_1",
+                    ".snapshot_staging_3_1",
+                    ".snapshot_staging_4_1",
+                    "data",
+                    "other"
+                ]
+            );
+        }
+
+        #[test]
+        fn remove_snapshot_stagings_staging_from_the_future_should_keep_it() {
+            // GIVEN
+            let platform = test_platform();
+            entry(&platform, "data", true, 0);
+            entry(&platform, ".snapshot_staging_1_1", true, 0);
+
+            // WHEN
+            remove_snapshot_stagings(
+                platform.fs(),
+                Path::new("/data"),
+                None,
+                0,
+                SystemTime::UNIX_EPOCH + NOW - Duration::from_secs(1),
+            );
+
+            // THEN
+            assert!(platform.fs.exists("/.snapshot_staging_1_1").unwrap());
+        }
+
+        #[test]
+        fn remove_snapshot_stagings_unreadable_parent_should_do_nothing() {
+            // GIVEN
+            let platform = test_platform();
+            entry(&platform, "data", true, 1000);
+            entry(&platform, ".snapshot_staging_1_1", true, 1000);
+            platform.fs.set_io_error(
+                agplatform::test_platform::test_fs::FsOp::ReadDir,
+                "/",
+                std::io::ErrorKind::Other,
+            );
+
+            // WHEN
+            remove_snapshot_stagings(
+                platform.fs(),
+                Path::new("/data"),
+                None,
+                0,
+                SystemTime::UNIX_EPOCH + NOW,
+            );
+
+            // THEN
+            platform.fs.clear_faults();
+            assert!(platform.fs.exists("/.snapshot_staging_1_1").unwrap());
+        }
+    }
+
+    mod ensure_snapshot_staged {
+        use super::*;
+        use crate::server_db::Database;
+        use crate::server_state::ServerState;
+        use crate::server_state::test_state;
+        use agdb::QueryBuilder;
+        use agplatform::test_platform::test_fs::FsOp;
+
+        const OPS: [FsOp; 12] = [
+            FsOp::Open,
+            FsOp::Read,
+            FsOp::Write,
+            FsOp::Flush,
+            FsOp::SetLen,
+            FsOp::SyncAll,
+            FsOp::SyncData,
+            FsOp::Metadata,
+            FsOp::CreateDir,
+            FsOp::Remove,
+            FsOp::Rename,
+            FsOp::SyncDir,
+        ];
+
+        async fn seeded() -> ServerState<TestPlatform> {
+            let state = test_state().await;
+            state
+                .db_pool
+                .add_db("admin", "db", DbKind::Mapped)
+                .await
+                .unwrap();
+            let owner = state
+                .server_db
+                .find_user_id("admin")
+                .await
+                .unwrap()
+                .unwrap();
+            state
+                .server_db
+                .insert_db(
+                    owner,
+                    Database {
+                        db_id: None,
+                        db: "db".to_string(),
+                        owner: "admin".to_string(),
+                        db_type: DbKind::Mapped,
+                        backup: 0,
+                        created: 0,
+                    },
+                )
+                .await
+                .unwrap();
+            state
+                .db_pool
+                .exec_mut(
+                    "admin",
+                    "db",
+                    "admin",
+                    agdb_api::Queries(vec![QueryBuilder::insert().nodes().count(1).query().into()]),
+                )
+                .await
+                .unwrap();
+            state
+        }
+
+        async fn staging_dir(state: &ServerState<TestPlatform>) -> PathBuf {
+            let raft = state.cluster.raft.read().await;
+            Path::new(&state.config.data_dir).with_file_name(format!(
+                ".snapshot_staging_{}_{}",
+                raft.storage.commit, raft.storage.term
+            ))
+        }
+
+        fn staged_files(state: &ServerState<TestPlatform>, dir: &Path) -> Vec<String> {
+            list_snapshot_files(state.platform.fs(), dir)
+                .unwrap()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        }
+
+        #[track_caller]
+        fn assert_staged(state: &ServerState<TestPlatform>, dir: &Path) {
+            let (audit, files): (Vec<_>, Vec<_>) = staged_files(state, dir)
+                .into_iter()
+                .partition(|name| name.starts_with("admin/audit/db/"));
+            assert_eq!(audit.len(), 1);
+            assert_eq!(files, ["admin/db", SERVER_DB_FILE, CLUSTER_LOG_FILE]);
+            assert!(read_snapshot_meta(state.platform.fs(), dir).is_ok());
+        }
+
+        #[tokio::test]
+        async fn ensure_snapshot_staged_should_stage_every_database_and_the_id() {
+            // GIVEN
+            let state = seeded().await;
+
+            // WHEN
+            let dir = ensure_snapshot_staged(&state.cluster, &state.config)
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(dir, staging_dir(&state).await);
+            assert_staged(&state, &dir);
+            let raft = state.cluster.raft.read().await;
+            let (_, index, term, commit) = read_snapshot_meta(state.platform.fs(), &dir).unwrap();
+            assert_eq!(
+                (index, term, commit),
+                (raft.storage.index, raft.storage.term, raft.storage.commit)
+            );
+        }
+
+        #[tokio::test]
+        async fn ensure_snapshot_staged_staging_without_id_should_be_rebuilt() {
+            // GIVEN
+            let state = seeded().await;
+            let dir = staging_dir(&state).await;
+            state.platform.fs.create_dir_all(&dir).unwrap();
+            state
+                .platform
+                .fs
+                .write(dir.join(SERVER_DB_FILE), "")
+                .unwrap();
+            state.platform.fs.write(dir.join("stale"), "").unwrap();
+
+            // WHEN
+            ensure_snapshot_staged(&state.cluster, &state.config)
+                .await
+                .unwrap();
+
+            // THEN
+            assert_staged(&state, &dir);
+        }
+
+        #[tokio::test]
+        async fn ensure_snapshot_staged_failing_fs_should_fail_and_recover_at_every_call() {
+            let mut failed = 0;
+
+            for op in OPS {
+                for before in 0.. {
+                    // GIVEN
+                    let state = seeded().await;
+                    let dir = staging_dir(&state).await;
+                    state.platform.fs.set_io_errors(
+                        op,
+                        &dir,
+                        (0..before)
+                            .map(|_| None)
+                            .chain([Some(std::io::ErrorKind::Other)]),
+                    );
+
+                    // WHEN
+                    let result = ensure_snapshot_staged(&state.cluster, &state.config).await;
+
+                    // THEN
+                    state.platform.fs.clear_faults();
+                    let passed = result.is_ok();
+                    failed += usize::from(!passed);
+                    let dir = ensure_snapshot_staged(&state.cluster, &state.config)
+                        .await
+                        .unwrap();
+                    assert_staged(&state, &dir);
+                    // WHY: the success path ignores no error, so the fault was never reached and later calls are not either.
+                    if passed {
+                        break;
+                    }
+                }
+            }
+
+            assert!(failed > 0);
         }
     }
 }

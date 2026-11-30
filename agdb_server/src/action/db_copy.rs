@@ -1,3 +1,4 @@
+use crate::server_state::ServerPlatform;
 use std::time::SystemTime;
 
 use super::DbPool;
@@ -21,7 +22,11 @@ pub(crate) struct DbCopy {
 }
 
 impl Action for DbCopy {
-    async fn exec(self, db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         let new_owner_id = db.user_id(&self.new_owner).await?;
         db_pool
             .copy_db(&self.owner, &self.db, &self.new_owner, &self.new_db)

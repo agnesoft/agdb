@@ -4,13 +4,16 @@ use crate::config::Config;
 use crate::raft::Log;
 use crate::raft::Storage;
 use crate::server_db::SERVER_DB_FILE;
+use crate::server_db::ServerStorage;
 use crate::server_error::ServerError;
+use crate::server_state::ServerPlatform;
 use crate::utilities::finish_swap_entries;
 use crate::utilities::remove_any;
 use crate::utilities::rename_durable;
 use crate::utilities::swap_entries;
 use crate::wire;
 use agdb_api::DbKind;
+use agplatform::Env;
 use agplatform::Fs;
 use agplatform::OpenWriteOptions;
 use agplatform::Platform;
@@ -26,6 +29,7 @@ use std::io::Write;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -65,8 +69,8 @@ impl From<ServerError> for ResyncError {
 // Full-node resync infrastructure
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn resync_from_leader(
-    cluster: &Cluster,
+pub(crate) async fn resync_from_leader<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     config: &Config,
     force_snapshot: bool,
 ) -> ResyncResult<()> {
@@ -147,8 +151,8 @@ pub(crate) async fn resync_from_leader(
     result
 }
 
-async fn catchup_logs_from_leader(
-    cluster: &Cluster,
+async fn catchup_logs_from_leader<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     config: &Config,
     leader_index: usize,
     from_index: u64,
@@ -338,9 +342,12 @@ pub(crate) fn recover_snapshot_install(fs: &impl Fs, data_dir: &Path) -> ResyncR
     Ok(())
 }
 
-async fn do_resync(cluster: &Cluster, config: &Config, node_index: usize) -> ResyncResult<()> {
-    let platform = agplatform::platform();
-    let fs = platform.fs();
+async fn do_resync<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    config: &Config,
+    node_index: usize,
+) -> ResyncResult<()> {
+    let fs = cluster.platform.fs();
     let data_dir = Path::new(&config.data_dir);
     let (partial_dir, install_dir, backup_dir) = snapshot_dirs(data_dir);
 
@@ -354,6 +361,7 @@ async fn do_resync(cluster: &Cluster, config: &Config, node_index: usize) -> Res
     validate_snapshot_header(fs, &partial_file, current_commit)?;
 
     if let Err(e) = extract_snapshot(
+        cluster.platform.clone(),
         &partial_file,
         &install_dir,
         config.cluster_max_chunk_size as usize,
@@ -389,9 +397,9 @@ async fn do_resync(cluster: &Cluster, config: &Config, node_index: usize) -> Res
     Ok(())
 }
 
-async fn download_snapshot_to_partial<F: Fs>(
+async fn download_snapshot_to_partial<F: Fs, P: ServerPlatform>(
     fs: &F,
-    cluster: &Cluster,
+    cluster: &Cluster<P>,
     config: &Config,
     node_index: usize,
     partial_dir: &Path,
@@ -516,7 +524,8 @@ where
     Ok(total)
 }
 
-async fn extract_snapshot(
+async fn extract_snapshot<P: ServerPlatform>(
+    platform: Arc<P>,
     partial_file: &Path,
     install_dir: &Path,
     chunk_size: usize,
@@ -524,12 +533,7 @@ async fn extract_snapshot(
     let partial_file = partial_file.to_path_buf();
     let install_dir = install_dir.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        extract_snapshot_binary(
-            agplatform::platform().fs(),
-            &partial_file,
-            &install_dir,
-            chunk_size,
-        )
+        extract_snapshot_binary(platform.fs(), &partial_file, &install_dir, chunk_size)
     })
     .await
     .map_err(ResyncError::from)
@@ -695,14 +699,13 @@ fn validate_resync_name(name: &str, label: &str) -> ResyncResult<()> {
     Ok(())
 }
 
-pub(crate) async fn resync_single_db(
-    cluster: &Cluster,
+pub(crate) async fn resync_single_db<P: ServerPlatform>(
+    cluster: &Cluster<P>,
     config: &Config,
     owner: &str,
     db: &str,
 ) -> ResyncResult<()> {
-    let platform = agplatform::platform();
-    let fs = platform.fs();
+    let fs = cluster.platform.fs();
     let is_server_db = owner == RESYNC_SERVER_DB_OWNER && db == RESYNC_SERVER_DB_NAME;
 
     if !is_server_db {
@@ -787,7 +790,7 @@ pub(crate) async fn resync_single_db(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let temp_dir = std::env::temp_dir().join(format!(
+    let temp_dir = cluster.platform.env().tmp_dir().join(format!(
         "agdb_resync_{}_{}_{}_{}",
         owner,
         db,
@@ -818,6 +821,7 @@ pub(crate) async fn resync_single_db(
 
     let install_dir = temp_dir.join("install");
     extract_snapshot(
+        cluster.platform.clone(),
         &data_bin,
         &install_dir,
         config.cluster_max_chunk_size as usize,
@@ -848,7 +852,9 @@ pub(crate) async fn resync_single_db(
 
         // Validate by opening the copy; drop the handle before renaming
         // to avoid two live Db instances on the same underlying file.
-        match agdb::Db::new(tmp_str) {
+        match ServerStorage::with_platform(cluster.platform.clone(), tmp_str)
+            .and_then(agdb::DbImpl::with_data)
+        {
             Ok(db) => crate::utilities::log_migration(tmp_str, &db),
             Err(e) => {
                 let _ = fs.remove_file(&server_db_tmp);

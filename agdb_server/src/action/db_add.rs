@@ -1,3 +1,4 @@
+use crate::server_state::ServerPlatform;
 use std::time::SystemTime;
 
 use super::DbPool;
@@ -19,7 +20,11 @@ pub(crate) struct DbAdd {
 }
 
 impl Action for DbAdd {
-    async fn exec(self, db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         let backup = db_pool.add_db(&self.owner, &self.db, self.db_type).await?;
         let owner = db.user_id(&self.owner).await?;
 

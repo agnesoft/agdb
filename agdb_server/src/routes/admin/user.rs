@@ -11,6 +11,7 @@ use crate::routes::user::LogoutQuery;
 use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
+use crate::server_state::ServerPlatform;
 use crate::user_id::AdminId;
 use agdb_api::UserCredentials;
 use agdb_api::UserStatus;
@@ -37,10 +38,10 @@ use axum::http::StatusCode;
          (status = 463, description = "user exists"),
     )
 )]
-pub(crate) async fn add(
+pub(crate) async fn add<P: ServerPlatform>(
     _admin_id: AdminId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path(username): Path<String>,
     Json(request): Json<UserCredentials>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -82,10 +83,10 @@ pub(crate) async fn add(
          (status = 464, description = "user not found"),
     )
 )]
-pub(crate) async fn change_password(
+pub(crate) async fn change_password<P: ServerPlatform>(
     _admin_id: AdminId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path(username): Path<String>,
     Json(request): Json<UserCredentials>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
@@ -116,9 +117,9 @@ pub(crate) async fn change_password(
          (status = 401, description = "unauthorized"),
     )
 )]
-pub(crate) async fn list(
+pub(crate) async fn list<P: ServerPlatform>(
     _admin: AdminId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Vec<UserStatus>>)> {
     Ok((StatusCode::OK, Json(server_db.user_statuses().await?)))
 }
@@ -138,9 +139,9 @@ pub(crate) async fn list(
          (status = 404, description = "user not found"),
     )
 )]
-pub(crate) async fn logout(
+pub(crate) async fn logout<P: ServerPlatform>(
     _admin: AdminId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
     Path(username): Path<String>,
     Query(request): Query<LogoutQuery>,
 ) -> ServerResponse {
@@ -173,9 +174,9 @@ pub(crate) async fn logout(
          (status = 401, description = "admin only"),
     )
 )]
-pub(crate) async fn logout_all(
+pub(crate) async fn logout_all<P: ServerPlatform>(
     _admin: AdminId,
-    State(server_db): State<ServerDb>,
+    State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse {
     server_db.remove_all_tokens().await?;
 
@@ -196,10 +197,10 @@ pub(crate) async fn logout_all(
          (status = 404, description = "user not found"),
     )
 )]
-pub(crate) async fn delete(
+pub(crate) async fn delete<P: ServerPlatform>(
     _admin: AdminId,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path(username): Path<String>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     server_db.user_id(&username).await?;

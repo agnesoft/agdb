@@ -131,6 +131,13 @@ pub trait StorageData: Sized {
     /// a file name or other identifier.
     fn new(name: &str) -> Result<Self, DbError>;
 
+    /// Constructs or loads the storage `name` of the same kind as this one,
+    /// e.g. on the same platform. The default implementation opens `name`
+    /// with [`new()`](Self::new).
+    fn open(&self, name: &str) -> Result<Self, DbError> {
+        Self::new(name)
+    }
+
     /// Reads `value_len` bytes starting at `pos`. Returns [`StorageSlice`]
     /// (COW).
     fn read(&'_ self, pos: u64, value_len: u64) -> Result<StorageSlice<'_>, DbError>;
@@ -419,6 +426,40 @@ pub(crate) mod tests {
                 assert_eq!(created.len(), 0);
                 created.write(0, &[4]).unwrap();
                 assert_eq!(storage.read(0, 3).unwrap().to_vec(), vec![1, 2, 3]);
+            }
+        }
+
+        pub(crate) mod open {
+            use super::*;
+
+            #[test]
+            fn open_default_should_open_name_with_new() {
+                let storage = Plain::new("/plain").unwrap();
+
+                let opened = storage.open("/opened").unwrap();
+
+                assert_eq!(opened.name(), "/opened");
+            }
+
+            #[test]
+            fn open_default_failure_should_fail() {
+                let storage = Plain::new("/plain").unwrap();
+
+                assert!(storage.open("/fail_new").is_err());
+            }
+
+            pub(crate) fn open_should_load_name_from_the_same_platform<S: StorageData>(
+                mut storage: S,
+                name: &str,
+            ) {
+                storage.write(0, &[1, 2, 3]).unwrap();
+                storage.flush().unwrap();
+                storage.backup(name).unwrap();
+
+                let opened = storage.open(name).unwrap();
+
+                assert_eq!(opened.name(), name);
+                assert_eq!(opened.read(0, 3).unwrap().to_vec(), vec![1, 2, 3]);
             }
         }
 

@@ -6,7 +6,6 @@ use crate::action::remove_user_token::RemoveUserToken;
 use crate::action::remove_user_tokens::RemoveUserTokens;
 use crate::action::remove_user_tokens_except::RemoveUserTokensExcept;
 use crate::action::save_user_token::SaveUserToken;
-use crate::cluster;
 use crate::cluster::Cluster;
 use crate::config::Config;
 use crate::raft::Request;
@@ -23,6 +22,7 @@ use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResponse;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use crate::user_id::AdminId;
 use crate::user_id::ClusterId;
 use crate::user_id::UserAgent;
@@ -60,9 +60,9 @@ impl Drop for ResyncInProgressGuard {
 }
 
 // Accepts the binary protocol and JSON (older leaders) and answers in kind.
-pub(crate) async fn cluster(
+pub(crate) async fn cluster<P: ServerPlatform>(
     _cluster_id: ClusterId,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
     headers: HeaderMap,
     body: Bytes,
@@ -217,11 +217,11 @@ pub(crate) async fn cluster(
          (status = 404, description = "user not found"),
     )
 )]
-pub(crate) async fn admin_logout(
+pub(crate) async fn admin_logout<P: ServerPlatform>(
     _admin: AdminId,
     Query(request): Query<LogoutQuery>,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Path(username): Path<String>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _user_id = server_db.user_id(&username).await?;
@@ -256,9 +256,9 @@ pub(crate) async fn admin_logout(
          (status = 401, description = "admin only"),
     )
 )]
-pub(crate) async fn admin_logout_all(
+pub(crate) async fn admin_logout_all<P: ServerPlatform>(
     _admin: AdminId,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let (commit_index, _result) = cluster.exec(RemoveAllTokens {}).await?;
 
@@ -278,10 +278,10 @@ pub(crate) async fn admin_logout_all(
          (status = 401, description = "invalid credentials"),
     )
 )]
-pub(crate) async fn login(
+pub(crate) async fn login<P: ServerPlatform>(
     agent: UserAgent,
-    State(server_db): State<ServerDb>,
-    State(cluster): State<Cluster>,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
     Json(request): Json<UserLogin>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader, Json<String>)> {
     let (_user_id, token, session) =
@@ -315,11 +315,11 @@ pub(crate) async fn login(
          (status = 401, description = "invalid credentials")
     )
 )]
-pub(crate) async fn logout(
+pub(crate) async fn logout<P: ServerPlatform>(
     username: UserName,
     token: UserToken,
     Query(request): Query<LogoutQuery>,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let (commit_index, _result) = match request.session.as_deref() {
         None => {
@@ -367,7 +367,7 @@ fn reply(response: Response, binary: bool) -> axum::response::Response {
     }
 }
 
-fn with_node_state(mut response: Response, cluster: &Cluster) -> Response {
+fn with_node_state<P: ServerPlatform>(mut response: Response, cluster: &Cluster<P>) -> Response {
     response.executed_index = cluster.executed.borrow().prefix();
     response
 }
@@ -380,9 +380,9 @@ fn with_node_state(mut response: Response, cluster: &Cluster) -> Response {
          (status = 200, description = "Cluster status", body = Vec<ClusterStatus>),
     )
 )]
-pub(crate) async fn status(
+pub(crate) async fn status<P: ServerPlatform>(
     State(config): State<Config>,
-    State(cluster): State<Cluster>,
+    State(cluster): State<Cluster<P>>,
     headers: HeaderMap,
 ) -> ServerResult<(StatusCode, Json<Vec<ClusterStatus>>)> {
     if config.cluster.is_empty() {
@@ -415,7 +415,7 @@ pub(crate) async fn status(
     Ok((StatusCode::OK, Json(statuses)))
 }
 
-fn leader_view(config: &Config, cluster: &Cluster) -> Vec<ClusterStatus> {
+fn leader_view<P: ServerPlatform>(config: &Config, cluster: &Cluster<P>) -> Vec<ClusterStatus> {
     // Wider than the term timeout so a peer busy with a slow append is not reported down.
     let alive = Duration::from_millis(config.cluster_term_timeout_ms * 2);
 
@@ -447,7 +447,10 @@ fn leader_view(config: &Config, cluster: &Cluster) -> Vec<ClusterStatus> {
         .collect()
 }
 
-async fn leader_status(cluster: &Cluster, leader: usize) -> Option<Vec<ClusterStatus>> {
+async fn leader_status<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    leader: usize,
+) -> Option<Vec<ClusterStatus>> {
     let node = &cluster.nodes[leader];
     let response = node
         .http_client()
@@ -465,9 +468,9 @@ async fn leader_status(cluster: &Cluster, leader: usize) -> Option<Vec<ClusterSt
     response.json().await.ok()
 }
 
-async fn probe_view(
+async fn probe_view<P: ServerPlatform>(
     config: &Config,
-    cluster: &Cluster,
+    cluster: &Cluster<P>,
     leader: Option<u64>,
 ) -> ServerResult<Vec<ClusterStatus>> {
     let mut statuses = vec![ClusterStatus::default(); config.cluster.len()];
@@ -477,7 +480,7 @@ async fn probe_view(
         if index != cluster.index {
             let address = node.as_str().to_string();
             let url = format!("{}/api/v1/status", node.trim_end_matches("/"));
-            let client = cluster::reqwest_client(config)?;
+            let client = cluster.client.clone();
 
             tasks.push(tokio::spawn(async move {
                 let response = client

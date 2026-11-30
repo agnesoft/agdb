@@ -5,11 +5,13 @@ use crate::password::Password;
 use crate::raft::Log;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::AgdbSerialize;
-use agdb::Db;
 use agdb::DbElement;
 use agdb::DbId;
+use agdb::DbImpl;
 use agdb::DbType;
+use agdb::FileStorageMemoryMappedImpl;
 use agdb::QueryBuilder;
 use agdb::QueryId;
 use agdb::QueryResult;
@@ -22,6 +24,8 @@ use agdb_api::DbUser;
 use agdb_api::DbUserRole;
 use agdb_api::UserSession;
 use agdb_api::UserStatus;
+use agplatform::Fs;
+use agplatform::PlatformImpl;
 use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -104,10 +108,21 @@ struct RoleEdge {
     role: DbUserRole,
 }
 
-#[derive(Clone)]
-pub(crate) struct ServerDb {
-    pub(crate) db: Arc<Db>,
+pub(crate) type ServerStorage<P> = FileStorageMemoryMappedImpl<P>;
+
+pub(crate) struct ServerDb<P: ServerPlatform = PlatformImpl> {
+    pub(crate) db: Arc<DbImpl<ServerStorage<P>>>,
     pub(crate) token_expiry_seconds: u64,
+}
+
+// WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
+impl<P: ServerPlatform> Clone for ServerDb<P> {
+    fn clone(&self) -> Self {
+        Self {
+            db: self.db.clone(),
+            token_expiry_seconds: self.token_expiry_seconds,
+        }
+    }
 }
 
 const ADMIN: &str = "admin";
@@ -128,13 +143,14 @@ const USERNAME: &str = "username";
 pub(crate) const SERVER_DB_FILE: &str = "agdb_server.agdb";
 const SESSION: &str = "session";
 
-pub(crate) async fn new(
+pub(crate) async fn new<P: ServerPlatform>(
+    platform: Arc<P>,
     config: &Config,
     mut shutdown_receiver: broadcast::Receiver<()>,
-) -> ServerResult<ServerDb> {
-    std::fs::create_dir_all(&config.data_dir)?;
+) -> ServerResult<ServerDb<P>> {
+    platform.fs().create_dir_all(&config.data_dir)?;
     let db_name = format!("{}/{}", config.data_dir, SERVER_DB_FILE);
-    let db = ServerDb::new(&db_name, config.token_expiry_seconds)?;
+    let db = ServerDb::new(platform, &db_name, config.token_expiry_seconds)?;
 
     db.db
         .set_storage_config(crate::config::server_storage(config));
@@ -185,9 +201,9 @@ pub(crate) async fn new(
     Ok(db)
 }
 
-impl ServerDb {
-    fn new(name: &str, token_expiry_seconds: u64) -> ServerResult<Self> {
-        let db = Db::new(name)?;
+impl<P: ServerPlatform> ServerDb<P> {
+    fn new(platform: Arc<P>, name: &str, token_expiry_seconds: u64) -> ServerResult<Self> {
+        let db = DbImpl::with_data(ServerStorage::with_platform(platform, name)?)?;
         crate::utilities::log_migration(name, &db);
 
         db.transaction_mut(|t| -> ServerResult<()> {
@@ -1713,7 +1729,17 @@ impl DbType for Log<ClusterAction> {
 mod tests {
     use super::*;
     use agdb::DbKeyOrder;
-    use agdb::test_utilities::test_file::TestFile;
+    use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_platform;
+
+    const FILE: &str = "/agdb_server.agdb";
+
+    fn raw_db(platform: &Arc<TestPlatform>) -> ServerResult<DbImpl<ServerStorage<TestPlatform>>> {
+        Ok(DbImpl::with_data(ServerStorage::with_platform(
+            platform.clone(),
+            FILE,
+        )?)?)
+    }
 
     fn test_dashboard(owner: &str, name: &str) -> ServerDashboard {
         ServerDashboard {
@@ -1725,7 +1751,7 @@ mod tests {
         }
     }
 
-    async fn test_user(db: &ServerDb, username: &str) -> ServerResult<DbId> {
+    async fn test_user(db: &ServerDb<TestPlatform>, username: &str) -> ServerResult<DbId> {
         db.insert_user(ServerUser {
             db_id: None,
             username: username.to_string(),
@@ -1735,7 +1761,11 @@ mod tests {
         .await
     }
 
-    async fn dashboard_id(db: &ServerDb, owner: &str, name: &str) -> ServerResult<DbId> {
+    async fn dashboard_id(
+        db: &ServerDb<TestPlatform>,
+        owner: &str,
+        name: &str,
+    ) -> ServerResult<DbId> {
         Ok(db.dashboard(owner, name).await?.db_id.unwrap())
     }
 
@@ -1754,10 +1784,10 @@ mod tests {
 
             #[test]
             fn new_old_token_format_should_be_migrated() -> ServerResult<()> {
-                let test_file = TestFile::new();
+                let platform = Arc::new(test_platform());
 
                 {
-                    let db = Db::new(test_file.file_name())?;
+                    let db = raw_db(&platform)?;
                     db.transaction_mut(|t| {
                         t.exec_mut(QueryBuilder::insert().nodes().aliases(USERS).query())?;
                         t.exec_mut(QueryBuilder::insert().index(TOKEN).query())?;
@@ -1789,9 +1819,9 @@ mod tests {
                     })?;
                 }
 
-                ServerDb::new(test_file.file_name(), 3600)?;
+                ServerDb::new(platform.clone(), FILE, 3600)?;
 
-                let db = Db::new(test_file.file_name())?;
+                let db = raw_db(&platform)?;
                 let indexes = db.exec(QueryBuilder::select().indexes().query())?;
                 assert_eq!(indexes.elements[0].values[0], (USERNAME, 3_u64).into());
                 assert_eq!(indexes.elements[0].values[1], (SESSION, 0_u64).into());
@@ -1810,10 +1840,10 @@ mod tests {
 
             #[tokio::test]
             async fn new_dashboard_without_owner_role_should_be_migrated() -> ServerResult<()> {
-                let test_file = TestFile::new();
+                let platform = Arc::new(test_platform());
 
                 {
-                    let db = ServerDb::new(test_file.file_name(), 3600)?;
+                    let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                     test_user(&db, "user").await?;
                     // WHEN a dashboard saved before owners got their role edge.
                     db.db.transaction_mut(|t| -> ServerResult<()> {
@@ -1836,14 +1866,15 @@ mod tests {
                     })?;
                 }
 
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let user = db.user_id("user").await?;
                 assert_eq!(
                     names(db.user_dashboards(user).await?),
                     vec!["user/old:admin"]
                 );
+                drop(db);
                 // AND starting again adds no second role.
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let id = dashboard_id(&db, "user", "old").await?;
                 assert_eq!(db.dashboard_users(id).await?.len(), 1);
                 Ok(())
@@ -1851,11 +1882,11 @@ mod tests {
 
             #[tokio::test]
             async fn new_missing_db_created_should_be_migrated_only() -> ServerResult<()> {
-                let test_file = TestFile::new();
+                let platform = Arc::new(test_platform());
                 let existing_created = 123_u64;
 
                 {
-                    let db = Db::new(test_file.file_name())?;
+                    let db = raw_db(&platform)?;
                     db.transaction_mut(|t| {
                         t.exec_mut(QueryBuilder::insert().nodes().aliases(DBS).query())?;
                         let dbs = t.exec_mut(
@@ -1883,7 +1914,7 @@ mod tests {
                     })?;
                 }
 
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let dbs: Vec<Database> = db
                     .db
                     .exec(
@@ -1910,8 +1941,8 @@ mod tests {
 
             #[tokio::test]
             async fn save_dashboard_conflicts_should_be_checked_when_applied() -> ServerResult<()> {
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let user = test_user(&db, "user").await?;
                 db.save_dashboard(test_dashboard("user", "a"), true).await?;
                 db.save_dashboard(test_dashboard("user", "b"), true).await?;
@@ -1948,8 +1979,8 @@ mod tests {
 
             #[tokio::test]
             async fn insert_dashboard_user_should_share_roles() -> ServerResult<()> {
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let owner = test_user(&db, "owner").await?;
                 let user = test_user(&db, "user").await?;
                 db.save_dashboard(test_dashboard("owner", "ops"), true)
@@ -2011,8 +2042,8 @@ mod tests {
 
             #[tokio::test]
             async fn set_home_dashboard_should_follow_rename_and_remove() -> ServerResult<()> {
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let user = test_user(&db, "user").await?;
                 db.save_dashboard(test_dashboard("user", "a"), true).await?;
                 db.save_dashboard(test_dashboard("user", "b"), true).await?;
@@ -2050,8 +2081,8 @@ mod tests {
 
             #[tokio::test]
             async fn user_dbs_should_skip_dashboards() -> ServerResult<()> {
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let owner = test_user(&db, "owner").await?;
                 let user = test_user(&db, "user").await?;
                 db.insert_db(
@@ -2088,8 +2119,8 @@ mod tests {
             #[tokio::test]
             async fn set_dashboard_public_should_make_dashboard_visible_to_everyone()
             -> ServerResult<()> {
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 test_user(&db, "owner").await?;
                 let member = test_user(&db, "member").await?;
                 let viewer = test_user(&db, "viewer").await?;
@@ -2178,8 +2209,8 @@ mod tests {
 
             #[tokio::test]
             async fn remove_expired_tokens_should_remove_only_expired() -> ServerResult<()> {
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
 
                 let user1 = db
                     .insert_user(ServerUser {
@@ -2232,8 +2263,8 @@ mod tests {
             async fn remove_token_of_another_user_should_keep_token_and_session() -> ServerResult<()>
             {
                 // GIVEN
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let alice = test_user(&db, "alice").await?;
                 let bob = test_user(&db, "bob").await?;
                 db.save_token(alice, "token", "agent".to_string(), "session".to_string())
@@ -2271,8 +2302,8 @@ mod tests {
             #[tokio::test]
             async fn user_statuses_should_be_sorted_by_name() -> ServerResult<()> {
                 // GIVEN
-                let test_file = TestFile::new();
-                let db = ServerDb::new(test_file.file_name(), 3600)?;
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
                 let zed = test_user(&db, "zed").await?;
                 let amy = test_user(&db, "amy").await?;
                 db.db

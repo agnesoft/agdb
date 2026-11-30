@@ -3,6 +3,7 @@ use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use serde::Deserialize;
 use serde::Serialize;
@@ -14,7 +15,11 @@ pub(crate) struct DbRemove {
 }
 
 impl Action for DbRemove {
-    async fn exec(self, db: ServerDb, db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        db: ServerDb<P>,
+        db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         let user_id = db.user_id(&self.owner).await?;
         db.remove_db(user_id, &self.owner, &self.db).await?;
         db_pool.remove_db(&self.owner, &self.db).await?;

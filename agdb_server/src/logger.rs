@@ -1,3 +1,4 @@
+use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
 use crate::user_id::UserName;
 use crate::utilities;
@@ -307,8 +308,8 @@ impl LogRecord {
 }
 
 #[allow(clippy::result_large_err)]
-pub(crate) async fn logger(
-    state: State<ServerState>,
+pub(crate) async fn logger<P: ServerPlatform>(
+    state: State<ServerState<P>>,
     request: Request,
     next: Next,
 ) -> Result<impl IntoResponse, Response> {
@@ -387,16 +388,16 @@ fn body_text(headers: &axum::http::HeaderMap, bytes: &[u8], limit: u64) -> Strin
 }
 
 #[allow(clippy::result_large_err)]
-async fn inspect_request(
+async fn inspect_request<P: ServerPlatform>(
     record: &mut LogRecord,
     log_level: Level,
-    state: &State<ServerState>,
+    state: &State<ServerState<P>>,
     request: axum::http::Request<Body>,
 ) -> Result<axum::http::Request<Body>, axum::http::Response<Body>> {
     let (mut parts, mut body) = request.into_parts();
 
     record.user = parts
-        .extract_with_state::<UserName, ServerState>(state)
+        .extract_with_state::<UserName, ServerState<P>>(state)
         .await
         .unwrap_or_default()
         .0;
@@ -431,11 +432,11 @@ async fn inspect_request(
 }
 
 #[allow(clippy::result_large_err)]
-async fn inspect_response(
+async fn inspect_response<P: ServerPlatform>(
     record: &mut LogRecord,
     response: axum::http::Response<Body>,
     show_details: bool,
-    state: &State<ServerState>,
+    state: &State<ServerState<P>>,
 ) -> Result<axum::http::Response<Body>, axum::http::Response<Body>> {
     if !show_details {
         return Ok(response);

@@ -4,6 +4,7 @@ use crate::action::Action;
 use crate::action::ClusterActionResult;
 use crate::action::optional_trailing_string;
 use crate::server_error::ServerResult;
+use crate::server_state::ServerPlatform;
 use agdb::AgdbSerialize;
 use agdb::DbError;
 use serde::Deserialize;
@@ -18,7 +19,11 @@ pub(crate) struct RemoveUserSession {
 }
 
 impl Action for RemoveUserSession {
-    async fn exec(self, db: ServerDb, _db_pool: DbPool) -> ServerResult<ClusterActionResult> {
+    async fn exec<P: ServerPlatform>(
+        self,
+        db: ServerDb<P>,
+        _db_pool: DbPool<P>,
+    ) -> ServerResult<ClusterActionResult> {
         let user = if self.user.is_empty() {
             None
         } else {

@@ -576,7 +576,7 @@ async fn start_cluster(
                 }
                 Err(e) => {
                     resync_retry_at = Some(Instant::now() + Duration::from_secs(5));
-                    crate::error!("[{index}] Resync attempt failed: {e:?}");
+                    crate::error!("[{index}] Resync attempt failed: {}", e.description);
                 }
             }
         }

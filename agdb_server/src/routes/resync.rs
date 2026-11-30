@@ -353,8 +353,6 @@ fn snapshot_file_stream(
         chunk_size,
         ..
     } = params;
-    let compute_crc = start_offset == 0;
-
     async_stream::try_stream! {
         let _guard = guard;
 
@@ -368,19 +366,15 @@ fn snapshot_file_stream(
         header[16..24].copy_from_slice(&log_commit.to_le_bytes());
         header[24..].copy_from_slice(&file_count.to_le_bytes());
 
-        if 32u64 > start_offset {
-            let skip = start_offset.saturating_sub(pos) as usize;
-            let chunk = &header[skip..];
-            if compute_crc { digest.update(chunk); }
-            yield bytes::Bytes::copy_from_slice(chunk);
+        digest.update(&header);
+        if let Some(chunk) = unsent(&header, &mut pos, start_offset) {
+            yield chunk;
         }
-        pos = 32;
 
-        let mut buf = vec![0u8; chunk_size];
+        let mut buf = vec![0u8; chunk_size.max(1)];
 
         for (rel_path, abs_path) in files {
             use tokio::io::AsyncReadExt;
-            use tokio::io::AsyncSeekExt;
 
             let path_bytes = rel_path.as_bytes();
             let file_len = tokio::fs::metadata(&abs_path).await?.len();
@@ -390,39 +384,36 @@ fn snapshot_file_stream(
             meta.extend_from_slice(path_bytes);
             meta.extend_from_slice(&file_len.to_le_bytes());
 
-            let meta_end = pos + meta.len() as u64;
-            if meta_end > start_offset {
-                let skip = start_offset.saturating_sub(pos) as usize;
-                let chunk = &meta[skip..];
-                if compute_crc { digest.update(chunk); }
-                yield bytes::Bytes::copy_from_slice(chunk);
+            digest.update(&meta);
+            if let Some(chunk) = unsent(&meta, &mut pos, start_offset) {
+                yield chunk;
             }
-            pos = meta_end;
 
-            let data_end = pos + file_len;
-            if data_end > start_offset {
-                let seek_to = start_offset.saturating_sub(pos);
-                let mut f = tokio::fs::File::open(&abs_path).await?;
-                if seek_to > 0 {
-                    f.seek(std::io::SeekFrom::Start(seek_to)).await?;
+            // WHY: the CRC covers the whole snapshot so a resumed download is verified too, the skipped bytes are read but not sent.
+            let mut f = tokio::fs::File::open(&abs_path).await?.take(file_len);
+            loop {
+                let n = f.read(&mut buf).await?;
+                if n == 0 {
+                    break;
                 }
-                loop {
-                    let n = f.read(&mut buf).await?;
-                    if n == 0 {
-                        break;
-                    }
-                    if compute_crc { digest.update(&buf[..n]); }
-                    yield bytes::Bytes::copy_from_slice(&buf[..n]);
+                digest.update(&buf[..n]);
+                if let Some(chunk) = unsent(&buf[..n], &mut pos, start_offset) {
+                    yield chunk;
                 }
             }
-            pos = data_end;
         }
 
-        if compute_crc {
-            let checksum = digest.finalize();
-            yield bytes::Bytes::copy_from_slice(&checksum.to_le_bytes());
+        let checksum = digest.finalize().to_le_bytes();
+        if let Some(chunk) = unsent(&checksum, &mut pos, start_offset) {
+            yield chunk;
         }
     }
+}
+
+fn unsent(chunk: &[u8], pos: &mut u64, start_offset: u64) -> Option<bytes::Bytes> {
+    let skip = start_offset.saturating_sub(*pos).min(chunk.len() as u64) as usize;
+    *pos += chunk.len() as u64;
+    (skip < chunk.len()).then(|| bytes::Bytes::copy_from_slice(&chunk[skip..]))
 }
 
 fn list_snapshot_files(staging_dir: &std::path::Path) -> ServerResult<Vec<(String, PathBuf)>> {
@@ -887,4 +878,101 @@ pub(crate) async fn snapshot_server_db(
         .header("content-type", "application/octet-stream")
         .body(body)
         .map_err(|e| ServerError::from(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agplatform::TestDir;
+    use futures::TryStreamExt;
+
+    const FILES: [(&str, &[u8]); 3] = [
+        ("server_db", b"server"),
+        ("alice/db", b"alice data"),
+        ("alice/empty", b""),
+    ];
+
+    #[track_caller]
+    fn staging() -> TestDir {
+        let dir = TestDir::temp();
+        for (path, data) in FILES {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, data).unwrap();
+        }
+        std::fs::write(dir.path().join(".id"), "3_2_1").unwrap();
+        dir
+    }
+
+    async fn stream(dir: &TestDir, start_offset: u64) -> Vec<u8> {
+        let params = SnapshotStreamParams {
+            start_offset,
+            log_index: 3,
+            log_term: 2,
+            log_commit: 1,
+            in_flight: Arc::new(AtomicUsize::new(1)),
+            chunk_size: 4,
+            staging_cleanup: None,
+            staging_expiry: None,
+        };
+        snapshot_file_stream(list_snapshot_files(dir.path()).unwrap(), params)
+            .try_fold(Vec::new(), |mut bytes, chunk| async move {
+                bytes.extend_from_slice(&chunk);
+                Ok(bytes)
+            })
+            .await
+            .unwrap()
+    }
+
+    mod snapshot_file_stream {
+        use super::*;
+        use agplatform::Fs;
+        use agplatform::test_platform::test_platform;
+        use std::path::Path;
+
+        #[tokio::test]
+        async fn snapshot_file_stream_should_end_with_the_crc_of_the_whole_snapshot() {
+            // GIVEN
+            let dir = staging();
+
+            // WHEN
+            let bytes = stream(&dir, 0).await;
+
+            // THEN
+            let (body, trailer) = bytes.split_at(bytes.len() - 8);
+            assert_eq!(
+                u64::from_le_bytes(trailer.try_into().unwrap()),
+                Crc::<u64>::new(&CRC_64_XZ).checksum(body)
+            );
+            let platform = test_platform();
+            platform.fs.write("/data.bin", &bytes).unwrap();
+            crate::resync::extract_snapshot_binary(
+                platform.fs(),
+                Path::new("/data.bin"),
+                Path::new("/install"),
+                3,
+            )
+            .unwrap();
+            for (path, data) in FILES {
+                assert_eq!(platform.fs.read(format!("/install/{path}")).unwrap(), data);
+            }
+            assert!(!platform.fs.exists("/install/.id").unwrap());
+        }
+
+        #[tokio::test]
+        async fn snapshot_file_stream_resumed_at_every_offset_should_send_the_rest_of_the_snapshot()
+        {
+            // GIVEN
+            let dir = staging();
+            let full = stream(&dir, 0).await;
+
+            for start_offset in 0..=full.len() + 1 {
+                // WHEN
+                let rest = stream(&dir, start_offset as u64).await;
+
+                // THEN
+                assert_eq!(rest, full[start_offset.min(full.len())..], "{start_offset}");
+            }
+        }
+    }
 }

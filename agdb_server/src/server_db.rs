@@ -25,6 +25,7 @@ use agdb_api::DbUser;
 use agdb_api::DbUserRole;
 use agdb_api::UserSession;
 use agdb_api::UserStatus;
+use agplatform::Clock;
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
@@ -181,11 +182,12 @@ pub(crate) async fn new<P: ServerPlatform>(
 
     let cleanup_db = db.clone();
     tokio::spawn(async move {
-        let mut timer = tokio::time::interval(Duration::from_secs(expiry));
-        timer.tick().await;
+        let clock = cleanup_db.platform.clock().clone();
+        let mut next = clock.instant();
         loop {
+            next += Duration::from_secs(expiry);
             tokio::select! {
-                _ = timer.tick() => {
+                () = clock.sleep_until(next) => {
                     if let Err(e) = cleanup_db
                         .remove_expired_tokens()
                         .await
@@ -2381,6 +2383,69 @@ mod tests {
 
                 Ok(())
             }
+        }
+    }
+
+    mod new {
+        use super::*;
+        use crate::resync::test_cluster::until;
+
+        async fn started(
+            platform: &Arc<TestPlatform>,
+            shutdown: &broadcast::Sender<()>,
+        ) -> ServerResult<ServerDb<TestPlatform>> {
+            crate::password::init(None);
+            let config = Arc::new(agdb_api::config_impl::ConfigImpl {
+                data_dir: "/data".to_string(),
+                token_expiry_seconds: 3600,
+                ..crate::config::default_config()
+            });
+            new(platform.clone(), &config, shutdown.subscribe()).await
+        }
+
+        async fn cleanup_sleeping(platform: &TestPlatform) {
+            until(async || platform.clock.sleepers() == 1).await;
+        }
+
+        #[tokio::test]
+        async fn new_should_remove_expired_tokens_every_token_expiry() -> ServerResult<()> {
+            // GIVEN a server db with a token of a one hour expiry
+            let platform = Arc::new(test_platform());
+            let (shutdown, _) = broadcast::channel(1);
+            let db = started(&platform, &shutdown).await?;
+            let alice = test_user(&db, "alice").await?;
+            db.save_token(alice, "token", "agent".to_string(), String::new())
+                .await?;
+            cleanup_sleeping(&platform).await;
+
+            // WHEN the cleanup runs at the expiry and one period later
+            platform.clock.advance(Duration::from_secs(3600));
+            cleanup_sleeping(&platform).await;
+            let at_expiry = db.users_with_token().await?;
+            platform.clock.advance(Duration::from_secs(3600));
+            cleanup_sleeping(&platform).await;
+            let after = db.users_with_token().await?;
+
+            // THEN the token is kept up to its expiry and removed after it
+            assert_eq!(at_expiry, 1);
+            assert_eq!(after, 0);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn new_shutdown_should_stop_the_token_cleanup() -> ServerResult<()> {
+            // GIVEN a server db waiting for its token cleanup
+            let platform = Arc::new(test_platform());
+            let (shutdown, _) = broadcast::channel(1);
+            let _db = started(&platform, &shutdown).await?;
+            cleanup_sleeping(&platform).await;
+
+            // WHEN the server shuts down
+            shutdown.send(()).unwrap();
+
+            // THEN the cleanup stops waiting for the clock
+            until(async || platform.clock.sleepers() == 0).await;
+            Ok(())
         }
     }
 }

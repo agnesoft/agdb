@@ -69,7 +69,10 @@ impl<P: ServerPlatform> Drop for SnapshotInFlightGuard<P> {
             let counter = self.counter.clone();
             let platform = self.platform.clone();
             runtime.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(SNAPSHOT_STAGING_TTL_SECS)).await;
+                platform
+                    .clock()
+                    .sleep(std::time::Duration::from_secs(SNAPSHOT_STAGING_TTL_SECS))
+                    .await;
                 if counter.load(Ordering::Acquire) == 0
                     && STAGING_GENERATION.load(Ordering::Acquire) == generation
                 {

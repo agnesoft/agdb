@@ -1,5 +1,7 @@
 use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
+use agplatform::Clock;
+use agplatform::Platform;
 use axum::extract::Request;
 use axum::extract::State;
 use axum::http::Method;
@@ -87,18 +89,22 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
                     let mut executed = state.cluster.executed.clone();
 
                     // The write is committed either way; on timeout only read-your-writes on this node is lost.
-                    match tokio::time::timeout(
-                        EXECUTED_WAIT_TIMEOUT,
-                        executed.wait_for(|executed| executed.is_executed(commit_index)),
-                    )
-                    .await
+                    match state
+                        .cluster
+                        .platform
+                        .clock()
+                        .timeout(
+                            EXECUTED_WAIT_TIMEOUT,
+                            executed.wait_for(|executed| executed.is_executed(commit_index)),
+                        )
+                        .await
                     {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(_)) => crate::warn!(
+                        Some(Ok(_)) => {}
+                        Some(Err(_)) => crate::warn!(
                             "[{}] Executed index channel closed while waiting for {commit_index}",
                             state.cluster.index
                         ),
-                        Err(_) => crate::warn!(
+                        None => crate::warn!(
                             "[{}] Timed out waiting for local execution of {commit_index} (executed: {})",
                             state.cluster.index,
                             state.cluster.executed.borrow().prefix()

@@ -208,18 +208,22 @@ Err(agplatform::Error::env("HOME is not set"))?;                  // own Env err
 
 ### Clock
 
-The wall clock and the monotonic clock. A clock is a cheap handle, clones read the same time, so a state machine can keep its own `P::Clock`. Measure durations against another instant of the same clock, not with `Instant::elapsed`, which reads the OS clock. Timers (`sleep`, `timeout`, `interval`) stay with the async runtime; tokio's paused clock drives them in tests.
+The wall clock and the monotonic clock. A clock is a cheap handle, clones read the same time, so a state machine can keep its own `P::Clock`. Measure durations against another instant of the same clock, not with `Instant::elapsed`, which reads the OS clock. With the `tokio` feature the clock also has timers on the monotonic clock (`sleep`, `sleep_until`, `timeout`), the tokio timer in production and `TestClock::advance` in tests; build an interval as a loop of `sleep_until`.
 
 ```rust
 let now: SystemTime = clock.now();                               // can go backwards
 let start: Instant = clock.instant();                            // monotonic
 let elapsed: Duration = clock.instant().duration_since(start);
+clock.sleep(Duration::from_secs(1)).await;                       // tokio feature
+let output: Option<T> = clock.timeout(Duration::from_secs(5), future).await; // None = timed out, future dropped
 
 // Tests: time moves only when the test moves it, a new clock is at UNIX_EPOCH
 let clock = TestClock::new();
 let platform = test_platform().with_clock(clock.clone());
 clock.advance(Duration::from_secs(30));                          // both clocks
-clock.set_now(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)); // wall clock only, also backwards
+clock.set_now(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)); // wall clock only, also backwards, wakes no sleep
+while clock.sleepers() == 0 { tokio::task::yield_now().await; }  // the code under test sleeps first
+clock.advance(Duration::from_secs(60));                          // wakes the sleeps it reaches, on any runtime
 ```
 
 ### Fs
@@ -349,7 +353,7 @@ request.send_blocking(client.get(url))?;            // same thing, called on the
 // Async (RequestBuilderExt, feature "tokio")
 let client = request.client()?;
 let output = client.get(url).send_async(request).await?;
-let output = tokio::time::timeout(deadline, client.get(url).send_async(request)).await; // drop = cancel
+let output = clock.timeout(deadline, client.get(url).send_async(request)).await; // None = timed out, drop = cancel
 
 // Large body: stream a successful (2xx) body to a sink
 client.get(url).send_blocking_with_sink(request, &mut |(), chunk: &[u8]| {

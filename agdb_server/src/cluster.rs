@@ -24,6 +24,7 @@ use crate::wire;
 use agdb::DbId;
 use agdb::StableHash;
 use agplatform::Clock;
+#[cfg(feature = "tls")]
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;

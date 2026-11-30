@@ -5,7 +5,9 @@ use crate::test_server::TestServerImpl;
 use crate::test_server::audit_dir;
 use crate::test_server::audit_entries;
 use crate::test_server::backup_audit_dir;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
+use crate::test_server::platform;
 use crate::test_server::reqwest_client;
 use crate::test_server::wait_for_ready;
 use agdb::QueryBuilder;
@@ -13,6 +15,8 @@ use agdb_api::AgdbApi;
 use agdb_api::DbKind;
 use agdb_api::QueryAudit;
 use agdb_api::ReqwestClient;
+use agplatform::Fs;
+use agplatform::Platform;
 use std::path::Path;
 
 fn legacy_audit(timestamps: &[u64]) -> anyhow::Result<String> {
@@ -49,8 +53,12 @@ async fn legacy_audit_migrated_on_start() -> anyhow::Result<()> {
     let owner_dir = Path::new(&server.data_dir).join(ADMIN);
     let legacy = owner_dir.join("audit").join(format!("{db}.log"));
     let backup_legacy = owner_dir.join("backups").join(format!("{db}.log"));
-    std::fs::write(&legacy, legacy_audit(&[1_577_836_800, 1_577_923_200])?)?;
-    std::fs::write(&backup_legacy, legacy_audit(&[1_577_836_800])?)?;
+    platform()
+        .fs()
+        .write(&legacy, legacy_audit(&[1_577_836_800, 1_577_923_200])?)?;
+    platform()
+        .fs()
+        .write(&backup_legacy, legacy_audit(&[1_577_836_800])?)?;
 
     server.restart()?;
     wait_for_ready(&client).await?;
@@ -66,12 +74,12 @@ async fn legacy_audit_migrated_on_start() -> anyhow::Result<()> {
         vec![1_577_836_800, 1_577_923_200]
     );
     assert_eq!(audit.len(), 3);
-    assert!(!legacy.exists());
-    assert!(!backup_legacy.exists());
+    assert!(!exists(&legacy));
+    assert!(!exists(&backup_legacy));
     let audit = audit_dir(&server.data_dir, ADMIN, db);
     let backup_audit = backup_audit_dir(&server.data_dir, ADMIN, db);
-    assert!(Path::new(&audit).join("2020-01-01.log").exists());
-    assert!(Path::new(&audit).join("2020-01-02.log").exists());
+    assert!(exists(Path::new(&audit).join("2020-01-01.log")));
+    assert!(exists(Path::new(&audit).join("2020-01-02.log")));
     assert_eq!(audit_entries(&backup_audit)?, 2);
     Ok(())
 }
@@ -97,7 +105,9 @@ async fn legacy_backup_audit_migrated_on(rollback: bool) -> anyhow::Result<()> {
         .join(ADMIN)
         .join("backups")
         .join(format!("{db}.log"));
-    std::fs::write(&backup_legacy, legacy_audit(&[1_577_836_800])?)?;
+    platform()
+        .fs()
+        .write(&backup_legacy, legacy_audit(&[1_577_836_800])?)?;
 
     if rollback {
         client.db_rollback(ADMIN, db).await?;
@@ -108,7 +118,7 @@ async fn legacy_backup_audit_migrated_on(rollback: bool) -> anyhow::Result<()> {
     let audit = client.db_audit(ADMIN, db).await?.1.0;
     assert_eq!(audit.len(), 2);
     assert_eq!(audit[0].timestamp, 1_577_836_800);
-    assert!(!backup_legacy.exists());
+    assert!(!exists(&backup_legacy));
     Ok(())
 }
 

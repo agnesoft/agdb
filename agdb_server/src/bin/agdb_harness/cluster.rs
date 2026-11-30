@@ -3,6 +3,8 @@ use super::server::HOST;
 use super::server::SERVER_DATA_DIR;
 use super::server::TestServerImpl;
 use super::server::api_for_test;
+use super::server::env_var;
+use super::server::platform;
 use super::test_error::TestError;
 use agdb_api::AgdbApi;
 use agdb_api::ClusterStatus;
@@ -14,19 +16,28 @@ use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_CHUNK_SIZE;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
-use std::time::Instant;
+use agplatform::Clock;
+use agplatform::Platform;
 use tokio::sync::Semaphore;
 
 const POLL_INTERVAL: u64 = 100;
 const TEST_TIMEOUT: u128 = 30000;
+
+fn elapsed_millis(start: std::time::Instant) -> u128 {
+    platform()
+        .clock()
+        .instant()
+        .duration_since(start)
+        .as_millis()
+}
 static STARTING: Semaphore = Semaphore::const_new(4);
 
 pub async fn wait_for_leader(
     api: &AgdbApi<ReqwestClient>,
 ) -> Result<Vec<ClusterStatus>, TestError> {
-    let now = Instant::now();
+    let start = platform().clock().instant();
 
-    while now.elapsed().as_millis() < TEST_TIMEOUT {
+    while elapsed_millis(start) < TEST_TIMEOUT {
         let status = api.cluster_status().await?;
 
         if status.1.iter().any(|s| s.leader) {
@@ -46,9 +57,9 @@ pub async fn wait_for_leader(
 async fn wait_for_agreement(
     apis: &[&AgdbApi<ReqwestClient>],
 ) -> Result<Vec<ClusterStatus>, TestError> {
-    let now = Instant::now();
+    let start = platform().clock().instant();
 
-    while now.elapsed().as_millis() < TEST_TIMEOUT {
+    while elapsed_millis(start) < TEST_TIMEOUT {
         let mut statuses = Vec::with_capacity(apis.len());
 
         for api in apis {
@@ -79,7 +90,8 @@ pub async fn start_cluster(
     let mut cluster = Vec::with_capacity(nodes);
     let mut servers = Vec::with_capacity(nodes);
     let protocol = if tls { "https" } else { "http" };
-    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")?;
+    let manifest_dir = env_var("CARGO_MANIFEST_DIR")
+        .ok_or_else(|| TestError::new("CARGO_MANIFEST_DIR is not set"))?;
     let tls_cert = if tls {
         format!("{manifest_dir}/tests/test_cert.pem")
     } else {

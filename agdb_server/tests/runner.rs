@@ -3,6 +3,11 @@
 //! after the test. Arguments: `[FILTER...] [--exact] [--skip FILTER]... [--list]
 //! [--ignored | --include-ignored] [--test-threads N] [--nocapture]`.
 
+use crate::test_server::env_var;
+use crate::test_server::platform;
+use agplatform::Clock;
+use agplatform::Env;
+use agplatform::Platform;
 use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
@@ -10,7 +15,6 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 const FAILURE: u8 = 101;
 
@@ -75,8 +79,7 @@ impl Options {
             exact: false,
             list: false,
             ignored: Ignored::Skip,
-            threads: std::env::var("RUST_TEST_THREADS")
-                .ok()
+            threads: env_var("RUST_TEST_THREADS")
                 .and_then(|threads| threads.parse().ok())
                 .or_else(|| std::thread::available_parallelism().ok().map(usize::from))
                 .unwrap_or(1),
@@ -140,7 +143,12 @@ pub fn main<G, E: Display, F: Future<Output = Result<G, E>>>(
     tests: &[&'static Test],
     setup: impl FnOnce() -> F,
 ) -> ExitCode {
-    let options = match Options::parse(std::env::args().skip(1)) {
+    let args = platform()
+        .env()
+        .args()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned());
+    let options = match Options::parse(args) {
         Ok(options) => options,
         Err(e) => {
             eprintln!("error: {e}");
@@ -173,7 +181,7 @@ pub fn main<G, E: Display, F: Future<Output = Result<G, E>>>(
             test.ignore.unwrap_or_default()
         );
     }
-    let start = Instant::now();
+    let start = platform().clock().instant();
     let failures = Mutex::new(Vec::new());
 
     if !selected.is_empty() {
@@ -230,7 +238,11 @@ pub fn main<G, E: Display, F: Future<Output = Result<G, E>>>(
         selected.len() - failures.len(),
         failures.len(),
         ignored.len(),
-        start.elapsed().as_secs_f64()
+        platform()
+            .clock()
+            .instant()
+            .duration_since(start)
+            .as_secs_f64()
     );
 
     if failures.is_empty() {

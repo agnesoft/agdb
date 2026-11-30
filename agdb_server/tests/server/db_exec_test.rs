@@ -7,6 +7,8 @@ async fn exec_negotiates_encoding() -> Result<(), TestError> {
     use crate::test_server::TestServer;
     use crate::test_server::next_db_name;
     use crate::test_server::next_user_name;
+    use crate::test_server::reqwest_client;
+    use crate::test_server::send;
     use agdb::AgdbSerialize;
     use agdb::QueryBuilder;
     use agdb::QueryResult;
@@ -24,39 +26,39 @@ async fn exec_negotiates_encoding() -> Result<(), TestError> {
     let token = server.api.token.clone().unwrap_or_default();
     let url = format!("{}/db/{owner}/{db}/exec_mut", server.api.base_url());
     let queries: Vec<QueryType> = vec![QueryBuilder::insert().nodes().count(1).query().into()];
-    let client = reqwest::Client::new();
+    let client = reqwest_client();
 
-    let json = client
-        .post(&url)
-        .bearer_auth(&token)
-        .json(&queries)
-        .send()
-        .await?;
-    assert_eq!(json.status(), 200);
-    assert_eq!(json.headers()["content-type"], "application/json");
-    assert_eq!(json.json::<Vec<QueryResult>>().await?[0].result, 1);
+    let json = send(client.post(&url).bearer_auth(&token).json(&queries)).await?;
+    assert_eq!(json.status, 200);
+    assert_eq!(json.headers["content-type"], "application/json");
+    assert_eq!(
+        serde_json::from_slice::<Vec<QueryResult>>(&json.body)?[0].result,
+        1
+    );
 
     let binary_request = AgdbSerialize::serialize(&queries);
-    let binary = client
-        .post(&url)
-        .bearer_auth(&token)
-        .header("content-type", BINARY_CONTENT_TYPE)
-        .body(binary_request.clone())
-        .send()
-        .await?;
-    assert_eq!(binary.status(), 200);
-    assert_eq!(binary.headers()["content-type"], BINARY_CONTENT_TYPE);
-    let results = <Vec<QueryResult> as AgdbSerialize>::deserialize(&binary.bytes().await?)?;
+    let binary = send(
+        client
+            .post(&url)
+            .bearer_auth(&token)
+            .header("content-type", BINARY_CONTENT_TYPE)
+            .body(binary_request.clone()),
+    )
+    .await?;
+    assert_eq!(binary.status, 200);
+    assert_eq!(binary.headers["content-type"], BINARY_CONTENT_TYPE);
+    let results = <Vec<QueryResult> as AgdbSerialize>::deserialize(&binary.body)?;
     assert_eq!(results[0].ids(), vec![agdb::DbId(2)]);
 
-    let truncated = client
-        .post(&url)
-        .bearer_auth(&token)
-        .header("content-type", BINARY_CONTENT_TYPE)
-        .body(binary_request[..binary_request.len() - 1].to_vec())
-        .send()
-        .await?;
-    assert_eq!(truncated.status(), 400);
+    let truncated = send(
+        client
+            .post(&url)
+            .bearer_auth(&token)
+            .header("content-type", BINARY_CONTENT_TYPE)
+            .body(binary_request[..binary_request.len() - 1].to_vec()),
+    )
+    .await?;
+    assert_eq!(truncated.status, 400);
 
     Ok(())
 }

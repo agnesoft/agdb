@@ -28,7 +28,7 @@ use agdb_api::UserStatus;
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
-use reqwest::StatusCode;
+use axum::http::StatusCode;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;

@@ -2,6 +2,7 @@ use crate::runner::Test;
 use crate::runner::tests;
 use crate::test_server::ADMIN;
 use crate::test_server::TestServer;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
@@ -32,7 +33,7 @@ async fn delete_with_other() -> Result<(), TestError> {
             .iter()
             .any(|u| u.username == *owner)
     );
-    assert!(!Path::new(&server.data_dir).join(owner).exists());
+    assert!(!exists(Path::new(&server.data_dir).join(owner)));
     server.api.user_login(user, user).await?;
     assert!(server.api.db_list().await?.1.is_empty());
     Ok(())

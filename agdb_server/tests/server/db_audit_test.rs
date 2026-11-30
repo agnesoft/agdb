@@ -2,6 +2,7 @@ use crate::runner::Test;
 use crate::runner::tests;
 use crate::test_server::ADMIN;
 use crate::test_server::TestServer;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
@@ -30,10 +31,10 @@ async fn audit_delete_db() -> Result<(), TestError> {
         .join(owner)
         .join("audit")
         .join(db);
-    assert!(db_audit_dir.exists());
+    assert!(exists(&db_audit_dir));
     let status = server.api.db_delete(owner, db).await?;
     assert_eq!(status, 204);
-    assert!(!db_audit_dir.exists());
+    assert!(!exists(&db_audit_dir));
     Ok(())
 }
 

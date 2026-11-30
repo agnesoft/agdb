@@ -34,7 +34,7 @@ internal_error!(
     &str,
     String,
     agdb::DbError,
-    reqwest::Error,
+    agplatform::reqwest::Error,
     serde_json::Error,
     std::array::TryFromSliceError,
     std::time::SystemTimeError,

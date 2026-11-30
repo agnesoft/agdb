@@ -1,5 +1,4 @@
 use agdb_api::AgdbApiError;
-use std::env::VarError;
 
 #[derive(Debug)]
 pub struct TestError {
@@ -31,9 +30,9 @@ impl From<std::io::Error> for TestError {
     }
 }
 
-impl From<reqwest::Error> for TestError {
+impl From<agplatform::Error> for TestError {
     #[track_caller]
-    fn from(error: reqwest::Error) -> Self {
+    fn from(error: agplatform::Error) -> Self {
         TestError {
             description: error.to_string(),
         }
@@ -49,9 +48,9 @@ impl From<AgdbApiError> for TestError {
     }
 }
 
-impl From<VarError> for TestError {
+impl From<serde_json::Error> for TestError {
     #[track_caller]
-    fn from(error: VarError) -> Self {
+    fn from(error: serde_json::Error) -> Self {
         TestError {
             description: error.to_string(),
         }

@@ -2,11 +2,11 @@ use crate::config::Config;
 use crate::routes::ServerResult;
 use crate::server_error::ServerError;
 use axum::extract::Path;
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use include_dir::Dir;
 use include_dir::File;
 use include_dir::include_dir;
-use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 

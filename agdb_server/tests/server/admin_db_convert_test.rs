@@ -5,6 +5,7 @@ use crate::test_server::TestServer;
 use crate::test_server::audit_dir;
 use crate::test_server::audit_entries;
 use crate::test_server::backup_audit_dir;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
@@ -60,8 +61,8 @@ async fn memory_to_mapped_preserves_backup_and_audit() -> Result<(), TestError> 
 
     let audit = audit_dir(&server.data_dir, owner, db);
     let backup_audit = backup_audit_dir(&server.data_dir, owner, db);
-    assert!(Path::new(&audit).exists());
-    assert!(Path::new(&backup_audit).exists());
+    assert!(exists(Path::new(&audit)));
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&audit)?, 1);
     assert_eq!(audit_entries(&backup_audit)?, 1);
 
@@ -116,8 +117,8 @@ async fn file_to_memory_preserves_backup_and_audit() -> Result<(), TestError> {
 
     let audit = audit_dir(&server.data_dir, owner, db);
     let backup_audit = backup_audit_dir(&server.data_dir, owner, db);
-    assert!(Path::new(&audit).exists());
-    assert!(Path::new(&backup_audit).exists());
+    assert!(exists(Path::new(&audit)));
+    assert!(exists(Path::new(&backup_audit)));
     assert_eq!(audit_entries(&audit)?, 1);
     assert_eq!(audit_entries(&backup_audit)?, 1);
 

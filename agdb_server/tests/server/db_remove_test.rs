@@ -2,6 +2,7 @@ use crate::runner::Test;
 use crate::runner::tests;
 use crate::test_server::ADMIN;
 use crate::test_server::TestServer;
+use crate::test_server::exists;
 use crate::test_server::next_db_name;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
@@ -16,10 +17,10 @@ async fn remove() -> Result<(), TestError> {
     server.api.admin_user_add(owner, owner).await?;
     server.api.user_login(owner, owner).await?;
     server.api.db_add(owner, db, DbKind::Mapped).await?;
-    assert!(Path::new(&server.data_dir).join(owner).join(db).exists());
+    assert!(exists(Path::new(&server.data_dir).join(owner).join(db)));
     let status = server.api.db_remove(owner, db).await?;
     assert_eq!(status, 204);
-    assert!(Path::new(&server.data_dir).join(owner).join(db).exists());
+    assert!(exists(Path::new(&server.data_dir).join(owner).join(db)));
     Ok(())
 }
 
@@ -37,12 +38,12 @@ async fn remove_with_backup() -> Result<(), TestError> {
     server.api.user_login(owner, owner).await?;
     server.api.db_add(owner, db, DbKind::Mapped).await?;
     server.api.db_backup(owner, db).await?;
-    assert!(db_path.exists());
-    assert!(db_backup_path.exists());
+    assert!(exists(&db_path));
+    assert!(exists(&db_backup_path));
     let status = server.api.db_remove(owner, db).await?;
     assert_eq!(status, 204);
-    assert!(db_path.exists());
-    assert!(db_backup_path.exists());
+    assert!(exists(&db_path));
+    assert!(exists(&db_backup_path));
     Ok(())
 }
 

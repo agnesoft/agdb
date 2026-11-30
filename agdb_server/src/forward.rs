@@ -3,9 +3,9 @@ use crate::server_state::ServerState;
 use axum::extract::Request;
 use axum::extract::State;
 use axum::http::Method;
+use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
-use reqwest::StatusCode;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 

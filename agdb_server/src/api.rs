@@ -197,8 +197,8 @@ mod tests {
     use agdb::QueryBuilder;
     use agdb::QueryId;
     use agdb::QueryType;
-    use std::fs::File;
-    use std::io::Write;
+    use agplatform::Fs;
+    use agplatform::Platform;
 
     macro_rules! queries {
         ($($x:expr),+ $(,)?) => {
@@ -229,8 +229,10 @@ mod tests {
         #[test]
         fn api_openapi_should_write_the_schema() {
             let schema = Api::openapi().to_pretty_json().unwrap();
-            let mut file = File::create("openapi.json").unwrap();
-            file.write_all(schema.as_bytes()).unwrap();
+            agplatform::platform()
+                .fs()
+                .write("openapi.json", schema)
+                .unwrap();
         }
 
         #[test]
@@ -463,7 +465,12 @@ QueryBuilder::search().from(1).where_().edge_count_to_not_equal(1).query(),
 QueryBuilder::search().from(1).where_().key("k").regex("pattern").query()
         ];
 
-            serde_json::to_writer_pretty(File::create("test_queries.json").unwrap(), &queries)
+            agplatform::platform()
+                .fs()
+                .write(
+                    "test_queries.json",
+                    serde_json::to_vec_pretty(&queries).unwrap(),
+                )
                 .unwrap();
         }
     }

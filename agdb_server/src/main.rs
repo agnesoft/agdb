@@ -31,6 +31,7 @@ mod wire;
 
 use agplatform::Env;
 use agplatform::Platform;
+use server_error::ServerError;
 use server_error::ServerResult;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -45,6 +46,8 @@ async fn main() -> ServerResult {
     logger::init(config.log_level);
 
     password::init(config.pepper);
+    resync::recover_snapshot_install(platform.fs(), std::path::Path::new(&config.data_dir))
+        .map_err(|e| ServerError::from(e.description))?;
     routes::resync::remove_snapshot_stagings(std::path::Path::new(&config.data_dir), None, 0);
 
     let (shutdown_sender, shutdown_receiver) = broadcast::channel::<()>(1);

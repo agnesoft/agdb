@@ -170,11 +170,11 @@ pub(crate) async fn cluster(
                         .await
                 {
                     crate::error!(
-                        "[{}] Per-DB resync failed for {}/{}: {:?}",
+                        "[{}] Per-DB resync failed for {}/{}: {}",
                         resync_cluster.index,
                         owner,
                         db,
-                        e
+                        e.description
                     );
                     // Rebuild failed indices from persistent log so the
                     // leader retries on the next heartbeat.

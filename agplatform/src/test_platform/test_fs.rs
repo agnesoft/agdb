@@ -281,6 +281,9 @@ enum BorrowState {
 /// children.
 #[derive(Clone)]
 struct TestFsDir {
+    /// The identity of the directory, kept when it is renamed, see
+    /// [`Durable`].
+    id: u64,
     created: SystemTime,
     modified: SystemTime,
     attributes: NativeAttributes,
@@ -289,9 +292,13 @@ struct TestFsDir {
     children: BTreeSet<(u64, OsString)>,
 }
 
+/// The next [`TestFsDir::id`], unique across all [`TestFs`] instances.
+static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
+
 impl TestFsDir {
     fn new(created: SystemTime) -> Self {
         Self {
+            id: NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed),
             created,
             modified: created,
             attributes: new_dir_attributes(),
@@ -411,93 +418,138 @@ struct Tree {
     /// The number of symlinks among the `entries`, kept by [`insert_entry`]
     /// and [`remove_entry`].
     symlinks: usize,
-    /// The `entries` that survive a crash, `None` while all of them do, see
+    /// The entries that survive a crash, `None` while all of them do, see
     /// [`TestFs::set_entries_durable`].
-    durable: Option<BTreeMap<PathBuf, TestFsEntry>>,
+    durable: Option<Durable>,
+}
+
+/// The directory entries that survive a crash, held like inodes: each
+/// directory by its [`TestFsDir::id`] with the names it held when it was
+/// last synced, so a renamed directory keeps them and a new one has none.
+#[derive(Default)]
+struct Durable {
+    /// The directories without a parent at their paths.
+    roots: Vec<(PathBuf, TestFsDir)>,
+    /// The children of each synced directory by name, a child directory
+    /// with its metadata only.
+    listings: BTreeMap<u64, BTreeMap<OsString, TestFsEntry>>,
+}
+
+impl Durable {
+    /// Makes all `entries` durable as they are now.
+    fn new(entries: &BTreeMap<PathBuf, TestFsEntry>) -> Self {
+        let mut durable = Self::default();
+
+        for (path, entry) in entries {
+            if let TestFsEntry::Dir(dir) = entry {
+                if path.parent().is_none() {
+                    durable.roots.push((path.clone(), dir.clone()));
+                }
+
+                durable.sync_dir(entries, path, dir);
+            }
+        }
+
+        durable
+    }
+
+    /// Makes the names held by the directory `dir` at `path` durable as
+    /// they are now.
+    fn sync_dir(&mut self, entries: &BTreeMap<PathBuf, TestFsEntry>, path: &Path, dir: &TestFsDir) {
+        let listing = dir
+            .children
+            .iter()
+            .filter_map(|(_, name)| {
+                entries
+                    .get(&path.join(name))
+                    .map(|entry| (name.clone(), entry.clone()))
+            })
+            .collect();
+        self.listings.insert(dir.id, listing);
+    }
+
+    /// Returns the entries reachable from the roots through the durable
+    /// names.
+    fn entries(&self) -> BTreeMap<PathBuf, TestFsEntry> {
+        let mut entries = BTreeMap::new();
+        let mut placed = BTreeSet::new();
+
+        for (path, dir) in &self.roots {
+            self.place(&mut entries, &mut placed, path.clone(), dir);
+        }
+
+        entries
+    }
+
+    /// Inserts the directory `dir` at `path` with its durable children.
+    fn place(
+        &self,
+        entries: &mut BTreeMap<PathBuf, TestFsEntry>,
+        placed: &mut BTreeSet<u64>,
+        path: PathBuf,
+        dir: &TestFsDir,
+    ) {
+        placed.insert(dir.id);
+        let mut dir = dir.clone();
+        dir.children.clear();
+        let mut subdirs = Vec::new();
+
+        for (name, child) in self.listings.get(&dir.id).into_iter().flatten() {
+            let child_path = path.join(name);
+
+            match child {
+                // WHY: a directory synced under two parents, each before it
+                // moved, is kept only at its first path so the tree stays finite.
+                TestFsEntry::Dir(child_dir) if placed.contains(&child_dir.id) => continue,
+                TestFsEntry::Dir(child_dir) => {
+                    placed.insert(child_dir.id);
+                    subdirs.push((child_path, child_dir));
+                }
+                _ => {
+                    entries.insert(child_path, child.clone());
+                }
+            }
+
+            dir.children.insert((name_hash(name), name.clone()));
+        }
+
+        entries.insert(path, TestFsEntry::Dir(dir));
+
+        for (child_path, child_dir) in subdirs {
+            self.place(entries, placed, child_path, child_dir);
+        }
+    }
 }
 
 impl Tree {
-    /// Makes the entries of the directory `dir` durable as they are now:
-    /// the names added, removed or replaced in it. A directory not durable
-    /// itself yet is left alone. A directory that is new to the durable
-    /// entries is taken with everything below it, as it may have been moved
-    /// there with its content.
+    /// Makes the names held by the directory `dir` durable as they are now:
+    /// the names added, removed or replaced in it. The directory itself
+    /// survives a crash only if it is named in a durable directory.
     fn sync_dir(&mut self, dir: &Path) {
-        let Some(durable) = self.durable.as_mut() else {
-            return;
-        };
-        let (Some(TestFsEntry::Dir(current)), Some(TestFsEntry::Dir(old))) =
-            (self.entries.get(dir), durable.get_mut(dir))
-        else {
-            return;
-        };
-        let children = current.children.clone();
-        let old_children = std::mem::replace(&mut old.children, children.clone());
-        let removed: Vec<PathBuf> = old_children
-            .difference(&children)
-            .map(|(_, name)| dir.join(name))
-            .collect();
-
-        for path in &removed {
-            remove_subtree(durable, path);
-        }
-
-        for (_, name) in &children {
-            let path = dir.join(name);
-            let known_dir = matches!(durable.get(&path), Some(TestFsEntry::Dir(_)))
-                && matches!(self.entries.get(&path), Some(TestFsEntry::Dir(_)));
-
-            if !known_dir {
-                remove_subtree(durable, &path);
-                copy_subtree(&self.entries, durable, &path);
-            }
+        if let (Some(durable), Some(TestFsEntry::Dir(current))) =
+            (self.durable.as_mut(), self.entries.get(dir))
+        {
+            durable.sync_dir(&self.entries, dir, current);
         }
     }
 
     /// Makes all entries durable, if they are tracked.
     fn sync_entries(&mut self) {
         if self.durable.is_some() {
-            self.durable = Some(self.entries.clone());
+            self.durable = Some(Durable::new(&self.entries));
         }
     }
 
     /// Reverts the entries to the durable ones, if they are tracked.
     fn revert_entries(&mut self) {
         if let Some(durable) = &self.durable {
-            self.entries.clone_from(durable);
+            self.entries = durable.entries();
             self.symlinks = self
                 .entries
                 .values()
                 .filter(|entry| matches!(entry, TestFsEntry::Symlink(_)))
                 .count();
         }
-    }
-}
-
-/// Removes `path` and everything below it from `entries`.
-fn remove_subtree(entries: &mut BTreeMap<PathBuf, TestFsEntry>, path: &Path) {
-    let paths: Vec<PathBuf> = entries
-        .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
-        .take_while(|(entry, _)| entry.starts_with(path))
-        .map(|(entry, _)| entry.clone())
-        .collect();
-
-    for path in paths {
-        entries.remove(&path);
-    }
-}
-
-/// Copies `path` and everything below it from `from` to `to`.
-fn copy_subtree(
-    from: &BTreeMap<PathBuf, TestFsEntry>,
-    to: &mut BTreeMap<PathBuf, TestFsEntry>,
-    path: &Path,
-) {
-    for (entry, value) in from
-        .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
-        .take_while(|(entry, _)| entry.starts_with(path))
-    {
-        to.insert(entry.clone(), value.clone());
     }
 }
 
@@ -909,8 +961,10 @@ impl TestFs {
     /// that exist now are durable, the files and directories created,
     /// renamed, linked or removed from then on are reverted by a crash
     /// unless the parent directory was synced afterwards, or
-    /// [`sync`](Self::sync) made everything durable. A directory created or
-    /// renamed is durable with all it contains once its parent is synced.
+    /// [`sync`](Self::sync) made everything durable. Like an inode, a
+    /// directory keeps the names it held when it was itself last synced, so
+    /// one renamed into a synced directory survives with them and one
+    /// created survives empty unless it was synced as well.
     ///
     /// The old name of a file renamed across directories stays until both
     /// are synced, a file replaced by a rename returns with its last synced
@@ -936,7 +990,7 @@ impl TestFs {
     /// ```
     pub fn set_entries_durable(&self, durable: bool) {
         let mut tree = lock(&self.shared.tree);
-        tree.durable = (!durable).then(|| tree.entries.clone());
+        tree.durable = (!durable).then(|| Durable::new(&tree.entries));
     }
 
     /// Sets the creation time of a file or directory as reported by
@@ -5889,18 +5943,88 @@ mod tests {
                 }
 
                 #[test]
-                fn sync_dir_should_make_new_directory_survive_with_what_it_holds() {
+                fn sync_dir_new_directory_should_survive_empty_without_its_own_sync() {
                     // GIVEN: a new directory with a file
                     let fs = strict();
                     fs.create_dir("/new").unwrap();
                     fs.write("/new/f", "f").unwrap();
 
-                    // WHEN: its parent is synced
+                    // WHEN: only its parent is synced
                     fs.sync_dir("/").unwrap();
                     fs.crash();
 
-                    // THEN: it has what it holds
-                    assert!(fs.exists("/new/f").unwrap());
+                    // THEN: its own entries were never synced
+                    assert!(fs.exists("/new").unwrap());
+                    assert!(!fs.exists("/new/f").unwrap());
+                    assert_eq!(fs.read_dir("/new").unwrap().count(), 0);
+                }
+
+                #[test]
+                fn sync_dir_new_directory_should_survive_with_what_it_holds_once_synced_too() {
+                    // GIVEN: a new nested directory with a file
+                    let fs = strict();
+                    fs.create_dir_all("/new/sub").unwrap();
+                    fs.write("/new/sub/f", "f").unwrap();
+
+                    // WHEN: every directory on the way is synced
+                    fs.sync_dir("/new/sub").unwrap();
+                    fs.sync_dir("/new").unwrap();
+                    fs.sync_dir("/").unwrap();
+                    fs.crash();
+
+                    // THEN
+                    assert!(fs.exists("/new/sub/f").unwrap());
+                }
+
+                #[test]
+                fn sync_dir_renamed_directory_should_keep_what_it_held() {
+                    // GIVEN: a durable directory renamed
+                    let fs = strict();
+                    fs.rename("/dir", "/moved").unwrap();
+
+                    // WHEN: the parent is synced
+                    fs.sync_dir("/").unwrap();
+                    fs.crash();
+
+                    // THEN: the directory keeps its durable entries under the new name
+                    assert!(!fs.exists("/dir").unwrap());
+                    assert_eq!(fs.read_to_string("/moved/a").unwrap(), "old");
+                }
+
+                #[test]
+                fn sync_dir_renamed_directory_should_lose_entries_added_after_its_sync() {
+                    // GIVEN: a durable directory with a new file, renamed
+                    let fs = strict();
+                    fs.write("/dir/b", "b").unwrap();
+                    fs.rename("/dir", "/moved").unwrap();
+
+                    // WHEN: only the parent is synced
+                    fs.sync_dir("/").unwrap();
+                    fs.crash();
+
+                    // THEN
+                    assert!(fs.exists("/moved/a").unwrap());
+                    assert!(!fs.exists("/moved/b").unwrap());
+                }
+
+                #[test]
+                fn sync_dir_directory_synced_under_two_parents_should_survive_once() {
+                    // GIVEN: each of two directories synced while holding the other
+                    let fs = strict();
+                    fs.rename("/other", "/dir/other").unwrap();
+                    fs.sync_dir("/dir").unwrap();
+                    fs.rename("/dir/other", "/other").unwrap();
+                    fs.rename("/dir", "/other/dir").unwrap();
+                    fs.sync_dir("/other").unwrap();
+
+                    // WHEN
+                    fs.crash();
+
+                    // THEN: the durable root names both, neither holds the other
+                    assert!(fs.exists("/dir/a").unwrap());
+                    assert!(fs.exists("/other").unwrap());
+                    assert!(!fs.exists("/dir/other").unwrap());
+                    assert!(!fs.exists("/other/dir").unwrap());
                 }
 
                 #[test]

@@ -179,6 +179,7 @@ pub(crate) fn finish_swap_entries(fs: &impl Fs, x: &Path, y: &Path, temp: &Path)
 pub(crate) fn move_entry(fs: &impl Fs, source: &Path, target: &Path) -> ServerResult {
     target
         .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
         .map(|parent| -> ServerResult {
             fs.create_dir_all(parent)?;
             sync_parents(fs, &[parent])
@@ -770,6 +771,25 @@ mod tests {
 
     mod swap_entries {
         use super::*;
+
+        #[test]
+        fn swap_entries_relative_paths_should_move_a_single_entry() {
+            // GIVEN
+            let platform = test_platform();
+            platform.fs.write("x", "x").unwrap();
+
+            // WHEN
+            let result = swap_entries(
+                platform.fs(),
+                Path::new("x"),
+                Path::new("y"),
+                Path::new("temp"),
+            );
+
+            // THEN
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(platform.fs.read_to_string("y").unwrap(), "x");
+        }
 
         #[test]
         fn swap_entries_should_exchange_files_and_dirs() {

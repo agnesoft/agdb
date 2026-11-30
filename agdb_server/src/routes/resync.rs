@@ -12,9 +12,10 @@ use crate::server_error::ServerResult;
 use crate::server_error::storage_error;
 use crate::server_state::ServerPlatform;
 use crate::user_id::ClusterId;
+use crate::utilities::unique_temp_dir;
 use crate::wire;
 use agdb_api::DbKind;
-use agplatform::Env;
+use agplatform::Clock;
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::ReadFile;
@@ -109,6 +110,7 @@ pub(crate) async fn snapshot<P: ServerPlatform>(
             data_dir,
             log_commit_curr,
             log_term_curr,
+            cluster.platform.clock().now(),
         );
     }
 
@@ -524,13 +526,14 @@ fn cleanup_stale_snapshot_stagings(
     data_dir: &std::path::Path,
     current_commit: u64,
     current_term: u64,
+    now: SystemTime,
 ) {
     remove_snapshot_stagings(
         fs,
         data_dir,
         Some(&format!("{current_commit}_{current_term}")),
         SNAPSHOT_STAGING_TTL_SECS,
-        SystemTime::now(),
+        now,
     );
 }
 
@@ -701,18 +704,11 @@ pub(crate) async fn snapshot_db<P: ServerPlatform>(
     let _snapshot_lock = snapshot_lock_arc.read().await;
 
     let data_dir = std::path::Path::new(&config.data_dir);
-    let unique_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
     let fs = cluster.platform.fs();
-    let staging_dir = cluster.platform.env().tmp_dir().join(format!(
-        "agdb_snapshot_db_{}_{}_{}_{}",
-        owner,
-        db,
-        std::process::id(),
-        unique_id
-    ));
+    let staging_dir = unique_temp_dir(
+        cluster.platform.env(),
+        &format!("agdb_snapshot_db_{owner}_{db}"),
+    );
     if fs.exists(&staging_dir)? {
         let _ = fs.remove_dir_all(&staging_dir);
     }
@@ -907,16 +903,8 @@ pub(crate) async fn snapshot_server_db<P: ServerPlatform>(
     let snapshot_lock_arc = cluster.raft.read().await.storage.snapshot_lock.clone();
     let _snapshot_lock = snapshot_lock_arc.read().await;
 
-    let unique_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
     let fs = cluster.platform.fs();
-    let staging_dir = cluster.platform.env().tmp_dir().join(format!(
-        "agdb_snapshot_server_db_{}_{}",
-        std::process::id(),
-        unique_id
-    ));
+    let staging_dir = unique_temp_dir(cluster.platform.env(), "agdb_snapshot_server_db");
     if fs.exists(&staging_dir)? {
         let _ = fs.remove_dir_all(&staging_dir);
     }
@@ -1064,6 +1052,7 @@ mod tests {
 
     mod list_snapshot_files {
         use super::*;
+        use agplatform::Env;
 
         #[test]
         fn list_snapshot_files_relative_staging_dir_should_list_paths_relative_to_it() {

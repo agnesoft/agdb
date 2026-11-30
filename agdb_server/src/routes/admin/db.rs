@@ -29,20 +29,20 @@ use crate::server_error::permission_denied;
 use crate::server_state::ServerPlatform;
 use crate::user_id::AdminId;
 use crate::utilities::required_role;
+use crate::utilities::unix_secs;
 use crate::wire::Negotiated;
 use agdb_api::DbAudit;
 use agdb_api::DbUserRole;
 use agdb_api::Queries;
 use agdb_api::QueriesResults;
 use agdb_api::ServerDatabase;
+use agplatform::Platform;
 use axum::Json;
 use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 use utoipa::IntoParams;
 use utoipa::ToSchema;
 
@@ -158,7 +158,7 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
             owner,
             db,
             first_day: audit::first_kept_day(
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+                unix_secs(cluster.platform.clock())?,
                 request.keep_days,
             ),
         })

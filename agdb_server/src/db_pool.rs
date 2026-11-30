@@ -9,6 +9,7 @@ use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use crate::utilities::finish_swap_entries;
+use crate::utilities::now_secs;
 use crate::utilities::remove_file_if_exists;
 use crate::utilities::swap_entries;
 use crate::utilities::swap_marker;
@@ -146,7 +147,7 @@ impl<P: ServerPlatform> DbPool<P> {
             })?;
 
         let backup = if self.fs().exists(db_backup_file(owner, db, &self.config))? {
-            unix_secs()?
+            unix_secs(self.platform.clock())?
         } else {
             0
         };
@@ -208,7 +209,7 @@ impl<P: ServerPlatform> DbPool<P> {
             &db_backup_audit_dir(owner, db, &self.config),
         )?;
 
-        unix_secs()
+        unix_secs(self.platform.clock())
     }
 
     pub(crate) async fn clear_db(
@@ -404,7 +405,11 @@ impl<P: ServerPlatform> DbPool<P> {
         username: &str,
         queries: Queries,
     ) -> ServerResult<Vec<QueryResult>> {
-        let (r, audit) = self.db(owner, db).await?.exec_mut(queries, username)?;
+        let (r, audit) = self.db(owner, db).await?.exec_mut(
+            queries,
+            username,
+            now_secs(self.platform.clock()),
+        )?;
 
         // WHY: the queries are committed, a failed audit must not turn that into an error the client would retry.
         if !audit.is_empty()
@@ -694,7 +699,7 @@ impl<P: ServerPlatform> DbPool<P> {
             self.swap_audit_with_backup(owner, db)?;
         }
 
-        Ok(Some(unix_secs()?))
+        Ok(Some(unix_secs(self.platform.clock())?))
     }
 
     fn restore_audit_from_backup(&self, owner: &str, db: &str) -> ServerResult {
@@ -802,7 +807,6 @@ pub(crate) fn db_file(owner: &str, db: &str, config: &Config) -> PathBuf {
 mod tests {
     use super::*;
     use crate::config::default_config;
-    use crate::utilities::CLOCK;
     use crate::utilities::swap_marker;
     use agdb::QueryBuilder;
     use agdb_api::config_impl::ConfigImpl;
@@ -1385,6 +1389,7 @@ mod tests {
             #[tokio::test]
             async fn add_db_with_an_existing_backup_should_return_its_timestamp() {
                 let pool = fake();
+                pool.platform.clock.advance(Duration::from_secs(7));
                 put(
                     fs(&pool),
                     &db_backup_file("alice", "db", &pool.config),
@@ -1393,7 +1398,7 @@ mod tests {
 
                 let backup = pool.add_db("alice", "db", DbKind::Memory).await.unwrap();
 
-                assert!(backup > 0);
+                assert_eq!(backup, 7);
             }
 
             #[tokio::test]
@@ -1475,9 +1480,10 @@ mod tests {
             #[tokio::test]
             async fn add_db_clock_before_the_epoch_should_fail() {
                 let (pool, _) = seeded_file().await;
-                CLOCK.set(Some(UNIX_EPOCH - Duration::from_secs(1)));
+                pool.platform
+                    .clock
+                    .set_now(UNIX_EPOCH - Duration::from_secs(1));
                 let r = pool.add_db("alice", "db2", DbKind::Memory).await;
-                CLOCK.set(None);
                 r.unwrap_err();
             }
         }
@@ -1589,6 +1595,7 @@ mod tests {
             #[tokio::test]
             async fn backup_db_should_write_the_backup_and_sync_the_audit() {
                 let pool = test_pool();
+                pool.platform.clock.advance(Duration::from_secs(7));
                 pool.add_db("alice", "db", DbKind::Memory).await.unwrap();
                 pool.exec_mut("alice", "db", "bob", insert_node())
                     .await
@@ -1596,7 +1603,7 @@ mod tests {
 
                 let backup = pool.backup_db("alice", "db").await.unwrap();
 
-                assert!(backup > 0);
+                assert_eq!(backup, 7);
                 assert!(
                     fs(&pool)
                         .exists(db_backup_file("alice", "db", &pool.config))
@@ -1707,9 +1714,10 @@ mod tests {
             #[tokio::test]
             async fn backup_db_clock_before_the_epoch_should_fail() {
                 let (pool, _) = seeded_file().await;
-                CLOCK.set(Some(UNIX_EPOCH - Duration::from_secs(1)));
+                pool.platform
+                    .clock
+                    .set_now(UNIX_EPOCH - Duration::from_secs(1));
                 let r = pool.backup_db("alice", "db").await;
-                CLOCK.set(None);
                 r.unwrap_err();
             }
 
@@ -3485,18 +3493,20 @@ mod tests {
             #[tokio::test]
             async fn rollback_db_memory_clock_before_the_epoch_should_fail() {
                 let (pool, _) = seeded_memory().await;
-                CLOCK.set(Some(UNIX_EPOCH - Duration::from_secs(1)));
+                pool.platform
+                    .clock
+                    .set_now(UNIX_EPOCH - Duration::from_secs(1));
                 let r = pool.rollback_db("alice", "db", DbKind::Memory).await;
-                CLOCK.set(None);
                 r.unwrap_err();
             }
 
             #[tokio::test]
             async fn rollback_db_file_clock_before_the_epoch_should_fail() {
                 let (pool, _) = seeded_file().await;
-                CLOCK.set(Some(UNIX_EPOCH - Duration::from_secs(1)));
+                pool.platform
+                    .clock
+                    .set_now(UNIX_EPOCH - Duration::from_secs(1));
                 let r = pool.rollback_db("alice", "db", DbKind::File).await;
-                CLOCK.set(None);
                 r.unwrap_err();
             }
         }

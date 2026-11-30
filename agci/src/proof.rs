@@ -3,11 +3,11 @@ use crate::check::Check;
 use crate::config::Os;
 use crate::git;
 use crate::utilities;
+use agplatform::Clock;
 use agplatform::Fs;
 use agplatform::Platform;
 use std::path::PathBuf;
 use std::time::Duration;
-use std::time::SystemTime;
 
 /// Evidence that a check of a project passed on this OS: an empty file in the git directory
 /// (shared by the worktrees, not committed, in the pipeline restored from and saved to the actions
@@ -40,7 +40,7 @@ impl Proofs {
         !self.force
             && platform
                 .fs()
-                .set_modified(self.dir.join(key), SystemTime::now())
+                .set_modified(self.dir.join(key), platform.clock().now())
                 .is_ok()
     }
 
@@ -51,12 +51,8 @@ impl Proofs {
     }
 
     /// Removes the proofs not used for `max_age`.
-    pub(crate) fn prune(
-        &self,
-        platform: &impl Platform,
-        now: SystemTime,
-        max_age: Duration,
-    ) -> Result<(), CIError> {
+    pub(crate) fn prune(&self, platform: &impl Platform, max_age: Duration) -> Result<(), CIError> {
+        let now = platform.clock().now();
         let Ok(entries) = platform.fs().read_dir(&self.dir) else {
             return Ok(());
         };
@@ -131,23 +127,14 @@ mod tests {
     fn prune_removes_the_proofs_not_used_recently() {
         let platform = test_platform();
         let proofs = proofs(false);
-        let now = SystemTime::now();
+        let max_age = Duration::from_secs(60);
         proofs.save(&platform, "old").unwrap();
         proofs.save(&platform, "used").unwrap();
+        platform.clock.advance(max_age + Duration::from_secs(1));
         proofs.save(&platform, "new").unwrap();
-        let max_age = Duration::from_secs(60);
-        let old = now - max_age - Duration::from_secs(1);
-        platform
-            .fs()
-            .set_modified(proofs.dir.join("old"), old)
-            .unwrap();
-        platform
-            .fs()
-            .set_modified(proofs.dir.join("used"), old)
-            .unwrap();
         assert!(proofs.proven(&platform, "used"));
 
-        proofs.prune(&platform, now, max_age).unwrap();
+        proofs.prune(&platform, max_age).unwrap();
 
         assert!(!proofs.proven(&platform, "old"));
         assert!(proofs.proven(&platform, "used"));
@@ -157,7 +144,7 @@ mod tests {
     #[test]
     fn prune_without_proofs_does_nothing() {
         proofs(false)
-            .prune(&test_platform(), SystemTime::now(), Duration::ZERO)
+            .prune(&test_platform(), Duration::ZERO)
             .unwrap();
     }
 

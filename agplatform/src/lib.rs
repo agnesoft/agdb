@@ -1,5 +1,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "env")]
+mod clock;
 mod error;
 #[cfg(feature = "env")]
 #[macro_use]
@@ -24,6 +26,8 @@ mod testing;
 #[cfg(feature = "env")]
 mod utils;
 
+#[cfg(feature = "env")]
+pub use clock::{Clock, ClockImpl};
 #[cfg(feature = "env")]
 pub use env::{Env, EnvArgs, EnvImpl, EnvVars};
 pub use error::Error;
@@ -52,6 +56,8 @@ pub use request::{
 #[cfg(feature = "request")]
 pub use reqwest;
 #[cfg(all(feature = "testing", feature = "env"))]
+pub use test_platform::test_clock::TestClock;
+#[cfg(all(feature = "testing", feature = "env"))]
 pub use test_platform::test_env::TestEnv;
 #[cfg(all(feature = "testing", feature = "fs"))]
 pub use test_platform::test_fs::TestFs;
@@ -78,6 +84,7 @@ pub fn platform() -> PlatformImpl {
     let request = request::RequestImpl::with_env(env.clone());
 
     platform::PlatformImpl {
+        clock: clock::ClockImpl,
         env,
         #[cfg(feature = "fs")]
         fs,

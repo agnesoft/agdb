@@ -27,7 +27,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
-use std::time::SystemTime;
 
 const USAGE: &str = "usage:
   agci                         update the versions in the manifests to the repository version and
@@ -207,11 +206,7 @@ fn check(platform: &impl Platform, args: &[String]) -> Result<(), CIError> {
         select(&projects, &dirs)?
     };
     let proofs = proof::Proofs::new(platform, force)?;
-    proofs.prune(
-        platform,
-        SystemTime::now(),
-        config_file(platform)?.proofs.max_age(),
-    )?;
+    proofs.prune(platform, config_file(platform)?.proofs.max_age())?;
     let mut report = report::Report::new(platform);
 
     for project in selected {

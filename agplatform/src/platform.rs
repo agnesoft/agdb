@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
+use crate::Clock;
 use crate::Env;
+use crate::clock::ClockImpl;
 use crate::env::EnvImpl;
 
 /// Enabled by the `env` feature flag.
 ///
 /// The trait represents a static (no `dyn`) abstract interface to a platform
-/// implementing env and, with the respective `fs`, `process` and `request`
+/// implementing clock, env and, with the respective `fs`, `process` and `request`
 /// features, fs, process and request functionality. For a production
 /// implementation use [`platform()`](crate::platform), a [`PlatformImpl`].
 /// For testing use `test_platform()`, which provides memory-only but fully
@@ -63,6 +65,9 @@ use crate::env::EnvImpl;
 /// assert_eq!(&buf, b"data");
 /// ```
 pub trait Platform: Send + Sync {
+    /// The clock interface.
+    type Clock: Clock;
+
     /// The environment interface.
     type Env: Env;
 
@@ -83,6 +88,9 @@ pub trait Platform: Send + Sync {
     /// The network request interface.
     #[cfg(feature = "request")]
     type Request: crate::Request;
+
+    /// Returns a reference to the clock interface.
+    fn clock(&self) -> &Self::Clock;
 
     /// Returns a reference to the environment interface.
     fn env(&self) -> &Self::Env;
@@ -109,10 +117,11 @@ pub trait Platform: Send + Sync {
 /// Enabled by the `env` feature flag.
 ///
 /// The production [`Platform`], returned by [`platform()`](crate::platform):
-/// [`EnvImpl`] and, with their features, [`FsImpl`](crate::FsImpl),
+/// [`ClockImpl`], [`EnvImpl`] and, with their features, [`FsImpl`](crate::FsImpl),
 /// [`ProcessImpl`](crate::ProcessImpl) and
 /// [`RequestImpl`](crate::RequestImpl) sharing its environment.
 pub struct PlatformImpl {
+    pub(crate) clock: ClockImpl,
     pub(crate) env: EnvImpl,
     #[cfg(feature = "fs")]
     pub(crate) fs: crate::fs::FsImpl,
@@ -123,6 +132,7 @@ pub struct PlatformImpl {
 }
 
 impl Platform for PlatformImpl {
+    type Clock = ClockImpl;
     type Env = EnvImpl;
     #[cfg(feature = "fs")]
     type Fs = crate::fs::FsImpl;
@@ -130,6 +140,10 @@ impl Platform for PlatformImpl {
     type Process = crate::process::ProcessImpl;
     #[cfg(feature = "request")]
     type Request = crate::request::RequestImpl;
+
+    fn clock(&self) -> &ClockImpl {
+        &self.clock
+    }
 
     fn env(&self) -> &EnvImpl {
         &self.env
@@ -160,6 +174,7 @@ impl Default for PlatformImpl {
 
 /// The platform shared by the [`Arc`].
 impl<P: Platform> Platform for Arc<P> {
+    type Clock = P::Clock;
     type Env = P::Env;
     #[cfg(feature = "fs")]
     type Fs = P::Fs;
@@ -167,6 +182,10 @@ impl<P: Platform> Platform for Arc<P> {
     type Process = P::Process;
     #[cfg(feature = "request")]
     type Request = P::Request;
+
+    fn clock(&self) -> &P::Clock {
+        (**self).clock()
+    }
 
     fn env(&self) -> &P::Env {
         (**self).env()
@@ -227,6 +246,27 @@ pub(crate) mod tests {
     /// The contract cases of [`Platform`].
     pub(crate) mod platform {
         use super::*;
+
+        pub(crate) mod clock {
+            use super::*;
+
+            /// `advance` moves the time of the clock of `platform` by at least
+            /// the given duration.
+            pub(crate) fn clock_should_be_shared_by_arc<P: Platform>(
+                platform: P,
+                advance: impl Fn(std::time::Duration),
+            ) {
+                let shared = Arc::new(platform);
+                let start = shared.clock().instant();
+
+                advance(std::time::Duration::from_millis(5));
+
+                assert!(
+                    Platform::clock(&shared).instant()
+                        >= start + std::time::Duration::from_millis(5)
+                );
+            }
+        }
 
         pub(crate) mod env {
             use super::*;
@@ -315,6 +355,17 @@ pub(crate) mod tests {
         }
 
         mod platform {
+
+            mod clock {
+
+                #[test]
+                fn clock_should_be_shared_by_arc() {
+                    crate::platform::tests::platform::clock::clock_should_be_shared_by_arc(
+                        crate::platform(),
+                        std::thread::sleep,
+                    );
+                }
+            }
 
             mod env {
 

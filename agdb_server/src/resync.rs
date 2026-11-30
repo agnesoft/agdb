@@ -11,9 +11,10 @@ use crate::utilities::finish_swap_entries;
 use crate::utilities::remove_any;
 use crate::utilities::rename_durable;
 use crate::utilities::swap_entries;
+use crate::utilities::unique_temp_dir;
 use crate::wire;
 use agdb_api::DbKind;
-use agplatform::Env;
+use agplatform::Clock;
 use agplatform::Fs;
 use agplatform::OpenWriteOptions;
 use agplatform::Platform;
@@ -353,7 +354,7 @@ async fn do_resync<P: ServerPlatform>(
 
     recover_snapshot_install(fs, data_dir)?;
 
-    cleanup_stale_partial(fs, &partial_dir, SystemTime::now())?;
+    cleanup_stale_partial(fs, &partial_dir, cluster.platform.clock().now())?;
     download_snapshot_to_partial(fs, cluster, config, node_index, &partial_dir).await?;
 
     let partial_file = partial_dir.join(SNAPSHOT_PARTIAL_FILE);
@@ -786,17 +787,7 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
         _ => DbKind::Mapped,
     };
 
-    let unique_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp_dir = cluster.platform.env().tmp_dir().join(format!(
-        "agdb_resync_{}_{}_{}_{}",
-        owner,
-        db,
-        std::process::id(),
-        unique_id
-    ));
+    let temp_dir = unique_temp_dir(cluster.platform.env(), &format!("agdb_resync_{owner}_{db}"));
     fs.create_dir_all(&temp_dir)?;
     let _temp_guard = TempDirGuard {
         fs,
@@ -1043,7 +1034,7 @@ mod tests {
 
             // WHEN: stale partials are cleaned up
             let result =
-                cleanup_stale_partial(platform.fs(), Path::new(PARTIAL_DIR), SystemTime::now());
+                cleanup_stale_partial(platform.fs(), Path::new(PARTIAL_DIR), platform.clock.now());
 
             // THEN: nothing fails and nothing is created
             assert!(result.is_ok());
@@ -1060,7 +1051,7 @@ mod tests {
 
             // WHEN: stale partials are cleaned up
             let result =
-                cleanup_stale_partial(platform.fs(), Path::new(PARTIAL_DIR), SystemTime::now());
+                cleanup_stale_partial(platform.fs(), Path::new(PARTIAL_DIR), platform.clock.now());
 
             // THEN: the error is reported and the partial stays
             assert!(result.is_err());

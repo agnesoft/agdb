@@ -31,6 +31,8 @@ use crate::user_id::UserToken;
 use crate::wire;
 use agdb_api::ClusterStatus;
 use agdb_api::UserLogin;
+use agplatform::Clock;
+use agplatform::Platform;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::Path;
@@ -418,6 +420,7 @@ pub(crate) async fn status<P: ServerPlatform>(
 fn leader_view<P: ServerPlatform>(config: &Config, cluster: &Cluster<P>) -> Vec<ClusterStatus> {
     // Wider than the term timeout so a peer busy with a slow append is not reported down.
     let alive = Duration::from_millis(config.cluster_term_timeout_ms * 2);
+    let now = cluster.platform.clock().instant();
 
     config
         .cluster
@@ -437,7 +440,9 @@ fn leader_view<P: ServerPlatform>(config: &Config, cluster: &Cluster<P>) -> Vec<
                 let peer = node.peer_state();
                 ClusterStatus {
                     address: address.as_str().to_string(),
-                    status: peer.last_response.is_some_and(|t| t.elapsed() < alive),
+                    status: peer
+                        .last_response
+                        .is_some_and(|t| now.duration_since(t) < alive),
                     leader: false,
                     executed_index: peer.executed_index,
                     resync: peer.resync,

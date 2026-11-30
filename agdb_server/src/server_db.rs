@@ -6,6 +6,7 @@ use crate::raft::Log;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
+use crate::utilities::now_secs;
 use agdb::AgdbSerialize;
 use agdb::DbElement;
 use agdb::DbId;
@@ -25,14 +26,13 @@ use agdb_api::DbUserRole;
 use agdb_api::UserSession;
 use agdb_api::UserStatus;
 use agplatform::Fs;
+use agplatform::Platform;
 use agplatform::PlatformImpl;
 use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 use tokio::sync::broadcast;
 
 #[derive(DbType)]
@@ -113,6 +113,7 @@ pub(crate) type ServerStorage<P> = FileStorageMemoryMappedImpl<P>;
 pub(crate) struct ServerDb<P: ServerPlatform = PlatformImpl> {
     pub(crate) db: Arc<DbImpl<ServerStorage<P>>>,
     pub(crate) token_expiry_seconds: u64,
+    platform: Arc<P>,
 }
 
 // WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
@@ -121,6 +122,7 @@ impl<P: ServerPlatform> Clone for ServerDb<P> {
         Self {
             db: self.db.clone(),
             token_expiry_seconds: self.token_expiry_seconds,
+            platform: self.platform.clone(),
         }
     }
 }
@@ -203,7 +205,7 @@ pub(crate) async fn new<P: ServerPlatform>(
 
 impl<P: ServerPlatform> ServerDb<P> {
     fn new(platform: Arc<P>, name: &str, token_expiry_seconds: u64) -> ServerResult<Self> {
-        let db = DbImpl::with_data(ServerStorage::with_platform(platform, name)?)?;
+        let db = DbImpl::with_data(ServerStorage::with_platform(platform.clone(), name)?)?;
         crate::utilities::log_migration(name, &db);
 
         db.transaction_mut(|t| -> ServerResult<()> {
@@ -337,7 +339,12 @@ impl<P: ServerPlatform> ServerDb<P> {
         Ok(Self {
             db: Arc::new(db),
             token_expiry_seconds,
+            platform,
         })
+    }
+
+    fn now(&self) -> u64 {
+        now_secs(self.platform.clock())
     }
 
     pub(crate) async fn db_count(&self) -> ServerResult<u64> {
@@ -968,7 +975,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                 .map(|e| (e.id, e.values[0].value.to_u64().unwrap_or_default()))
                 .ok_or_else(|| token_not_found(token))?;
 
-            if expires_at < current_timestamp() {
+            if expires_at < self.now() {
                 return Ok(false);
             }
 
@@ -1113,7 +1120,7 @@ impl<P: ServerPlatform> ServerDb<P> {
         agent: String,
         session: String,
     ) -> ServerResult<DbId> {
-        let created = current_timestamp();
+        let created = self.now();
         let expires_at = created + self.token_expiry_seconds;
         self.db.transaction_mut(|t| -> ServerResult<DbId> {
             let token_id = t
@@ -1332,7 +1339,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                 .map(|e| (e.id, e.values[0].value.to_u64().unwrap_or_default()))
                 .ok_or_else(|| token_not_found(token))?;
 
-            if expires_at < current_timestamp() {
+            if expires_at < self.now() {
                 return Err(token_expired(token));
             }
 
@@ -1352,11 +1359,15 @@ impl<P: ServerPlatform> ServerDb<P> {
     }
 
     pub(crate) async fn user_sessions(&self, user_id: DbId) -> ServerResult<Vec<UserSession>> {
-        Ok(self.db.exec(user_sessions_query(user_id))?.try_into()?)
+        Ok(self
+            .db
+            .exec(user_sessions_query(user_id, self.now()))?
+            .try_into()?)
     }
 
     /// All users sorted by name.
     pub(crate) async fn user_statuses(&self) -> ServerResult<Vec<UserStatus>> {
+        let now = self.now();
         let mut users = self.db.transaction(|t| -> ServerResult<Vec<UserStatus>> {
             let admin_id = t
                 .exec(QueryBuilder::select().aliases().ids(ADMIN).query())?
@@ -1374,7 +1385,8 @@ impl<P: ServerPlatform> ServerDb<P> {
             .elements
             .into_iter()
             .map(|e| {
-                let sessions: Vec<UserSession> = t.exec(user_sessions_query(e.id))?.try_into()?;
+                let sessions: Vec<UserSession> =
+                    t.exec(user_sessions_query(e.id, now))?.try_into()?;
 
                 Ok(UserStatus {
                     username: e.values[0].value.to_string(),
@@ -1414,7 +1426,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                         .ids(USERS)
                         .and()
                         .key(EXPIRES_AT)
-                        .less_than(current_timestamp())
+                        .less_than(self.now())
                         .query(),
                 )?;
             }
@@ -1507,14 +1519,7 @@ impl<P: ServerPlatform> ServerDb<P> {
     }
 }
 
-fn current_timestamp() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn user_sessions_query(user_id: DbId) -> SelectValuesQuery {
+fn user_sessions_query(user_id: DbId, now: u64) -> SelectValuesQuery {
     QueryBuilder::select()
         .elements::<UserSession>()
         .search()
@@ -1523,7 +1528,7 @@ fn user_sessions_query(user_id: DbId) -> SelectValuesQuery {
         .neighbor()
         .and()
         .key(EXPIRES_AT)
-        .greater_than_or_equal(current_timestamp())
+        .greater_than_or_equal(now)
         .query()
 }
 
@@ -2210,6 +2215,7 @@ mod tests {
             #[tokio::test]
             async fn remove_expired_tokens_should_remove_only_expired() -> ServerResult<()> {
                 let platform = Arc::new(test_platform());
+                platform.clock.advance(Duration::from_secs(10));
                 let db = ServerDb::new(platform.clone(), FILE, 3600)?;
 
                 let user1 = db
@@ -2251,6 +2257,32 @@ mod tests {
 
                 db.remove_expired_tokens().await?;
                 assert_eq!(db.users_with_token().await?, 1);
+
+                Ok(())
+            }
+        }
+
+        mod user_id_from_token {
+            use super::*;
+
+            #[tokio::test]
+            async fn user_id_from_token_should_expire_with_the_clock() -> ServerResult<()> {
+                // GIVEN a token of a one hour expiry
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
+                let alice = test_user(&db, "alice").await?;
+                db.save_token(alice, "token", "agent".to_string(), String::new())
+                    .await?;
+
+                // WHEN the clock passes the expiry
+                platform.clock.advance(Duration::from_secs(3600));
+                let at_expiry = db.user_id_from_token("token").await;
+                platform.clock.advance(Duration::from_secs(1));
+                let after = db.user_id_from_token("token").await;
+
+                // THEN the token is valid up to it and expired after
+                assert_eq!(at_expiry?, alice);
+                assert_eq!(after.unwrap_err().status, StatusCode::UNAUTHORIZED);
 
                 Ok(())
             }

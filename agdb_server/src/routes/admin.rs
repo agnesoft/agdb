@@ -12,6 +12,7 @@ use crate::user_id::AdminId;
 use crate::utilities::get_size;
 #[cfg(target_os = "linux")]
 use crate::utilities::process_memory as get_process_memory;
+use crate::utilities::unix_secs;
 use agdb_api::AdminStatus;
 use agdb_api::LogLevelFilter;
 #[cfg(target_os = "windows")]
@@ -23,8 +24,6 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
 use std::path::Path;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 use tokio::sync::broadcast::Sender;
 use utoipa::IntoParams;
 use utoipa::ToSchema;
@@ -87,7 +86,7 @@ pub(crate) async fn status<P: ServerPlatform>(
             logged_in_users: server_db.users_with_token().await?,
             memory,
             size: size?,
-            uptime: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() - config.start_time,
+            uptime: unix_secs(state.platform.clock())? - config.start_time,
             users: server_db.user_count().await?,
         }),
     ))
@@ -205,6 +204,22 @@ mod tests {
             assert_eq!(status.users, 1);
             assert_eq!(status.size, size);
             assert!(status.size >= 5);
+        }
+
+        #[tokio::test]
+        async fn status_should_report_the_uptime_by_the_clock() {
+            // GIVEN a server started at the epoch
+            let state = test_state().await;
+
+            // WHEN its clock moves on
+            state
+                .platform
+                .clock
+                .advance(std::time::Duration::from_secs(42));
+            let (_, Json(status)) = admin_status(&state).await.unwrap();
+
+            // THEN the uptime follows it
+            assert_eq!(status.uptime, 42);
         }
 
         #[tokio::test]

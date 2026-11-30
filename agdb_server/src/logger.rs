@@ -3,6 +3,8 @@ use crate::server_state::ServerState;
 use crate::user_id::UserName;
 use crate::utilities;
 use agdb_api::LogLevelFilter;
+use agplatform::Clock;
+use agplatform::Platform;
 use axum::Error as AxumError;
 use axum::RequestPartsExt;
 use axum::body::Body;
@@ -18,7 +20,7 @@ use std::fmt::Arguments;
 use std::io::IsTerminal;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::SystemTime;
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
@@ -188,7 +190,8 @@ macro_rules! error {
 }
 
 fn print_log_args(level: Level, message: Arguments<'_>) {
-    let ts = utilities::timestamp();
+    // WHY: the log lines go to the process's stdout, not through the platform, and so does their time.
+    let ts = utilities::timestamp(SystemTime::now());
     let label = level.colored_label();
     let ts = colorize(DIM, ts);
     println!("{ts} {label} {message}");
@@ -340,9 +343,14 @@ pub(crate) async fn logger<P: ServerPlatform>(
 
     let request = inspect_request(&mut record, log_level, &state, request).await?;
 
-    let now = Instant::now();
+    let start = state.platform.clock().instant();
     let response = next.run(request).await;
-    record.duration = now.elapsed().as_micros();
+    record.duration = state
+        .platform
+        .clock()
+        .instant()
+        .duration_since(start)
+        .as_micros();
     record.status = response.status().as_u16();
 
     if let Some(status_level) = should_log_status(log_level, record.status) {

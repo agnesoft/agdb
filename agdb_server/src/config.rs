@@ -1,3 +1,4 @@
+use crate::utilities::now_secs;
 use crate::utilities::rename_durable;
 use crate::utilities::write_synced;
 use agdb::StorageConfig;
@@ -18,24 +19,23 @@ use agplatform::Fs;
 use agplatform::Platform;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 pub(crate) type Config = Arc<ConfigImpl>;
 
 pub(crate) fn new(platform: &impl Platform, config_file: &str) -> Result<Config, String> {
     let fs = platform.fs();
+    let start_time = now_secs(platform.clock());
 
     match fs.read_to_string(config_file) {
-        Ok(content) => load(fs, &content),
-        Err(e) if is_not_found(&e) => create_default(fs, config_file),
+        Ok(content) => load(fs, &content, start_time),
+        Err(e) if is_not_found(&e) => create_default(fs, config_file, start_time),
         Err(e) => Err(format!(
             "Failed to read the config file '{config_file}': {e}"
         )),
     }
 }
 
-fn load(fs: &impl Fs, content: &str) -> Result<Config, String> {
+fn load(fs: &impl Fs, content: &str, start_time: u64) -> Result<Config, String> {
     let mut config_impl: ConfigImpl = from_str(content)?;
 
     config_impl.cluster_node_id = config_impl
@@ -44,7 +44,7 @@ fn load(fs: &impl Fs, content: &str) -> Result<Config, String> {
         .position(|x| x == &config_impl.server_url())
         .unwrap_or_default();
 
-    config_impl.start_time = start_time();
+    config_impl.start_time = start_time;
 
     if !config_impl.pepper_path.is_empty() {
         let pepper_raw = fs.read(&config_impl.pepper_path).map_err(|e| {
@@ -82,9 +82,9 @@ fn load(fs: &impl Fs, content: &str) -> Result<Config, String> {
     Ok(config)
 }
 
-fn create_default(fs: &impl Fs, config_file: &str) -> Result<Config, String> {
+fn create_default(fs: &impl Fs, config_file: &str, start_time: u64) -> Result<Config, String> {
     let mut config = default_config();
-    config.start_time = start_time();
+    config.start_time = start_time;
 
     // WHY: a crash while writing must not leave a truncated or empty file that the next start would load with defaults for the missing keys.
     let temp = format!("{config_file}.tmp");
@@ -102,13 +102,6 @@ fn create_default(fs: &impl Fs, config_file: &str) -> Result<Config, String> {
     })?;
 
     Ok(Config::new(config))
-}
-
-fn start_time() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 fn is_not_found(error: &agplatform::Error) -> bool {
@@ -383,11 +376,12 @@ mod tests {
         #[test]
         fn new_missing_file_should_create_the_default_config_file() {
             let platform = test_platform();
+            platform.clock.advance(std::time::Duration::from_secs(7));
 
             let config = new(&platform, FILE).unwrap();
 
             assert_eq!(config.admin, "admin");
-            assert!(config.start_time > 0);
+            assert_eq!(config.start_time, 7);
             assert!(platform.fs.exists(FILE).unwrap());
             assert!(!platform.fs.exists("agdb_server.yaml.tmp").unwrap());
         }

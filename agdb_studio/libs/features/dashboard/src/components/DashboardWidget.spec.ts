@@ -146,6 +146,7 @@ describe("DashboardWidget", () => {
     const style = wrapper.find("section").attributes("style");
     expect(style).toContain("span 3");
     expect(style).toContain("span 2");
+    expect(wrapper.find("section").attributes("data-cols")).toBe("3");
   });
 
   it("shows errors and the first load", async () => {

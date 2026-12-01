@@ -25,6 +25,8 @@ export type Input = {
   style?: StyleObject;
   className?: string;
   autofocus?: boolean;
+  /** The browser `autocomplete` hint, e.g. `new-password`. */
+  autocomplete?: string;
   options?: OptionType[];
   required?: boolean;
   value?: string | number | boolean;
@@ -61,4 +63,12 @@ export type Action<P> = {
   actions?: Action<P>[];
   confirmation?: Content[] | ActionFn<P, Content[]>;
   confirmationHeader?: string | ActionFn<P, string>;
+  /** The action destroys or overwrites data: confirmed with a red button. */
+  danger?: boolean;
+  /** Text of the confirm button, e.g. "Delete database". */
+  confirmText?: string;
+  /** One of a choice (e.g. a theme): shown as a menu radio item. */
+  checked?: boolean;
+  /** Whether the action is offered for these params (e.g. the user's role). */
+  available?: (params: P) => boolean;
 };

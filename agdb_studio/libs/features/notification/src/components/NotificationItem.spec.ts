@@ -2,15 +2,17 @@ import { mount } from "@vue/test-utils";
 import { describe, beforeEach, vi, it, expect } from "vitest";
 import NotificationItem from "./NotificationItem.vue";
 
-const { removeNotification } = vi.hoisted(() => {
+const { removeNotification, hideNotification } = vi.hoisted(() => {
   return {
     removeNotification: vi.fn(),
+    hideNotification: vi.fn(),
   };
 });
 
 vi.mock("../composables/notificationStore", () => {
   return {
     removeNotification,
+    hideNotification,
   };
 });
 
@@ -33,6 +35,25 @@ describe("NotificationItem", () => {
     expect(removeNotification).not.toHaveBeenCalled();
     await wrapper.find(".button-close").trigger("click");
     expect(removeNotification).toHaveBeenLastCalledWith("testId");
+  });
+
+  it("closes a toast, keeping it in the list", async () => {
+    const wrapper = mount(NotificationItem, {
+      props: {
+        notification: {
+          id: "testId",
+          type: "info",
+          title: "Test",
+          timestamp: Date.now(),
+        },
+        toast: true,
+      },
+    });
+    const close = wrapper.find(".button-close");
+    expect(close.attributes("aria-label")).toBe("Close Test");
+    await close.trigger("click");
+    expect(hideNotification).toHaveBeenLastCalledWith("testId");
+    expect(removeNotification).not.toHaveBeenCalled();
   });
 
   it("should display separator when title and message are provided", () => {

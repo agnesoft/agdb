@@ -171,6 +171,40 @@ describe("QueryBuilder", () => {
     expect(query.value.isRunning).toBe(false);
   });
 
+  it("runs with Ctrl/Cmd+Enter from anywhere in the builder, once at a time", async () => {
+    const { query, wrapper } = mountWithRows("test-shortcut", 1);
+    const builder = wrapper.find(".query-builder");
+    expect(
+      wrapper.find(".run-query-button").attributes("aria-keyshortcuts"),
+    ).toBe("Control+Enter Meta+Enter");
+
+    // Nothing to run yet.
+    await builder.trigger("keydown", { key: "Enter", ctrlKey: true });
+    expect(query.value.lastRun).toBeUndefined();
+
+    queryStore.addQueryStep(
+      "test-shortcut",
+      "exec",
+      query.value.rows.exec[0]!.id,
+      {
+        id: "s1",
+        type: "select",
+      },
+    );
+    await wrapper.vm.$nextTick();
+    await wrapper
+      .find(".step-input")
+      .trigger("keydown", { key: "Enter", metaKey: true });
+    expect(query.value.lastRun).toBeInstanceOf(Date);
+
+    // Already running: the shortcut does not stop it.
+    query.value.isRunning = true;
+    const lastRun = query.value.lastRun;
+    await builder.trigger("keydown", { key: "Enter", ctrlKey: true });
+    expect(query.value.isRunning).toBe(true);
+    expect(query.value.lastRun).toBe(lastRun);
+  });
+
   it("shows QueryStepInput component", () => {
     queryStore.addQuery({ id: "test-query-4" });
     const wrapper = mount(QueryBuilder, {
@@ -282,10 +316,15 @@ describe("QueryBuilder", () => {
     ).toBeDefined();
   });
 
-  const mountWithRows = (queryId: string, rowCount: number) => {
+  const mountWithRows = (
+    queryId: string,
+    rowCount: number,
+    attachTo?: HTMLElement,
+  ) => {
     const query = queryStore.addQuery({ id: queryId });
     for (let i = 1; i < rowCount; i++) queryStore.addQueryRow(queryId, "exec");
     const wrapper = mount(QueryBuilder, {
+      attachTo,
       global: {
         provide: { queryId: ref(queryId), activeTab: ref("exec") },
       },
@@ -523,6 +562,36 @@ describe("QueryBuilder", () => {
       expect(selected(wrapper)).toEqual([false, false, false, false]);
     });
 
+    it("extends the selection with Shift+arrows on the row numbers", async () => {
+      const { wrapper } = withSteps("sel-keys", 3);
+      wrapper.unmount();
+      const attached = mount(QueryBuilder, {
+        attachTo: document.body,
+        global: {
+          provide: { queryId: ref("sel-keys"), activeTab: ref("exec") },
+        },
+      });
+      const index = () => attached.findAll("[data-testid=query-row-index]");
+      const shift = (i: number, key: string) =>
+        index()[i]!.trigger("keydown", { key, shiftKey: true });
+
+      await shift(0, "ArrowDown");
+      await flushPromises();
+      expect(selected(attached)).toEqual([true, true, false]);
+      expect(document.activeElement).toBe(index()[1]!.element);
+
+      await shift(1, "ArrowDown");
+      await flushPromises();
+      expect(selected(attached)).toEqual([true, true, true]);
+
+      // Back towards the anchor shrinks it; past the end does nothing.
+      await shift(2, "ArrowUp");
+      expect(selected(attached)).toEqual([true, true, false]);
+      await shift(0, "ArrowUp");
+      expect(selected(attached)).toEqual([true, true, false]);
+      attached.unmount();
+    });
+
     it("clears the selection with Esc and removes it with Delete", async () => {
       const { wrapper, rowIds } = withSteps("sel-del", 3);
       await wrapper.vm.$nextTick();
@@ -621,5 +690,101 @@ describe("QueryBuilder", () => {
     query.value.isRunning = true;
     expect(modal.onConfirm()).toBe(true);
     expect(rowIds()).toHaveLength(2);
+  });
+
+  it("undoes and redoes row changes with buttons and keys", async () => {
+    vi.useFakeTimers();
+    const queryId = "test-query-undo";
+    const query = queryStore.addQuery({ id: queryId });
+    const wrapper = mount(QueryBuilder, {
+      attachTo: document.body,
+      global: {
+        provide: { queryId: ref(queryId), activeTab: ref("exec") },
+      },
+    });
+    const count = () => query.value.rows.exec.length;
+    const undo = () => wrapper.find("[data-testid=query-undo]");
+    const redo = () => wrapper.find("[data-testid=query-redo]");
+    const builder = wrapper.find(".query-builder");
+    // Always there, so nothing moves; disabled with nothing to undo.
+    expect(undo().attributes("disabled")).toBeDefined();
+    expect(redo().attributes("disabled")).toBeDefined();
+
+    await wrapper.find(".add-row-button").trigger("click");
+    vi.advanceTimersByTime(1000);
+    await wrapper.find(".add-row-button").trigger("click");
+    expect(count()).toBe(3);
+    expect(redo().attributes("disabled")).toBeDefined();
+
+    await undo().trigger("click");
+    expect(count()).toBe(2);
+    await redo().trigger("click");
+    expect(count()).toBe(3);
+
+    await builder.trigger("keydown", { key: "z", ctrlKey: true });
+    expect(count()).toBe(2);
+    await builder.trigger("keydown", {
+      key: "Z",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(count()).toBe(3);
+    await builder.trigger("keydown", { key: "z", metaKey: true });
+    await builder.trigger("keydown", { key: "z", metaKey: true });
+    expect(count()).toBe(1);
+    expect(undo().attributes("disabled")).toBeDefined();
+    // Nothing left to undo.
+    await builder.trigger("keydown", { key: "z", ctrlKey: true });
+    expect(count()).toBe(1);
+    await builder.trigger("keydown", { key: "y", ctrlKey: true });
+    expect(count()).toBe(2);
+
+    // A text field with text keeps its own undo; an empty one does not.
+    const input = wrapper.find("[contenteditable]");
+    (input.element as HTMLElement).innerText = "sel";
+    await input.trigger("input");
+    await input.trigger("keydown", { key: "z", ctrlKey: true });
+    expect(count()).toBe(2);
+    (input.element as HTMLElement).innerText = "";
+    await input.trigger("input");
+    await input.trigger("keydown", { key: "z", ctrlKey: true });
+    expect(count()).toBe(1);
+    const field = document.createElement("textarea");
+    field.value = "text";
+    builder.element.append(field);
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }),
+    );
+    expect(count()).toBe(1);
+    field.remove();
+
+    // Focus stays in the builder when the focused row goes away.
+    await wrapper.find(".add-row-button").trigger("click");
+    await flushPromises();
+    const inputs = () => wrapper.findAll<HTMLElement>(".step-input");
+    inputs()[1]!.element.focus();
+    await inputs()[1]!.trigger("keydown", { key: "z", ctrlKey: true });
+    await flushPromises();
+    expect(count()).toBe(1);
+    expect(document.activeElement).toBe(inputs()[0]!.element);
+    // Focused and kept: nothing to move.
+    await undo().trigger("click");
+    await redo().trigger("click");
+    (document.activeElement as HTMLElement).blur();
+    await redo().trigger("click");
+    await flushPromises();
+    expect(count()).toBe(2);
+    await undo().trigger("click");
+
+    // Other keys and plain z are left alone; nothing is restored while running.
+    await builder.trigger("keydown", { key: "x", ctrlKey: true });
+    await builder.trigger("keydown", { key: "z" });
+    query.value.isRunning = true;
+    await builder.trigger("keydown", { key: "y", ctrlKey: true });
+    expect(count()).toBe(1);
+    expect(redo().attributes("disabled")).toBeDefined();
+    query.value.isRunning = false;
+    wrapper.unmount();
+    vi.useRealTimers();
   });
 });

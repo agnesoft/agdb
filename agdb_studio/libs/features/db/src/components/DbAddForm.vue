@@ -33,21 +33,32 @@ const add = () => {
 <template>
   <div class="db-add-form">
     <h2>Add Database</h2>
-    <form id="db-add-form" @submit.prevent="add">
-      <input
-        v-model="name"
-        type="text"
-        placeholder="Name"
-        name="db-name"
-        data-testid="db-name-input"
-        required
-      />
-      <select v-model="db_type" name="db-type">
-        <option value="memory">Memory</option>
-        <option value="file">File</option>
-        <option value="mapped">Mapped</option>
-      </select>
-      <button type="submit" class="button" data-testid="add-db-button">
+    <form id="db-add-form" :aria-busy="loading" @submit.prevent="add">
+      <label>
+        <span class="label">Name</span>
+        <input
+          v-model="name"
+          type="text"
+          name="db-name"
+          autocomplete="off"
+          data-testid="db-name-input"
+          required
+        />
+      </label>
+      <label>
+        <span class="label">Type</span>
+        <select v-model="db_type" name="db-type">
+          <option value="memory">Memory</option>
+          <option value="file">File</option>
+          <option value="mapped">Mapped</option>
+        </select>
+      </label>
+      <button
+        type="submit"
+        class="button"
+        :disabled="loading"
+        data-testid="add-db-button"
+      >
         Add
       </button>
     </form>
@@ -62,9 +73,24 @@ const add = () => {
   border-radius: 0.5rem;
 }
 
+form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 0.5rem;
+}
+label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  .label {
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+  }
+}
 input,
 select {
-  margin: 0.3rem 0.3rem 0 0;
   padding: 0.2rem 0.5rem;
   border: 1px solid var(--color-border);
   border-radius: 0.2rem;

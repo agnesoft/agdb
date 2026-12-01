@@ -2,6 +2,7 @@
 import {
   computed,
   inject,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -13,12 +14,15 @@ import {
   AkChevronUpSmall,
   LuCopy,
   LuEraser,
+  LuRedo2,
+  LuUndo2,
 } from "@kalimahapps/vue-icons";
 import useModal from "@agdb-studio/common/src/composables/modal/modal";
 import { convertArrayOfStringsToContent } from "@agdb-studio/common/src/composables/content/utils";
 import type { TAB } from "../../composables/types";
 import { useQueryStore } from "../../composables/queryStore";
 import { useQueryExecution } from "../../composables/queryExecution";
+import { useQueryHistory } from "../../composables/queryHistory";
 import QueryRow from "./QueryRow.vue";
 import { getQueryStepLabel } from "../../mock/queryApiMock";
 import { copyRows } from "../../utils/queryRowClipboard";
@@ -27,6 +31,10 @@ import { notifyCopyResult } from "../../utils/rowCopyNotification";
 const queryStore = useQueryStore();
 
 const queryId = inject<Ref<string>>("queryId");
+const toolsElement = inject<Ref<HTMLElement | undefined>>(
+  "builderToolsElement",
+  ref(),
+);
 const tab = inject<Ref<TAB>>("activeTab");
 
 const query = computed(() => {
@@ -48,6 +56,28 @@ const { runLabel, canRun, runOrStopQuery } = useQueryExecution(
   rows,
   isRunning,
 );
+
+const builderElement = ref<HTMLElement>();
+const rowHistory = useQueryHistory(
+  computed(() => `${queryId?.value}:${tab?.value ?? "exec"}`),
+  rows,
+  (restored) => {
+    /* v8 ignore if -- @preserve */
+    if (!queryId?.value) return;
+    const hadFocus = builderElement.value?.contains(document.activeElement);
+    queryStore.restoreQueryRows(queryId.value, tab?.value ?? "exec", restored);
+    // The focused row may be gone: stay in the builder for the next key.
+    if (hadFocus) void nextTick(keepFocus);
+  },
+);
+const keepFocus = (): void => {
+  if (builderElement.value?.contains(document.activeElement)) return;
+  const inputs =
+    builderElement.value?.querySelectorAll<HTMLElement>(".step-input");
+  inputs?.[inputs.length - 1]?.focus();
+};
+const canUndo = computed(() => rowHistory.canUndo.value && !isRunning.value);
+const canRedo = computed(() => rowHistory.canRedo.value && !isRunning.value);
 
 // Empty rows are not sent, so the server's result indexes only count the non-empty ones.
 const resultIndexes = computed(() => {
@@ -183,6 +213,25 @@ const selectRow = (index: number, event: MouseEvent): void => {
   anchorId.value = row.id;
 };
 
+/** Shift+arrow on a row number: extends the selection to the next row and moves there. */
+const extendSelection = (index: number, offset: number): void => {
+  const target = index + offset;
+  const row = rows.value[index];
+  const next = rows.value[target];
+  if (!row || !next) return;
+  if (!anchorId.value || !selectedIds.value.includes(anchorId.value)) {
+    anchorId.value = row.id;
+  }
+  const anchorIndex = rows.value.findIndex((r) => r.id === anchorId.value);
+  const [from, to] = [anchorIndex, target].sort((a, b) => a - b);
+  selectedIds.value = rows.value.slice(from, to + 1).map((r) => r.id);
+  void nextTick(() =>
+    builderElement.value
+      ?.querySelectorAll<HTMLElement>("[data-testid=query-row-index]")
+      [target]?.focus(),
+  );
+};
+
 const copySelection = async (): Promise<void> => {
   const toCopy = selectedRows.value.filter((row) => row.steps.length);
   /* v8 ignore if -- @preserve */
@@ -217,6 +266,8 @@ const canClear = computed(() => rows.value.length > 1);
 const clearAll = (): void => {
   openModal({
     header: "Clear all queries",
+    danger: true,
+    confirmText: "Clear all",
     content: convertArrayOfStringsToContent(
       [
         `Are you sure you want to clear all queries in ${tab?.value ?? "exec"}?`,
@@ -235,14 +286,48 @@ const clearAll = (): void => {
   });
 };
 
-const builderElement = ref<HTMLElement>();
 const isTextField = (target: EventTarget | null): boolean =>
   target instanceof HTMLInputElement ||
   target instanceof HTMLTextAreaElement ||
   (target instanceof HTMLElement && target.isContentEditable);
 
-/** Ctrl/Cmd+C copies, Delete removes and Esc clears the row selection. */
+/** A text field with text in it keeps the browser's own undo. */
+const hasOwnUndo = (target: EventTarget | null): boolean => {
+  if (!isTextField(target)) return false;
+  const text =
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      ? target.value
+      : target instanceof HTMLElement
+        ? target.textContent
+        : "";
+  return text !== "";
+};
+
+/** Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes; true when handled. */
+const onHistoryKey = (event: KeyboardEvent): boolean => {
+  if (!(event.ctrlKey || event.metaKey) || hasOwnUndo(event.target)) {
+    return false;
+  }
+  const key = event.key.toLowerCase();
+  const redo = key === "y" || (key === "z" && event.shiftKey);
+  if (key !== "z" && !redo) return false;
+  event.preventDefault();
+  if (redo && canRedo.value) rowHistory.redo();
+  else if (!redo && canUndo.value) rowHistory.undo();
+  return true;
+};
+
+/**
+ * Ctrl/Cmd+Enter runs the query from anywhere in the builder. With rows
+ * selected, Ctrl/Cmd+C copies, Delete removes and Esc clears the selection.
+ */
 const onKeydown = (event: KeyboardEvent): void => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    if (canRun.value && !isRunning.value) void runOrStopQuery();
+    return;
+  }
+  if (onHistoryKey(event)) return;
   if (!selectedIds.value.length || isTextField(event.target)) return;
   if (event.key === "Escape") {
     clearSelection();
@@ -283,6 +368,35 @@ const addRow = (): void => {
 
 <template>
   <div ref="builderElement" class="query-builder" @keydown="onKeydown">
+    <!-- In the tab row when there is one; always shown, so nothing moves. -->
+    <Teleport :to="toolsElement" :disabled="!toolsElement" defer>
+      <div class="history-buttons">
+        <button
+          type="button"
+          class="button button-transparent builder-action-button"
+          data-testid="query-undo"
+          title="Undo (Ctrl+Z)"
+          aria-label="Undo"
+          aria-keyshortcuts="Control+Z Meta+Z"
+          :disabled="!canUndo"
+          @click="rowHistory.undo"
+        >
+          <LuUndo2 />
+        </button>
+        <button
+          type="button"
+          class="button button-transparent builder-action-button"
+          data-testid="query-redo"
+          title="Redo (Ctrl+Shift+Z)"
+          aria-label="Redo"
+          aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+          :disabled="!canRedo"
+          @click="rowHistory.redo"
+        >
+          <LuRedo2 />
+        </button>
+      </div>
+    </Teleport>
     <div class="query-rows" :class="[tab]" @dragleave="onDragLeave">
       <button
         v-if="rowsHidden"
@@ -317,6 +431,7 @@ const addRow = (): void => {
           }"
           @add-row="addRow"
           @select="(event: MouseEvent) => selectRow(index, event)"
+          @extend-selection="(offset: number) => extendSelection(index, offset)"
           @copy-selection="copySelection"
           @remove-selection="removeSelection"
           @move="(toIndex: number) => moveRow(index, toIndex)"
@@ -333,6 +448,8 @@ const addRow = (): void => {
         class="button run-query-button"
         :class="[tab === 'exec_mut' ? 'button-warning' : 'button-primary']"
         :disabled="!canRun && !isRunning"
+        :title="isRunning ? undefined : 'Ctrl+Enter'"
+        aria-keyshortcuts="Control+Enter Meta+Enter"
         @click="runOrStopQuery"
       >
         {{ runLabel }}
@@ -368,6 +485,7 @@ const addRow = (): void => {
           class="button button-transparent builder-action-button clear-all-button"
           data-testid="query-clear-all"
           title="Remove all queries in this tab"
+          aria-label="Remove all queries in this tab"
           :disabled="isRunning"
           @click="clearAll"
         >
@@ -416,6 +534,10 @@ const addRow = (): void => {
   &:hover:not(:disabled) {
     opacity: 1;
   }
+}
+.history-buttons {
+  display: flex;
+  align-items: center;
 }
 .clear-all-button:hover:not(:disabled) {
   color: var(--error-color);

@@ -47,6 +47,7 @@ import {
   provideGraphActions,
 } from "../../composables/graphActions";
 import { useQueryStore } from "../../composables/queryStore";
+import { MAX_GRAPH_NODES } from "../../composables/graphData";
 import {
   convertElementsToGraphData,
   dedupeResultElements,
@@ -637,8 +638,34 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
       </div>
     </Teleport>
 
-    <div class="results-body">
-      <QueryGraph v-if="view === 'graph'" />
+    <p
+      v-if="query?.error"
+      class="callout callout-error run-error"
+      role="alert"
+      data-testid="query-run-error"
+    >
+      <strong>The query failed:</strong> {{ query.error }}
+    </p>
+    <div
+      class="results-body"
+      :class="{ stale: query?.isRunning }"
+      :aria-busy="query?.isRunning ? 'true' : undefined"
+    >
+      <p
+        v-if="view === 'graph' && actions.hiddenNodeCount.value > 0"
+        class="callout callout-warning graph-capped"
+        role="status"
+        data-testid="graph-capped"
+      >
+        The graph shows the first {{ MAX_GRAPH_NODES.toLocaleString() }} of
+        {{
+          (
+            actions.graphData.value.nodes.length + actions.hiddenNodeCount.value
+          ).toLocaleString()
+        }}
+        nodes. Use the table to see them all, or narrow the query.
+      </p>
+      <QueryGraph v-if="view === 'graph'" :compact="compact" />
       <ResultsTable
         v-else-if="view === 'table'"
         :results="mainResults"
@@ -716,6 +743,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
 </template>
 
 <style lang="less" scoped>
+.run-error {
+  margin-bottom: 0.5rem;
+}
+.results-body.stale {
+  opacity: 0.6;
+  transition: opacity 0.2s;
+}
 .query-results {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -794,7 +828,8 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
 .toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
 }
 .colors-control {
   position: relative;
@@ -963,12 +998,15 @@ onUnmounted(() => document.removeEventListener("keydown", onKeydown));
   background-color: var(--color-background-mute);
   z-index: 2;
 }
-.visually-hidden {
+// Top left: the colour legend takes the bottom left corner.
+.graph-capped {
   position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+  top: 0.5rem;
+  left: 0.5rem;
+  max-width: calc(100% - 1rem);
+  padding: 0.3rem 0.6rem;
+  font-size: 0.85rem;
+  pointer-events: none;
+  z-index: 2;
 }
 </style>

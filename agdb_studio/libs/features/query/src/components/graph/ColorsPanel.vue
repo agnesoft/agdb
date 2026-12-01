@@ -193,7 +193,7 @@ const emit = defineEmits<{
   background-color: var(--color-background-mute);
   border: 1px solid var(--color-border);
   border-radius: 0.4rem;
-  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 8px 16px var(--shadow-color);
 }
 .panel-header {
   display: flex;

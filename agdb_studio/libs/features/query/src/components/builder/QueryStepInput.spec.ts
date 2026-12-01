@@ -197,4 +197,133 @@ describe("QueryStepInput", () => {
 
     expect(wrapper.find(".query-hinter").exists()).toBe(false);
   });
+
+  describe("keyboard", () => {
+    const prevStep: QueryStep = { id: "1", type: "select" };
+    const keydown = (key: string, init: KeyboardEventInit = {}) =>
+      new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+    const type = async (
+      input: ReturnType<typeof mount>["element"],
+      text: string,
+    ) => {
+      (input as HTMLElement).innerText = text;
+      input.dispatchEvent(new Event("input"));
+      await nextTick();
+    };
+
+    it("is a combobox pointing at its list", async () => {
+      const wrapper = mount(QueryStepInput);
+      const input = wrapper.find(".step-input");
+      expect(input.attributes("role")).toBe("combobox");
+      await input.trigger("focusin");
+      await nextTick();
+      const list = wrapper.find("[role=listbox]");
+      expect(input.attributes("aria-controls")).toBe(list.attributes("id"));
+      expect(input.attributes("aria-activedescendant")).toBe(
+        wrapper.find("[role=option]").attributes("id"),
+      );
+    });
+
+    it("leaves Ctrl/Cmd+Enter to the builder", async () => {
+      const wrapper = mount(QueryStepInput);
+      const input = wrapper.find(".step-input");
+      await input.trigger("focusin");
+      for (const init of [{ ctrlKey: true }, { metaKey: true }]) {
+        const event = keydown("Enter", init);
+        input.element.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+      expect(wrapper.emitted("confirm-step")).toBeFalsy();
+    });
+
+    it("leaves undo and redo to the builder only with nothing typed", async () => {
+      const wrapper = mount(QueryStepInput, { attachTo: document.body });
+      const input = wrapper.find(".step-input");
+      const reached = vi.fn();
+      document.body.addEventListener("keydown", reached);
+      await input.trigger("focusin");
+      input.element.dispatchEvent(keydown("z", { ctrlKey: true }));
+      input.element.dispatchEvent(keydown("Y", { metaKey: true }));
+      expect(reached).toHaveBeenCalledTimes(2);
+
+      await type(input.element, "sel");
+      input.element.dispatchEvent(keydown("z", { ctrlKey: true }));
+      expect(reached).toHaveBeenCalledTimes(2);
+      document.body.removeEventListener("keydown", reached);
+      wrapper.unmount();
+    });
+
+    it("does nothing on Enter when nothing matches", async () => {
+      const wrapper = mount(QueryStepInput);
+      const input = wrapper.find(".step-input");
+      await input.trigger("focusin");
+      await type(input.element, "zzz");
+      await input.trigger("keydown", { key: "Enter" });
+      expect(wrapper.emitted("confirm-step")).toBeFalsy();
+    });
+
+    it("leaves a second Escape to the page", async () => {
+      const wrapper = mount(QueryStepInput);
+      const input = wrapper.find(".step-input");
+      await input.trigger("focusin");
+      const first = keydown("Escape");
+      input.element.dispatchEvent(first);
+      await nextTick();
+      expect(first.defaultPrevented).toBe(true);
+      expect(wrapper.find(".query-hinter").exists()).toBe(false);
+
+      const second = keydown("Escape");
+      input.element.dispatchEvent(second);
+      expect(second.defaultPrevented).toBe(false);
+    });
+
+    it("removes the previous step with Backspace in the empty input", async () => {
+      const wrapper = mount(QueryStepInput, { props: { prevStep } });
+      const input = wrapper.find(".step-input");
+      await input.trigger("keydown", { key: "Backspace" });
+      expect(wrapper.emitted("remove-last-step")).toHaveLength(1);
+
+      // With text, Backspace deletes characters.
+      await type(input.element, "se");
+      await input.trigger("keydown", { key: "Backspace" });
+      expect(wrapper.emitted("remove-last-step")).toHaveLength(1);
+    });
+
+    it("keeps Backspace when there is no previous step", async () => {
+      const wrapper = mount(QueryStepInput);
+      const event = keydown("Backspace");
+      wrapper.find(".step-input").element.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(wrapper.emitted("remove-last-step")).toBeFalsy();
+    });
+
+    it("reopens the list with arrows and survives no matches", async () => {
+      const wrapper = mount(QueryStepInput);
+      const input = wrapper.find(".step-input");
+      await input.trigger("focusin");
+      await input.trigger("keydown", { key: "Escape" });
+      await input.trigger("keydown", { key: "ArrowDown" });
+      await nextTick();
+      expect(wrapper.find(".query-hinter").exists()).toBe(true);
+
+      await type(input.element, "zzz");
+      await input.trigger("keydown", { key: "ArrowUp" });
+      expect(input.attributes("aria-activedescendant")).toBeUndefined();
+    });
+
+    it("keeps typing keys in the input", async () => {
+      const outer = vi.fn();
+      const wrapper = mount(QueryStepInput, { attachTo: document.body });
+      document.body.addEventListener("keydown", outer);
+      wrapper.find(".step-input").element.dispatchEvent(keydown("a"));
+      expect(outer).not.toHaveBeenCalled();
+      document.body.removeEventListener("keydown", outer);
+      wrapper.unmount();
+    });
+  });
 });

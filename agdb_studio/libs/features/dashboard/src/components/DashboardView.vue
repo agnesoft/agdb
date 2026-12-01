@@ -21,8 +21,10 @@ import { printElement } from "@agdb-studio/common/src/composables/print/print";
 import { downloadJson } from "@agdb-studio/common/src/utils/export/download";
 import { exportFileName } from "@agdb-studio/common/src/utils/export/fileName";
 import type { ExportItem } from "@agdb-studio/common/src/utils/export/types";
+import useModal from "@agdb-studio/common/src/composables/modal/modal";
 import SpinnerIcon from "@agdb-studio/design/src/components/icons/SpinnerIcon.vue";
 import { useDbStore } from "@agdb-studio/db/src/composables/dbStore";
+import { useAuth } from "@agdb-studio/auth/src/auth";
 import {
   adminMode,
   canEdit,
@@ -90,14 +92,39 @@ onMounted(load);
 watch(() => [props.owner, props.name], load);
 
 /**
- * Edits save at once; only those whose save failed would be lost. A running
- * save is waited for, so its failure is not missed after leaving.
+ * Edits save at once; only those whose save failed would be lost, and the
+ * open widget editor's until it is done. A running save is waited for, so
+ * its failure is not missed after leaving.
  */
+const { askConfirm } = useModal();
+const widgetEditor = useTemplateRef("widgetEditor");
+/** An open widget editor has edits that are not saved yet. */
+const editorChanged = () => !!widgetEditor.value?.hasChanges();
+const { isLoggedIn } = useAuth();
 const confirmDiscard = async () => {
+  // After the session ended the edits cannot be saved anyway, and the
+  // way to the login page must stay open.
+  if (!isLoggedIn.value) return true;
   await store.settleSaves();
+  const editing = editorChanged();
   return (
-    !saveFailed.value ||
-    window.confirm("Some dashboard changes could not be saved. Discard them?")
+    (!saveFailed.value && !editing) ||
+    askConfirm({
+      header: "Discard unsaved changes?",
+      content: [
+        {
+          paragraph: [
+            {
+              text: editing
+                ? "The changes to the open widget are not saved."
+                : "Some dashboard changes could not be saved.",
+            },
+          ],
+        },
+      ],
+      danger: true,
+      confirmText: "Discard changes",
+    })
   );
 };
 
@@ -115,7 +142,7 @@ onBeforeRouteUpdate((to, from) =>
     : confirmDiscard(),
 );
 useEventListener(window, "beforeunload", (event: BeforeUnloadEvent) => {
-  if (dirty.value) event.preventDefault();
+  if (dirty.value || editorChanged()) event.preventDefault();
 });
 
 const ensureDatabases = async () => {
@@ -331,6 +358,7 @@ const exportItems = computed<ExportItem[]>(() => {
     </div>
     <WidgetEditor
       v-if="editor"
+      ref="widgetEditor"
       :key="editor.widget.id"
       :widget="editor.widget"
       :header="editor.adding ? 'Add widget' : 'Edit widget'"
@@ -341,6 +369,8 @@ const exportItems = computed<ExportItem[]>(() => {
 </template>
 
 <style lang="less" scoped>
+@import (reference) "@agdb-studio/design/src/styles/breakpoints.less";
+
 .dashboard-view {
   display: flex;
   flex-direction: column;
@@ -413,7 +443,17 @@ const exportItems = computed<ExportItem[]>(() => {
     gap: 0.25rem;
   }
 }
-@media screen and (max-width: 900px) {
+// Tablets: two columns, wider widgets fill a row.
+@media screen and (min-width: @bp-md) and (max-width: @bp-lg-max) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    :deep(.dashboard-widget:is([data-cols="3"], [data-cols="4"])) {
+      grid-column: span 2 !important;
+    }
+  }
+}
+// Phones: one column; the widgets keep their height.
+@media screen and (max-width: @bp-md-max) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
     :deep(.dashboard-widget) {

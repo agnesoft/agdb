@@ -235,6 +235,11 @@ describe("useClusterStatus", () => {
 
     expect(vm.servers).toEqual([]);
     expect(vm.isLoading).toBe(false);
+    expect(vm.failed).toBe(true);
+
+    mockClient.cluster_status.mockResolvedValue([200, []]);
+    await vm.fetchStatus();
+    expect(vm.failed).toBe(false);
   });
 
   it("should handle non-Error exceptions gracefully", async () => {

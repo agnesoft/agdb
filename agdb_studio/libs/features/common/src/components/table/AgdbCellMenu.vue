@@ -19,6 +19,8 @@ import type {
 
 const props = defineProps({
   actions: { type: Array as PropType<Action<TRow>[]>, required: true },
+  /** Accessible name of the menu trigger, naming the row. */
+  label: { type: String, required: false, default: undefined },
 });
 
 const row = inject<Ref<TRow>>(INJECT_KEY_ROW);
@@ -26,9 +28,25 @@ const tableName = inject<Ref<string | symbol>>(INJECT_KEY_TABLE_NAME);
 
 const { openModal } = useModal();
 
+/** Destroys or overwrites data, also when only through its choices. */
+const isDanger = (action: Action<TRow>): boolean =>
+  !!action.danger ||
+  (!!action.actions?.length && action.actions.every(isDanger));
+
+/**
+ * The actions offered for the row, dangerous ones last and apart from the
+ * others, so they are not picked by mistake.
+ */
 const mapActions = (actions: Action<TRow>[]): Action<undefined>[] => {
   if (!row) return [];
-  return actions.map((action) => {
+  const offered = actions.filter(
+    (action) => !action.available || action.available(row.value),
+  );
+  const ordered = [
+    ...offered.filter((action) => !isDanger(action)),
+    ...offered.filter(isDanger),
+  ];
+  return ordered.map((action) => {
     const runAction: ActionFn<undefined, ActionReturn> | undefined =
       action.action
         ? async ({
@@ -47,6 +65,7 @@ const mapActions = (actions: Action<TRow>[]): Action<undefined>[] => {
     return {
       key: action.key,
       label: action.label,
+      danger: isDanger(action) || undefined,
       action: !runAction
         ? ({ event }: ActionProps<undefined>) => {
             event.preventDefault();
@@ -71,6 +90,8 @@ const mapActions = (actions: Action<TRow>[]): Action<undefined>[] => {
                         params: row.value,
                       })
                     : action.confirmation,
+                danger: action.danger,
+                confirmText: action.confirmText,
                 onConfirm: () =>
                   runAction({
                     event,
@@ -88,12 +109,12 @@ const actions = computed(() => mapActions(props.actions));
 </script>
 
 <template>
-  <AgdbDropdown>
+  <AgdbDropdown :label="props.label">
     <template #trigger>
-      <div class="button"><MdRoundMenu /></div>
+      <div class="button"><MdRoundMenu aria-hidden="true" /></div>
     </template>
     <template #content>
-      <AgdbMenu :actions="actions" />
+      <AgdbMenu :actions="actions" :label="props.label" />
     </template>
   </AgdbDropdown>
 </template>

@@ -8,6 +8,7 @@ type ApiError = {
 
 describe("setupApiNotifications", () => {
   let addNotification: ReturnType<typeof vi.fn>;
+  let newNotifications: Ref<{ title: string; message?: string }[]>;
   let lastApiError: Ref<ApiError | undefined>;
   let lastConnectionError: Ref<string | undefined>;
   let setupApiNotifications: () => void;
@@ -15,6 +16,7 @@ describe("setupApiNotifications", () => {
   beforeEach(async () => {
     vi.resetModules();
 
+    newNotifications = ref([]);
     addNotification = vi.fn();
     lastApiError = ref<ApiError | undefined>(undefined);
     lastConnectionError = ref<string | undefined>(undefined);
@@ -31,6 +33,7 @@ describe("setupApiNotifications", () => {
       () => {
         return {
           addNotification,
+          newNotifications,
         };
       },
     );
@@ -46,7 +49,7 @@ describe("setupApiNotifications", () => {
 
     expect(addNotification).toHaveBeenCalledWith({
       type: "error",
-      title: "Error: 400",
+      title: "Request failed (400)",
       message: "invalid payload",
     });
   });
@@ -88,5 +91,45 @@ describe("setupApiNotifications", () => {
     await nextTick();
 
     expect(addNotification).toHaveBeenCalledTimes(1);
+  });
+  it("names errors by what happened", async () => {
+    const { errorTitle } = await import("./apiNotifications");
+    expect(errorTitle(500, "TypeError: Failed to fetch")).toBe(
+      "Can't reach the server",
+    );
+    expect(errorTitle(403, "")).toBe("Not allowed");
+    expect(errorTitle(404, "")).toBe("Not found");
+    expect(errorTitle(409, "")).toBe("Already exists");
+    expect(errorTitle(502, "")).toBe("Server error (502)");
+  });
+
+  it("does not repeat a shown error, nor a server error within a minute", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    // Still on screen: not shown again.
+    newNotifications.value = [{ title: "Not found", message: "gone" }];
+    lastApiError.value = { status: 404, description: "gone" };
+    await nextTick();
+    expect(addNotification).not.toHaveBeenCalled();
+
+    // Dismissed: a request error shows each time it happens.
+    newNotifications.value = [];
+    lastApiError.value = { status: 404, description: "gone" };
+    await nextTick();
+    lastApiError.value = { status: 404, description: "gone" };
+    await nextTick();
+    expect(addNotification).toHaveBeenCalledTimes(2);
+
+    // A server error (e.g. from status polls) waits a minute, even dismissed.
+    lastApiError.value = { status: 500, description: "down" };
+    await nextTick();
+    lastApiError.value = { status: 500, description: "down" };
+    await nextTick();
+    expect(addNotification).toHaveBeenCalledTimes(3);
+    vi.setSystemTime(61_000);
+    lastApiError.value = { status: 500, description: "down" };
+    await nextTick();
+    expect(addNotification).toHaveBeenCalledTimes(4);
+    vi.useRealTimers();
   });
 });

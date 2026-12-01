@@ -1,14 +1,30 @@
 <script lang="ts" setup>
 import type { QueryResult } from "@agnesoft/agdb_api";
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { addNotification } from "@agdb-studio/notification/src/composables/notificationStore";
 import { copyText } from "../../utils/clipboard";
+import { isPagePrinting } from "@agdb-studio/common/src/composables/print/print";
 
 const props = defineProps<{
   results: QueryResult[];
 }>();
 
 const json = computed(() => JSON.stringify(props.results, null, 2));
+
+/** Characters shown before "Show all": a huge text block freezes the page. */
+const PREVIEW_LENGTH = 50_000;
+const showAll = ref(false);
+watch(json, () => {
+  showAll.value = false;
+});
+// A printout has all of it.
+const cut = computed(
+  () =>
+    !showAll.value && !isPagePrinting() && json.value.length > PREVIEW_LENGTH,
+);
+const shown = computed(() =>
+  cut.value ? json.value.slice(0, PREVIEW_LENGTH) : json.value,
+);
 
 const copy = async () => {
   if (await copyText(json.value)) {
@@ -29,7 +45,19 @@ const copy = async () => {
     >
       Copy
     </button>
-    <pre>{{ json }}</pre>
+    <pre>{{ shown }}</pre>
+    <p v-if="cut" class="cut no-print">
+      Showing {{ PREVIEW_LENGTH.toLocaleString() }} of
+      {{ json.length.toLocaleString() }} characters.
+      <button
+        type="button"
+        class="button"
+        data-testid="json-show-all"
+        @click="showAll = true"
+      >
+        Show all
+      </button>
+    </p>
   </div>
 </template>
 
@@ -47,6 +75,14 @@ const copy = async () => {
     padding: 0.75rem 1rem;
     font-size: 0.85rem;
   }
+}
+.cut {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 1rem 0.75rem;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
 }
 .copy-button {
   position: sticky;

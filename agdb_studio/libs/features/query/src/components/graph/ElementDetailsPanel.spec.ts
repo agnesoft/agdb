@@ -438,6 +438,21 @@ describe("ElementDetailsPanel", () => {
       expect(wrapper.find("[data-testid=inline-input]").exists()).toBe(false);
     });
 
+    it("opens an editable cell with Enter", async () => {
+      const wrapper = mountPanel();
+      const value = wrapper.findAll("[data-testid=panel-value-cell]")[1]!;
+      expect(value.attributes("tabindex")).toBe("0");
+      await value.trigger("keydown", { key: "Enter" });
+      expect(wrapper.find("[data-testid=inline-input]").exists()).toBe(true);
+      await wrapper
+        .find("[data-testid=inline-input]")
+        .trigger("keydown", { key: "Escape" });
+      await wrapper
+        .findAll("[data-testid=panel-key-cell]")[1]!
+        .trigger("keydown", { key: "Enter" });
+      expect(wrapper.find("[data-testid=inline-input]").exists()).toBe(true);
+    });
+
     it("renames a key and rejects empty or duplicate keys", async () => {
       const wrapper = mountPanel();
       await wrapper

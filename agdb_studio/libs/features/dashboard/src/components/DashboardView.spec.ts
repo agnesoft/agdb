@@ -35,6 +35,17 @@ const { store, fetchDatabases, leaveGuard, downloadJson, printElement } =
     },
   }));
 
+const { askConfirm } = vi.hoisted(() => ({ askConfirm: vi.fn() }));
+vi.mock(
+  "@agdb-studio/common/src/composables/modal/modal",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@agdb-studio/common/src/composables/modal/modal")
+      >();
+    return { default: () => ({ ...actual.default(), askConfirm }) };
+  },
+);
 vi.mock("@agdb-studio/common/src/utils/export/download", () => ({
   downloadJson,
 }));
@@ -52,10 +63,14 @@ vi.mock("../composables/dashboardStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../composables/dashboardStore")>()),
   useDashboardStore: () => store,
 }));
+const isLoggedIn = vi.hoisted(() => ({ value: true }));
 vi.mock("@agdb-studio/auth/src/account", async () => {
   const { ref } = await import("vue");
   return { useAccount: () => ({ username: ref("me") }) };
 });
+vi.mock("@agdb-studio/auth/src/auth", () => ({
+  useAuth: () => ({ isLoggedIn }),
+}));
 vi.mock("@agdb-studio/db/src/composables/dbStore", () => ({
   useDbStore: () => ({ fetchDatabases }),
 }));
@@ -82,10 +97,15 @@ const WidgetStub = {
   emits: ["edit", "remove", "move", "resize", "update"],
   template: '<div class="widget-stub" />',
 };
+/** Whether the stubbed editor has unsaved edits. */
+const editorChanges = { value: false };
 const EditorStub = {
   name: "WidgetEditor",
   props: ["widget", "header"],
   emits: ["done", "cancel"],
+  setup(_: unknown, { expose }: { expose: (exposed: object) => void }) {
+    expose({ hasChanges: () => editorChanges.value });
+  },
   template: '<div class="editor-stub" />',
 };
 
@@ -141,7 +161,7 @@ describe("DashboardView", () => {
     store.saveDashboard.mockResolvedValue(undefined);
     store.settleSaves.mockResolvedValue(undefined);
     fetchDatabases.mockResolvedValue(undefined);
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    askConfirm.mockResolvedValue(true);
   });
 
   it("loads the dashboard and shows its widgets in order", async () => {
@@ -428,9 +448,9 @@ describe("DashboardView", () => {
     await mountView();
     store.dirty.value = true;
     expect(await leaveGuard.fn?.()).toBe(true);
-    expect(window.confirm).not.toHaveBeenCalled();
+    expect(askConfirm).not.toHaveBeenCalled();
     store.saveFailed.value = true;
-    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    askConfirm.mockResolvedValueOnce(false);
     expect(await leaveGuard.fn?.()).toBe(false);
   });
 
@@ -469,13 +489,13 @@ describe("DashboardView", () => {
     );
     const leaving = leaveGuard.fn?.();
     await flushPromises();
-    expect(window.confirm).not.toHaveBeenCalled();
+    expect(askConfirm).not.toHaveBeenCalled();
     // The running save fails: its edits would be lost.
     store.saveFailed.value = true;
-    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    askConfirm.mockResolvedValueOnce(false);
     finishSave();
     expect(await leaving).toBe(false);
-    expect(window.confirm).toHaveBeenCalledTimes(1);
+    expect(askConfirm).toHaveBeenCalledTimes(1);
   });
 
   it("asks before switching to another dashboard with edits that failed to save", async () => {
@@ -483,8 +503,8 @@ describe("DashboardView", () => {
     const at = (owner: string, name: string) => ({ params: { owner, name } });
     store.saveFailed.value = true;
     expect(leaveGuard.update?.(at("me", "ops"), at("me", "ops"))).toBe(true);
-    expect(window.confirm).not.toHaveBeenCalled();
-    vi.mocked(window.confirm).mockReturnValue(false);
+    expect(askConfirm).not.toHaveBeenCalled();
+    askConfirm.mockResolvedValue(false);
     expect(await leaveGuard.update?.(at("me", "other"), at("me", "ops"))).toBe(
       false,
     );
@@ -502,5 +522,41 @@ describe("DashboardView", () => {
     const dirty = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(dirty);
     expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it("asks before leaving or closing the tab with unsaved widget edits", async () => {
+    const wrapper = await mountView();
+    wrapper.findComponent(WidgetStub).vm.$emit("edit");
+    await flushPromises();
+    editorChanges.value = true;
+
+    askConfirm.mockResolvedValueOnce(false);
+    expect(await leaveGuard.fn?.()).toBe(false);
+    expect(askConfirm.mock.calls[0]?.[0]?.content[0]?.paragraph[0]?.text).toBe(
+      "The changes to the open widget are not saved.",
+    );
+
+    const closing = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(closing);
+    expect(closing.defaultPrevented).toBe(true);
+
+    editorChanges.value = false;
+    expect(await leaveGuard.fn?.()).toBe(true);
+    expect(askConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the user leave to the login page when the session ended", async () => {
+    const wrapper = await mountView();
+    wrapper.findComponent(WidgetStub).vm.$emit("edit");
+    await flushPromises();
+    editorChanges.value = true;
+    isLoggedIn.value = false;
+    try {
+      expect(await leaveGuard.fn?.()).toBe(true);
+      expect(askConfirm).not.toHaveBeenCalled();
+    } finally {
+      isLoggedIn.value = true;
+      editorChanges.value = false;
+    }
   });
 });

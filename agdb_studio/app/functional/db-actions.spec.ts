@@ -20,11 +20,15 @@ import {
   DB_CLEAR_API,
   DB_ROLLBACK_API,
 } from "./api-paths";
+import {
+  MOCK_DATABASE_LIST,
+  MOCK_OWN_DATABASE_LIST as OWN_DATABASES,
+} from "./mocks/db.mock";
 
 test.describe("Database Row Actions", () => {
   test.beforeEach(async ({ ui, page }) => {
     await mockLogin(page);
-    await mockDatabaseListApi(page);
+    await mockDatabaseListApi(page, OWN_DATABASES);
     await gotoDbPage(page);
     await ui.element(testIds.DB_TABLE).isVisible();
   });
@@ -50,6 +54,34 @@ test.describe("Database Row Actions", () => {
     // Menu should be visible with action items
     await expect(page.getByTestId("menu-item-backup")).toBeVisible();
     await expect(page.getByTestId("menu-item-delete")).toBeVisible();
+  });
+
+  test("offers only what the role allows, dangerous actions last", async ({
+    page,
+  }) => {
+    await mockDatabaseListApi(page, [
+      { ...MOCK_DATABASE_LIST[0]!, owner: "ann", role: "read" },
+    ]);
+    await page.reload();
+    await openActionMenu(page);
+    await expect(page.locator(".content .agdb-menu > .menu-item")).toHaveText([
+      "Audit",
+      "Copy",
+    ]);
+
+    await mockDatabaseListApi(page, OWN_DATABASES);
+    await page.reload();
+    await openActionMenu(page);
+    await expect(
+      page.locator(".content .agdb-menu > .menu-item.danger"),
+    ).toHaveText([
+      "Backup",
+      "Clear",
+      "Delete",
+      "Remove",
+      "Restore",
+      "Rollback",
+    ]);
   });
 
   test("backup: confirm calls API and shows notification", async ({
@@ -108,6 +140,10 @@ test.describe("Database Row Actions", () => {
     const modal = page.locator(".modal");
     await expect(modal).toBeVisible();
     await expect(modal).toContainText("permanently delete");
+    const label = await modal.getByText(/^Type .+ to confirm$/).textContent();
+    await modal
+      .getByRole("textbox")
+      .fill(label!.replace(/^Type (.+) to confirm$/, "$1"));
     await page.getByTestId("modal-button-confirm").click();
     await expect(modal).not.toBeVisible();
     await ui

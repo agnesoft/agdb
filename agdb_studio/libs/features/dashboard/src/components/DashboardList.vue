@@ -1,10 +1,11 @@
 <script lang="ts" setup>
-import { onMounted, ref, useTemplateRef } from "vue";
+import { onMounted, useTemplateRef } from "vue";
 import { useRouter } from "vue-router";
 import { ChPlus, LuUpload } from "@kalimahapps/vue-icons";
 import { addNotification } from "@agdb-studio/notification/src/composables/notificationStore";
-import SpinnerIcon from "@agdb-studio/design/src/components/icons/SpinnerIcon.vue";
 import useModal from "@agdb-studio/common/src/composables/modal/modal";
+import LoadState from "@agdb-studio/common/src/components/load/LoadState.vue";
+import { useLoader } from "@agdb-studio/common/src/composables/loader/loader";
 import {
   adminMode,
   dashboardRoute,
@@ -24,21 +25,19 @@ const router = useRouter();
 
 /** The server admin manages every user's dashboards in one table. */
 const admin = adminMode();
-const loading = ref(true);
-
-onMounted(async () => {
-  try {
-    await Promise.all(
-      admin
-        ? [store.fetchDashboards()]
-        : [store.fetchDashboards(), store.fetchHome()],
-    );
-  } catch {
-    // The API error interceptor shows a notification.
-  } finally {
-    loading.value = false;
-  }
-});
+const {
+  loading,
+  loaded,
+  failed,
+  run: load,
+} = useLoader(() =>
+  Promise.all(
+    admin
+      ? [store.fetchDashboards()]
+      : [store.fetchDashboards(), store.fetchHome()],
+  ),
+);
+onMounted(load);
 
 const ownerInput = {
   input: {
@@ -131,42 +130,49 @@ const importFile = async () => {
         </button>
       </div>
     </header>
-    <SpinnerIcon v-if="loading" />
-    <DashboardTable
-      v-else-if="admin"
-      title="All dashboards"
-      :dashboards="dashboards"
-      data-testid="dashboards-all"
+    <LoadState
+      :loading="loading"
+      :loaded="loaded"
+      :failed="failed"
+      what="dashboards"
+      @retry="load"
     >
-      <template #empty>
-        <p class="empty" data-testid="dashboards-empty">No dashboards yet.</p>
-      </template>
-    </DashboardTable>
-    <template v-else>
       <DashboardTable
-        title="My dashboards"
-        :dashboards="mine"
-        data-testid="dashboards-mine"
+        v-if="admin"
+        title="All dashboards"
+        :dashboards="dashboards"
+        data-testid="dashboards-all"
       >
         <template #empty>
-          <p class="empty" data-testid="dashboards-empty">
-            No dashboards yet. Create one, or pin a query from the query page.
-          </p>
+          <p class="empty" data-testid="dashboards-empty">No dashboards yet.</p>
         </template>
       </DashboardTable>
-      <DashboardTable
-        v-if="shared.length"
-        title="Shared with me"
-        :dashboards="shared"
-        data-testid="dashboards-shared"
-      />
-      <DashboardTable
-        v-if="publicOnly.length"
-        title="Public"
-        :dashboards="publicOnly"
-        data-testid="dashboards-public"
-      />
-    </template>
+      <template v-else>
+        <DashboardTable
+          title="My dashboards"
+          :dashboards="mine"
+          data-testid="dashboards-mine"
+        >
+          <template #empty>
+            <p class="empty" data-testid="dashboards-empty">
+              No dashboards yet. Create one, or pin a query from the query page.
+            </p>
+          </template>
+        </DashboardTable>
+        <DashboardTable
+          v-if="shared.length"
+          title="Shared with me"
+          :dashboards="shared"
+          data-testid="dashboards-shared"
+        />
+        <DashboardTable
+          v-if="publicOnly.length"
+          title="Public"
+          :dashboards="publicOnly"
+          data-testid="dashboards-public"
+        />
+      </template>
+    </LoadState>
   </div>
 </template>
 

@@ -20,7 +20,8 @@
     "@agdb-studio/design": "workspace:*",
     "@agdb-studio/common": "workspace:*",
     "@agdb-studio/api": "workspace:*",
-    "@agdb-studio/utils": "workspace:*"
+    "@agdb-studio/utils": "workspace:*",
+    "@agdb-studio/auth": "workspace:*"
   },
   "devDependencies": {
     "@agdb-studio/tsconfig": "workspace:*",

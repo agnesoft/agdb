@@ -47,6 +47,8 @@ const mockAdminLoadingRef = ref(false);
 const mockSettingLogLevelRef = ref(false);
 const mockServersRef = ref<ClusterStatus[]>(mockServers);
 const mockClusterLoadingRef = ref(false);
+const mockClusterFailedRef = ref(false);
+const mockClusterUpdatedRef = ref<Date | null>(new Date());
 
 vi.mock("@/composables/adminStatus", () => ({
   useAdminStatus: () => ({
@@ -66,7 +68,8 @@ vi.mock("@agdb-studio/cluster/src/composables/clusterStatus", () => ({
     servers: mockServersRef,
     overallStatus: ref("green"),
     isLoading: mockClusterLoadingRef,
-    lastUpdated: ref(new Date()),
+    failed: mockClusterFailedRef,
+    lastUpdated: mockClusterUpdatedRef,
     switchingServerAddress: ref(null),
     loggedInByServerAddress: ref({}),
     activeServer: ref(undefined),
@@ -85,6 +88,9 @@ vi.mock("@agdb-studio/utils/src/format/format", () => ({
   formatUptime: (seconds: number) => `${seconds}s`,
 }));
 
+/** Stubs all but the load states, which show their content. */
+const SHALLOW = { global: { stubs: { LoadState: false } } };
+
 describe("AdminView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -93,10 +99,12 @@ describe("AdminView", () => {
     mockSettingLogLevelRef.value = false;
     mockServersRef.value = mockServers;
     mockClusterLoadingRef.value = false;
+    mockClusterFailedRef.value = false;
+    mockClusterUpdatedRef.value = new Date();
   });
 
   it("renders server status fields", () => {
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
 
     expect(wrapper.find("[data-testid='stat-dbs']").text()).toBe("5");
     expect(wrapper.find("[data-testid='stat-users']").text()).toBe("10");
@@ -115,7 +123,7 @@ describe("AdminView", () => {
   });
 
   it("renders cluster node table", () => {
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
 
     const rows = wrapper.findAll("tbody tr");
     expect(rows).toHaveLength(3);
@@ -128,27 +136,48 @@ describe("AdminView", () => {
 
   it("shows spinner while admin status is loading", () => {
     mockAdminLoadingRef.value = true;
+    mockAdminStatusRef.value = null;
 
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
 
     expect(wrapper.find("[data-testid='server-status']").exists()).toBe(false);
     expect(wrapper.findComponent({ name: "SpinnerIcon" }).exists()).toBe(true);
+    expect(wrapper.find("[data-testid='load-error']").exists()).toBe(false);
   });
 
-  it("shows error text when admin status is null", () => {
+  it("tells when the admin status or the cluster nodes fail to load", async () => {
     mockAdminStatusRef.value = null;
+    mockClusterFailedRef.value = true;
+    mockFetchAdminStatus.mockResolvedValue(undefined);
+    mockFetchClusterStatus.mockResolvedValue(undefined);
 
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
 
-    expect(wrapper.find("[data-testid='admin-status-error']").exists()).toBe(
-      true,
-    );
+    const errors = wrapper.findAll("[data-testid='load-error']");
+    expect(errors.map((e) => e.find("span").text())).toEqual([
+      "Could not load the server status.",
+      "Could not load the cluster nodes.",
+    ]);
+    expect(wrapper.find("[data-testid='no-cluster']").exists()).toBe(false);
+    await errors[1]!.find("[data-testid='load-retry']").trigger("click");
+    expect(mockFetchAdminStatus).toHaveBeenCalled();
+    expect(mockFetchClusterStatus).toHaveBeenCalled();
+  });
+
+  it("keeps the cluster nodes on screen while they are refreshed", () => {
+    mockClusterLoadingRef.value = true;
+    const wrapper = shallowMount(AdminView, SHALLOW);
+    expect(wrapper.findAll("tbody tr")).toHaveLength(3);
+
+    mockClusterUpdatedRef.value = null;
+    const first = shallowMount(AdminView, SHALLOW);
+    expect(first.find("tbody").exists()).toBe(false);
   });
 
   it("shows empty text when no cluster nodes", () => {
     mockServersRef.value = [];
 
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
 
     expect(wrapper.find("[data-testid='no-cluster']").exists()).toBe(true);
   });
@@ -157,7 +186,7 @@ describe("AdminView", () => {
     mockFetchAdminStatus.mockResolvedValue(undefined);
     mockFetchClusterStatus.mockResolvedValue(undefined);
 
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
     await wrapper.find("[data-testid='refresh-button']").trigger("click");
 
     expect(mockFetchAdminStatus).toHaveBeenCalled();
@@ -173,12 +202,14 @@ describe("AdminView", () => {
     );
     mockFetchClusterStatus.mockResolvedValue(undefined);
 
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
     const btn = wrapper.find("[data-testid='refresh-button']");
 
     btn.trigger("click");
     await wrapper.vm.$nextTick();
     expect((btn.element as HTMLButtonElement).disabled).toBe(true);
+    // Both sections dim until the refresh is done.
+    expect(wrapper.findAll(".load-content.refreshing")).toHaveLength(2);
 
     resolveAdmin();
     await flushPromises();
@@ -189,7 +220,7 @@ describe("AdminView", () => {
     mockFetchAdminStatus.mockRejectedValue(new Error("fail"));
     mockFetchClusterStatus.mockResolvedValue(undefined);
 
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
     const btn = wrapper.find("[data-testid='refresh-button']");
 
     await btn.trigger("click");
@@ -200,7 +231,7 @@ describe("AdminView", () => {
   });
 
   it("renders log level select with all options", () => {
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
     const options = wrapper.findAll("[data-testid='log-level-select'] option");
     expect(options.map((o) => o.text())).toEqual([
       "off",
@@ -213,7 +244,7 @@ describe("AdminView", () => {
   });
 
   it("calls setLogLevel when log level select changes", async () => {
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
     const select = wrapper.find<HTMLSelectElement>(
       "[data-testid='log-level-select']",
     );
@@ -227,7 +258,7 @@ describe("AdminView", () => {
   it("disables log level select while setting log level", () => {
     mockSettingLogLevelRef.value = true;
 
-    const wrapper = shallowMount(AdminView);
+    const wrapper = shallowMount(AdminView, SHALLOW);
     const select = wrapper.find<HTMLSelectElement>(
       "[data-testid='log-level-select']",
     );

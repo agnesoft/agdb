@@ -43,7 +43,7 @@ const printArea = useTemplateRef<HTMLElement>("printArea");
           :print-target="printArea"
         />
       </div>
-      <AgdbTable :name="TABLE_KEY" />
+      <AgdbTable :name="TABLE_KEY" label="Users" />
     </div>
 
     <p v-else>No users found</p>
@@ -55,7 +55,7 @@ const printArea = useTemplateRef<HTMLElement>("printArea");
   overflow: auto;
 }
 .user-table {
-  width: 600px;
+  width: min(600px, 100%);
   margin: 0 auto;
 }
 .table-tools {

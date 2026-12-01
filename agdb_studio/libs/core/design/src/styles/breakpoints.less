@@ -1,0 +1,12 @@
+// Screen widths the layout changes at, for `@media` (custom properties do not
+// work there). Import with `@import (reference)` so nothing is emitted:
+//   @media (max-width: @bp-sm-max) { ... }  phones
+//   @media (min-width: @bp-md) { ... }      tablets and wider
+@bp-sm: 600px;
+@bp-md: 900px;
+@bp-lg: 1200px;
+
+// The widths just below each breakpoint, for `max-width` queries.
+@bp-sm-max: (@bp-sm - 0.02px);
+@bp-md-max: (@bp-md - 0.02px);
+@bp-lg-max: (@bp-lg - 0.02px);

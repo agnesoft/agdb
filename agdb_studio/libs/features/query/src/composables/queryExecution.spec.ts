@@ -10,6 +10,9 @@ const {
   runQuery,
   stopQuery,
   setQueryResults,
+  setQueryError,
+  addNotification,
+  runControl,
   buildQueryFromSteps,
   checkClient,
   db_exec,
@@ -28,11 +31,16 @@ const {
     name: "db-view",
   } as { params: Record<string, unknown>; name?: unknown },
   routeControl: { throwUseRoute: false },
-  runQuery: vi.fn(async (_queryId: string, runner?: () => Promise<void>) => {
-    await runner?.();
-  }),
+  runControl: { current: true },
+  runQuery: vi.fn(
+    async (_queryId: string, runner?: (c: () => boolean) => Promise<void>) => {
+      await runner?.(() => runControl.current);
+    },
+  ),
   stopQuery: vi.fn(),
   setQueryResults: vi.fn(),
+  setQueryError: vi.fn(),
+  addNotification: vi.fn(),
   buildQueryFromSteps: vi.fn(() => ({ built: true })),
   checkClient: vi.fn(),
   db_exec: vi.fn().mockResolvedValue([200, [{ result: 1, elements: [] }]]),
@@ -59,6 +67,7 @@ vi.mock("./queryStore", () => ({
     runQuery,
     stopQuery,
     setQueryResults,
+    setQueryError,
     setUnconfirmedLinkedMutation,
     getQuery: (id: string) => (id === "q1" ? { value: queryState } : undefined),
   }),
@@ -68,12 +77,22 @@ vi.mock("@agdb-studio/common/src/composables/modal/modal", () => ({
   default: () => ({ openModal }),
 }));
 
+vi.mock("@agdb-studio/notification/src/composables/notificationStore", () => ({
+  addNotification,
+}));
+
 vi.mock("../utils/queryExecutionUtils", () => ({
   buildQueryFromSteps,
 }));
 
+const quietRuns = vi.hoisted(() => ({ count: 0 }));
 vi.mock("@agdb-studio/api/src/api", () => ({
   checkClient,
+  // Runs are quiet: the same mocked endpoints, without the global toast.
+  quietClient: (api: unknown) => {
+    quietRuns.count++;
+    return api;
+  },
   client: {
     value: {
       db_exec,
@@ -121,9 +140,13 @@ describe("useQueryExecution", () => {
     routeState.name = "db-view";
     routeControl.throwUseRoute = false;
     queryState.unconfirmedLinkedMutation = undefined;
+    runControl.current = true;
     runQuery.mockImplementation(
-      async (_queryId: string, runner?: () => Promise<void>) => {
-        await runner?.();
+      async (
+        _queryId: string,
+        runner?: (c: () => boolean) => Promise<void>,
+      ) => {
+        await runner?.(() => runControl.current);
       },
     );
     db_exec.mockResolvedValue([200, mockResults]);
@@ -136,6 +159,10 @@ describe("useQueryExecution", () => {
     const execution = setup();
     expect(execution.runLabel.value).toBe("Run query");
     expect(execution.canRun.value).toBe(true);
+  });
+
+  it("names the run of a mutation", () => {
+    expect(setup({ tab: "exec_mut" }).runLabel.value).toBe("Run mutation");
   });
 
   it("disables invalid queries", () => {
@@ -169,6 +196,8 @@ describe("useQueryExecution", () => {
 
     expect(checkClient).toHaveBeenCalled();
     expect(buildQueryFromSteps).toHaveBeenCalledWith([makeStep()]);
+    // The results show a failure, so the request does not toast it too.
+    expect(quietRuns.count).toBeGreaterThan(0);
     expect(db_exec).toHaveBeenCalledWith({
       owner: "alice",
       db: "main",
@@ -284,17 +313,47 @@ describe("useQueryExecution", () => {
     expect(db_exec).not.toHaveBeenCalled();
   });
 
-  it("swallows execution failures but logs them", async () => {
-    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    runQuery.mockRejectedValueOnce(new Error("boom"));
+  it("stores the error of a failed run for the results to show", async () => {
+    db_exec.mockRejectedValueOnce(new Error("boom"));
 
     await expect(setup().runOrStopQuery()).resolves.toBeUndefined();
-    expect(consoleSpy).toHaveBeenCalledWith(
-      "[query] execution failed:",
-      expect.any(Error),
-    );
+    expect(setQueryError).toHaveBeenCalledWith("q1", "boom");
+    expect(setQueryResults).not.toHaveBeenCalled();
+  });
 
-    consoleSpy.mockRestore();
+  it("ignores results and errors of a stopped run", async () => {
+    runControl.current = false;
+    await setup().runOrStopQuery();
+    expect(setQueryResults).not.toHaveBeenCalled();
+
+    db_exec.mockRejectedValueOnce(new Error("late"));
+    await setup().runOrStopQuery();
+    expect(setQueryError).not.toHaveBeenCalled();
+  });
+
+  it("warns that a stopped mutation may still be applied", async () => {
+    const running = ref(false);
+    const execution = useQueryExecution(
+      ref("q1"),
+      ref<TAB>("exec_mut"),
+      computed(() => [{ id: "r1", steps: [makeStep("insert_nodes")] }]),
+      computed(() => running.value),
+    );
+    runQuery.mockImplementationOnce(async () => {
+      running.value = true;
+    });
+    await execution.runOrStopQuery();
+    await execution.runOrStopQuery();
+
+    expect(stopQuery).toHaveBeenCalledWith("q1");
+    expect(addNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "warning" }),
+    );
+  });
+
+  it("stops a read query without a warning", async () => {
+    await setup({ isRunning: true }).runOrStopQuery();
+    expect(addNotification).not.toHaveBeenCalled();
   });
 
   it("stores query results after successful exec execution", async () => {

@@ -5,8 +5,9 @@ vi.mock("@agnesoft/agdb_api", async (importOriginal) => {
   return await importOriginal<typeof import("@agnesoft/agdb_api")>();
 });
 
-const { databases, seen, executeDbQueries } = vi.hoisted(() => ({
+const { databases, seen, executeDbQueries, askConfirm } = vi.hoisted(() => ({
   executeDbQueries: vi.fn(),
+  askConfirm: vi.fn(),
   databases: { value: [] as { owner: string; db: string }[] },
   seen: {
     queryId: undefined as string | undefined,
@@ -24,6 +25,16 @@ vi.mock(
     >()),
     executeDbQueries,
   }),
+);
+vi.mock(
+  "@agdb-studio/common/src/composables/modal/modal",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@agdb-studio/common/src/composables/modal/modal")
+      >();
+    return { default: () => ({ ...actual.default(), askConfirm }) };
+  },
 );
 vi.mock("@agdb-studio/db/src/composables/dbStore", () => ({
   useDbStore: () => ({ databases }),
@@ -75,6 +86,7 @@ describe("WidgetEditor", () => {
     ];
     seen.route = undefined;
     executeDbQueries.mockReset();
+    askConfirm.mockReset();
     executeDbQueries.mockResolvedValue([{ result: 1, elements: [] }]);
   });
 
@@ -340,7 +352,32 @@ describe("WidgetEditor", () => {
     await button(wrapper, "widget-editor-cancel").trigger("click");
     await wrapper.trigger("keydown", { key: "Escape" });
     await button(wrapper, "widget-title").trigger("keydown", { key: "Escape" });
+    await flushPromises();
     expect(wrapper.emitted("cancel")).toHaveLength(3);
+    expect(askConfirm).not.toHaveBeenCalled();
+  });
+
+  it("asks before discarding edits, and stays open when they are kept", async () => {
+    const wrapper = mountEditor(
+      createWidget({ owner: "a", db: "one", title: "Users" }),
+    );
+    const editor = wrapper.vm as unknown as { hasChanges: () => boolean };
+    expect(editor.hasChanges()).toBe(false);
+    await button(wrapper, "widget-title").setValue("People");
+    // The dashboard asks too before leaving with these edits.
+    expect(editor.hasChanges()).toBe(true);
+    askConfirm.mockResolvedValueOnce(false);
+    await button(wrapper, "widget-editor-cancel").trigger("click");
+    await flushPromises();
+    expect(askConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ confirmText: "Discard changes" }),
+    );
+    expect(wrapper.emitted("cancel")).toBeUndefined();
+
+    askConfirm.mockResolvedValueOnce(true);
+    await button(wrapper, "widget-editor-cancel").trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("cancel")).toHaveLength(1);
   });
 
   it("leaves Escape inside the query view to the query view", async () => {

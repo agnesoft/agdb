@@ -1,18 +1,28 @@
 <script lang="ts" setup>
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { vOnClickOutside } from "@vueuse/components";
 
 const buttonRef = ref<HTMLButtonElement | null>(null);
+const listRef = ref<HTMLElement | null>(null);
+
+/** The option buttons in the order shown (template refs in v-for are not ordered). */
+const optionElements = () =>
+  Array.from(
+    listRef.value?.querySelectorAll<HTMLElement>("[role=option]") ?? [],
+  );
 
 const props = withDefaults(
   defineProps<{
     options: readonly string[];
     modelValue?: string;
     shortcuts?: Record<string, string>;
+    /** Accessible name of the trigger, e.g. the argument it sets. */
+    label?: string;
   }>(),
   {
     modelValue: "",
     shortcuts: () => ({}),
+    label: undefined,
   },
 );
 
@@ -31,17 +41,93 @@ const closedLabel = computed(() => {
   return props.shortcuts[props.modelValue] ?? props.modelValue;
 });
 
+const focusOption = (index: number) => {
+  const count = props.options.length;
+  if (count === 0) return;
+  optionElements()[(index + count) % count]?.focus();
+};
+
+const focusedIndex = () =>
+  optionElements().findIndex((el) => el === document.activeElement);
+
+/** Opens the list with focus on `index`, or on the selected option. */
+const open = async (index?: number) => {
+  isOpen.value = true;
+  await nextTick();
+  const selected = props.options.indexOf(props.modelValue);
+  focusOption(index ?? Math.max(selected, 0));
+};
+
 const toggle = () => {
-  isOpen.value = !isOpen.value;
+  if (isOpen.value) close();
+  else void open();
 };
 
 const close = () => {
   isOpen.value = false;
 };
 
+const closeAndFocusTrigger = () => {
+  close();
+  buttonRef.value?.focus();
+};
+
 const selectOption = (option: string) => {
   emit("update:modelValue", option);
-  close();
+  closeAndFocusTrigger();
+};
+
+/** Escape closes only the open list, not the editor around it. */
+const onEscape = (event: KeyboardEvent) => {
+  if (!isOpen.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeAndFocusTrigger();
+};
+
+const onTriggerKeydown = (event: KeyboardEvent) => {
+  if (isOpen.value) return;
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    void open();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    void open(props.options.length - 1);
+  }
+};
+
+/** Moves to the next option starting with `key`, after the focused one. */
+const typeAhead = (key: string) => {
+  const start = focusedIndex();
+  const count = props.options.length;
+  for (let step = 1; step <= count; step++) {
+    const index = (start + step) % count;
+    // Always set, as index stays within the options.
+    const option = props.options[index] ?? "";
+    const names = [props.shortcuts[option] ?? "", option];
+    if (names.some((name) => name.toLowerCase().startsWith(key))) {
+      focusOption(index);
+      return;
+    }
+  }
+};
+
+const onListKeydown = (event: KeyboardEvent) => {
+  const moves: Record<string, () => number> = {
+    ArrowDown: () => focusedIndex() + 1,
+    ArrowUp: () => focusedIndex() - 1,
+    Home: () => 0,
+    End: () => props.options.length - 1,
+  };
+  const move = moves[event.key];
+  if (move) {
+    event.preventDefault();
+    focusOption(move());
+  } else if (event.key === "Tab") {
+    close();
+  } else if (event.key.length === 1 && /\S/.test(event.key)) {
+    typeAhead(event.key.toLowerCase());
+  }
 };
 
 defineExpose({
@@ -52,24 +138,34 @@ defineExpose({
 </script>
 
 <template>
-  <div v-on-click-outside="close" class="arg-dropdown" @keydown.esc="close">
+  <div v-on-click-outside="close" class="arg-dropdown" @keydown.esc="onEscape">
     <button
       ref="buttonRef"
       type="button"
       class="arg-select arg-select-trigger"
+      :aria-label="label ? `${label}: ${closedLabel}` : undefined"
       :aria-expanded="isOpen"
       aria-haspopup="listbox"
       @click="toggle"
+      @keydown="onTriggerKeydown"
     >
       <span class="arg-select-label">{{ closedLabel }}</span>
-      <span class="arg-select-arrow">▾</span>
+      <span class="arg-select-arrow" aria-hidden="true">▾</span>
     </button>
 
-    <div v-if="isOpen" class="arg-options" role="listbox">
+    <div
+      v-if="isOpen"
+      ref="listRef"
+      class="arg-options"
+      role="listbox"
+      :aria-label="label"
+      @keydown="onListKeydown"
+    >
       <button
         v-for="opt in options"
         :key="opt"
         type="button"
+        tabindex="-1"
         class="arg-option"
         :class="{ 'arg-option-selected': opt === modelValue }"
         role="option"
@@ -132,7 +228,7 @@ defineExpose({
   border: 1px solid var(--color-border);
   border-radius: 0.2rem;
   background-color: var(--color-background);
-  box-shadow: 0 0.25rem 0.75rem rgb(0 0 0 / 16%);
+  box-shadow: 0 0.25rem 0.75rem var(--shadow-color);
 }
 
 .arg-option {
@@ -151,6 +247,7 @@ defineExpose({
 }
 
 .arg-option:hover,
+.arg-option:focus-visible,
 .arg-option-selected {
   background-color: var(--color-background-mute);
 }

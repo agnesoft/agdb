@@ -55,9 +55,13 @@ describe("client service", () => {
       api.status.mockRejectedValue(new AgdbApiError(500, "down"));
       await initClient();
       expect(newApi).toHaveBeenCalledTimes(1);
+      // Reported at once, not after all the retries.
+      expect(lastConnectionError.value).toMatch(
+        /^Can't reach the server .*Retrying…$/,
+      );
       await vi.runAllTimersAsync();
       expect(newApi).toHaveBeenCalledTimes(MAX_CONNECTION_ATTEMPTS + 1);
-      expect(lastConnectionError.value).toContain("This is the final attempt.");
+      expect(lastConnectionError.value).toContain("then reload the page.");
       expect(apiClient.value).toBeUndefined();
 
       api.status.mockResolvedValue(200);

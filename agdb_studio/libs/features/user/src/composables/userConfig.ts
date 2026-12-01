@@ -16,6 +16,7 @@ import type {
 import { buildSessionContent } from "@agdb-studio/common/src/composables/content/sessionContent";
 import { PhFillCrownSimple } from "@kalimahapps/vue-icons";
 import { useUserStore } from "./userStore";
+import { useAccount } from "@agdb-studio/auth/src/account";
 import {
   formatAgent,
   formatTimestamp,
@@ -23,6 +24,7 @@ import {
 
 const { getInputValue } = useContentInputs();
 const { openModal } = useModal();
+const { username: currentUsername } = useAccount();
 
 const userActions: Action<UserStatus>[] = [
   {
@@ -77,11 +79,12 @@ const userActions: Action<UserStatus>[] = [
       ]),
       {
         input: {
-          type: "text",
+          type: "password",
           label: "Password",
           key: "password",
           required: true,
           autofocus: true,
+          autocomplete: "new-password",
         },
       },
     ],
@@ -90,7 +93,7 @@ const userActions: Action<UserStatus>[] = [
   },
   {
     key: "logout",
-    label: "Logout",
+    label: "Log out",
     action: async ({ params }) => {
       const { users, fetchUsers } = useUserStore();
       await fetchUsers();
@@ -122,14 +125,15 @@ const userActions: Action<UserStatus>[] = [
       content.push({
         input: {
           type: "checkbox",
-          label: "Logout from all nodes in the cluster",
+          label: "Log out on all nodes in the cluster",
           key: "cluster",
           value: true,
         },
       });
 
       openModal({
-        header: `Logout ${params.username}`,
+        header: `Log out ${params.username}`,
+        confirmText: "Log out",
         content,
         onConfirm: async () => {
           const cluster = !!getInputValue<string>(KEY_MODAL, "cluster");
@@ -154,8 +158,8 @@ const userActions: Action<UserStatus>[] = [
             type: "success",
             title: "User Logged Out",
             message: sessionId
-              ? `Session for ${params.username} logged out successfully${cluster ? " from all nodes in the cluster" : ""}.`
-              : `User ${params.username} logged out successfully${cluster ? " from all nodes in the cluster" : ""}.`,
+              ? `Session for ${params.username} logged out successfully${cluster ? " on all nodes in the cluster" : ""}.`
+              : `User ${params.username} logged out successfully${cluster ? " on all nodes in the cluster" : ""}.`,
           });
           await fetchUsers().catch(() => {});
           return true;
@@ -182,6 +186,10 @@ const userActions: Action<UserStatus>[] = [
       ...convertArrayOfStringsToContent(["Do you want to delete the user?"]),
     ],
     confirmationHeader: ({ params }) => `Delete ${params.username}`,
+    danger: true,
+    confirmText: "Delete user",
+    // The admin would lock themselves out.
+    available: (user) => user.username !== currentUsername.value,
   },
 ];
 
@@ -189,6 +197,7 @@ const userColumns: Column<TRow>[] = [
   {
     key: "username",
     title: "Username",
+    sortable: true,
     iconResolver: (row: TRow) => (row.admin ? PhFillCrownSimple : undefined),
     iconTitleResolver: (row: TRow) => (row.admin ? "Admin user" : undefined),
     iconClassResolver: (row: TRow) => (row.admin ? "crown-icon" : ""),
@@ -196,24 +205,28 @@ const userColumns: Column<TRow>[] = [
   {
     key: "sessionCount",
     title: "Sessions",
+    sortable: true,
   },
   {
     key: "actions",
     title: "Actions",
     actions: userActions as unknown as Action<TRow>[],
+    actionsLabel: (row: TRow) => `Actions for ${row.username}`,
   },
 ];
 
 const logoutAllUsers = (): void => {
   const { fetchUsers } = useUserStore();
   openModal({
-    header: "Logout All Users",
+    header: "Log out all users",
+    danger: true,
+    confirmText: "Log out all",
     content: [
       ...convertArrayOfStringsToContent(["Do you want to log out all users?"]),
       {
         input: {
           type: "checkbox",
-          label: "Logout from all nodes in the cluster",
+          label: "Log out on all nodes in the cluster",
           key: "cluster",
           value: true,
         },
@@ -228,7 +241,7 @@ const logoutAllUsers = (): void => {
       addNotification({
         type: "success",
         title: "All Users Logged Out",
-        message: `All users have been logged out successfully${cluster ? " from all nodes in the cluster" : ""}.`,
+        message: `All users have been logged out successfully${cluster ? " on all nodes in the cluster" : ""}.`,
       });
       await fetchUsers().catch(() => {});
       return true;

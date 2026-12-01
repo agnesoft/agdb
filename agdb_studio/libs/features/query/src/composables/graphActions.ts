@@ -1,4 +1,5 @@
 import { errorMessage } from "@agdb-studio/api/src/apiError";
+import { useEventListener } from "@vueuse/core";
 import type { DbKeyValue } from "@agnesoft/agdb_api";
 import {
   computed,
@@ -79,7 +80,8 @@ export const createGraphActions = (
   const queryStore = useQueryStore();
   const { exec, execMut } = useDbExec();
   const { openModal } = useModal();
-  const { query, graphData, elementsById } = useGraphData(queryId);
+  const { query, graphData, elementsById, hiddenNodeCount } =
+    useGraphData(queryId);
 
   const selectedId = ref<number>();
   const panelMode = ref<PanelMode>("view");
@@ -199,9 +201,13 @@ export const createGraphActions = (
     unsavedEdits.value = value;
   };
 
+  /** Whether the open details form has edits that would be lost. */
+  const hasUnsavedEdits = (): boolean =>
+    unsavedEdits.value && panelMode.value === "edit";
+
   /** Keeps unsaved edits open (with a hint) instead of discarding them. */
   const keepUnsavedEdits = (): boolean => {
-    if (!unsavedEdits.value || panelMode.value !== "edit") return false;
+    if (!hasUnsavedEdits()) return false;
     addNotification({
       type: "warning",
       title: "Unsaved changes",
@@ -594,6 +600,8 @@ export const createGraphActions = (
     }
     openModal({
       header: `Delete ${labelOf(element)}`,
+      danger: true,
+      confirmText: "Delete",
       content: convertArrayOfStringsToContent(lines, {
         emphasizedWords: ["delete"],
       }),
@@ -663,6 +671,7 @@ export const createGraphActions = (
     if (from === undefined) return;
     openModal({
       header: "Add edge",
+      confirmText: "Add edge",
       content: convertArrayOfStringsToContent([
         `Create an edge from node ${from} to node ${target.id}?`,
         "You can add values to the edge after it is created.",
@@ -743,6 +752,7 @@ export const createGraphActions = (
 
   return {
     graphData,
+    hiddenNodeCount,
     elementsById,
     selectedId,
     selectedElement,
@@ -788,6 +798,7 @@ export const createGraphActions = (
     closeMenu,
     closePanel,
     setUnsavedEdits,
+    hasUnsavedEdits,
     cancelAddEdge,
     dismiss,
     viewElement,
@@ -818,6 +829,10 @@ export const provideGraphActions = (
 ): GraphActions => {
   const actions = createGraphActions(queryId, options);
   provide(GRAPH_ACTIONS_KEY, actions);
+  // Reloading or closing the page would lose the details form's edits.
+  useEventListener(window, "beforeunload", (event: BeforeUnloadEvent) => {
+    if (actions.hasUnsavedEdits()) event.preventDefault();
+  });
   return actions;
 };
 

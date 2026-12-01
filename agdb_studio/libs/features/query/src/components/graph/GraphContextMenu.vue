@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { nextTick, onMounted, onUnmounted, ref } from "vue";
 import AgdbMenu from "@agdb-studio/common/src/components/menu/AgdbMenu.vue";
 import type { Action } from "@agdb-studio/common/src/composables/content/types";
 import type { PaletteSlot } from "../../utils/graphColorRules";
@@ -30,14 +30,19 @@ const pickColor = (slot: PaletteSlot | undefined) => {
 
 const menuRef = ref<HTMLElement>();
 
-/** Approximate menu size used to keep the menu inside the viewport. */
+/** Size assumed until the menu is measured. */
 const MENU_WIDTH = 200;
 const MENU_HEIGHT = 240;
 
-const position = computed(() => ({
-  left: `${Math.max(0, Math.min(props.x, window.innerWidth - MENU_WIDTH))}px`,
-  top: `${Math.max(0, Math.min(props.y, window.innerHeight - MENU_HEIGHT))}px`,
-}));
+/** Keeps the menu inside the viewport, using its measured size once shown. */
+const place = (width: number, height: number) => ({
+  left: `${Math.max(0, Math.min(props.x, window.innerWidth - width))}px`,
+  top: `${Math.max(0, Math.min(props.y, window.innerHeight - height))}px`,
+});
+const position = ref(place(MENU_WIDTH, MENU_HEIGHT));
+
+/** Where focus was, to return there when the menu closes. */
+let returnFocus: Element | null = null;
 
 const onPointerDown = (event: Event) => {
   const inside =
@@ -53,14 +58,25 @@ const onKeydown = (event: KeyboardEvent) => {
   }
 };
 
-onMounted(() => {
+onMounted(async () => {
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKeydown);
+  returnFocus = document.activeElement;
+  await nextTick();
+  const rect = menuRef.value?.getBoundingClientRect();
+  if (rect?.width && rect.height) {
+    position.value = place(rect.width, rect.height);
+  }
+  // Keyboard users land on the first choice.
+  menuRef.value?.querySelector<HTMLElement>("[role^=menuitem]")?.focus();
 });
 
 onUnmounted(() => {
   document.removeEventListener("pointerdown", onPointerDown, true);
   document.removeEventListener("keydown", onKeydown);
+  if (returnFocus instanceof HTMLElement && returnFocus.isConnected) {
+    returnFocus.focus();
+  }
 });
 </script>
 
@@ -69,13 +85,12 @@ onUnmounted(() => {
     <div
       ref="menuRef"
       class="graph-context-menu"
-      role="menu"
       :style="position"
       data-testid="graph-context-menu"
       @contextmenu.prevent
     >
       <div v-if="props.title" class="menu-title">{{ props.title }}</div>
-      <AgdbMenu :actions="props.actions" />
+      <AgdbMenu :actions="props.actions" :label="props.title || 'Actions'" />
       <div
         v-if="props.palette?.length"
         class="menu-colors"

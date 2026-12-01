@@ -33,7 +33,7 @@ export const buildSessionContent = (
           ? {
               rowActions: [
                 {
-                  label: "Logout",
+                  label: "Log out",
                   icon: CiLogout,
                   className: "session-logout",
                   onClick: onLogout,

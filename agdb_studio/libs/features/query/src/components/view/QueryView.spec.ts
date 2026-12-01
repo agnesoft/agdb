@@ -98,6 +98,9 @@ describe("QueryView", () => {
     const vm = wrapper.vm as unknown as { queryId: string };
     expect(vm.queryId).toBe("query-a-b-c-d-e");
     expect(queryStore.getQuery("query-a-b-c-d-e")).toBeDefined();
+    // The entry is freed with the view.
+    wrapper.unmount();
+    expect(queryStore.getQuery("query-a-b-c-d-e")).toBeUndefined();
   });
 
   it("works on a given query entry and passes the tabs to the builder", async () => {
@@ -112,5 +115,8 @@ describe("QueryView", () => {
     expect(
       wrapper.findComponent({ name: "QueryBuilderTabs" }).props("tabs"),
     ).toEqual(["exec", "context"]);
+    // The caller's entry is kept.
+    wrapper.unmount();
+    expect(queryStore.getQuery("given")).toBeDefined();
   });
 });

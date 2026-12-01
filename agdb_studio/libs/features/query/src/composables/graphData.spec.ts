@@ -3,7 +3,7 @@ vi.mock("@agnesoft/agdb_api", async (importOriginal) => {
   return await importOriginal<typeof import("@agnesoft/agdb_api")>();
 });
 import { ref } from "vue";
-import { useGraphData } from "./graphData";
+import { MAX_GRAPH_NODES, useGraphData } from "./graphData";
 import { useQueryStore } from "./queryStore";
 
 const store = useQueryStore();
@@ -100,5 +100,26 @@ describe("useGraphData", () => {
     expect(graphData.value.nodes).toHaveLength(0);
     store.setQueryResults("q1", "exec", [{ result: 1, elements: [node(7)] }]);
     expect(graphData.value.nodes.map((n) => n.id)).toEqual([7]);
+  });
+
+  it("draws at most MAX_GRAPH_NODES nodes, query nodes first", () => {
+    const nodes = Array.from({ length: MAX_GRAPH_NODES + 2 }, (_, i) =>
+      node(i + 1),
+    );
+    store.setQueryResults("q1", "exec", [
+      {
+        result: nodes.length + 1,
+        elements: [...nodes, edge(-1, 1, MAX_GRAPH_NODES + 2)],
+      },
+    ]);
+    const { graphData, hiddenNodeCount, elementsById } = useGraphData(
+      ref("q1"),
+    );
+    expect(hiddenNodeCount.value).toBe(2);
+    expect(graphData.value.nodes).toHaveLength(MAX_GRAPH_NODES);
+    expect(graphData.value.nodes[0]?.id).toBe(1);
+    // A link to a left-out node is not drawn, but stays known.
+    expect(graphData.value.links).toEqual([]);
+    expect(elementsById.value.has(-1)).toBe(true);
   });
 });

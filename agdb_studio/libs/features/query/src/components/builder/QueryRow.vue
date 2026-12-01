@@ -52,6 +52,8 @@ const emit = defineEmits<{
   (e: "drag-start"): void;
   (e: "move", toIndex: number): void;
   (e: "select", event: MouseEvent): void;
+  /** Shift+arrow on the row number: extend the selection up or down. */
+  (e: "extend-selection", offset: number): void;
   (e: "copy-selection"): void;
   (e: "remove-selection"): void;
 }>();
@@ -185,6 +187,25 @@ const onPaste = (event: ClipboardEvent): void => {
   insertRows(copied);
 };
 
+/** Backspace in the empty input removes the last step. */
+const removeLastStep = (): void => {
+  const last = steps.value[steps.value.length - 1];
+  /* v8 ignore if -- @preserve */
+  if (!queryId?.value || !last) return;
+  queryStore.deleteQueryStep(queryId.value, tab?.value ?? "exec", last.id);
+};
+
+const focusInput = (): void => {
+  void nextTick(() => stepInput.value?.focus());
+};
+
+const onIndexKeydown = (event: KeyboardEvent): void => {
+  const offset = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+  if (!offset || !event.shiftKey) return;
+  event.preventDefault();
+  emit("extend-selection", offset);
+};
+
 const addStep = (stepType: QueryType) => {
   /* v8 ignore if -- @preserve */
   if (!queryId?.value) return;
@@ -224,8 +245,11 @@ const addStep = (stepType: QueryType) => {
       :aria-pressed="!!selected"
       :title="`${
         resultIndex === undefined ? 'Empty queries are skipped' : 'Result index'
-      }. Click to select, Ctrl+click to add, Shift+click for a range`"
+      }. Click to select, Ctrl+click to add, Shift+click or Shift+arrows for a range`"
+      :aria-label="`Select query ${index + 1}`"
+      aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown"
       @click="emit('select', $event)"
+      @keydown="onIndexKeydown"
     >
       {{ resultIndex }}
     </button>
@@ -242,12 +266,13 @@ const addStep = (stepType: QueryType) => {
     <div class="row-steps" @click.self="stepInput?.focus()">
       <div v-for="step in steps" :key="step.id" class="query-step-wrapper">
         <span class="separator">.</span>
-        <QueryStep :step="step" />
+        <QueryStep :step="step" @done="focusInput" />
       </div>
       <QueryStepInput
         ref="stepInput"
         :prev-step="steps.length > 0 ? steps[steps.length - 1] : undefined"
         @confirm-step="addStep"
+        @remove-last-step="removeLastStep"
       />
       <!-- Right after the query (and anything being typed) so it reads as acting on it. -->
       <button

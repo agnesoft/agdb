@@ -132,7 +132,7 @@ const onBackdropClick = () => {
   align-items: center;
   justify-content: center;
   // Light: the chart behind shows each edit.
-  background-color: rgb(0 0 0 / 25%);
+  background-color: var(--overlay-color-soft);
 }
 .dialog {
   display: flex;
@@ -143,7 +143,7 @@ const onBackdropClick = () => {
   border: 1px solid var(--color-border);
   border-radius: 5px;
   background-color: var(--color-background-soft);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 35%);
+  box-shadow: 0 4px 16px var(--shadow-color);
 }
 .head {
   display: flex;

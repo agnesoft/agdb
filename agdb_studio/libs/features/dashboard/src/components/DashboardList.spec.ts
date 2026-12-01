@@ -119,11 +119,27 @@ describe("DashboardList", () => {
     expect(sections(wrapper).map((s) => s.title)).toEqual(["My dashboards"]);
   });
 
-  it("shows an empty state, also when loading fails", async () => {
-    store.fetchDashboards.mockRejectedValueOnce(new Error("offline"));
+  it("shows an empty state", async () => {
     const wrapper = await mountList();
     expect(wrapper.find('[data-testid="dashboards-empty"]').text()).toContain(
       "pin a query",
+    );
+  });
+
+  it("tells when loading fails, not that there are none, and retries", async () => {
+    store.fetchDashboards.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = await mountList();
+    expect(wrapper.find('[data-testid="dashboards-empty"]').exists()).toBe(
+      false,
+    );
+    expect(wrapper.find('[data-testid="load-error"]').text()).toContain(
+      "Could not load the dashboards.",
+    );
+    await wrapper.find('[data-testid="load-retry"]').trigger("click");
+    await flushPromises();
+    expect(store.fetchDashboards).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-testid="dashboards-empty"]').exists()).toBe(
+      true,
     );
   });
 

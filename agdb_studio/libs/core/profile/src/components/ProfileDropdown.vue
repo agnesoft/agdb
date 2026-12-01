@@ -8,7 +8,10 @@ const { username } = useAccount();
 </script>
 
 <template>
-  <AgdbDropdown data-testid="profile-dropdown">
+  <AgdbDropdown
+    data-testid="profile-dropdown"
+    :label="`Account menu for ${username}`"
+  >
     <template #trigger>
       <div class="user-dropdown-trigger button">
         <ClUser02 />

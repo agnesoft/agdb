@@ -66,6 +66,14 @@ const updateField = (
   commitArgs(updated);
 };
 
+/** Fields have no names, so they are labelled by position. */
+const fieldLabel = (entryIndex: number, fieldIndex: number) => {
+  const parts = [`${props.step.type} argument`];
+  if (props.arguments.repeatable) parts.push(`entry ${entryIndex + 1}`);
+  if (props.arguments.fields.length > 1) parts.push(`part ${fieldIndex + 1}`);
+  return parts.join(", ");
+};
+
 const addEntry = () => commitArgs([...entries.value, makeEmptyEntry()]);
 
 const removeEntry = (index: number) =>
@@ -97,6 +105,7 @@ const removeEntry = (index: number) =>
           :options="field.options"
           :model-value="entry[fieldIndex]!.selectedOption"
           :shortcuts="OPTION_SHORTCUT_MAP"
+          :label="`${fieldLabel(entryIndex, fieldIndex)} type`"
           @update:model-value="
             updateField(entryIndex, fieldIndex, {
               selectedOption: $event,
@@ -109,6 +118,7 @@ const removeEntry = (index: number) =>
             OPTION_TYPE_MAP[entry[fieldIndex]!.selectedOption ?? ''] != null
           "
           class="arg-input"
+          :aria-label="`${fieldLabel(entryIndex, fieldIndex)} value`"
           :value="entry[fieldIndex]!.value ?? ''"
           placeholder="value"
           @input="
@@ -123,6 +133,7 @@ const removeEntry = (index: number) =>
         type="button"
         class="button button-danger arg-remove-entry"
         title="Remove entry"
+        :aria-label="`Remove entry ${entryIndex + 1}`"
         @click="removeEntry(entryIndex)"
       >
         −
@@ -133,6 +144,7 @@ const removeEntry = (index: number) =>
       type="button"
       class="button button-secondary arg-add-entry"
       title="Add entry"
+      aria-label="Add entry"
       @click="addEntry"
     >
       +

@@ -163,4 +163,32 @@ describe("Modal", () => {
     setInputValue(KEY_MODAL, "test", "test");
     expect(getInputValue(KEY_MODAL, "test")).toBe("test");
   });
+
+  describe("askConfirm", () => {
+    const { askConfirm, handleConfirm, modalIsVisible } = useModal();
+
+    it("resolves true when confirmed", async () => {
+      const answer = askConfirm({ header: "Discard?", danger: true });
+      expect(modalIsVisible.value).toBe(true);
+      await handleConfirm();
+      await expect(answer).resolves.toBe(true);
+      expect(modalIsVisible.value).toBe(false);
+    });
+
+    it("resolves false when cancelled", async () => {
+      const answer = askConfirm({ header: "Discard?" });
+      closeModal();
+      await expect(answer).resolves.toBe(false);
+    });
+
+    it("resolves false when another modal replaces it", async () => {
+      const answer = askConfirm({ header: "Discard?" });
+      const onClose = vi.fn();
+      openModal({ header: "Other", onClose });
+      await expect(answer).resolves.toBe(false);
+      closeModal();
+      closeModal();
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+  });
 });

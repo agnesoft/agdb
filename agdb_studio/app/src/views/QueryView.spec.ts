@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import QueryView from "./QueryView.vue";
 import { mount } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { nextTick, reactive } from "vue";
 
 const { useRoute } = vi.hoisted(() => ({ useRoute: vi.fn() }));
 
@@ -84,5 +84,21 @@ describe("QueryView", () => {
       params: { owner: "o", db: "d" },
     });
     expect(mount(QueryView, {}).find(".pin").exists()).toBe(false);
+  });
+  it("follows the route when only the database changes", async () => {
+    const route = reactive({ params: { owner: "a", db: "one" } });
+    useRoute.mockReturnValueOnce(route);
+    const wrapper = mount(QueryView, {});
+    expect(wrapper.find("h1").text()).toBe("Database a/one query");
+
+    route.params = { owner: "a", db: "two" };
+    await nextTick();
+    expect(wrapper.find("h1").text()).toBe("Database a/two query");
+  });
+
+  it("treats missing params as empty", () => {
+    useRoute.mockReturnValueOnce({ params: {} });
+    const wrapper = mount(QueryView, {});
+    expect(wrapper.find("h1").text()).toBe("Database / query");
   });
 });

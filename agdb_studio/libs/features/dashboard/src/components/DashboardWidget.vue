@@ -10,11 +10,11 @@ import {
   AkChevronRightSmall,
   AkChevronUpSmall,
   AkMoreHorizontalFill,
-  ClCloseMd,
   LuMaximize2,
   LuMinimize2,
   LuPencil,
   MdRefresh,
+  LuTrash2,
 } from "@kalimahapps/vue-icons";
 import SpinnerIcon from "@agdb-studio/design/src/components/icons/SpinnerIcon.vue";
 import { isPrinted } from "@agdb-studio/common/src/composables/print/print";
@@ -135,6 +135,7 @@ const showDb = computed(() => title.value !== dbName.value);
     class="dashboard-widget"
     :class="{ maximized, narrow }"
     :style="maximized ? undefined : gridStyle"
+    :data-cols="size.cols"
     :data-testid="`widget-${widget.id}`"
   >
     <header>
@@ -249,7 +250,7 @@ const showDb = computed(() => title.value !== dbName.value);
               data-testid="widget-remove"
               @click="fromMenu('remove')"
             >
-              <ClCloseMd /> Remove
+              <LuTrash2 /> Remove
             </button>
           </div>
         </div>

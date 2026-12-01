@@ -7,6 +7,7 @@ import { adminMode } from "../composables/dashboardStore";
 import { useQueryStore } from "@agdb-studio/query/src/composables/queryStore";
 import { useDbStore } from "@agdb-studio/db/src/composables/dbStore";
 import { WIDGET_TABS, type Widget } from "../types";
+import type { Query } from "@agdb-studio/query/src/composables/types";
 import {
   REFRESH_CHOICES,
   formatRefresh,
@@ -15,9 +16,11 @@ import {
 import {
   hasUnfinishedRow,
   seedQuery,
+  sameWidget,
   widgetFromQuery,
 } from "../utils/widgetRows";
 import { errorMessage, runEntryRows } from "../composables/widgetQuery";
+import useModal from "@agdb-studio/common/src/composables/modal/modal";
 
 const props = defineProps<{
   widget: Widget;
@@ -160,10 +163,8 @@ const hint = computed<{ text: string; error?: boolean } | undefined>(() => {
   return undefined;
 });
 
-const done = () => {
-  const query = entry.value;
-  /* v8 ignore next -- @preserve: the entry lives as long as the editor */
-  if (!query || !canSave.value) return;
+/** The widget as it is edited now. */
+const edited = (query: Query): Widget => {
   const base: Widget = {
     ...props.widget,
     title: title.value.trim() || "Untitled",
@@ -172,7 +173,50 @@ const done = () => {
   };
   delete base.refreshSeconds;
   if (refresh.value) base.refreshSeconds = refresh.value;
-  emit("done", widgetFromQuery(base, query));
+  return widgetFromQuery(base, query);
+};
+
+const done = () => {
+  const query = entry.value;
+  /* v8 ignore next -- @preserve: the entry lives as long as the editor */
+  if (!query || !canSave.value) return;
+  emit("done", edited(query));
+};
+
+/**
+ * The widget as the editor opened it, taken once the query view has set up
+ * its entry, so only the user's edits count as changes.
+ */
+let opened: Widget | undefined;
+onMounted(() => {
+  /* v8 ignore next -- @preserve: the entry lives as long as the editor */
+  if (entry.value) opened = edited(entry.value);
+});
+
+const { askConfirm } = useModal();
+
+/** The widget differs from how the editor opened it. */
+const hasChanges = (): boolean => {
+  const query = entry.value;
+  return !!query && !!opened && !sameWidget(opened, edited(query));
+};
+defineExpose({ hasChanges });
+
+/** Closes the editor, asking first when that would lose edits. */
+const cancel = async () => {
+  if (
+    !hasChanges() ||
+    (await askConfirm({
+      header: "Discard widget changes?",
+      content: [
+        { paragraph: [{ text: "The changes to this widget are not saved." }] },
+      ],
+      danger: true,
+      confirmText: "Discard changes",
+    }))
+  ) {
+    emit("cancel");
+  }
 };
 </script>
 
@@ -183,10 +227,10 @@ const done = () => {
     aria-modal="true"
     :aria-label="header ?? 'Edit widget'"
     data-testid="widget-editor"
-    @keydown.esc.self="emit('cancel')"
+    @keydown.esc.self="cancel"
   >
     <!-- Esc in the query view closes its own hints and menus, not the editor. -->
-    <header @keydown.esc="emit('cancel')">
+    <header @keydown.esc="cancel">
       <div class="top">
         <h2>{{ header ?? "Edit widget" }}</h2>
         <div class="buttons">
@@ -194,7 +238,7 @@ const done = () => {
             type="button"
             class="button button-transparent"
             data-testid="widget-editor-cancel"
-            @click="emit('cancel')"
+            @click="cancel"
           >
             Cancel
           </button>
@@ -314,7 +358,6 @@ header {
       border-color: var(--color-border-hover);
     }
     &:focus {
-      outline: none;
       border-color: var(--color-border-hover);
     }
   }

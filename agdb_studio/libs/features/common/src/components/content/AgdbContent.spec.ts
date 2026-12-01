@@ -165,9 +165,17 @@ describe("AgdbContent", () => {
         contentKey: testContentKey,
       },
     });
+    const input = wrapper.find("input");
+    expect(input.attributes("aria-invalid")).toBeUndefined();
+    expect(input.attributes("required")).toBeDefined();
     checkInputsRules(testContentKey);
     await wrapper.vm.$nextTick();
     expect(wrapper.text()).toContain("required");
+    // The error is announced and read with the field.
+    const error = wrapper.find(".error-message");
+    expect(error.attributes("role")).toBe("alert");
+    expect(input.attributes("aria-invalid")).toBe("true");
+    expect(input.attributes("aria-describedby")).toBe(error.attributes("id"));
   });
 
   it("renders a checkbox input with correct checked state", () => {

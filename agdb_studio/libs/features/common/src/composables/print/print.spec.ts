@@ -4,6 +4,7 @@ import {
   PRINT_TARGET_ATTRIBUTE,
   PRINT_THEME_CLASS,
   onPrepareForPrint,
+  isPagePrinting,
   isPrinted,
   printElement,
   setupPrintTheme,
@@ -168,10 +169,13 @@ describe("print", () => {
   it("uses the print colours for the browser's own print", () => {
     const stop = setupPrintTheme();
 
+    expect(isPagePrinting()).toBe(false);
     window.dispatchEvent(new Event("beforeprint"));
     expect(classes().contains(PRINT_THEME_CLASS)).toBe(true);
+    expect(isPagePrinting()).toBe(true);
     window.dispatchEvent(new Event("afterprint"));
     expect(classes().contains(PRINT_THEME_CLASS)).toBe(false);
+    expect(isPagePrinting()).toBe(false);
 
     stop();
     window.dispatchEvent(new Event("beforeprint"));

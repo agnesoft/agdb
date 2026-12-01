@@ -172,8 +172,19 @@ describe("DashboardUsers", () => {
     await wrapper.findAll(".username")[0]!.trigger("click");
     expect(modalIsVisible.value).toBe(false);
     await wrapper.findAll(".username")[1]!.trigger("click");
-    expect(modal.content[1]!.input!.value).toBe("ann");
-    expect(modal.content[2]!.input!.value).toBe("read");
+    expect(modal.header).toBe("Change role");
+    // The name is fixed: only the role can change.
+    expect(modal.content.some((c) => c.input?.key === "username")).toBe(false);
+    expect(modal.content[1]!.input!.value).toBe("read");
+
+    setInputValue(KEY_MODAL, "role", "write");
+    await handleConfirm();
+    await flushPromises();
+    expect(client.value.dashboard_user_add).toHaveBeenCalledWith({
+      ...key,
+      username: "ann",
+      db_role: "write",
+    });
   });
 
   it("removes a user", async () => {

@@ -3,7 +3,8 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { ref, type Ref } from "vue";
 import type { DashboardSummary } from "@agnesoft/agdb_api";
 
-const { store } = vi.hoisted(() => ({
+const { store, addNotification } = vi.hoisted(() => ({
+  addNotification: vi.fn(),
   store: {
     home: undefined as unknown as import("vue").Ref<unknown>,
     setHome: vi.fn(),
@@ -12,6 +13,9 @@ const { store } = vi.hoisted(() => ({
     leaveDashboard: vi.fn(),
     setPublic: vi.fn(),
   },
+}));
+vi.mock("@agdb-studio/notification/src/composables/notificationStore", () => ({
+  addNotification,
 }));
 vi.mock("../composables/dashboardStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../composables/dashboardStore")>()),
@@ -129,12 +133,20 @@ describe("DashboardTable", () => {
     await handleConfirm();
     await flushPromises();
     expect(store.renameDashboard).toHaveBeenCalledWith(ops, "sales");
+    expect(addNotification).toHaveBeenLastCalledWith({
+      type: "success",
+      title: "Dashboard renamed",
+      message: "ops is now sales.",
+    });
 
     await own!.find('[data-testid="dashboard-remove"]').trigger("click");
     expect(modal.header).toBe("Delete dashboard");
     await handleConfirm();
     await flushPromises();
     expect(store.removeDashboard).toHaveBeenCalledWith(ops);
+    expect(addNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Dashboard deleted" }),
+    );
   });
 
   it("treats a missing name input as empty", async () => {
@@ -155,6 +167,12 @@ describe("DashboardTable", () => {
     await handleConfirm();
     await flushPromises();
     expect(store.leaveDashboard).toHaveBeenCalledWith(shared);
+    expect(addNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: "Dashboard left",
+        message: "ann/sales is no longer shared with you.",
+      }),
+    );
   });
 
   it("toggles the home dashboard", async () => {
@@ -220,6 +238,9 @@ describe("DashboardTable", () => {
     await handleConfirm();
     await flushPromises();
     expect(store.setPublic).toHaveBeenLastCalledWith(ops, true);
+    expect(addNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Dashboard public" }),
+    );
 
     await toggle(pub).trigger("click");
     expect(modal.header).toBe("Make dashboard private");
@@ -228,6 +249,9 @@ describe("DashboardTable", () => {
     expect(store.setPublic).toHaveBeenLastCalledWith(
       { owner: "me", name: "kpi" },
       false,
+    );
+    expect(addNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Dashboard private" }),
     );
   });
 

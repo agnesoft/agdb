@@ -1116,9 +1116,9 @@ describe("graphActions", () => {
     expect(actions.graphData.value).toEqual({ nodes: [], links: [] });
   });
 
-  it("provides actions to descendants", async () => {
+  it("provides actions to descendants, and warns before unloading edits", async () => {
     setupQuery();
-    let provided: unknown;
+    let provided: ReturnType<typeof provideGraphActions> | undefined;
     let injected: unknown;
     const Child = () => {
       injected = useGraphActions();
@@ -1130,8 +1130,24 @@ describe("graphActions", () => {
         return () => h(Child);
       },
     });
-    mount(Parent);
+    const wrapper = mount(Parent);
     await nextTick();
     expect(injected).toBe(provided);
+
+    const unload = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    provided!.viewElement(graphNode(1));
+    provided!.setUnsavedEdits(true);
+    // Edits count only while the form is open.
+    expect(unload()).toBe(false);
+    provided!.editElement(graphNode(1));
+    provided!.setUnsavedEdits(true);
+    expect(unload()).toBe(true);
+    provided!.setUnsavedEdits(false);
+    expect(unload()).toBe(false);
+    wrapper.unmount();
   });
 });

@@ -21,7 +21,14 @@ test.describe("Database Table", () => {
     await ui.element(testIds.DB_TABLE).isVisible();
   });
 
-  test("should display database table with correct data", async ({ ui }) => {
+  test("should display database table with correct data", async ({
+    ui,
+    page,
+  }) => {
+    // Dates are shown in the browser's locale.
+    const backupDate = await page.evaluate(() =>
+      new Date(1754213481 * 1000).toLocaleString(),
+    );
     const rows = ui.locator(testIds.TABLE_ROW);
     await expect(rows).toHaveCount(3);
 
@@ -45,10 +52,29 @@ test.describe("Database Table", () => {
       ).toHaveText("2,568");
       await expect(
         row.getByTestId(dynamicIds.tableCell("backup") as string),
-      ).toHaveText(
-        ["N/A", new Date(1754213481 * 1000).toUTCString(), "N/A"][i] ?? "",
-      );
+      ).toHaveText(["N/A", backupDate, "N/A"][i] ?? "");
     }
+  });
+
+  test("sorts by a column from its header", async ({ ui, page }) => {
+    const names = ui
+      .locator(testIds.TABLE_ROW)
+      .getByTestId(dynamicIds.tableCell("db") as string);
+    const header = page.getByRole("columnheader", { name: "Name" });
+    const sort = header.getByRole("button", { name: "Name" });
+    await expect(header).toHaveAttribute("aria-sort", "none");
+
+    await sort.click();
+    await expect(header).toHaveAttribute("aria-sort", "ascending");
+    await expect(names).toHaveText(["orders", "products", "users"]);
+
+    await sort.press("Enter");
+    await expect(header).toHaveAttribute("aria-sort", "descending");
+    await expect(names).toHaveText(["users", "products", "orders"]);
+
+    await sort.click();
+    await expect(header).toHaveAttribute("aria-sort", "none");
+    await expect(names).toHaveText(["users", "orders", "products"]);
   });
 
   test("should handle empty database list", async ({ ui, page }) => {

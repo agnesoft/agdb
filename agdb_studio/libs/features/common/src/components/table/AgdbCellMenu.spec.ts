@@ -127,6 +127,61 @@ describe("AgdbCellMenu", () => {
     expect(dropdown.isVisible()).toBe(false);
     expect(fetchData).toHaveBeenCalledOnce();
   });
+  it("offers only the available actions, the dangerous ones last", async () => {
+    const wrapper = mount(AgdbCellMenu, {
+      props: {
+        actions: [
+          { key: "delete", label: "Delete", action: vi.fn(), danger: true },
+          {
+            key: "clear",
+            label: "Clear",
+            actions: [{ key: "all", label: "All", danger: true }],
+          },
+          { key: "audit", label: "Audit", action: vi.fn() },
+          {
+            key: "rename",
+            label: "Rename",
+            action: vi.fn(),
+            available: (row: TRow) => row.owner === "me",
+          },
+          {
+            key: "copy",
+            label: "Copy",
+            action: vi.fn(),
+            available: () => true,
+          },
+        ],
+      },
+      global: {
+        provide: {
+          [INJECT_KEY_ROW]: { value: { owner: "ann" } },
+          [INJECT_KEY_TABLE_NAME]: "databases",
+        },
+      },
+    });
+    await wrapper.find(".trigger").trigger("click");
+    const items = wrapper
+      .findComponent(DropdownContent)
+      .findAll(".agdb-menu > .menu-item");
+    expect(items.map((item) => item.attributes("data-key"))).toEqual([
+      "audit",
+      "copy",
+      "delete",
+      "clear",
+    ]);
+    expect(items.map((item) => item.classes("danger"))).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect(items.map((item) => item.classes("danger-start"))).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ]);
+  });
   it("should open the modal on click when confirmation is required", async () => {
     const deleteAction = vi.fn();
     const question = "Are you sure you want to delete this database?";

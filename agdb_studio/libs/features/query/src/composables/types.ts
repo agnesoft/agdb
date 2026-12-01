@@ -109,6 +109,8 @@ export type GraphElement = GraphNode | GraphLink;
 
 export type Query = {
   isRunning: boolean;
+  /** Why the last run failed; cleared when the next run starts. */
+  error?: string;
   lastRun?: Date;
   lastExecutedTab?: "exec" | "exec_mut";
   /**

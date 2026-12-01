@@ -3,7 +3,9 @@ vi.mock("@agnesoft/agdb_api", async (importOriginal) => {
   return await importOriginal<typeof import("@agnesoft/agdb_api")>();
 });
 import { mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 import ResultsTable from "./ResultsTable.vue";
+import { setupPrintTheme } from "@agdb-studio/common/src/composables/print/print";
 
 const s = (value: string) => ({ String: value });
 
@@ -90,16 +92,35 @@ describe("ResultsTable", () => {
     const wrapper = mount(ResultsTable, {
       props: { results: [{ result: 1, elements: [element] }] },
     });
-    await wrapper
+    // A pointer click has a position (and a click count, detail).
+    const pointer = (type: string, clientX: number, clientY: number) =>
+      new MouseEvent(type, { bubbles: true, detail: 1, clientX, clientY });
+    wrapper
       .find("[data-testid=results-row-menu]")
-      .trigger("click", { clientX: 3, clientY: 4 });
-    await wrapper
+      .element.dispatchEvent(pointer("click", 3, 4));
+    wrapper
       .find("[data-testid=results-table-row]")
-      .trigger("contextmenu", { clientX: 5, clientY: 6 });
+      .element.dispatchEvent(pointer("contextmenu", 5, 6));
     expect(wrapper.emitted("menu")).toEqual([
       [element, 3, 4],
       [element, 5, 6],
     ]);
+  });
+
+  it("opens the menu below its button when pressed with a key", async () => {
+    const element = { id: 1, from: 0, to: 0, values: [] };
+    const wrapper = mount(ResultsTable, {
+      props: { results: [{ result: 1, elements: [element] }] },
+    });
+    const button = wrapper.find("[data-testid=results-row-menu]");
+    expect(button.attributes("aria-label")).toBe("Actions for element 1");
+    vi.spyOn(button.element, "getBoundingClientRect").mockReturnValue({
+      left: 10,
+      bottom: 30,
+    } as DOMRect);
+    // A key press clicks with no pointer position (detail 0).
+    await button.trigger("click");
+    expect(wrapper.emitted("menu")).toEqual([[element, 10, 30]]);
   });
 
   it("shows an empty state", () => {
@@ -138,5 +159,57 @@ describe("ResultsTable deduplication and aliases", () => {
       ["⋮", "1", "alice", "#0, #1", "A", "admin"],
       ["⋮", "2", "", "#1", "B", ""],
     ]);
+  });
+
+  it("pages through big results", async () => {
+    const many = (count: number) => [
+      {
+        result: count,
+        elements: Array.from({ length: count }, (_, i) => ({
+          id: i + 1,
+          from: 0,
+          to: 0,
+          values: [],
+        })),
+      },
+    ];
+    const wrapper = mount(ResultsTable, { props: { results: many(250) } });
+    const rows = () => wrapper.findAll("[data-testid=results-table-row]");
+    const firstId = () => rows()[0]?.find(".id").text();
+    const prev = () => wrapper.find("[data-testid=results-prev]");
+    const next = () => wrapper.find("[data-testid=results-next]");
+    const label = () => wrapper.find("[data-testid=results-page]").text();
+
+    expect(rows()).toHaveLength(100);
+    expect(label()).toBe("Rows 1–100 of 250");
+    expect(prev().attributes("disabled")).toBeDefined();
+
+    await next().trigger("click");
+    await next().trigger("click");
+    expect(rows()).toHaveLength(50);
+    expect(firstId()).toBe("201");
+    expect(label()).toBe("Rows 201–250 of 250");
+    expect(next().attributes("disabled")).toBeDefined();
+
+    await prev().trigger("click");
+    expect(firstId()).toBe("101");
+
+    // New results start on the first page.
+    await wrapper.setProps({ results: many(120) });
+    await nextTick();
+    expect(firstId()).toBe("1");
+
+    // A printout has every row.
+    const stopPrint = setupPrintTheme();
+    window.dispatchEvent(new Event("beforeprint"));
+    await nextTick();
+    expect(rows()).toHaveLength(120);
+    window.dispatchEvent(new Event("afterprint"));
+    stopPrint();
+    await nextTick();
+    expect(rows()).toHaveLength(100);
+
+    await wrapper.setProps({ results: many(20) });
+    expect(wrapper.find("[data-testid=results-pager]").exists()).toBe(false);
   });
 });

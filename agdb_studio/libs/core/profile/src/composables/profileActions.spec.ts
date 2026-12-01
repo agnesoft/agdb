@@ -1,24 +1,29 @@
 import { vi, describe, it, beforeEach, expect } from "vitest";
 import type {
   ActionProps,
+  Content,
   Input,
 } from "@agdb-studio/common/src/composables/content/types";
 import { useContentInputs } from "@agdb-studio/common/src/composables/content/inputs";
 import { KEY_MODAL } from "@agdb-studio/common/src/composables/modal/constants";
+import { flushPromises } from "@vue/test-utils";
 
 const {
   isAdmin,
   isAdminView,
   pushMock,
   openModal,
+  modal,
   sessions,
   fetchUserStatus,
   logoutSession,
 } = vi.hoisted(() => {
+  const modal = { header: "" };
   return {
     isAdmin: { value: true },
     isAdminView: { value: false },
     pushMock: vi.fn(),
+    modal,
     openModal: vi.fn(),
     fetchUserStatus: vi.fn().mockResolvedValue(undefined),
     logoutSession: vi.fn().mockResolvedValue(undefined),
@@ -50,10 +55,12 @@ vi.mock("./admin", () => {
   };
 });
 
+const loggedIn = vi.hoisted(() => ({ value: true }));
 vi.mock("@agdb-studio/auth/src/auth", () => {
   return {
     useAuth: vi.fn().mockReturnValue({
       logoutSession,
+      isLoggedIn: loggedIn,
     }),
   };
 });
@@ -68,7 +75,7 @@ vi.mock("@agdb-studio/auth/src/account", () => {
 });
 
 vi.mock("@agdb-studio/common/src/composables/modal/modal", () => ({
-  default: () => ({ openModal }),
+  default: () => ({ openModal, modal }),
 }));
 
 vi.mock("@agdb-studio/router/src/router", () => {
@@ -86,7 +93,9 @@ const {
   SESSIONS_KEY,
   CHANGE_PASSWORD_KEY,
   LOGOUT_KEY,
+  THEME_KEY,
 } = await import("./profileActions");
+const { useTheme } = await import("./theme");
 
 describe("profileActions.ts", () => {
   beforeEach(() => {
@@ -96,7 +105,7 @@ describe("profileActions.ts", () => {
     isAdmin.value = true;
     isAdminView.value = false;
     const { actions } = useUserActions();
-    expect(actions.value.length).toBe(4);
+    expect(actions.value.length).toBe(5);
     expect(actions.value.some((action) => action.key === ADMIN_VIEW_KEY)).toBe(
       true,
     );
@@ -118,7 +127,7 @@ describe("profileActions.ts", () => {
     isAdmin.value = true;
     isAdminView.value = true;
     const { actions } = useUserActions();
-    expect(actions.value.length).toBe(4);
+    expect(actions.value.length).toBe(5);
     expect(actions.value.some((action) => action.key === ADMIN_VIEW_KEY)).toBe(
       false,
     );
@@ -140,7 +149,7 @@ describe("profileActions.ts", () => {
     isAdmin.value = false;
     isAdminView.value = false;
     const { actions } = useUserActions();
-    expect(actions.value.length).toBe(3);
+    expect(actions.value.length).toBe(4);
     expect(actions.value.some((action) => action.key === ADMIN_VIEW_KEY)).toBe(
       false,
     );
@@ -178,12 +187,17 @@ describe("profileActions.ts", () => {
     expect(pushMock).toHaveBeenCalledWith({ name: "admin" });
   });
 
-  it("opens sessions modal with session table and row actions", async () => {
+  it("opens sessions modal at once, then refreshes it", async () => {
+    let refreshed!: () => void;
+    fetchUserStatus.mockReturnValueOnce(
+      new Promise<void>((r) => (refreshed = r)),
+    );
     const { actions } = useUserActions();
-    await actions.value
+    actions.value
       .find((action) => action.key === SESSIONS_KEY)
       ?.action?.({} as ActionProps<undefined>);
-    expect(fetchUserStatus).toHaveBeenCalled();
+    // Not waiting for the request.
+    expect(openModal).toHaveBeenCalledTimes(1);
     expect(openModal).toHaveBeenCalledWith(
       expect.objectContaining({
         header: "Active Sessions",
@@ -195,33 +209,91 @@ describe("profileActions.ts", () => {
     expect(content[0]?.table?.headers).toEqual(["Agent", "Created", "Expires"]);
     expect(content[0]?.table?.rows).toHaveLength(2);
     expect(content[0]?.table?.rowActions).toHaveLength(1);
-    expect(content[0]?.table?.rowActions[0]?.label).toBe("Logout");
-  });
+    expect(content[0]?.table?.rowActions[0]?.label).toBe("Log out");
 
-  it("logs out a session from sessions modal and refreshes", async () => {
-    const { actions } = useUserActions();
-    await actions.value
-      .find((action) => action.key === SESSIONS_KEY)
-      ?.action?.({} as ActionProps<undefined>);
-    const content = openModal.mock.calls[0]?.[0]?.content;
-    const onLogout = content[0]?.table?.rowActions[0]?.onClick;
-    await onLogout?.(1);
-    expect(logoutSession).toHaveBeenCalledWith(true, "s2");
-    expect(fetchUserStatus).toHaveBeenCalledTimes(2);
+    refreshed();
+    await flushPromises();
     expect(openModal).toHaveBeenCalledTimes(2);
   });
 
-  it("handles fetchUserStatus failure in sessions modal row logout", async () => {
+  it("does not reopen sessions closed before the refresh", async () => {
+    let refreshed!: () => void;
+    fetchUserStatus.mockReturnValueOnce(
+      new Promise<void>((r) => (refreshed = r)),
+    );
     const { actions } = useUserActions();
-    await actions.value
+    actions.value
       .find((action) => action.key === SESSIONS_KEY)
       ?.action?.({} as ActionProps<undefined>);
+    modal.header = "";
+    refreshed();
+    await flushPromises();
+    expect(openModal).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a failed refresh of the sessions", async () => {
     fetchUserStatus.mockRejectedValueOnce(new Error("fail"));
-    const content = openModal.mock.calls[0]?.[0]?.content;
-    const onLogout = content[0]?.table?.rowActions[0]?.onClick;
-    await onLogout?.(0);
+    const { actions } = useUserActions();
+    actions.value
+      .find((action) => action.key === SESSIONS_KEY)
+      ?.action?.({} as ActionProps<undefined>);
+    await flushPromises();
+    expect(openModal).toHaveBeenCalledTimes(1);
+  });
+
+  let lastSessionsModal: { content: Content[] } | undefined;
+  beforeEach(() => {
+    lastSessionsModal = undefined;
+    openModal.mockImplementation((props) => {
+      modal.header = props.header;
+      if (props.header === "Active Sessions") {
+        lastSessionsModal = props as unknown as { content: Content[] };
+      }
+    });
+  });
+
+  /** Opens the sessions list and clicks Log out on `row`: returns the confirmation. */
+  const openRowLogout = async (row: number) => {
+    const { actions } = useUserActions();
+    actions.value
+      .find((action) => action.key === SESSIONS_KEY)
+      ?.action?.({} as ActionProps<undefined>);
+    await flushPromises();
+    openModal.mockClear();
+    lastSessionsModal?.content[0]?.table?.rowActions?.[0]?.onClick(row);
+    return openModal.mock.calls[0]?.[0];
+  };
+
+  it("asks before logging out a session, then goes back to the list", async () => {
+    const confirm = await openRowLogout(1);
+    expect(confirm.header).toBe("Log out session");
+    expect(logoutSession).not.toHaveBeenCalled();
+
+    const keepOpen = await confirm.onConfirm();
+    expect(logoutSession).toHaveBeenCalledWith(true, "s2");
+    expect(fetchUserStatus).toHaveBeenCalled();
+    // The list replaced the confirmation: it must stay open.
+    expect(keepOpen).toBe(false);
+    expect(modal.header).toBe("Active Sessions");
+  });
+
+  it("closes instead of showing the list when this browser's session ended", async () => {
+    const confirm = await openRowLogout(0);
+    openModal.mockClear();
+    logoutSession.mockImplementationOnce(async () => {
+      loggedIn.value = false;
+    });
+    expect(await confirm.onConfirm()).toBe(true);
+    expect(openModal).not.toHaveBeenCalled();
+    loggedIn.value = true;
+  });
+
+  it("goes back to the list even when refreshing the sessions fails", async () => {
+    const confirm = await openRowLogout(0);
+    fetchUserStatus.mockRejectedValueOnce(new Error("fail"));
+    await confirm.onConfirm();
     expect(logoutSession).toHaveBeenCalledWith(true, "s1");
-    expect(openModal).toHaveBeenCalledTimes(2);
+    expect(modal.header).toBe("Active Sessions");
   });
 
   it("ignores out-of-range index in sessions modal row logout", async () => {
@@ -273,12 +345,13 @@ describe("profileActions.ts", () => {
       ];
     });
 
-    it("fetches user status and shows session selector when multiple sessions", async () => {
+    it("shows the session selector at once when there are several sessions", async () => {
       const { actions } = useUserActions();
       await actions.value
         .find((action) => action.key === LOGOUT_KEY)
         ?.action?.({} as ActionProps<undefined>);
-      expect(fetchUserStatus).toHaveBeenCalled();
+      // Opened from the loaded sessions, without waiting for the refresh.
+      expect(openModal).toHaveBeenCalledTimes(1);
       const content = openModal.mock.calls[0]?.[0]?.content;
       const selectContent = content?.find(
         (c: { input?: { key: string } }) => c.input?.key === "session",
@@ -290,6 +363,55 @@ describe("profileActions.ts", () => {
       expect(selectContent?.input?.options[2]?.label).toBe("Other sessions");
       expect(selectContent?.input?.options[3]?.label).toContain("browser");
       expect(selectContent?.input?.options[4]?.label).toContain("cli");
+    });
+
+    it("refreshes the open dialog when the sessions changed meanwhile", async () => {
+      openModal.mockImplementation((props) => {
+        modal.header = props.header;
+      });
+      const refresh = (change: () => void) => {
+        let refreshed!: () => void;
+        fetchUserStatus.mockReturnValueOnce(
+          new Promise<void>((resolve) => (refreshed = resolve)),
+        );
+        actions.value
+          .find((action) => action.key === LOGOUT_KEY)
+          ?.action?.({} as ActionProps<undefined>);
+        change();
+        refreshed();
+        return flushPromises();
+      };
+      const { actions } = useUserActions();
+      // Unchanged: kept, so a choice already made stays.
+      await refresh(() => {});
+      expect(openModal).toHaveBeenCalledTimes(1);
+      // Closed meanwhile: not opened again.
+      await refresh(() => {
+        sessions.value = [...sessions.value.slice(0, 1)];
+        modal.header = "";
+      });
+      expect(openModal).toHaveBeenCalledTimes(2);
+      await refresh(() => {
+        sessions.value = [
+          ...sessions.value,
+          { agent: "cli", created: 1200, expires_at: 2200, session: "s3" },
+        ];
+      });
+      expect(openModal).toHaveBeenCalledTimes(4);
+      const select = openModal.mock.calls[3]?.[0]?.content?.find(
+        (c: { input?: { key: string } }) => c.input?.key === "session",
+      );
+      expect(select?.input?.options).toHaveLength(5);
+    });
+
+    it("keeps the dialog when refreshing the sessions fails", async () => {
+      fetchUserStatus.mockRejectedValueOnce(new Error("fail"));
+      const { actions } = useUserActions();
+      actions.value
+        .find((action) => action.key === LOGOUT_KEY)
+        ?.action?.({} as ActionProps<undefined>);
+      await flushPromises();
+      expect(openModal).toHaveBeenCalledTimes(1);
     });
 
     it("omits session selector when single session", async () => {
@@ -406,5 +528,20 @@ describe("profileActions.ts", () => {
       expect(logoutSession).toHaveBeenCalledWith(false, "s2");
       expect(result).toBe(true);
     });
+  });
+
+  it("chooses the theme, with the current one checked", () => {
+    const { actions } = useUserActions();
+    const choices = () =>
+      actions.value.find((action) => action.key === THEME_KEY)?.actions ?? [];
+    expect(choices().map((c) => [c.label, c.checked])).toEqual([
+      ["System", true],
+      ["Light", false],
+      ["Dark", false],
+    ]);
+    choices()[2]?.action?.({ event: new Event("click"), params: undefined });
+    expect(useTheme().preference.value).toBe("dark");
+    expect(choices().map((c) => c.checked)).toEqual([false, false, true]);
+    useTheme().setThemePreference("system");
   });
 });

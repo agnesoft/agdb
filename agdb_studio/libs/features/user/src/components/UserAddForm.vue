@@ -31,28 +31,46 @@ const add = async () => {
 <template>
   <div class="user-add-form">
     <h2>Add User</h2>
-    <form id="user-add-form" @submit.prevent="add">
+    <form id="user-add-form" :aria-busy="loading" @submit.prevent="add">
       <div class="form-group">
-        <label for="username">Username</label>
+        <label for="user-add-username">Username</label>
         <input
-          id="username"
+          id="user-add-username"
           v-model="username"
           type="text"
           required
+          minlength="3"
+          autocomplete="off"
+          aria-describedby="user-add-username-hint"
           data-testid="username-input"
         />
+        <small id="user-add-username-hint" class="hint">
+          At least 3 characters.
+        </small>
       </div>
       <div class="form-group">
-        <label for="password">Password</label>
+        <label for="user-add-password">Password</label>
+        <!-- A new user's password: the browser must not fill in the admin's. -->
         <input
-          id="password"
+          id="user-add-password"
           v-model="password"
           type="password"
           required
+          minlength="8"
+          autocomplete="new-password"
+          aria-describedby="user-add-password-hint"
           data-testid="password-input"
         />
+        <small id="user-add-password-hint" class="hint">
+          At least 8 characters.
+        </small>
       </div>
-      <button type="submit" class="button" data-testid="add-user-button">
+      <button
+        type="submit"
+        class="button"
+        :disabled="loading"
+        data-testid="add-user-button"
+      >
         Add User
       </button>
     </form>
@@ -71,5 +89,8 @@ const add = async () => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+}
+.hint {
+  color: var(--color-text-muted);
 }
 </style>

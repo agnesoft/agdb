@@ -6,29 +6,23 @@ import {
 } from "../utils/graphStyle";
 
 /**
- * Colours from the CSS theme, kept up to date with the OS colour scheme and
- * the print colours (a class on the document while it prints).
+ * Colours from the CSS theme, kept up to date with the theme (`data-theme`
+ * on the document) and the print colours (a class while it prints).
  */
 const useThemeColors = <T>(pick: (theme: GraphTheme) => T) => {
   const colors = shallowRef<T>(pick(GRAPH_THEME_FALLBACK));
   const read = () => {
     colors.value = pick(readGraphTheme(document.documentElement));
   };
-  let query: MediaQueryList | undefined;
-  const themeClass = new MutationObserver(read);
+  const themeChange = new MutationObserver(read);
   onMounted(() => {
     read();
-    query = window.matchMedia?.("(prefers-color-scheme: dark)");
-    query?.addEventListener?.("change", read);
-    themeClass.observe(document.documentElement, {
+    themeChange.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme"],
     });
   });
-  onUnmounted(() => {
-    query?.removeEventListener?.("change", read);
-    themeClass.disconnect();
-  });
+  onUnmounted(() => themeChange.disconnect());
   return colors;
 };
 

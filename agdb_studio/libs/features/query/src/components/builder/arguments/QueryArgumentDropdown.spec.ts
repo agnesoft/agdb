@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { mount } from "@vue/test-utils";
+import { describe, it, expect, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
 import QueryArgumentDropdown from "./QueryArgumentDropdown.vue";
 
 const VALUE_TYPE_SHORTCUTS: Record<string, string> = {
@@ -213,6 +213,163 @@ describe("QueryArgumentDropdown", () => {
       const options = wrapper.findAll(".arg-option");
       // "custom" has no shortcut, falls back to option name
       expect(options[1]?.find(".arg-option-shortcut").text()).toBe("custom");
+    });
+  });
+
+  describe("keyboard", () => {
+    const OPTIONS = ["asc", "desc", "default"];
+    const mountAttached = (modelValue = "desc") =>
+      mount(QueryArgumentDropdown, {
+        props: { options: OPTIONS, modelValue, label: "order" },
+        attachTo: document.body,
+      });
+    const focusedText = () =>
+      (document.activeElement as HTMLElement).textContent;
+
+    it("names the trigger and the list by the label", async () => {
+      const wrapper = mountAttached();
+      const trigger = wrapper.find(".arg-select-trigger");
+      expect(trigger.attributes("aria-label")).toBe("order: desc");
+      await trigger.trigger("click");
+      expect(wrapper.find("[role=listbox]").attributes("aria-label")).toBe(
+        "order",
+      );
+      wrapper.unmount();
+    });
+
+    it("has no label without one", () => {
+      const wrapper = mount(QueryArgumentDropdown, {
+        props: { options: OPTIONS },
+      });
+      expect(
+        wrapper.find(".arg-select-trigger").attributes("aria-label"),
+      ).toBeUndefined();
+    });
+
+    it("opens with arrows on the selected, first or last option", async () => {
+      const wrapper = mountAttached();
+      const trigger = wrapper.find(".arg-select-trigger");
+      await trigger.trigger("keydown", { key: "ArrowDown" });
+      await flushPromises();
+      expect(focusedText()).toBe("desc");
+
+      // Arrow keys on the trigger do nothing more while open.
+      await trigger.trigger("keydown", { key: "ArrowDown" });
+      await trigger.trigger("click");
+      expect(wrapper.find(".arg-options").exists()).toBe(false);
+
+      await trigger.trigger("keydown", { key: "ArrowUp" });
+      await flushPromises();
+      expect(focusedText()).toBe("default");
+      await trigger.trigger("click");
+
+      await wrapper.setProps({ modelValue: "" });
+      await trigger.trigger("keydown", { key: "Enter" });
+      expect(wrapper.find(".arg-options").exists()).toBe(false);
+      await trigger.trigger("click");
+      await flushPromises();
+      expect(focusedText()).toBe("asc");
+      wrapper.unmount();
+    });
+
+    it("moves between options and wraps around", async () => {
+      const wrapper = mountAttached("asc");
+      await wrapper.find(".arg-select-trigger").trigger("click");
+      await flushPromises();
+      const list = wrapper.find("[role=listbox]");
+      await list.trigger("keydown", { key: "ArrowDown" });
+      expect(focusedText()).toBe("desc");
+      await list.trigger("keydown", { key: "End" });
+      expect(focusedText()).toBe("default");
+      await list.trigger("keydown", { key: "ArrowDown" });
+      expect(focusedText()).toBe("asc");
+      await list.trigger("keydown", { key: "ArrowUp" });
+      expect(focusedText()).toBe("default");
+      await list.trigger("keydown", { key: "Home" });
+      expect(focusedText()).toBe("asc");
+      wrapper.unmount();
+    });
+
+    it("jumps to options by their first letter", async () => {
+      const wrapper = mountAttached("asc");
+      await wrapper.find(".arg-select-trigger").trigger("click");
+      await flushPromises();
+      const list = wrapper.find("[role=listbox]");
+      await list.trigger("keydown", { key: "d" });
+      expect(focusedText()).toBe("desc");
+      await list.trigger("keydown", { key: "D" });
+      expect(focusedText()).toBe("default");
+      await list.trigger("keydown", { key: "z" });
+      await list.trigger("keydown", { key: " " });
+      expect(focusedText()).toBe("default");
+      wrapper.unmount();
+    });
+
+    it("matches shortcuts too", async () => {
+      const wrapper = mount(QueryArgumentDropdown, {
+        props: {
+          options: VALUE_TYPE_OPTIONS,
+          modelValue: "string",
+          shortcuts: VALUE_TYPE_SHORTCUTS,
+        },
+        attachTo: document.body,
+      });
+      await wrapper.find(".arg-select-trigger").trigger("click");
+      await flushPromises();
+      await wrapper.find("[role=listbox]").trigger("keydown", { key: "i" });
+      expect(focusedText()).toContain("signed");
+      wrapper.unmount();
+    });
+
+    it("closes with Escape back on the trigger, without closing the editor", async () => {
+      const outer = vi.fn();
+      const wrapper = mountAttached();
+      wrapper.element.parentElement!.addEventListener("keydown", outer);
+      await wrapper.find(".arg-select-trigger").trigger("click");
+      await flushPromises();
+      await wrapper
+        .find("[role=listbox]")
+        .trigger("keydown", { key: "Escape" });
+      expect(wrapper.find(".arg-options").exists()).toBe(false);
+      expect(document.activeElement).toBe(
+        wrapper.find(".arg-select-trigger").element,
+      );
+      expect(outer).not.toHaveBeenCalled();
+
+      // Closed: Escape is left to the editor.
+      await wrapper.find(".arg-select-trigger").trigger("keydown", {
+        key: "Escape",
+      });
+      expect(outer).toHaveBeenCalledOnce();
+      wrapper.element.parentElement!.removeEventListener("keydown", outer);
+      wrapper.unmount();
+    });
+
+    it("closes on Tab and returns focus after picking", async () => {
+      const wrapper = mountAttached();
+      await wrapper.find(".arg-select-trigger").trigger("click");
+      await flushPromises();
+      await wrapper.find("[role=listbox]").trigger("keydown", { key: "Tab" });
+      expect(wrapper.find(".arg-options").exists()).toBe(false);
+
+      await wrapper.find(".arg-select-trigger").trigger("click");
+      await wrapper.findAll(".arg-option")[0]!.trigger("click");
+      expect(document.activeElement).toBe(
+        wrapper.find(".arg-select-trigger").element,
+      );
+      wrapper.unmount();
+    });
+
+    it("ignores keys with no options", async () => {
+      const wrapper = mount(QueryArgumentDropdown, {
+        props: { options: [] },
+        attachTo: document.body,
+      });
+      await wrapper.find(".arg-select-trigger").trigger("click");
+      await flushPromises();
+      await wrapper.find("[role=listbox]").trigger("keydown", { key: "End" });
+      expect(wrapper.find(".arg-options").exists()).toBe(true);
+      wrapper.unmount();
     });
   });
 });

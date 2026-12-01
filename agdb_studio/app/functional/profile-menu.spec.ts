@@ -14,6 +14,44 @@ import {
 import { CLUSTER_USER_LOGOUT_API, LOGOUT_API } from "./api-paths";
 
 test.describe("Profile Menu", () => {
+  test("switches the theme and keeps it after a reload", async ({
+    ui,
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await mockLogin(page);
+    await mockDatabaseListApi(page);
+    await gotoDbPage(page);
+    await ui.element(testIds.DB_TABLE).isVisible();
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-theme", "light");
+    const background = () =>
+      page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    const light = await background();
+
+    await ui.click(testIds.PROFILE_DROPDOWN);
+    await page.getByRole("menuitem", { name: "Theme" }).click();
+    const system = page.getByRole("menuitemradio", { name: "System" });
+    await expect(system).toHaveAttribute("aria-checked", "true");
+    await page.getByRole("menuitemradio", { name: "Dark" }).click();
+    await expect(html).toHaveAttribute("data-theme", "dark");
+    // The colours change with a transition.
+    await expect.poll(background).not.toBe(light);
+
+    await page.reload();
+    await ui.element(testIds.DB_TABLE).isVisible();
+    await expect(html).toHaveAttribute("data-theme", "dark");
+
+    // Back to the system theme, chosen with the keyboard.
+    await ui.click(testIds.PROFILE_DROPDOWN);
+    const theme = page.getByRole("menuitem", { name: "Theme" });
+    await theme.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(system).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(html).toHaveAttribute("data-theme", "light");
+  });
+
   test("opens profile dropdown on click", async ({ ui, page }) => {
     await mockLogin(page);
     await mockDatabaseListApi(page);
@@ -25,7 +63,7 @@ test.describe("Profile Menu", () => {
     await expect(page.getByTestId("menu-item-logout")).toBeVisible();
   });
 
-  test("shows Change password and Logout for non-admin user", async ({
+  test("shows Change password and Log out for non-admin user", async ({
     ui,
     page,
   }) => {
@@ -202,13 +240,13 @@ test.describe("Profile Menu", () => {
 
     const modal = page.locator(".modal");
     await expect(modal).toBeVisible();
-    await expect(modal.locator(".modal-header h3")).toHaveText("Logout");
-    await expect(modal).toContainText("Are you sure you want to logout?");
+    await expect(modal.locator(".modal-header h3")).toHaveText("Log out");
+    await expect(modal).toContainText("Are you sure you want to log out?");
 
     // Cluster checkbox should be present
     const checkbox = modal.locator('input[type="checkbox"]');
     await expect(checkbox).toBeVisible();
-    await expect(modal).toContainText("Logout from all nodes in the cluster");
+    await expect(modal).toContainText("Log out on all nodes in the cluster");
   });
 
   test("logout: no session selector when single session", async ({

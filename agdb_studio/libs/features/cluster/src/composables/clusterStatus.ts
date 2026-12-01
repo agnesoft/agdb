@@ -25,6 +25,8 @@ const LOGIN_STATUS_POLL_INTERVAL = 60000; // 60 seconds
 
 const servers = ref<ClusterStatus[]>([]);
 const isLoading = ref(true);
+/** Whether the last status fetch failed (and the server list is unknown). */
+const failed = ref(false);
 const lastUpdated = ref<Date | null>(null);
 const switchingServerAddress = ref<string | null>(null);
 const loggedInByServerAddress = ref<Record<string, boolean | null>>({});
@@ -92,6 +94,7 @@ export const useClusterStatus = () => {
       checkClient(client);
       const response = await client.value.cluster_status();
       servers.value = response[1];
+      failed.value = false;
 
       const token =
         client.value.token ?? localStorage.getItem(ACCESS_TOKEN) ?? "";
@@ -143,6 +146,7 @@ export const useClusterStatus = () => {
     } catch (error) {
       logger.error("Failed to fetch cluster status:", errorMessage(error));
       servers.value = [];
+      failed.value = true;
       loggedInByServerAddress.value = {};
     } finally {
       isLoading.value = false;
@@ -239,6 +243,7 @@ export const useClusterStatus = () => {
     servers: servers as Ref<ClusterStatus[]>,
     overallStatus,
     isLoading: isLoading as Ref<boolean>,
+    failed: failed as Ref<boolean>,
     lastUpdated: lastUpdated as Ref<Date | null>,
     switchingServerAddress: switchingServerAddress as Ref<string | null>,
     loggedInByServerAddress: loggedInByServerAddress as Ref<
@@ -259,6 +264,7 @@ export const useClusterStatus = () => {
 export const resetClusterStatusState = (): void => {
   servers.value = [];
   isLoading.value = true;
+  failed.value = false;
   lastUpdated.value = null;
   switchingServerAddress.value = null;
   loggedInByServerAddress.value = {};

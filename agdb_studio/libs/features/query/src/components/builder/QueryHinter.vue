@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { nextTick, ref, watch } from "vue";
 import type { QueryType } from "../../composables/types";
 
 type Hint = {
@@ -6,24 +7,51 @@ type Hint = {
   label: string;
 };
 
-defineProps<{
+const props = defineProps<{
   hints: Hint[];
   activeIndex?: number;
+  /** Id of the list, referenced by the input's `aria-controls`. */
+  listId: string;
 }>();
 defineEmits<{
   (e: "selectHint", hint: QueryType): void;
 }>();
+
+/** The id of option `index`, for the input's `aria-activedescendant`. */
+const optionId = (index: number) => `${props.listId}-option-${index}`;
+
+const listElement = ref<HTMLElement>();
+
+// The list scrolls: keep the option chosen with the arrow keys in view.
+watch(
+  () => props.activeIndex,
+  async (index) => {
+    await nextTick();
+    const option = listElement.value?.querySelector<HTMLElement>(
+      `#${CSS.escape(optionId(index ?? 0))}`,
+    );
+    option?.scrollIntoView?.({ block: "nearest" });
+  },
+);
 </script>
 
 <template>
-  <div class="query-hinter" role="listbox">
+  <div
+    :id="listId"
+    ref="listElement"
+    class="query-hinter"
+    role="listbox"
+    aria-label="Next query steps"
+  >
     <div
       v-for="(hint, index) in hints"
+      :id="optionId(index)"
       :key="hint.type"
       class="hinter-item"
       :class="{ active: index === activeIndex }"
       role="option"
       :aria-selected="index === activeIndex"
+      @mousedown.prevent
       @click.stop.prevent="$emit('selectHint', hint.type)"
     >
       {{ hint.label }}
@@ -38,7 +66,7 @@ defineEmits<{
   left: 0;
   background: var(--color-background-soft);
   border: 1px solid var(--color-border);
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 2px 4px var(--shadow-color);
   z-index: 10;
   max-height: 20rem;
   overflow-y: auto;

@@ -1,14 +1,15 @@
 <script lang="ts" setup>
+import { addNotification } from "@agdb-studio/notification/src/composables/notificationStore";
 import { ref } from "vue";
 import type { DashboardSummary } from "@agnesoft/agdb_api";
 import {
   BsGlobe,
   BsStar,
   BsStarFill,
-  ClCloseMd,
   LuLogOut,
   LuPencil,
   LuUsers,
+  LuTrash2,
 } from "@kalimahapps/vue-icons";
 import useModal from "@agdb-studio/common/src/composables/modal/modal";
 import { EMPHASIZED_CLASSNAME } from "@agdb-studio/common/src/composables/content/utils";
@@ -38,6 +39,10 @@ const admin = adminMode();
 
 const ROLE_LABELS = { admin: "Admin", write: "Read/Write", read: "Read only" };
 
+/** Confirms a finished change; the list alone may not show it (e.g. a delete). */
+const done = (title: string, message: string) =>
+  addNotification({ type: "success", title, message });
+
 const keyOf = (dashboard: DashboardSummary): DashboardKey => ({
   owner: dashboard.owner,
   name: dashboard.name,
@@ -46,9 +51,15 @@ const keyOf = (dashboard: DashboardSummary): DashboardKey => ({
 const rename = (key: DashboardKey) =>
   openModal({
     header: `Rename dashboard ${dashboardLabel(key)}`,
+    confirmText: "Rename",
     content: [dashboardNameInput(key.name)],
     onConfirm: async () => {
-      await store.renameDashboard(key, modalInputValue("name"));
+      const name = modalInputValue("name");
+      await store.renameDashboard(key, name);
+      done(
+        "Dashboard renamed",
+        `${dashboardLabel(key)} is now ${dashboardLabel({ ...key, name })}.`,
+      );
       return true;
     },
   });
@@ -56,6 +67,8 @@ const rename = (key: DashboardKey) =>
 const remove = (key: DashboardKey) =>
   openModal({
     header: "Delete dashboard",
+    danger: true,
+    confirmText: "Delete dashboard",
     content: [
       {
         paragraph: [
@@ -69,6 +82,7 @@ const remove = (key: DashboardKey) =>
     ],
     onConfirm: async () => {
       await store.removeDashboard(key);
+      done("Dashboard deleted", `${dashboardLabel(key)} was deleted.`);
       return true;
     },
   });
@@ -76,6 +90,8 @@ const remove = (key: DashboardKey) =>
 const leave = (key: DashboardKey) =>
   openModal({
     header: "Leave dashboard",
+    danger: true,
+    confirmText: "Leave dashboard",
     content: [
       {
         paragraph: [
@@ -87,6 +103,10 @@ const leave = (key: DashboardKey) =>
     ],
     onConfirm: async () => {
       await store.leaveDashboard(key);
+      done(
+        "Dashboard left",
+        `${dashboardLabel(key)} is no longer shared with you.`,
+      );
       return true;
     },
   });
@@ -96,6 +116,7 @@ const togglePublic = (dashboard: DashboardSummary) => {
   if (dashboard.public) {
     openModal({
       header: "Make dashboard private",
+      confirmText: "Make private",
       content: [
         {
           paragraph: [
@@ -109,12 +130,14 @@ const togglePublic = (dashboard: DashboardSummary) => {
       ],
       onConfirm: async () => {
         await store.setPublic(key, false);
+        done("Dashboard private", `${dashboardLabel(key)} is now private.`);
         return true;
       },
     });
   } else {
     openModal({
       header: "Make dashboard public",
+      confirmText: "Make public",
       content: [
         {
           paragraph: [
@@ -128,6 +151,7 @@ const togglePublic = (dashboard: DashboardSummary) => {
       ],
       onConfirm: async () => {
         await store.setPublic(key, true);
+        done("Dashboard public", `${dashboardLabel(key)} is now public.`);
         return true;
       },
     });
@@ -255,7 +279,7 @@ const formatDate = (seconds: number) =>
               data-testid="dashboard-remove"
               @click="remove(keyOf(dashboard))"
             >
-              <ClCloseMd />
+              <LuTrash2 />
             </button>
           </template>
           <template v-else>

@@ -66,7 +66,7 @@ const printArea = useTemplateRef<HTMLElement>("printArea");
           :print-target="printArea"
         />
       </div>
-      <AgdbTable :name="TABLE_KEY">
+      <AgdbTable :name="TABLE_KEY" label="Databases">
         <template #rowDetails="{ row }">
           <DbDetails :row="row" />
         </template>
@@ -82,7 +82,7 @@ const printArea = useTemplateRef<HTMLElement>("printArea");
   overflow: auto;
 }
 .db-table {
-  width: 1400px;
+  width: min(1400px, 100%);
   margin: 0 auto;
 }
 .table-tools {

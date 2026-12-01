@@ -3,8 +3,9 @@ import { PhDuotoneSpinnerBall } from "@kalimahapps/vue-icons";
 </script>
 
 <template>
-  <span class="spinner-icon">
-    <PhDuotoneSpinnerBall />
+  <!-- Announced as busy; callers can name what is loading. -->
+  <span class="spinner-icon" role="status" aria-label="Loading">
+    <PhDuotoneSpinnerBall aria-hidden="true" />
   </span>
 </template>
 

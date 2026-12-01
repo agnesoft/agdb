@@ -113,7 +113,7 @@ const pick = (name: RampName) => {
   background-color: var(--color-background-mute);
   border: 1px solid var(--color-border);
   border-radius: 0.3rem;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 4px 10px var(--shadow-color);
   .ramp {
     width: 3rem;
   }

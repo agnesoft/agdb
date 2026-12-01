@@ -45,6 +45,14 @@ const REPEATABLE_ARGS: QueryArguments = {
   repeatable: true,
 };
 
+const KV_ARGS_FOR_LABELS: QueryArguments = {
+  fields: [
+    { options: ["string", "signed"] },
+    { options: ["string", "signed"] },
+  ],
+  repeatable: true,
+};
+
 const SINGLE_ARGS: QueryArguments = {
   fields: [{ options: ["signed", "string"] }],
   repeatable: false,
@@ -95,6 +103,57 @@ describe("QueryArgument", () => {
     expect(
       wrapper.findAllComponents({ name: "QueryArgumentDropdown" }),
     ).toHaveLength(1);
+  });
+
+  it("labels every field, value and button by position", () => {
+    const step = makeStep({
+      type: "insert.values",
+      args: [
+        [
+          { selectedOption: "string", value: "k" },
+          { selectedOption: "signed", value: "1" },
+        ],
+        [
+          { selectedOption: "string", value: "k2" },
+          { selectedOption: "signed", value: "2" },
+        ],
+      ],
+    });
+    const wrapper = mount(QueryArgument, {
+      props: { arguments: KV_ARGS_FOR_LABELS, step },
+      global: globalProvide,
+    });
+    const labels = wrapper
+      .findAll(".arg-input")
+      .map((input) => input.attributes("aria-label"));
+    expect(labels).toEqual([
+      "insert.values argument, entry 1, part 1 value",
+      "insert.values argument, entry 1, part 2 value",
+      "insert.values argument, entry 2, part 1 value",
+      "insert.values argument, entry 2, part 2 value",
+    ]);
+    expect(wrapper.find(".arg-select-trigger").attributes("aria-label")).toBe(
+      "insert.values argument, entry 1, part 1 type: s",
+    );
+    expect(wrapper.find(".arg-remove-entry").attributes("aria-label")).toBe(
+      "Remove entry 1",
+    );
+    expect(wrapper.find(".arg-add-entry").attributes("aria-label")).toBe(
+      "Add entry",
+    );
+  });
+
+  it("labels a single field by the step only", () => {
+    const step = makeStep({
+      args: [[{ selectedOption: "signed", value: "1" }]],
+    });
+    const wrapper = mount(QueryArgument, {
+      props: { arguments: SINGLE_ARGS, step },
+      global: globalProvide,
+    });
+    expect(wrapper.find(".arg-input").attributes("aria-label")).toBe(
+      "search.from argument value",
+    );
   });
 
   it("renders an input when selected option takes a value", () => {

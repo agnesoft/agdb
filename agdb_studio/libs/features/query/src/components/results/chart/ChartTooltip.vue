@@ -74,7 +74,7 @@ const style = computed(() => {
   border: 1px solid var(--color-border-hover);
   border-radius: 0.375rem;
   background: var(--color-background);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 15%);
+  box-shadow: 0 2px 8px var(--shadow-color);
   font-size: 0.8rem;
   pointer-events: none;
   white-space: nowrap;

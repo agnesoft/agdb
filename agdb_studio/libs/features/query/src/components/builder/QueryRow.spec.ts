@@ -233,6 +233,45 @@ describe("QueryRow", () => {
     expect(children[inputIndex + 1]?.classList).toContain("remove-button");
   });
 
+  it("extends the selection with Shift+arrows on the index", async () => {
+    const wrapper = mountRow({ id: "r1", steps: [] }, { showIndex: true });
+    const index = wrapper.find("[data-testid=query-row-index]");
+    expect(index.attributes("aria-label")).toBeTruthy();
+    await index.trigger("keydown", { key: "ArrowDown", shiftKey: true });
+    await index.trigger("keydown", { key: "ArrowUp", shiftKey: true });
+    await index.trigger("keydown", { key: "ArrowDown" });
+    await index.trigger("keydown", { key: "Enter", shiftKey: true });
+    expect(wrapper.emitted("extend-selection")).toEqual([[1], [-1]]);
+  });
+
+  it("removes the last step when the input asks for it", async () => {
+    const query = queryStore.addQuery({ id: "q1" });
+    const row = query.value.rows.exec[0]!;
+    queryStore.addQueryStep("q1", "exec", row.id, { id: "a", type: "select" });
+    queryStore.addQueryStep("q1", "exec", row.id, {
+      id: "b",
+      type: "select.ids",
+    });
+    const wrapper = mountRow(query.value.rows.exec[0]!);
+    await wrapper
+      .findComponent({ name: "QueryStepInput" })
+      .vm.$emit("remove-last-step");
+    expect(query.value.rows.exec[0]?.steps.map((s) => s.id)).toEqual(["a"]);
+  });
+
+  it("returns focus to the input when a step is done", async () => {
+    const query = queryStore.addQuery({ id: "q1" });
+    const row = query.value.rows.exec[0]!;
+    queryStore.addQueryStep("q1", "exec", row.id, { id: "a", type: "select" });
+    const wrapper = mountRow(query.value.rows.exec[0]!, {
+      attachTo: document.body,
+    });
+    await wrapper.findComponent({ name: "QueryStep" }).vm.$emit("done");
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.find(".step-input").element);
+    wrapper.unmount();
+  });
+
   it("focuses the step input when the empty part of the row is clicked", async () => {
     queryStore.addQuery({ id: "q1" });
     const wrapper = mountRow(

@@ -14,7 +14,9 @@ allowBuilds:
   yarn: true
 
 catalog:
+  "@axe-core/playwright": ^4
   "@eslint/js": ^10.0.1
+  "@fontsource/red-hat-display": ^5
   "@kalimahapps/vue-icons": ^1
   "@playwright/test": ^1
   "@prettier/plugin-php": ^0.22

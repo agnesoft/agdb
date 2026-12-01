@@ -45,6 +45,13 @@ vi.mock("@agdb-studio/router/src/admin", () => {
   };
 });
 
+const { username } = vi.hoisted(() => ({
+  username: { value: "me" as string | undefined },
+}));
+vi.mock("@agdb-studio/auth/src/account", () => ({
+  useAccount: () => ({ username }),
+}));
+
 const { addInput, setInputValue, clearAllInputs } = useContentInputs();
 
 const { modalIsVisible, modal } = useModal();
@@ -220,12 +227,33 @@ describe("dbConfig", () => {
       expect(table).toBeDefined();
       expect(table?.headers).toEqual(["Timestamp", "User", "Query"]);
       expect(table?.rows).toHaveLength(2);
-      expect(table?.rows[0]?.[0]).toBe("Mon, 01 Jan 2024 00:00:00 GMT");
+      expect(table?.rows[0]?.[0]).toBe(
+        new Date(1704067200 * 1000).toLocaleString(),
+      );
       expect(table?.rows[0]?.[1]).toBe("test_user");
       expect(table?.rows[0]?.[2]).toContain("SelectValues");
-      expect(table?.rows[1]?.[0]).toBe("Tue, 02 Jan 2024 00:00:00 GMT");
+      expect(table?.rows[1]?.[0]).toBe(
+        new Date(1704153600 * 1000).toLocaleString(),
+      );
       expect(table?.rows[1]?.[1]).toBe("test_user2");
       expect(table?.rows[1]?.[2]).toContain("InsertNodes");
+    });
+
+    it("asks to type the name before deleting a database", () => {
+      const action = dbActions.find((action) => action.key === "delete");
+      expect(action?.danger).toBe(true);
+      expect(action?.confirmText).toBe("Delete database");
+      if (typeof action?.confirmation !== "function") {
+        throw new Error("Confirmation function not found");
+      }
+      const content = action.confirmation({
+        params: { db: "test_db", owner: "test_owner" },
+      } as ActionProps<ServerDatabase>);
+      const input = content.find((c) => c.input)?.input;
+      expect(input?.label).toBe("Type test_db to confirm");
+      const [rule] = input?.rules ?? [];
+      expect(rule?.("test_db")).toBeUndefined();
+      expect(rule?.("test")).toBe("The name does not match.");
     });
 
     it("should create correct inputs for copy action for user", () => {
@@ -292,6 +320,65 @@ describe("dbConfig", () => {
       expect(content).toHaveLength(3);
       expect(content[1]?.input?.key).toBe("new_db");
       expect(content[2]?.input?.key).toBe("new_owner");
+    });
+  });
+
+  describe("available", () => {
+    const offered = (db: Partial<ServerDatabase>) =>
+      dbActions
+        .filter(
+          (action) =>
+            !action.available ||
+            action.available({
+              db: "db",
+              owner: "me",
+              db_type: "memory",
+              role: "admin",
+              size: 0,
+              backup: 0,
+              ...db,
+            } as ServerDatabase),
+        )
+        .map((action) => action.key);
+
+    beforeEach(() => {
+      isAdminView.value = false;
+    });
+
+    it("offers the owner every action", () => {
+      expect(offered({})).toEqual(dbActions.map((action) => action.key));
+    });
+
+    it("offers a read user only what reading allows", () => {
+      expect(offered({ owner: "ann", role: "read" })).toEqual([
+        "audit",
+        "copy",
+      ]);
+    });
+
+    it("offers a write user optimizing too, and a db admin no owner actions", () => {
+      expect(offered({ owner: "ann", role: "write" })).toEqual([
+        "audit",
+        "copy",
+        "optimize",
+      ]);
+      expect(offered({ owner: "ann", role: "admin" })).toEqual([
+        "audit",
+        "backup",
+        "clear",
+        "convert",
+        "copy",
+        "optimize",
+        "restore",
+        "rollback",
+      ]);
+    });
+
+    it("offers the server admin everything in the admin view", () => {
+      isAdminView.value = true;
+      expect(offered({ owner: "ann", role: "read" })).toEqual(
+        dbActions.map((action) => action.key),
+      );
     });
   });
 

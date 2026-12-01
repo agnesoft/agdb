@@ -19,9 +19,9 @@ use crate::server_db::SERVER_DB_FILE;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_error::storage_error;
 use crate::server_state::ServerPlatform;
 use crate::wire;
-use agdb::DbId;
 use agdb::StableHash;
 use agplatform::Clock;
 #[cfg(feature = "tls")]
@@ -138,7 +138,8 @@ pub(crate) struct PeerState {
 pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) index: usize,
     pub(crate) nodes: Vec<ClusterNode<P>>,
-    pub(crate) raft: Arc<RwLock<Raft<P>>>,
+    pub(crate) raft: Arc<Mutex<Raft<P>>>,
+    pub(crate) storage: ClusterStorage<P>,
     pub(crate) responses: Option<RwLock<ClusterResponseReceiver>>,
     pub(crate) resync: Arc<AtomicBool>,
     pub(crate) snapshot_in_flight: Arc<AtomicUsize>,
@@ -147,28 +148,130 @@ pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) executed: watch::Receiver<Executed>,
     pub(crate) platform: Arc<P>,
     pub(crate) client: agplatform::reqwest::Client,
+    writer: UnboundedSender<WriteJob>,
+    append_gate: tokio::sync::Mutex<()>,
 }
 
 impl<P: ServerPlatform> ClusterImpl<P> {
+    // WHY: held only for in-memory steps, a std guard cannot be held across an await of a spawned task.
+    pub(crate) fn raft(&self) -> std::sync::MutexGuard<'_, Raft<P>> {
+        self.raft.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) async fn request(&self, request: &Request<ClusterAction>) -> Response {
+        // WHY: an append is validated against the stored log, the one before it must be stored first.
+        let _gate = if request.is_append() {
+            Some(self.append_gate.lock().await)
+        } else {
+            None
+        };
+
+        loop {
+            let (reply, sent) = {
+                let mut raft = self.raft();
+                let step = raft.request(request);
+                let awaited = step.writes.iter().any(raft::Write::awaited);
+                (
+                    step.reply,
+                    (self.send_writes(step.writes, awaited), awaited),
+                )
+            };
+            let failure = match sent {
+                (Ok(Some(receiver)), _) => {
+                    receiver.await.unwrap_or_else(|_| Some(writer_stopped()))
+                }
+                (Ok(None), _) => None,
+                (Err(e), awaited) => awaited.then_some(e),
+            };
+
+            match (reply, failure) {
+                (_, Some(e)) => return Response::commit_error(request, e),
+                (Some(reply), None) => return reply,
+                (None, None) => {}
+            }
+        }
+    }
+
+    pub(crate) async fn write(&self, writes: Vec<raft::Write<ClusterAction>>) -> ServerResult<()> {
+        {
+            // WHY: sent under the raft lock like the writes of the state machine, so the order is kept.
+            let _raft = self.raft();
+            self.send_writes(writes, false)?;
+        }
+        self.flush().await
+    }
+
+    pub(crate) async fn hold_writer(&self) -> ServerResult<WriterHold> {
+        let (resume, hold) = std::sync::mpsc::channel();
+        let (release, held) = tokio::sync::oneshot::channel();
+        {
+            let _raft = self.raft();
+            self.writer
+                .send(WriteJob {
+                    writes: vec![],
+                    release: Some(release),
+                    hold: Some(hold),
+                })
+                .map_err(|_| writer_stopped())?;
+        }
+        held.await.map_err(|_| writer_stopped())?;
+        Ok(WriterHold { _resume: resume })
+    }
+
+    pub(crate) async fn flush(&self) -> ServerResult<()> {
+        match self.send_writes(vec![], true)? {
+            Some(receiver) => receiver
+                .await
+                .map_err(|_| writer_stopped())?
+                .map_or(Ok(()), Err),
+            None => Ok(()),
+        }
+    }
+
+    // WHY: sent under the raft lock, the writer runs the writes in the order the state machine made them.
+    fn send_writes(
+        &self,
+        writes: Vec<raft::Write<ClusterAction>>,
+        awaited: bool,
+    ) -> ServerResult<Option<tokio::sync::oneshot::Receiver<Option<ServerError>>>> {
+        if writes.is_empty() && !awaited {
+            return Ok(None);
+        }
+
+        let (release, receiver) = if awaited {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            (Some(sender), Some(receiver))
+        } else {
+            (None, None)
+        };
+
+        if self
+            .writer
+            .send(WriteJob {
+                writes,
+                release,
+                hold: None,
+            })
+            .is_err()
+        {
+            crate::error!("[{}] The cluster log writer stopped", self.index);
+            return Err(writer_stopped());
+        }
+
+        Ok(receiver)
+    }
+
     pub(crate) async fn exec<T: Action + Into<ClusterAction>>(
         &self,
         action: T,
     ) -> ServerResult<(u64, ClusterActionResult)> {
         let (sender, receiver) =
             tokio::sync::oneshot::channel::<ServerResult<(u64, ClusterActionResult)>>();
-        let requests = self
-            .raft
-            .write()
-            .await
-            .append(action.into(), Some(sender))
-            .await?;
-
-        for request in requests {
-            self.nodes[request.target as usize]
-                .requests_sender
-                .send(request)?;
+        {
+            let mut raft = self.raft();
+            raft.append(action.into(), Some(sender))?;
+            self.send_writes(raft.take_writes(), false)?;
         }
-
         receiver.await?
     }
 }
@@ -519,7 +622,9 @@ pub(crate) async fn new<P: ServerPlatform>(
         in_flight_timeout: CLUSTER_REQUEST_TIMEOUT * 2,
     };
     let executed = storage.executed.subscribe();
-    let raft = Arc::new(RwLock::new(raft::Cluster::new(
+    let journal = storage.journal.clone();
+    let shared_storage = storage.clone();
+    let raft = Arc::new(Mutex::new(raft::Cluster::new(
         storage,
         settings,
         db_pool.platform.clock().clone(),
@@ -546,10 +651,22 @@ pub(crate) async fn new<P: ServerPlatform>(
         None
     };
 
+    let (writer, jobs) = tokio::sync::mpsc::unbounded_channel();
+    spawn_writer(
+        raft.clone(),
+        journal,
+        nodes
+            .iter()
+            .map(|node| node.requests_sender.clone())
+            .collect(),
+        jobs,
+    )?;
+
     Ok(Cluster::new(ClusterImpl {
         index,
         nodes,
         raft,
+        storage: shared_storage,
         responses,
         resync,
         snapshot_in_flight,
@@ -558,7 +675,47 @@ pub(crate) async fn new<P: ServerPlatform>(
         executed,
         platform: db_pool.platform.clone(),
         client,
+        writer,
+        append_gate: tokio::sync::Mutex::new(()),
     }))
+}
+
+fn writer_stopped() -> ServerError {
+    ServerError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the cluster log writer stopped",
+    )
+}
+
+async fn deliver<P: ServerPlatform, C: Clock>(
+    node: ClusterNode<P>,
+    request: Request<ClusterAction>,
+    clock: C,
+    index: usize,
+    node_index: usize,
+) {
+    match node.send(&request).await {
+        Ok(response) => {
+            node.record_peer_state(&response, clock.instant());
+            if let Err(e) = node.responses.send((request, response)) {
+                crate::warn!(
+                    "[{index}] Error sending response to cluster node '{node_index}': {e:?}"
+                );
+            }
+        }
+        Err(status)
+            if request.is_append() || request.is_heartbeat() || request.resync_dbs().is_some() =>
+        {
+            let result = if status == 413 {
+                raft::ResponseType::PayloadTooLarge
+            } else {
+                raft::ResponseType::Unreachable
+            };
+            let response = raft::Response::new(request.index, result);
+            let _ = node.responses.send((request, response));
+        }
+        Err(_) => {}
+    }
 }
 
 async fn start_cluster<P: ServerPlatform>(
@@ -576,33 +733,65 @@ async fn start_cluster<P: ServerPlatform>(
         let node = node.clone();
         let shutdown_signal = shutdown_signal.clone();
         let clock = cluster.platform.clock().clone();
+        let (ordered, mut ordered_requests) = tokio::sync::mpsc::unbounded_channel();
+        let ordered_node = node.clone();
+        let ordered_clock = clock.clone();
+        tokio::spawn(async move {
+            let mut pending = std::collections::VecDeque::<Request<ClusterAction>>::new();
+            let mut open = true;
+
+            loop {
+                let request = match pending.pop_front() {
+                    Some(request) => request,
+                    None if open => match ordered_requests.recv().await {
+                        Some(request) => request,
+                        None => break,
+                    },
+                    None => break,
+                };
+                let append = request.is_append();
+                let delivery = deliver(
+                    ordered_node.clone(),
+                    request,
+                    ordered_clock.clone(),
+                    index,
+                    node_index,
+                );
+                tokio::pin!(delivery);
+
+                loop {
+                    tokio::select! {
+                        () = &mut delivery => break,
+                        next = ordered_requests.recv(), if open => match next {
+                            Some(next) => {
+                                // WHY: raft sends the next append only once it gave up on this one, a hung connection must not hold it.
+                                let abandoned = append && next.is_append();
+                                pending.push_back(next);
+
+                                if abandoned {
+                                    break;
+                                }
+                            }
+                            None => open = false,
+                        },
+                    }
+                }
+            }
+        });
         tokio::spawn(async move {
             while !shutdown_signal.load(Ordering::Relaxed) {
                 if let Some(request) = node.requests_receiver.write().await.recv().await {
-                    match node.send(&request).await {
-                        Ok(response) => {
-                            node.record_peer_state(&response, clock.instant());
-                            match node.responses.send((request, response)) {
-                                Ok(_) => {}
-                                Err(e) => crate::warn!(
-                                    "[{index}] Error sending response to cluster node '{node_index}': {e:?}"
-                                ),
-                            }
-                        }
-                        Err(status)
-                            if request.is_append()
-                                || request.is_heartbeat()
-                                || request.resync_dbs().is_some() =>
-                        {
-                            let result = if status == 413 {
-                                raft::ResponseType::PayloadTooLarge
-                            } else {
-                                raft::ResponseType::Unreachable
-                            };
-                            let fail_response = raft::Response::new(request.index, result);
-                            let _ = node.responses.send((request, fail_response));
-                        }
-                        Err(_) => {}
+                    // WHY: a heartbeat queued behind a hung append would leave the follower without its leader.
+                    if request.is_heartbeat() {
+                        tokio::spawn(deliver(
+                            node.clone(),
+                            request,
+                            clock.clone(),
+                            index,
+                            node_index,
+                        ));
+                    } else if ordered.send(request).is_err() {
+                        break;
                     }
                 } else {
                     break;
@@ -626,13 +815,24 @@ async fn start_cluster<P: ServerPlatform>(
                 .recv()
                 .await
             {
-                if let Some(requests) = response_cluster
-                    .raft
-                    .write()
-                    .await
-                    .response(&request, &response)
-                    .await?
-                {
+                let requests = {
+                    let mut raft = response_cluster.raft();
+                    let requests = raft.response(&request, &response);
+                    let _ = response_cluster.send_writes(raft.take_writes(), false);
+                    requests
+                };
+                let requests = match requests {
+                    Ok(requests) => requests,
+                    Err(e) => {
+                        crate::error!(
+                            "[{index}] Failed to process the response of node '{}': {}",
+                            request.target,
+                            e.description
+                        );
+                        None
+                    }
+                };
+                if let Some(requests) = requests {
                     for request in requests {
                         let target = request.target;
                         let _ = response_cluster.nodes[request.target as usize]
@@ -658,7 +858,7 @@ async fn start_cluster<P: ServerPlatform>(
     while !shutdown_signal.load(Ordering::Relaxed) {
         let is_poisoned = cluster.poisoned.load(Ordering::Relaxed);
 
-        if (cluster.raft.read().await.needs_resync() || is_poisoned)
+        if (cluster.raft().needs_resync() || is_poisoned)
             && !cluster.resync.load(Ordering::Relaxed)
             && resync_retry_at
                 .map(|t| cluster.platform.clock().instant() >= t)
@@ -673,7 +873,7 @@ async fn start_cluster<P: ServerPlatform>(
                     break;
                 }
 
-                let leader = cluster.raft.read().await.leader();
+                let leader = cluster.raft().leader();
                 if leader == Some(index as u64) {
                     crate::error!(
                         "[{index}] Worker panic on leader node, shutting down for restart"
@@ -687,7 +887,7 @@ async fn start_cluster<P: ServerPlatform>(
 
             match crate::resync::resync_from_leader(&cluster, &config, is_poisoned).await {
                 Ok(_) => {
-                    cluster.raft.write().await.clear_needs_resync();
+                    cluster.raft().clear_needs_resync();
                     if is_poisoned {
                         panic_resync_done = true;
                     }
@@ -700,7 +900,16 @@ async fn start_cluster<P: ServerPlatform>(
             }
         }
 
-        if let Some(requests) = cluster.raft.write().await.process() {
+        let (requests, pulls) = {
+            let mut raft = cluster.raft();
+            (raft.process(), raft.take_pulls())
+        };
+
+        for (source, dbs) in pulls {
+            crate::resync::spawn_db_resyncs(cluster.clone(), config.clone(), dbs, source as usize);
+        }
+
+        if let Some(requests) = requests {
             for request in requests {
                 let target = request.target;
                 let _ = cluster.nodes[request.target as usize]
@@ -745,21 +954,74 @@ pub(crate) async fn start_with_shutdown<P: ServerPlatform>(
     let _ = cluster_handle.await;
 }
 
-type ExecTask = (Log<ClusterAction>, Option<ResultNotifier>);
+enum ExecTask {
+    Run(Log<ClusterAction>, Option<ResultNotifier>),
+    Hold(Hold),
+}
+
+struct Hold {
+    access: Access,
+    held: Sender<u64>,
+    release: tokio::sync::oneshot::Receiver<Vec<u64>>,
+}
+
+/// A place in the execution order taken like a log with the given access: the
+/// conflicting logs admitted before it finished and those admitted after it
+/// wait until it is released or dropped.
+pub(crate) struct Held {
+    /// Every log up to this index was admitted before the hold.
+    pub(crate) admitted: u64,
+    release: Sender<Vec<u64>>,
+}
+
+impl Held {
+    /// Releases the hold, the given waiting logs are marked executed without running.
+    pub(crate) fn release(self, skipped: Vec<u64>) {
+        let _ = self.release.send(skipped);
+    }
+
+    /// Whether the execution that granted the hold still runs.
+    pub(crate) fn is_active(&self) -> bool {
+        !self.release.is_closed()
+    }
+}
+
+// WHY: the keys of holds in the schedule must not collide with log indices.
+const HOLD_KEYS: u64 = 1 << 63;
+
+enum Job {
+    Run(Log<ClusterAction>, Option<ResultNotifier>),
+    Hold {
+        key: u64,
+        admitted: u64,
+        held: Sender<u64>,
+        release: tokio::sync::oneshot::Receiver<Vec<u64>>,
+    },
+}
 
 /// The logs executed so far: every index up to `high` except the `pending` ones.
 #[derive(Debug, Default)]
 pub(crate) struct Executed {
     high: u64,
     pending: BTreeSet<u64>,
+    unadmitted: BTreeSet<u64>,
 }
 
 impl Executed {
     fn new(commit: u64, unexecuted: &[Log<ClusterAction>]) -> Self {
+        let pending: BTreeSet<u64> = unexecuted.iter().map(|log| log.index).collect();
         Self {
             high: commit,
-            pending: unexecuted.iter().map(|log| log.index).collect(),
+            unadmitted: pending.clone(),
+            pending,
         }
+    }
+
+    /// The highest index up to which all logs were given to the execution.
+    pub(crate) fn admitted(&self) -> u64 {
+        self.unadmitted
+            .first()
+            .map_or(self.high, |index| index.saturating_sub(1))
     }
 
     /// The highest index up to which all logs were executed.
@@ -775,16 +1037,18 @@ impl Executed {
 
     fn dispatch(&mut self, index: u64) {
         self.pending.insert(index);
+        self.unadmitted.remove(&index);
         self.high = self.high.max(index);
     }
 
-    fn complete(&mut self, index: u64) {
+    pub(crate) fn complete(&mut self, index: u64) {
         self.pending.remove(&index);
         self.high = self.high.max(index);
     }
 
     fn reset(&mut self, commit: u64, unexecuted: &[Log<ClusterAction>]) {
         self.pending = unexecuted.iter().map(|log| log.index).collect();
+        self.unadmitted = self.pending.clone();
         self.high = self.high.max(commit);
     }
 }
@@ -920,28 +1184,260 @@ impl<T> Schedule<T> {
     }
 }
 
-pub(crate) struct ClusterStorage<P: ServerPlatform = PlatformImpl> {
-    result_notifiers: HashMap<DbId, ResultNotifier>,
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Position {
+    pub(crate) index: u64,
+    pub(crate) term: u64,
+    pub(crate) commit: u64,
+    pub(crate) prune_index: u64,
+    pub(crate) current_term: u64,
+}
 
-    exec_sender: tokio::sync::mpsc::UnboundedSender<ExecTask>,
-    exec_worker: Option<tokio::task::JoinHandle<()>>,
+struct ExecQueue {
+    sender: UnboundedSender<ExecTask>,
+    notifiers: HashMap<u64, ResultNotifier>,
+}
+
+pub(crate) struct ClusterJournal<P: ServerPlatform = PlatformImpl> {
+    cluster_log: ClusterLog<P>,
+    position: Arc<Mutex<Position>>,
+    exec: Arc<Mutex<ExecQueue>>,
+    failed_indices: Arc<StdRwLock<Vec<u64>>>,
+    snapshot_in_flight: Arc<AtomicUsize>,
+    executed: watch::Receiver<Executed>,
+}
+
+// WHY: a derive would require `P: Clone`, the state is shared through the `Arc`s.
+impl<P: ServerPlatform> Clone for ClusterJournal<P> {
+    fn clone(&self) -> Self {
+        Self {
+            cluster_log: self.cluster_log.clone(),
+            position: self.position.clone(),
+            exec: self.exec.clone(),
+            failed_indices: self.failed_indices.clone(),
+            snapshot_in_flight: self.snapshot_in_flight.clone(),
+            executed: self.executed.clone(),
+        }
+    }
+}
+
+impl<P: ServerPlatform> ClusterJournal<P> {
+    pub(crate) fn position(&self) -> Position {
+        *self.position.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn update(&self, update: impl FnOnce(&mut Position)) {
+        update(&mut self.position.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    fn exec(&self) -> std::sync::MutexGuard<'_, ExecQueue> {
+        self.exec.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn register(&self, index: u64, notifier: ResultNotifier) {
+        self.exec().notifiers.insert(index, notifier);
+    }
+
+    fn execute(&self, log: Log<ClusterAction>) {
+        let mut exec = self.exec();
+        let notifier = exec.notifiers.remove(&log.index);
+
+        let index = log.index;
+
+        if exec.sender.send(ExecTask::Run(log, notifier)).is_err() {
+            crate::error!("Exec worker is dead, log entry {index} skipped");
+        }
+    }
+
+    fn write_log(&self, write: &raft::Write<ClusterAction>) -> ServerResult<()> {
+        match write {
+            raft::Write::Term(term) => {
+                if *term > self.position().current_term {
+                    self.cluster_log.set_current_term(*term)?;
+                    self.update(|p| p.current_term = *term);
+                }
+            }
+            raft::Write::Append(log) => {
+                let position = self.position();
+
+                if log.index > position.index + 1 || log.index <= position.commit {
+                    return Err(ServerError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        &format!(
+                            "log {} does not follow the cluster log at {} committed at {}",
+                            log.index, position.index, position.commit
+                        ),
+                    ));
+                }
+
+                // WHY: an entry of the same index and term is the same entry, replacing it would drop those after it.
+                if log.index <= position.index
+                    && self.cluster_log.term_at(log.index)? == Some(log.term)
+                {
+                    return Ok(());
+                }
+
+                self.cluster_log.append_log(log)?;
+                self.update(|p| {
+                    p.index = log.index;
+                    p.term = log.term;
+                });
+            }
+            raft::Write::Commit(index) => {
+                for log in self.cluster_log.logs_uncommitted(*index)? {
+                    let log_id = log.db_id.expect("log should have db_id");
+                    self.cluster_log.log_committed(log_id)?;
+                    let committed = log.index;
+                    self.update(|p| p.commit = committed);
+                    self.execute(log);
+                }
+            }
+            raft::Write::Prune(up_to_index) => {
+                let position = self.position();
+                // WHY: a log not executed yet must survive a restart, and so must the newest committed one, a restart derives the commit from it.
+                let up_to_index = (*up_to_index)
+                    .min(position.commit.saturating_sub(1))
+                    .min(self.executed.borrow().prefix());
+                let ceiling = up_to_index.max(position.prune_index);
+
+                if ceiling > 0 && self.snapshot_in_flight.load(Ordering::Acquire) == 0 {
+                    self.cluster_log.prune(ceiling)?;
+                    self.update(|p| p.prune_index = ceiling);
+                    self.failed_indices
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|&idx| idx > ceiling);
+                }
+            }
+            raft::Write::ClearFailed(indices) => self.cluster_log.clear_log_failed(indices)?,
+        }
+
+        Ok(())
+    }
+}
+
+struct WriteJob {
+    writes: Vec<raft::Write<ClusterAction>>,
+    release: Option<tokio::sync::oneshot::Sender<Option<ServerError>>>,
+    hold: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+pub(crate) struct WriterHold {
+    _resume: std::sync::mpsc::Sender<()>,
+}
+
+// WHY: the cluster log blocks on I/O, on the async workers or under the raft lock it would stall the raft ceremonies.
+fn spawn_writer<P: ServerPlatform>(
+    raft: Arc<Mutex<Raft<P>>>,
+    journal: ClusterJournal<P>,
+    nodes: Vec<UnboundedSender<Request<ClusterAction>>>,
+    mut jobs: UnboundedReceiver<WriteJob>,
+) -> ServerResult<()> {
+    std::thread::Builder::new()
+        .name("agdb_cluster_log".to_string())
+        .spawn(move || {
+            let mut follow_ups = VecDeque::new();
+
+            loop {
+                let WriteJob {
+                    writes,
+                    release,
+                    hold,
+                } = match follow_ups.pop_front() {
+                    Some(writes) => WriteJob {
+                        writes,
+                        release: None,
+                        hold: None,
+                    },
+                    None => match jobs.blocking_recv() {
+                        Some(job) => job,
+                        None => break,
+                    },
+                };
+
+                raft::run_writes(
+                    &writes,
+                    |write, run| {
+                        let result = if run {
+                            journal.write_log(write)
+                        } else {
+                            Err(raft::skipped_write())
+                        };
+                        let (requests, writes) = {
+                            let mut raft = raft.lock().unwrap_or_else(|e| e.into_inner());
+                            (raft.applied(write, &result), raft.take_writes())
+                        };
+
+                        for request in requests {
+                            let target = request.target as usize;
+                            let _ = nodes[target].send(request);
+                        }
+
+                        if !writes.is_empty() {
+                            follow_ups.push_back(writes);
+                        }
+
+                        if run { result } else { Ok(()) }
+                    },
+                    |failure| {
+                        if let Some(release) = release {
+                            let _ = release.send(failure);
+                        }
+                    },
+                );
+
+                if let Some(hold) = hold {
+                    let _ = hold.recv();
+                }
+            }
+        })
+        .map_err(|e| {
+            ServerError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("failed to start the cluster log writer: {e}"),
+            )
+        })?;
+
+    Ok(())
+}
+
+pub(crate) struct ClusterStorage<P: ServerPlatform = PlatformImpl> {
+    pub(crate) journal: ClusterJournal<P>,
+    exec_worker: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     exec_parallelism: usize,
     node: usize,
     log_body_limit: usize,
     pub(crate) executed: watch::Sender<Executed>,
-    pub(crate) index: u64,
-    pub(crate) term: u64,
-    current_term: u64,
-    pub(crate) commit: u64,
-    pub(crate) prune_index: u64,
     pub(crate) max_log_entries: u64,
-    pub(crate) snapshot_in_flight: Arc<AtomicUsize>,
     pub(crate) snapshot_lock: Arc<RwLock<()>>,
     pub(crate) poisoned: Arc<AtomicBool>,
+    interrupted: bool,
     pub(crate) db: ServerDb<P>,
     pub(crate) cluster_log: ClusterLog<P>,
     pub(crate) db_pool: DbPool<P>,
     pub(crate) failed_indices: Arc<StdRwLock<Vec<u64>>>,
+}
+
+// WHY: a derive would require `P: Clone`, the state is shared through the `Arc`s.
+impl<P: ServerPlatform> Clone for ClusterStorage<P> {
+    fn clone(&self) -> Self {
+        Self {
+            journal: self.journal.clone(),
+            exec_worker: self.exec_worker.clone(),
+            exec_parallelism: self.exec_parallelism,
+            node: self.node,
+            log_body_limit: self.log_body_limit,
+            executed: self.executed.clone(),
+            max_log_entries: self.max_log_entries,
+            snapshot_lock: self.snapshot_lock.clone(),
+            poisoned: self.poisoned.clone(),
+            interrupted: self.interrupted,
+            db: self.db.clone(),
+            cluster_log: self.cluster_log.clone(),
+            db_pool: self.db_pool.clone(),
+            failed_indices: self.failed_indices.clone(),
+        }
+    }
 }
 
 impl<P: ServerPlatform> ClusterStorage<P> {
@@ -957,35 +1453,47 @@ impl<P: ServerPlatform> ClusterStorage<P> {
         snapshot_in_flight: Arc<AtomicUsize>,
         poisoned: Arc<AtomicBool>,
     ) -> ServerResult<Self> {
-        let (index, term, commit) = cluster_log.cluster_log().await?;
-        let logs = cluster_log.logs_unexecuted(commit).await?;
+        let (index, term, commit) = cluster_log.cluster_log()?;
+        let interrupted = fail_interrupted(node, &cluster_log)?;
+        let logs = cluster_log.logs_unexecuted(commit)?;
         let (exec_sender, exec_rx) = tokio::sync::mpsc::unbounded_channel();
         let snapshot_lock = Arc::new(RwLock::new(()));
         let executed = watch::Sender::new(Executed::new(commit, &logs));
-        let failed = cluster_log.failed_indices().await?;
-        let current_term = cluster_log.current_term().await?;
+        let failed_indices = Arc::new(StdRwLock::new(cluster_log.failed_indices()?));
+        let current_term = cluster_log.current_term()?;
+        let journal = ClusterJournal {
+            cluster_log: cluster_log.clone(),
+            position: Arc::new(Mutex::new(Position {
+                index,
+                term,
+                commit,
+                prune_index: commit.saturating_sub(max_log_entries),
+                current_term,
+            })),
+            exec: Arc::new(Mutex::new(ExecQueue {
+                sender: exec_sender,
+                notifiers: HashMap::new(),
+            })),
+            failed_indices: failed_indices.clone(),
+            snapshot_in_flight,
+            executed: executed.subscribe(),
+        };
 
-        let mut storage = Self {
-            result_notifiers: HashMap::new(),
+        let storage = Self {
+            journal,
             executed,
-            exec_sender,
-            exec_worker: None,
+            exec_worker: Arc::new(Mutex::new(None)),
             exec_parallelism: exec_parallelism as usize,
             node,
             log_body_limit: log_body_limit as usize,
-            index,
-            term,
-            current_term,
-            commit,
-            prune_index: commit.saturating_sub(max_log_entries),
             max_log_entries,
-            snapshot_in_flight,
             snapshot_lock,
             poisoned,
+            interrupted,
             db,
             cluster_log,
             db_pool,
-            failed_indices: Arc::new(StdRwLock::new(failed)),
+            failed_indices,
         };
 
         storage.start_exec_worker(exec_rx);
@@ -1007,23 +1515,32 @@ impl<P: ServerPlatform> ClusterStorage<P> {
             let mut schedule = Schedule::default();
             let mut ready = VecDeque::new();
             let mut running = tokio::task::JoinSet::new();
+            let mut holds = tokio::task::JoinSet::new();
+            let mut skipped = std::collections::HashSet::new();
+            let mut next_hold = HOLD_KEYS;
             let mut open = true;
 
             while !ctx.poisoned.load(Ordering::Relaxed) {
                 tokio::select! {
-                    task = exec_rx.recv(), if open => {
-                        let Some((log, notifier)) = task else {
-                            open = false;
-                            continue;
-                        };
-                        let index = log.index;
-                        ctx.executed.send_if_modified(|e| {
-                            e.dispatch(index);
-                            false
-                        });
-                        let access = log.data.access();
-                        ready.extend(schedule.admit(index, access, (log, notifier)));
-                    }
+                    task = exec_rx.recv(), if open => match task {
+                        Some(ExecTask::Run(log, notifier)) => {
+                            let index = log.index;
+                            ctx.executed.send_if_modified(|e| {
+                                e.dispatch(index);
+                                false
+                            });
+                            let access = log.data.access();
+                            ready.extend(schedule.admit(index, access, Job::Run(log, notifier)));
+                        }
+                        Some(ExecTask::Hold(Hold { access, held, release })) => {
+                            let key = next_hold;
+                            next_hold += 1;
+                            let admitted = ctx.executed.borrow().admitted();
+                            let job = Job::Hold { key, admitted, held, release };
+                            ready.extend(schedule.admit(key, access, job));
+                        }
+                        None => open = false,
+                    },
                     Some(done) = running.join_next() => match done {
                         Ok(index) => ready.extend(schedule.complete(index)),
                         Err(e) => {
@@ -1032,18 +1549,47 @@ impl<P: ServerPlatform> ClusterStorage<P> {
                             break;
                         }
                     },
+                    Some(Ok((key, skip))) = holds.join_next() => {
+                        skipped.extend(skip);
+                        ready.extend(schedule.complete(key));
+                    }
                     else => break,
                 }
 
+                // WHY: a hold waits on a download, it must not take the place of a log that runs.
+                for job in std::mem::take(&mut ready) {
+                    match job {
+                        Job::Hold {
+                            key,
+                            admitted,
+                            held,
+                            release,
+                        } => {
+                            holds.spawn(async move {
+                                if held.send(admitted).is_err() {
+                                    return (key, Vec::new());
+                                }
+                                (key, release.await.unwrap_or_default())
+                            });
+                        }
+                        run => ready.push_back(run),
+                    }
+                }
+
                 while running.len() < parallelism
-                    && let Some((log, notifier)) = ready.pop_front()
+                    && let Some(Job::Run(log, notifier)) = ready.pop_front()
                 {
                     let ctx = ctx.clone();
                     let runtime = runtime.clone();
+                    let skip = skipped.remove(&log.index);
                     // WHY: the database calls block, on the async workers they would starve the raft heartbeats.
                     running.spawn_blocking(move || {
                         let index = log.index;
-                        runtime.block_on(ctx.run(log, notifier));
+                        if skip {
+                            runtime.block_on(ctx.skip(log, notifier));
+                        } else {
+                            runtime.block_on(ctx.run(log, notifier));
+                        }
                         index
                     });
                 }
@@ -1053,7 +1599,7 @@ impl<P: ServerPlatform> ClusterStorage<P> {
         })
     }
 
-    fn start_exec_worker(&mut self, exec_rx: UnboundedReceiver<ExecTask>) {
+    fn start_exec_worker(&self, exec_rx: UnboundedReceiver<ExecTask>) {
         let ctx = Arc::new(ExecContext {
             node: self.node,
             log_body_limit: self.log_body_limit,
@@ -1065,13 +1611,23 @@ impl<P: ServerPlatform> ClusterStorage<P> {
             failed_indices: self.failed_indices.clone(),
             poisoned: self.poisoned.clone(),
         });
-        self.exec_worker = Some(Self::spawn_exec_worker(exec_rx, ctx, self.exec_parallelism));
+        *self.exec_worker.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Self::spawn_exec_worker(exec_rx, ctx, self.exec_parallelism));
     }
 
-    pub(crate) async fn reinit(&mut self, config: &Config) -> ServerResult<()> {
+    pub(crate) async fn reinit(&self, config: &Config) -> ServerResult<()> {
         let (exec_sender, exec_rx) = tokio::sync::mpsc::unbounded_channel();
-        self.exec_sender = exec_sender;
-        if let Some(handle) = self.exec_worker.take() {
+        {
+            let mut exec = self.journal.exec();
+            exec.sender = exec_sender;
+            exec.notifiers.clear();
+        }
+        let worker = self
+            .exec_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = worker {
             let _ = handle.await;
         }
 
@@ -1087,27 +1643,32 @@ impl<P: ServerPlatform> ClusterStorage<P> {
             .0
             .set_storage_config(crate::config::server_storage(config));
 
-        let (index, term, commit) = self.cluster_log.cluster_log().await?;
-        let logs = self.cluster_log.logs_unexecuted(commit).await?;
+        let (index, term, commit) = self.cluster_log.cluster_log()?;
+        fail_interrupted(self.node, &self.cluster_log)?;
+        let logs = self.cluster_log.logs_unexecuted(commit)?;
 
-        self.index = index;
-        self.term = term;
         // WHY: the restored log carries the term of the node it came from, this node must not go back.
-        let restored_term = self.cluster_log.current_term().await?;
-        if self.current_term > restored_term {
-            self.cluster_log.set_current_term(self.current_term).await?;
-        } else {
-            self.current_term = restored_term;
+        let restored_term = self.cluster_log.current_term()?;
+        let current_term = self.journal.position().current_term;
+        if current_term > restored_term {
+            self.cluster_log.set_current_term(current_term)?;
         }
-        self.commit = commit;
-        self.prune_index = commit.saturating_sub(self.max_log_entries);
+        let max_log_entries = self.max_log_entries;
+        self.journal.update(|p| {
+            *p = Position {
+                index,
+                term,
+                commit,
+                prune_index: commit.saturating_sub(max_log_entries),
+                current_term: current_term.max(restored_term),
+            }
+        });
         // Indices covered by the snapshot are never executed locally, so waiters must be released here.
         self.executed.send_modify(|e| e.reset(commit, &logs));
-        self.result_notifiers.clear();
         *self
             .failed_indices
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = self.cluster_log.failed_indices().await?;
+            .unwrap_or_else(|e| e.into_inner()) = self.cluster_log.failed_indices()?;
 
         self.db_pool.reload(&self.db).await?;
         self.poisoned.store(false, Ordering::Relaxed);
@@ -1120,7 +1681,7 @@ impl<P: ServerPlatform> ClusterStorage<P> {
         Ok(())
     }
 
-    pub(crate) async fn close_handles(&mut self, temp_dir: &Path) -> ServerResult<()> {
+    pub(crate) async fn close_handles(&self, temp_dir: &Path) -> ServerResult<()> {
         let _snapshot_guard = self.snapshot_lock.write().await;
         self.db_pool.clear().await;
 
@@ -1133,15 +1694,8 @@ impl<P: ServerPlatform> ClusterStorage<P> {
         Ok(())
     }
 
-    fn execute_log(&mut self, log: Log<ClusterAction>) {
-        let result_notifier = log.db_id.and_then(|id| self.result_notifiers.remove(&id));
-        if let Err(e) = self.exec_sender.send((log, result_notifier)) {
-            crate::error!(
-                "Exec worker is dead, log entry {} skipped: {}",
-                e.0.0.index,
-                e
-            );
-        }
+    fn execute_log(&self, log: Log<ClusterAction>) {
+        self.journal.execute(log);
     }
 }
 
@@ -1185,6 +1739,21 @@ struct ExecContext<P: ServerPlatform> {
     poisoned: Arc<AtomicBool>,
 }
 
+fn fail_interrupted<P: ServerPlatform>(
+    node: usize,
+    cluster_log: &ClusterLog<P>,
+) -> ServerResult<bool> {
+    let interrupted = cluster_log.fail_started()?;
+
+    for index in &interrupted {
+        crate::warn!(
+            "[{node}] Log {index} was executing when the node stopped, its db is resynced from the leader"
+        );
+    }
+
+    Ok(!interrupted.is_empty())
+}
+
 impl<P: ServerPlatform> ExecContext<P> {
     async fn run(&self, log: Log<ClusterAction>, result_notifier: Option<ResultNotifier>) {
         let _snapshot_guard = self.snapshot_lock.read().await;
@@ -1193,7 +1762,21 @@ impl<P: ServerPlatform> ExecContext<P> {
         let log_id = log.db_id.expect("log should have db_id");
         let clock = self.db_pool.platform.clock();
         let start = clock.instant();
-        let result = log.data.exec(self.db.clone(), self.db_pool.clone()).await;
+        // WHY: a DbExec cannot run twice, a restart that finds it started resyncs its db instead.
+        let started = if matches!(log.data, ClusterAction::DbExec(_)) {
+            self.cluster_log.log_started(log_id).map_err(|e| {
+                storage_error(&format!(
+                    "the start of the log was not stored: {}",
+                    e.description
+                ))
+            })
+        } else {
+            Ok(())
+        };
+        let result = match started {
+            Ok(()) => log.data.exec(self.db.clone(), self.db_pool.clone()).await,
+            Err(e) => Err(e),
+        };
         let duration_us = clock.instant().duration_since(start).as_micros();
 
         let success = result.is_ok();
@@ -1222,7 +1805,7 @@ impl<P: ServerPlatform> ExecContext<P> {
         let mut notes: Vec<String> = Vec::new();
 
         if !success {
-            match self.cluster_log.set_log_failed(log_id).await {
+            match self.cluster_log.set_log_failed(log_id) {
                 Ok(()) => {
                     self.failed_indices
                         .write()
@@ -1235,7 +1818,7 @@ impl<P: ServerPlatform> ExecContext<P> {
             }
         }
 
-        if let Err(e) = self.cluster_log.log_executed(log_id).await {
+        if let Err(e) = self.cluster_log.log_executed(log_id) {
             notes.push(format!("log_executed failed: {e:?}"));
         }
 
@@ -1261,74 +1844,139 @@ impl<P: ServerPlatform> ExecContext<P> {
     }
 }
 
-impl<P: ServerPlatform> Storage<ClusterAction, ResultNotifier> for ClusterStorage<P> {
-    async fn append(
+impl<P: ServerPlatform> ExecContext<P> {
+    // WHY: the database was resynced from a node that executed it, running it again would apply it twice.
+    async fn skip(&self, log: Log<ClusterAction>, result_notifier: Option<ResultNotifier>) {
+        let _snapshot_guard = self.snapshot_lock.read().await;
+        let log_index = log.index;
+        let mut notes = vec!["skipped, the resynced db holds its effect".to_string()];
+
+        if let Some(log_id) = log.db_id
+            && let Err(e) = self.cluster_log.log_executed(log_id)
+        {
+            notes.push(format!("log_executed failed: {e:?}"));
+        }
+
+        self.executed.send_modify(|e| e.complete(log_index));
+
+        if let Some(rs) = result_notifier {
+            let _ = rs.send(Err(ServerError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the write was committed while its db was resynced from another node, its result is unknown",
+            )));
+        }
+
+        crate::logger::log_exec(
+            self.node,
+            true,
+            log.data.name(),
+            log_index,
+            0,
+            None,
+            None,
+            &notes,
+        );
+    }
+}
+
+impl<P: ServerPlatform> ClusterStorage<P> {
+    /// Takes a place in the execution order (see [`Held`]), waits until it is reached.
+    pub(crate) async fn hold(&self, access: Access) -> ServerResult<Held> {
+        let (held, reached) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        self.journal
+            .exec()
+            .sender
+            .send(ExecTask::Hold(Hold {
+                access,
+                held,
+                release: released,
+            }))
+            .map_err(|_| execution_stopped())?;
+        let admitted = reached.await.map_err(|_| execution_stopped())?;
+
+        Ok(Held { admitted, release })
+    }
+
+    /// Waits until every log up to `index` was given to the execution, false after `timeout`.
+    pub(crate) async fn wait_admitted(&self, index: u64, timeout: Duration) -> bool {
+        let clock = self.db_pool.platform.clock();
+        let deadline = clock.instant() + timeout;
+        let mut executed = self.executed.subscribe();
+
+        loop {
+            if executed.borrow_and_update().admitted() >= index {
+                return true;
+            }
+
+            let now = clock.instant();
+
+            if now >= deadline {
+                return false;
+            }
+
+            // WHY: admitting a log does not notify, only its completion does.
+            tokio::select! {
+                _ = executed.changed() => {}
+                () = clock.sleep(Duration::from_millis(10).min(deadline - now)) => {}
+            }
+        }
+    }
+}
+
+fn execution_stopped() -> ServerError {
+    ServerError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the execution of the logs restarted",
+    )
+}
+
+// WHY: the server writes the cluster log on the log writer only, the tests write it directly.
+#[cfg(test)]
+impl<P: ServerPlatform> ClusterStorage<P> {
+    pub(crate) fn append(
         &mut self,
         log: Log<ClusterAction>,
         notifier: Option<ResultNotifier>,
     ) -> ServerResult<()> {
-        self.cluster_log.remove_uncommitted_logs(log.index).await?;
-        let log_id = self.cluster_log.append_log(&log).await?;
-        self.index = log.index;
-        self.term = log.term;
+        let index = log.index;
+        self.journal.write_log(&raft::Write::Append(log))?;
 
         if let Some(notifier) = notifier {
-            self.result_notifiers.insert(log_id, notifier);
+            self.journal.register(index, notifier);
         }
 
         Ok(())
     }
 
-    async fn commit(&mut self, index: u64) -> ServerResult<()> {
-        for log in self.cluster_log.logs_uncommitted(index).await? {
-            self.commit = index;
-            let log_id = log.db_id.expect("log should have db_id");
-            self.cluster_log.log_committed(log_id).await?;
-            self.execute_log(log);
-        }
-
-        Ok(())
+    pub(crate) fn commit(&mut self, index: u64) -> ServerResult<()> {
+        self.journal.write_log(&raft::Write::Commit(index))
     }
+}
 
-    async fn prune(&mut self, up_to_index: u64) -> ServerResult<()> {
-        // WHY: a log not executed yet must survive a restart.
-        let up_to_index = up_to_index
-            .min(self.index.saturating_sub(1))
-            .min(self.executed.borrow().prefix());
-        let ceiling = up_to_index.max(self.prune_index);
-        if ceiling > 0 && self.snapshot_in_flight.load(Ordering::Acquire) == 0 {
-            self.cluster_log.prune(ceiling).await?;
-            self.prune_index = ceiling;
-            self.failed_indices
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain(|&idx| idx > ceiling);
-        }
-        Ok(())
-    }
-
+impl<P: ServerPlatform> Storage<ClusterAction, ResultNotifier> for ClusterStorage<P> {
     fn log_commit(&self) -> u64 {
-        self.commit
+        self.journal.position().commit
     }
 
     fn log_index(&self) -> u64 {
-        self.index
+        self.journal.position().index
     }
 
     fn log_term(&self) -> u64 {
-        self.term
+        self.journal.position().term
     }
 
     fn prune_index(&self) -> u64 {
-        self.prune_index
+        self.journal.position().prune_index
     }
 
     fn executed_index(&self) -> u64 {
         self.executed.borrow().prefix()
     }
 
-    async fn logs(&self, from_index: u64) -> ServerResult<Vec<Log<ClusterAction>>> {
-        self.cluster_log.logs_since(from_index).await
+    fn logs(&self, from_index: u64) -> ServerResult<Vec<Log<ClusterAction>>> {
+        self.cluster_log.logs_since(from_index)
     }
 
     fn local_failed_indices(&self) -> Vec<u64> {
@@ -1339,22 +1987,26 @@ impl<P: ServerPlatform> Storage<ClusterAction, ResultNotifier> for ClusterStorag
     }
 
     fn current_term(&self) -> u64 {
-        self.current_term
-    }
-
-    async fn set_current_term(&mut self, term: u64) -> ServerResult<()> {
-        self.cluster_log.set_current_term(term).await?;
-        self.current_term = term;
-        Ok(())
+        self.journal.position().current_term
     }
 
     fn noop(&self) -> ClusterAction {
         ClusterAction::Noop
     }
 
+    fn interrupted(&self) -> bool {
+        self.interrupted
+    }
+
+    fn interrupted_among(&self, indices: &[u64]) -> Vec<u64> {
+        self.cluster_log
+            .interrupted_among(indices)
+            .unwrap_or_default()
+    }
+
     // WHY: a notifier is removed when its log commits, so those left belong to uncommitted logs.
     fn abandon_pending(&mut self) {
-        for (_, notifier) in self.result_notifiers.drain() {
+        for (_, notifier) in self.journal.exec().notifiers.drain() {
             let _ = notifier.send(Err(ServerError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "leadership lost before the write was committed, its outcome is unknown",
@@ -1362,30 +2014,38 @@ impl<P: ServerPlatform> Storage<ClusterAction, ResultNotifier> for ClusterStorag
         }
     }
 
-    async fn clear_failed_up_to(&mut self, up_to: u64) {
-        let to_clear: Vec<u64> = self
-            .failed_indices
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|&&idx| idx <= up_to)
-            .copied()
-            .collect();
-        if !to_clear.is_empty() {
-            if let Err(e) = self.cluster_log.clear_log_failed(&to_clear).await {
-                crate::error!("Failed to clear LOG_FAILED up to {}: {:?}", up_to, e);
+    fn register(&mut self, index: u64, notifier: ResultNotifier) {
+        self.journal.register(index, notifier);
+    }
+
+    fn fail_pending(&mut self, indices: std::ops::RangeInclusive<u64>, error: &ServerError) {
+        let mut exec = self.journal.exec();
+
+        for index in indices {
+            if let Some(notifier) = exec.notifiers.remove(&index) {
+                let _ = notifier.send(Err(crate::server_error::storage_error(&error.description)));
             }
-            self.failed_indices
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain(|&idx| idx > up_to);
         }
     }
 
-    async fn resolve_resync_targets(&self, indices: &[u64]) -> Vec<(String, String)> {
+    fn take_failed_up_to(&mut self, up_to: u64) -> Vec<u64> {
+        let mut failed = self
+            .failed_indices
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let (cleared, kept) = failed.iter().partition(|&&idx| idx <= up_to);
+        *failed = kept;
+        cleared
+    }
+
+    fn term_at(&self, index: u64) -> Option<u64> {
+        self.cluster_log.term_at(index).ok().flatten()
+    }
+
+    fn resolve_resync_targets(&self, indices: &[u64]) -> Vec<(String, String)> {
         let mut dbs = Vec::new();
         for &idx in indices {
-            if let Ok(Some(action)) = self.cluster_log.action_at_index(idx).await {
+            if let Ok(Some(action)) = self.cluster_log.action_at_index(idx) {
                 for target in action.resync_targets() {
                     let pair = match target {
                         ResyncTarget::UserDb(o, d) => (o.to_string(), d.to_string()),
@@ -1407,13 +2067,13 @@ impl<P: ServerPlatform> Storage<ClusterAction, ResultNotifier> for ClusterStorag
 impl<P: ServerPlatform> ClusterStorage<P> {
     /// Remove failed indices that map to the given resync target (owner, db).
     /// Called after a successful per-DB resync to prevent re-detection.
-    pub(crate) async fn clear_resolved_indices(&self, owner: &str, db: &str) {
+    pub(crate) async fn clear_resolved_indices(&self, owner: &str, db: &str, through: u64) {
         // WHY: the request already drained them from memory, only the persisted markers still name them.
-        let indices = self.cluster_log.failed_indices().await.unwrap_or_default();
+        let indices = self.cluster_log.failed_indices().unwrap_or_default();
         let mut to_remove = Vec::new();
 
-        for idx in &indices {
-            if let Ok(Some(action)) = self.cluster_log.action_at_index(*idx).await {
+        for idx in indices.iter().filter(|idx| **idx <= through) {
+            if let Ok(Some(action)) = self.cluster_log.action_at_index(*idx) {
                 let matches = action.resync_targets().iter().any(|target| match target {
                     ResyncTarget::UserDb(o, d) => *o == owner && *d == db,
                     ResyncTarget::ServerDb => {
@@ -1429,7 +2089,7 @@ impl<P: ServerPlatform> ClusterStorage<P> {
         if !to_remove.is_empty() {
             // Clear persistent LOG_FAILED markers so a restart does not
             // re-populate these indices into failed_indices.
-            if let Err(e) = self.cluster_log.clear_log_failed(&to_remove).await {
+            if let Err(e) = self.cluster_log.clear_log_failed(&to_remove) {
                 crate::error!(
                     "Failed to clear persistent LOG_FAILED for indices {:?}: {:?}",
                     to_remove,
@@ -1490,73 +2150,6 @@ mod tests {
     use agplatform::test_platform::TestPlatform;
     use axum::response::IntoResponse;
     use tokio::io::AsyncReadExt;
-
-    #[cfg(feature = "tls")]
-    mod reqwest_client {
-        use super::*;
-        use agplatform::test_platform::test_platform;
-
-        fn config(tls_root: &str) -> Config {
-            Config::new(agdb_api::config_impl::ConfigImpl {
-                tls_root: tls_root.to_string(),
-                ..crate::config::default_config()
-            })
-        }
-
-        #[test]
-        fn reqwest_client_should_trust_the_root_certificate() {
-            // GIVEN
-            let platform = test_platform();
-            platform
-                .fs
-                .write("/root_ca.pem", include_bytes!("../tests/test_root_ca.pem"))
-                .unwrap();
-
-            // WHEN
-            let client = reqwest_client(&platform, &config("/root_ca.pem"));
-
-            // THEN
-            assert!(client.is_ok());
-        }
-
-        #[test]
-        fn reqwest_client_missing_root_certificate_should_fail() {
-            // GIVEN
-            let platform = test_platform();
-
-            // WHEN
-            let error = reqwest_client(&platform, &config("/root_ca.pem")).unwrap_err();
-
-            // THEN
-            assert!(
-                error
-                    .description
-                    .starts_with("root certificate '/root_ca.pem' could not be read"),
-                "{}",
-                error.description
-            );
-        }
-
-        #[test]
-        fn reqwest_client_invalid_root_certificate_should_fail() {
-            // GIVEN
-            let platform = test_platform();
-            platform
-                .fs
-                .write(
-                    "/root_ca.pem",
-                    "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
-                )
-                .unwrap();
-
-            // WHEN
-            let client = reqwest_client(&platform, &config("/root_ca.pem"));
-
-            // THEN
-            assert!(client.is_err());
-        }
-    }
-
     fn node(address: &str) -> ClusterNodeImpl {
         let config = Config::new(crate::config::default_config());
         let (responses, _) = tokio::sync::mpsc::unbounded_channel();
@@ -1603,31 +2196,6 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn falls_back_to_json_for_older_nodes() {
-        let binary_hits = Arc::new(AtomicUsize::new(0));
-        let down = Arc::new(AtomicBool::new(false));
-        let node = node(&old_node(binary_hits.clone(), down.clone()).await);
-
-        let response = node.send(&heartbeat()).await.ok().unwrap();
-        assert_eq!(response.result, raft::ResponseType::Ok);
-        assert_eq!(response.executed_index, 7);
-        assert!(node.json_only.load(Ordering::Relaxed));
-
-        node.send(&heartbeat()).await.ok().unwrap();
-        assert_eq!(binary_hits.load(Ordering::Relaxed), 1, "JSON is sticky");
-
-        // An unreachable node may come back upgraded, so binary is retried.
-        down.store(true, Ordering::Relaxed);
-        assert_eq!(node.send(&heartbeat()).await.err(), Some(503));
-        assert!(!node.json_only.load(Ordering::Relaxed));
-
-        down.store(false, Ordering::Relaxed);
-        node.send(&heartbeat()).await.ok().unwrap();
-        assert_eq!(binary_hits.load(Ordering::Relaxed), 2);
-        assert!(node.json_only.load(Ordering::Relaxed));
-    }
-
     fn request() -> AxumRequest {
         AxumRequest::builder()
             .method("POST")
@@ -1641,139 +2209,6 @@ mod tests {
             .await
             .unwrap();
         String::from_utf8_lossy(&bytes).to_string()
-    }
-
-    #[tokio::test]
-    async fn forward_connect_failure_is_service_unavailable() {
-        // GIVEN
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let platform = agplatform::platform();
-        let clock = platform.clock();
-        let start = clock.instant();
-
-        // WHEN
-        let response = node(&address)
-            .forward(request(), 1, usize::MAX)
-            .await
-            .unwrap_err();
-
-        // THEN
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert!(
-            clock.instant().duration_since(start) >= FORWARD_CONNECT_BACKOFF * 3,
-            "retries with backoff before giving up"
-        );
-        assert!(body_text(response).await.contains("failed to connect"));
-    }
-
-    #[tokio::test]
-    async fn forward_failure_after_send_is_bad_gateway() {
-        // GIVEN
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let accepts = tokio::spawn(async move {
-            let mut count = 0;
-            while let Ok(Ok((mut stream, _))) =
-                tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
-            {
-                count += 1;
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf).await;
-            }
-            count
-        });
-
-        // WHEN
-        let response = node(&address)
-            .forward(request(), 1, usize::MAX)
-            .await
-            .unwrap_err();
-
-        // THEN
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        assert!(
-            body_text(response)
-                .await
-                .contains("forward to leader failed")
-        );
-        assert_eq!(
-            accepts.await.unwrap(),
-            1,
-            "request that may have been executed is not resent"
-        );
-    }
-
-    #[tokio::test]
-    async fn forward_oversized_body_is_payload_too_large() {
-        // GIVEN
-        let body_limit = 1;
-
-        // WHEN
-        let response = node("http://127.0.0.1:1")
-            .forward(request(), 1, body_limit)
-            .await
-            .unwrap_err();
-
-        // THEN
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    }
-
-    #[test]
-    fn executed_prefix_waits_for_pending_logs() {
-        // GIVEN
-        let mut executed = Executed::new(5, &[]);
-
-        // WHEN
-        executed.dispatch(6);
-        executed.dispatch(7);
-        executed.complete(7);
-
-        // THEN
-        assert_eq!(executed.prefix(), 5);
-        assert!(executed.is_executed(5));
-        assert!(!executed.is_executed(6), "pending");
-        assert!(executed.is_executed(7), "completed out of order");
-        assert!(!executed.is_executed(8), "not dispatched");
-
-        executed.complete(6);
-        assert_eq!(executed.prefix(), 7);
-        assert!(executed.is_executed(6));
-    }
-
-    #[test]
-    fn logs_executed_before_restart_count_as_executed() {
-        // GIVEN
-        let mut executed = Executed::new(10, &[log(7), log(9)]);
-
-        // WHEN
-        executed.dispatch(7);
-        executed.complete(7);
-
-        // THEN
-        assert_eq!(executed.prefix(), 8);
-        assert!(executed.is_executed(8));
-        assert!(!executed.is_executed(9), "not replayed yet");
-        assert!(executed.is_executed(10));
-
-        executed.complete(9);
-        assert_eq!(executed.prefix(), 10);
-    }
-
-    #[test]
-    fn executed_reset_replaces_pending_and_keeps_high() {
-        // GIVEN
-        let mut executed = Executed::new(5, &[]);
-        executed.dispatch(9);
-
-        // WHEN
-        executed.reset(3, &[log(4)]);
-
-        // THEN
-        assert_eq!(executed.prefix(), 3);
-        assert!(executed.is_executed(9), "waiters are released");
-        assert!(!executed.is_executed(4));
     }
 
     struct TestStorage {
@@ -1791,17 +2226,29 @@ mod tests {
 
     // WHY: the logs are committed and those flagged as executed were executed before the restart.
     async fn restarted_storage(name: &str, logs: Vec<(ClusterAction, bool)>) -> TestStorage {
-        crate::password::init(None);
-        let platform = Arc::new(agplatform::test_platform::test_platform());
         let config = Config::new(agdb_api::config_impl::ConfigImpl {
             data_dir: format!("/{name}"),
             ..crate::config::default_config()
         });
+        storage_with(&config, logs).await
+    }
+
+    async fn storage_with(config: &Config, logs: Vec<(ClusterAction, bool)>) -> TestStorage {
+        crate::password::init(None);
+        let platform = Arc::new(agplatform::test_platform::test_platform());
+        storage_on(platform, config, logs).await
+    }
+
+    async fn storage_on(
+        platform: Arc<TestPlatform>,
+        config: &Config,
+        logs: Vec<(ClusterAction, bool)>,
+    ) -> TestStorage {
         let (shutdown, shutdown_receiver) = broadcast::channel(1);
-        let db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
+        let db = crate::server_db::new(platform.clone(), config, shutdown_receiver)
             .await
             .unwrap();
-        let cluster_log = crate::cluster_log::new(platform.clone(), &config)
+        let cluster_log = crate::cluster_log::new(platform.clone(), config)
             .await
             .unwrap();
         for (i, (action, executed)) in logs.into_iter().enumerate() {
@@ -1811,10 +2258,10 @@ mod tests {
                 term: 1,
                 data: action,
             };
-            let log_id = cluster_log.append_log(&log).await.unwrap();
-            cluster_log.log_committed(log_id).await.unwrap();
+            let log_id = cluster_log.append_log(&log).unwrap();
+            cluster_log.log_committed(log_id).unwrap();
             if executed {
-                cluster_log.log_executed(log_id).await.unwrap();
+                cluster_log.log_executed(log_id).unwrap();
             }
         }
         let db_pool = crate::db_pool::new(platform, config.clone(), &db)
@@ -1844,7 +2291,7 @@ mod tests {
         storage: &mut ClusterStorage<TestPlatform>,
         action: impl Into<ClusterAction>,
     ) -> Notified {
-        let index = storage.index + 1;
+        let index = storage.log_index() + 1;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let log = Log {
             db_id: None,
@@ -1852,8 +2299,8 @@ mod tests {
             term: 1,
             data: action.into(),
         };
-        storage.append(log, Some(sender)).await.unwrap();
-        storage.commit(index).await.unwrap();
+        storage.append(log, Some(sender)).unwrap();
+        storage.commit(index).unwrap();
         receiver
     }
 
@@ -1938,276 +2385,13 @@ mod tests {
     // WHY: replaces the worker the way reinit does, with the given number of logs running at once.
     async fn restart_worker(storage: &mut ClusterStorage<TestPlatform>, parallelism: usize) {
         let (exec_sender, exec_rx) = tokio::sync::mpsc::unbounded_channel();
-        storage.exec_sender = exec_sender;
-        if let Some(handle) = storage.exec_worker.take() {
+        storage.journal.exec().sender = exec_sender;
+        let worker = storage.exec_worker.lock().unwrap().take();
+        if let Some(handle) = worker {
             handle.await.unwrap();
         }
         storage.exec_parallelism = parallelism;
         storage.start_exec_worker(exec_rx);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn logs_beyond_the_parallelism_wait_for_a_running_one() {
-        // GIVEN
-        let mut test = test_storage("parallelism").await;
-        let storage = &mut test.storage;
-        let add_a = commit(storage, db_add("a")).await;
-        let add_b = commit(storage, db_add("b")).await;
-        finished(add_a).await;
-        finished(add_b).await;
-        restart_worker(storage, 1).await;
-        let release = block_db(storage, "a").await;
-        let exec_a = commit(storage, insert_node("a", 0)).await;
-
-        // WHEN
-        let mut exec_b = commit(storage, insert_node("b", 0)).await;
-
-        // THEN
-        assert!(
-            still_running(&mut exec_b).await,
-            "the blocked log takes the only slot"
-        );
-        drop(release);
-        finished(exec_a).await;
-        finished(exec_b).await;
-        assert_eq!(storage.executed.borrow().prefix(), storage.index);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn logs_of_other_dbs_do_not_wait_for_a_blocked_db() {
-        // GIVEN
-        let mut test = test_storage("other_dbs").await;
-        let storage = &mut test.storage;
-        let add_a = commit(storage, db_add("a")).await;
-        let add_b = commit(storage, db_add("b")).await;
-        finished(add_a).await;
-        finished(add_b).await;
-        let release = block_db(storage, "a").await;
-
-        // WHEN
-        let mut exec_a = commit(storage, insert_node("a", 0)).await;
-        let a_index = storage.index;
-        let exec_b = commit(storage, insert_node("b", 0)).await;
-        let add_c = commit(storage, db_add("c")).await;
-        let mut barrier = commit(storage, remove_all_tokens()).await;
-        let barrier_index = storage.index;
-        let (b_index, _) = finished(exec_b).await;
-        finished(add_c).await;
-
-        // THEN
-        assert!(still_running(&mut exec_a).await);
-        assert!(
-            still_running(&mut barrier).await,
-            "a barrier waits for all earlier logs"
-        );
-        {
-            let executed = storage.executed.borrow();
-            assert_eq!(executed.prefix(), a_index - 1);
-            assert!(executed.is_executed(b_index));
-            assert!(!executed.is_executed(a_index));
-        }
-        storage.prune(u64::MAX).await.unwrap();
-        assert_eq!(
-            storage.prune_index(),
-            a_index - 1,
-            "a log not executed yet is not pruned"
-        );
-
-        drop(release);
-        finished(exec_a).await;
-        finished(barrier).await;
-        assert_eq!(storage.executed.borrow().prefix(), barrier_index);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn more_blocked_dbs_than_workers_do_not_stall_other_dbs() {
-        // GIVEN
-        let mut test = test_storage("blocked_dbs").await;
-        let storage = &mut test.storage;
-        let dbs = ["a", "b", "c", "d"];
-        for db in dbs {
-            let add = commit(storage, db_add(db)).await;
-            finished(add).await;
-        }
-        let mut releases = Vec::new();
-        for db in &dbs[..3] {
-            releases.push(block_db(storage, db).await);
-        }
-        let mut blocked = Vec::new();
-        for db in &dbs[..3] {
-            blocked.push(commit(storage, insert_node(db, 0)).await);
-        }
-
-        // WHEN
-        let exec_d = commit(storage, insert_node("d", 0)).await;
-        let (_, result) = finished(exec_d).await;
-
-        // THEN
-        assert_eq!(inserted_id(result), 1);
-        for exec in &mut blocked {
-            assert!(still_running(exec).await);
-        }
-        drop(releases);
-        for exec in blocked {
-            finished(exec).await;
-        }
-        assert_eq!(storage.executed.borrow().prefix(), storage.index);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn logs_of_one_db_run_in_commit_order() {
-        // GIVEN
-        let mut test = test_storage("db_order").await;
-        let storage = &mut test.storage;
-        let add_a = commit(storage, db_add("a")).await;
-        let add_b = commit(storage, db_add("b")).await;
-        finished(add_a).await;
-        finished(add_b).await;
-        let mut execs = Vec::new();
-
-        // WHEN
-        for k in 0..30 {
-            execs.push(("a", k, commit(storage, insert_node("a", k)).await));
-            execs.push(("b", k, commit(storage, insert_node("b", k)).await));
-        }
-
-        // THEN
-        for (db, k, exec) in execs {
-            let (_, result) = finished(exec).await;
-            assert_eq!(inserted_id(result), k as i64 + 1, "{db}: {k}");
-        }
-        assert_eq!(storage.executed.borrow().prefix(), storage.index);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn unexecuted_logs_are_replayed_after_restart() {
-        // GIVEN
-        let logs = vec![
-            (db_add("a").into(), false),
-            (insert_node("a", 0).into(), false),
-            (
-                ClusterAction::RemoveAllTokens(
-                    crate::action::remove_all_tokens::RemoveAllTokens {},
-                ),
-                true,
-            ),
-        ];
-
-        // WHEN
-        let test = restarted_storage("restart", logs).await;
-        let mut executed = test.storage.executed.subscribe();
-        let replayed = tokio::time::timeout(WAIT, executed.wait_for(|e| e.prefix() == 3)).await;
-
-        // THEN
-        assert!(replayed.is_ok(), "{:?}", test.storage.executed.borrow());
-        let user_db = test.storage.db_pool.pool.read().await[&DbName::new("admin", "a")].clone();
-        let inserted = user_db
-            .0
-            .transaction(|t| t.exec(agdb::QueryBuilder::select().ids(1).query()));
-        assert_eq!(
-            inserted.unwrap().elements[0].values[0]
-                .value
-                .to_u64()
-                .unwrap(),
-            0
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn user_logs_do_not_wait_for_a_blocked_db() {
-        // GIVEN
-        let mut test = test_storage("keys_users").await;
-        let storage = &mut test.storage;
-        let add_a = commit(storage, db_add("a")).await;
-        finished(add_a).await;
-        let release = block_db(storage, "a").await;
-        let mut exec_a = commit(storage, insert_node("a", 0)).await;
-
-        // WHEN
-        let add_bob = commit(storage, user_add("bob")).await;
-        let logout_bob = commit(
-            storage,
-            crate::action::remove_user_tokens::RemoveUserTokens {
-                user: "bob".to_string(),
-            },
-        )
-        .await;
-
-        // THEN
-        finished(add_bob).await;
-        finished(logout_bob).await;
-        assert!(still_running(&mut exec_a).await);
-        drop(release);
-        finished(exec_a).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn copy_waits_for_the_writes_to_its_source() {
-        // GIVEN
-        let mut test = test_storage("keys_copy").await;
-        let storage = &mut test.storage;
-        let add_a = commit(storage, db_add("a")).await;
-        let add_b = commit(storage, db_add("b")).await;
-        finished(add_a).await;
-        finished(add_b).await;
-        let release = block_db(storage, "a").await;
-        let exec_a = commit(storage, insert_node("a", 7)).await;
-
-        // WHEN
-        let mut copy = commit(
-            storage,
-            crate::action::db_copy::DbCopy {
-                owner: "admin".to_string(),
-                db: "a".to_string(),
-                new_owner: "admin".to_string(),
-                new_db: "c".to_string(),
-                db_type: agdb_api::DbKind::Memory,
-            },
-        )
-        .await;
-        let exec_b = commit(storage, insert_node("b", 0)).await;
-
-        // THEN
-        finished(exec_b).await;
-        assert!(still_running(&mut copy).await);
-        drop(release);
-        finished(exec_a).await;
-        finished(copy).await;
-        let copied = storage.db_pool.pool.read().await[&DbName::new("admin", "c")].clone();
-        let node = copied
-            .0
-            .transaction(|t| t.exec(agdb::QueryBuilder::select().ids(1).query()))
-            .unwrap();
-        assert_eq!(node.elements[0].values[0].value.to_u64().unwrap(), 7);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn logs_after_a_barrier_wait_for_it() {
-        // GIVEN
-        let mut test = test_storage("keys_barrier").await;
-        let storage = &mut test.storage;
-        let add_a = commit(storage, db_add("a")).await;
-        let add_b = commit(storage, db_add("b")).await;
-        finished(add_a).await;
-        finished(add_b).await;
-        let release = block_db(storage, "a").await;
-        let exec_a = commit(storage, insert_node("a", 0)).await;
-        let mut barrier = commit(storage, remove_all_tokens()).await;
-
-        // WHEN
-        let mut exec_b = commit(storage, insert_node("b", 0)).await;
-        let mut add_bob = commit(storage, user_add("bob")).await;
-
-        // THEN
-        assert!(still_running(&mut barrier).await);
-        assert!(still_running(&mut exec_b).await);
-        assert!(still_running(&mut add_bob).await);
-        drop(release);
-        finished(exec_a).await;
-        finished(barrier).await;
-        finished(exec_b).await;
-        finished(add_bob).await;
-        assert_eq!(storage.executed.borrow().prefix(), storage.index);
     }
 
     fn user(name: &str) -> Resource {
@@ -2225,152 +2409,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn schedule_runs_logs_of_other_resources_at_once() {
-        // GIVEN
-        let mut schedule = Schedule::<u64>::default();
-
-        // WHEN
-        let first = admit(&mut schedule, 1, access(&[], &[user("a")]));
-        let second = admit(&mut schedule, 2, access(&[], &[user("b")]));
-
-        // THEN
-        assert!(first);
-        assert!(second);
-    }
-
-    #[test]
-    fn schedule_runs_readers_together_and_a_writer_after_them() {
-        // GIVEN
-        let mut schedule = Schedule::<u64>::default();
-        assert!(admit(&mut schedule, 1, access(&[user("a")], &[user("x")])));
-        assert!(admit(&mut schedule, 2, access(&[user("a")], &[user("y")])));
-
-        // WHEN
-        let writer = admit(&mut schedule, 3, access(&[], &[user("a")]));
-        let reader = admit(&mut schedule, 4, access(&[user("a")], &[]));
-
-        // THEN
-        assert!(!writer);
-        assert!(!reader, "a reader waits for the earlier writer");
-        assert_eq!(schedule.complete(2), Vec::<u64>::new());
-        assert_eq!(schedule.complete(1), vec![3]);
-        assert_eq!(schedule.complete(3), vec![4]);
-    }
-
-    #[test]
-    fn schedule_barrier_waits_for_all_and_all_wait_for_it() {
-        // GIVEN
-        let mut schedule = Schedule::<u64>::default();
-        assert!(admit(&mut schedule, 1, access(&[], &[user("a")])));
-        assert!(admit(&mut schedule, 2, access(&[], &[user("b")])));
-
-        // WHEN
-        let barrier = admit(&mut schedule, 3, Access::Barrier);
-        let after = admit(&mut schedule, 4, access(&[], &[user("c")]));
-        let after_too = admit(&mut schedule, 5, access(&[user("d")], &[]));
-
-        // THEN
-        assert!(!barrier);
-        assert!(!after);
-        assert!(!after_too);
-        assert_eq!(schedule.complete(1), Vec::<u64>::new());
-        assert_eq!(schedule.complete(2), vec![3]);
-        assert_eq!(schedule.complete(3), vec![4, 5]);
-    }
-
-    #[test]
-    fn schedule_ignores_finished_logs() {
-        // GIVEN
-        let mut schedule = Schedule::<u64>::default();
-        assert!(admit(&mut schedule, 1, access(&[], &[user("a")])));
-        schedule.complete(1);
-
-        // WHEN
-        let writer = admit(&mut schedule, 2, access(&[], &[user("a")]));
-        let barrier = admit(&mut schedule, 3, Access::Barrier);
-
-        // THEN
-        assert!(writer);
-        assert!(!barrier);
-        assert_eq!(schedule.complete(2), vec![3]);
-        assert!(
-            !admit(&mut schedule, 4, access(&[], &[user("a")])),
-            "it waits for the barrier"
-        );
-        assert_eq!(schedule.complete(3), vec![4]);
-    }
-
-    #[test]
-    fn schedule_forgets_resources_of_finished_logs() {
-        // GIVEN
-        let mut schedule = Schedule::<u64>::default();
-        admit(
-            &mut schedule,
-            1,
-            access(&[user("a")], &[user("b"), user("b")]),
-        );
-        admit(&mut schedule, 2, access(&[user("a"), user("c")], &[]));
-
-        // WHEN
-        schedule.complete(1);
-        schedule.complete(2);
-
-        // THEN
-        assert!(schedule.resources.is_empty());
-        assert!(schedule.unfinished.is_empty());
-        assert_eq!(schedule.barrier, None);
-    }
-
-    #[tokio::test]
-    async fn noop_should_execute_as_nothing_and_advance_the_executed_prefix() {
-        // GIVEN
-        let mut test = test_storage("noop_executes").await;
-        let storage = &mut test.storage;
-
-        // WHEN
-        let receiver = commit(storage, ClusterAction::Noop).await;
-        let (index, result) = finished(receiver).await;
-
-        // THEN
-        assert_eq!(index, 1);
-        assert!(matches!(result, ClusterActionResult::None));
-    }
-
-    #[tokio::test]
-    async fn abandon_pending_should_fail_uncommitted_notifiers_with_service_unavailable() {
-        // GIVEN
-        let mut test = test_storage("abandon_pending").await;
-        let storage = &mut test.storage;
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        storage.append(log(1), Some(sender)).await.unwrap();
-
-        // WHEN
-        storage.abandon_pending();
-
-        // THEN
-        let error = receiver.await.unwrap().err().unwrap();
-        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
-
-        // AND
-        assert!(storage.result_notifiers.is_empty());
-    }
-
-    #[tokio::test]
-    async fn current_term_should_persist_in_the_cluster_log() {
-        // GIVEN
-        let mut test = test_storage("current_term").await;
-        let storage = &mut test.storage;
-        assert_eq!(storage.current_term(), 0);
-
-        // WHEN
-        storage.set_current_term(5).await.unwrap();
-
-        // THEN
-        assert_eq!(storage.current_term(), 5);
-        assert_eq!(storage.cluster_log.current_term().await.unwrap(), 5);
-    }
-
     fn log(index: u64) -> Log<ClusterAction> {
         Log {
             db_id: None,
@@ -2379,6 +2417,1269 @@ mod tests {
             data: ClusterAction::RemoveAllTokens(
                 crate::action::remove_all_tokens::RemoveAllTokens {},
             ),
+        }
+    }
+
+    #[cfg(feature = "tls")]
+    mod reqwest_client {
+        use super::*;
+        use agplatform::test_platform::test_platform;
+
+        fn config(tls_root: &str) -> Config {
+            Config::new(agdb_api::config_impl::ConfigImpl {
+                tls_root: tls_root.to_string(),
+                ..crate::config::default_config()
+            })
+        }
+
+        #[test]
+        fn reqwest_client_should_trust_the_root_certificate() {
+            // GIVEN
+            let platform = test_platform();
+            platform
+                .fs
+                .write("/root_ca.pem", include_bytes!("../tests/test_root_ca.pem"))
+                .unwrap();
+
+            // WHEN
+            let client = reqwest_client(&platform, &config("/root_ca.pem"));
+
+            // THEN
+            assert!(client.is_ok());
+        }
+
+        #[test]
+        fn reqwest_client_missing_root_certificate_should_fail() {
+            // GIVEN
+            let platform = test_platform();
+
+            // WHEN
+            let error = reqwest_client(&platform, &config("/root_ca.pem")).unwrap_err();
+
+            // THEN
+            assert!(
+                error
+                    .description
+                    .starts_with("root certificate '/root_ca.pem' could not be read"),
+                "{}",
+                error.description
+            );
+        }
+
+        #[test]
+        fn reqwest_client_invalid_root_certificate_should_fail() {
+            // GIVEN
+            let platform = test_platform();
+            platform
+                .fs
+                .write(
+                    "/root_ca.pem",
+                    "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
+                )
+                .unwrap();
+
+            // WHEN
+            let client = reqwest_client(&platform, &config("/root_ca.pem"));
+
+            // THEN
+            assert!(client.is_err());
+        }
+    }
+
+    mod cluster_impl {
+        use super::*;
+
+        mod exec {
+            use super::*;
+
+            #[tokio::test]
+            async fn exec_on_a_node_that_is_not_the_leader_should_be_service_unavailable() {
+                // GIVEN
+                let config = crate::config::default_config();
+                let state =
+                    crate::server_state::test_state_with(agdb_api::config_impl::ConfigImpl {
+                        data_dir: "/data".to_string(),
+                        cluster: vec![
+                            config.server_url(),
+                            "http://node1:3000".to_string(),
+                            "http://node2:3000".to_string(),
+                        ],
+                        ..config
+                    })
+                    .await;
+
+                // WHEN
+                let error = state
+                    .cluster
+                    .exec(crate::action::remove_all_tokens::RemoveAllTokens {})
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(error.description, raft::NOT_READY);
+                assert_eq!(state.cluster.storage.log_index(), 0);
+            }
+        }
+    }
+
+    mod cluster_node_impl {
+        use super::*;
+
+        mod send {
+            use super::*;
+
+            #[tokio::test]
+            async fn send_older_node_should_fall_back_to_json() {
+                // GIVEN
+                let binary_hits = Arc::new(AtomicUsize::new(0));
+                let down = Arc::new(AtomicBool::new(false));
+                let node = node(&old_node(binary_hits.clone(), down.clone()).await);
+
+                // WHEN
+                let response = node.send(&heartbeat()).await.ok().unwrap();
+
+                // THEN
+                assert_eq!(response.result, raft::ResponseType::Ok);
+                assert_eq!(response.executed_index, 7);
+                assert!(node.json_only.load(Ordering::Relaxed));
+
+                // AND
+                node.send(&heartbeat()).await.ok().unwrap();
+                assert_eq!(binary_hits.load(Ordering::Relaxed), 1, "JSON is sticky");
+
+                // AND
+                // WHY: an unreachable node may come back upgraded, so binary is retried.
+                down.store(true, Ordering::Relaxed);
+                assert_eq!(node.send(&heartbeat()).await.err(), Some(503));
+                assert!(!node.json_only.load(Ordering::Relaxed));
+
+                down.store(false, Ordering::Relaxed);
+                node.send(&heartbeat()).await.ok().unwrap();
+                assert_eq!(binary_hits.load(Ordering::Relaxed), 2);
+                assert!(node.json_only.load(Ordering::Relaxed));
+            }
+        }
+
+        mod forward {
+            use super::*;
+
+            #[tokio::test]
+            async fn forward_connect_failure_should_be_service_unavailable() {
+                // GIVEN
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = format!("http://{}", listener.local_addr().unwrap());
+                drop(listener);
+                let platform = agplatform::platform();
+                let clock = platform.clock();
+                let start = clock.instant();
+
+                // WHEN
+                let response = node(&address)
+                    .forward(request(), 1, usize::MAX)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert!(
+                    clock.instant().duration_since(start) >= FORWARD_CONNECT_BACKOFF * 3,
+                    "retries with backoff before giving up"
+                );
+                assert!(body_text(response).await.contains("failed to connect"));
+            }
+
+            #[tokio::test]
+            async fn forward_failure_after_send_should_be_bad_gateway() {
+                // GIVEN
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = format!("http://{}", listener.local_addr().unwrap());
+                let accepts = tokio::spawn(async move {
+                    let mut count = 0;
+                    while let Ok(Ok((mut stream, _))) =
+                        tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
+                    {
+                        count += 1;
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf).await;
+                    }
+                    count
+                });
+
+                // WHEN
+                let response = node(&address)
+                    .forward(request(), 1, usize::MAX)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert!(
+                    body_text(response)
+                        .await
+                        .contains("forward to leader failed")
+                );
+                assert_eq!(
+                    accepts.await.unwrap(),
+                    1,
+                    "request that may have been executed is not resent"
+                );
+            }
+
+            #[tokio::test]
+            async fn forward_oversized_body_should_be_payload_too_large() {
+                // GIVEN
+                let body_limit = 1;
+
+                // WHEN
+                let response = node("http://127.0.0.1:1")
+                    .forward(request(), 1, body_limit)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            }
+        }
+    }
+
+    mod start_cluster {
+        use super::*;
+        use crate::resync::test_cluster::advance;
+        use crate::resync::test_cluster::hold_cluster_log;
+        use crate::resync::test_cluster::until;
+
+        const TERM_TIMEOUT: Duration = Duration::from_millis(3000);
+
+        struct RunningLeader {
+            state: crate::server_state::ServerState<TestPlatform>,
+            shutdown: broadcast::Sender<()>,
+            running: tokio::task::JoinHandle<()>,
+        }
+
+        impl RunningLeader {
+            async fn stop(self) {
+                self.shutdown.send(()).unwrap();
+                until(async || {
+                    self.state.platform.clock.advance(Duration::from_millis(10));
+                    self.running.is_finished()
+                })
+                .await;
+            }
+        }
+
+        // WHY: the leader of three nodes whose followers acknowledge every request.
+        async fn running_leader() -> RunningLeader {
+            let config = crate::config::default_config();
+            let state = crate::server_state::test_state_with(agdb_api::config_impl::ConfigImpl {
+                data_dir: "/data".to_string(),
+                cluster: vec![
+                    config.server_url(),
+                    "http://node1:3000".to_string(),
+                    "http://node2:3000".to_string(),
+                ],
+                ..config
+            })
+            .await;
+            let mut ok = RequestOutput {
+                success: true,
+                status: 200,
+                body: wire::encode(&Response::new(1, raft::ResponseType::Ok)),
+                ..Default::default()
+            };
+            ok.headers
+                .insert(header::CONTENT_TYPE, wire::CONTENT_TYPE.parse().unwrap());
+            state.platform.request.set_response("http://node", ok);
+            let (shutdown, receiver) = broadcast::channel(1);
+            let running = tokio::spawn(start_with_shutdown(
+                state.cluster.clone(),
+                state.config.clone(),
+                receiver,
+            ));
+            until(async || {
+                state.platform.clock.advance(Duration::from_millis(10));
+                state.cluster.storage.log_commit() == 1
+            })
+            .await;
+
+            RunningLeader {
+                state,
+                shutdown,
+                running,
+            }
+        }
+
+        fn heartbeats(state: &crate::server_state::ServerState<TestPlatform>) -> usize {
+            state
+                .platform
+                .request
+                .call_details()
+                .iter()
+                .filter(|call| {
+                    wire::decode::<Request<ClusterAction>>(&call.body)
+                        .is_ok_and(|request| request.is_heartbeat())
+                })
+                .count()
+        }
+
+        async fn committed(
+            leader: &RunningLeader,
+            exec: tokio::task::JoinHandle<ServerResult<(u64, ClusterActionResult)>>,
+        ) -> u64 {
+            until(async || {
+                leader
+                    .state
+                    .platform
+                    .clock
+                    .advance(Duration::from_millis(10));
+                exec.is_finished()
+            })
+            .await;
+            exec.await.unwrap().unwrap().0
+        }
+
+        // WHY: an append that hangs on the way, e.g. a dropped connection waiting for its timeout.
+        struct HoldAppends(tokio::sync::watch::Receiver<bool>);
+
+        impl agplatform::interceptor::Interceptor<agplatform::HttpRequest> for HoldAppends {
+            fn handle<'a>(
+                &'a self,
+                next: agplatform::interceptor::Next<'a, agplatform::HttpRequest>,
+            ) -> agplatform::interceptor::BoxFuture<'a, agplatform::Result<RequestOutput>>
+            {
+                Box::pin(async move {
+                    let append = next.run().subject().body().is_some_and(|body| {
+                        wire::decode::<Request<ClusterAction>>(body).is_ok_and(|r| r.is_append())
+                    });
+
+                    if append {
+                        let _ = self.0.clone().wait_for(|released| *released).await;
+                    }
+
+                    next.forward().await
+                })
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn start_cluster_leader_with_a_hung_append_should_keep_sending_heartbeats() {
+            // GIVEN: a leader whose append of a new entry hangs on the way to both followers
+            let leader = running_leader().await;
+            let (release, released) = tokio::sync::watch::channel(false);
+            agplatform::Request::add_interceptor(
+                &leader.state.platform.request,
+                HoldAppends(released),
+            );
+            let cluster = leader.state.cluster.clone();
+            let exec = tokio::spawn(async move {
+                cluster
+                    .exec(crate::action::remove_all_tokens::RemoveAllTokens {})
+                    .await
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let sent = heartbeats(&leader.state);
+
+            // WHEN: three term timeouts pass
+            advance(&leader.state, TERM_TIMEOUT * 3).await;
+
+            // THEN: the followers keep hearing their leader
+            assert!(heartbeats(&leader.state) >= sent + 10);
+
+            // AND: the entry commits, here already by the heartbeats these followers acknowledge
+            release.send(true).unwrap();
+            assert_eq!(committed(&leader, exec).await, 2);
+            leader.stop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn start_cluster_leader_holding_an_append_should_keep_sending_heartbeats() {
+            // GIVEN: a leader whose append of a new entry is held writing the cluster log
+            let leader = running_leader().await;
+            let gates = hold_cluster_log(&leader.state.platform, "/data");
+            let cluster = leader.state.cluster.clone();
+            let exec = tokio::spawn(async move {
+                cluster
+                    .exec(crate::action::remove_all_tokens::RemoveAllTokens {})
+                    .await
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let sent = heartbeats(&leader.state);
+
+            // WHEN: three term timeouts pass
+            advance(&leader.state, TERM_TIMEOUT * 3).await;
+
+            // THEN: the heartbeats keep going out while the entry waits for its write
+            assert!(heartbeats(&leader.state) >= sent + 10);
+            assert!(!exec.is_finished());
+
+            // AND: the entry commits once the write is released
+            drop(gates);
+            assert_eq!(committed(&leader, exec).await, 2);
+            leader.stop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn start_cluster_leader_holding_a_commit_should_keep_sending_heartbeats() {
+            // GIVEN: a leader whose commit of an acknowledged entry is held writing the cluster log
+            let leader = running_leader().await;
+            let held = Arc::new(Mutex::new(Vec::new()));
+            let hold = Arc::downgrade(&held);
+            let platform = leader.state.platform.clone();
+            // WHY: armed once the entry is durable and sent, so only the writes of its commit are held.
+            leader.state.platform.request.set_response_if(
+                move |call| {
+                    if wire::decode::<Request<ClusterAction>>(&call.body)
+                        .is_ok_and(|request| request.is_append())
+                        && let Some(held) = hold.upgrade()
+                    {
+                        let mut held = held.lock().unwrap();
+                        if held.is_empty() {
+                            held.extend(hold_cluster_log(&platform, "/data"));
+                        }
+                    }
+                    false
+                },
+                RequestOutput::default(),
+            );
+            let cluster = leader.state.cluster.clone();
+            let exec = tokio::spawn(async move {
+                cluster
+                    .exec(crate::action::remove_all_tokens::RemoveAllTokens {})
+                    .await
+            });
+            until(async || !held.lock().unwrap().is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let sent = heartbeats(&leader.state);
+
+            // WHEN: three term timeouts pass
+            advance(&leader.state, TERM_TIMEOUT * 3).await;
+
+            // THEN: the heartbeats keep going out while the entry waits for its commit
+            assert!(heartbeats(&leader.state) >= sent + 10);
+            assert!(!exec.is_finished());
+
+            // AND: the entry commits once the write is released
+            held.lock().unwrap().clear();
+            assert_eq!(committed(&leader, exec).await, 2);
+            leader.stop().await;
+        }
+
+        #[tokio::test]
+        async fn start_cluster_failing_commit_should_keep_processing_responses() {
+            // GIVEN
+            let config = crate::config::default_config();
+            let state = crate::server_state::test_state_with(agdb_api::config_impl::ConfigImpl {
+                data_dir: "/data".to_string(),
+                cluster: vec![
+                    config.server_url(),
+                    "http://node1:3000".to_string(),
+                    "http://node2:3000".to_string(),
+                ],
+                ..config
+            })
+            .await;
+            let mut ok = RequestOutput {
+                success: true,
+                status: 200,
+                body: wire::encode(&Response::new(1, raft::ResponseType::Ok)),
+                ..Default::default()
+            };
+            ok.headers
+                .insert(header::CONTENT_TYPE, wire::CONTENT_TYPE.parse().unwrap());
+            state.platform.request.set_response("http://node", ok);
+            let platform = state.platform.clone();
+            let armed = Arc::new(AtomicBool::new(false));
+            let arm = armed.clone();
+            let faulted = AtomicBool::new(false);
+            // WHY: the cluster log fails from the send of log 2 to the next heartbeat, so only its commit fails.
+            state.platform.request.set_response_if(
+                move |call| {
+                    let request: Request<ClusterAction> = wire::decode(&call.body).unwrap();
+                    if request.is_append() && armed.swap(false, Ordering::Relaxed) {
+                        for file in [CLUSTER_LOG_FILE.to_string(), format!(".{CLUSTER_LOG_FILE}")] {
+                            platform.fs.set_io_error(
+                                agplatform::test_platform::test_fs::FsOp::Write,
+                                format!("/data/{file}"),
+                                std::io::ErrorKind::Other,
+                            );
+                        }
+                        faulted.store(true, Ordering::Relaxed);
+                    } else if request.is_heartbeat() && faulted.swap(false, Ordering::Relaxed) {
+                        platform.fs.clear_faults();
+                    }
+                    false
+                },
+                RequestOutput::default(),
+            );
+            let (shutdown, receiver) = broadcast::channel(1);
+            let running = tokio::spawn(start_with_shutdown(
+                state.cluster.clone(),
+                state.config.clone(),
+                receiver,
+            ));
+            crate::resync::test_cluster::until(async || {
+                state.platform.clock.advance(Duration::from_millis(10));
+                state.cluster.storage.log_commit() == 1
+            })
+            .await;
+
+            arm.store(true, Ordering::Relaxed);
+
+            // WHEN
+            let cluster = state.cluster.clone();
+            let exec = tokio::spawn(async move {
+                cluster
+                    .exec(crate::action::remove_all_tokens::RemoveAllTokens {})
+                    .await
+            });
+
+            // THEN
+            crate::resync::test_cluster::until(async || {
+                state.platform.clock.advance(Duration::from_millis(10));
+                exec.is_finished()
+            })
+            .await;
+            assert_eq!(exec.await.unwrap().unwrap().0, 2);
+            shutdown.send(()).unwrap();
+            crate::resync::test_cluster::until(async || {
+                state.platform.clock.advance(Duration::from_millis(10));
+                running.is_finished()
+            })
+            .await;
+        }
+    }
+
+    mod executed {
+        use super::*;
+
+        mod new {
+            use super::*;
+
+            #[test]
+            fn new_logs_executed_before_restart_should_count_as_executed() {
+                // GIVEN
+                let mut executed = Executed::new(10, &[log(7), log(9)]);
+
+                // WHEN
+                executed.dispatch(7);
+                executed.complete(7);
+
+                // THEN
+                assert_eq!(executed.prefix(), 8);
+                assert!(executed.is_executed(8));
+                assert!(!executed.is_executed(9), "not replayed yet");
+                assert!(executed.is_executed(10));
+
+                executed.complete(9);
+                assert_eq!(executed.prefix(), 10);
+            }
+        }
+
+        mod prefix {
+            use super::*;
+
+            #[test]
+            fn prefix_should_wait_for_pending_logs() {
+                // GIVEN
+                let mut executed = Executed::new(5, &[]);
+
+                // WHEN
+                executed.dispatch(6);
+                executed.dispatch(7);
+                executed.complete(7);
+
+                // THEN
+                assert_eq!(executed.prefix(), 5);
+                assert!(executed.is_executed(5));
+                assert!(!executed.is_executed(6), "pending");
+                assert!(executed.is_executed(7), "completed out of order");
+                assert!(!executed.is_executed(8), "not dispatched");
+
+                executed.complete(6);
+                assert_eq!(executed.prefix(), 7);
+                assert!(executed.is_executed(6));
+            }
+        }
+
+        mod reset {
+            use super::*;
+
+            #[test]
+            fn reset_should_replace_pending_and_keep_high() {
+                // GIVEN
+                let mut executed = Executed::new(5, &[]);
+                executed.dispatch(9);
+
+                // WHEN
+                executed.reset(3, &[log(4)]);
+
+                // THEN
+                assert_eq!(executed.prefix(), 3);
+                assert!(executed.is_executed(9), "waiters are released");
+                assert!(!executed.is_executed(4));
+            }
+        }
+    }
+
+    mod schedule {
+        use super::*;
+
+        mod admit {
+            use super::*;
+
+            #[test]
+            fn admit_of_other_resources_should_run_at_once() {
+                // GIVEN
+                let mut schedule = Schedule::<u64>::default();
+
+                // WHEN
+                let first = admit(&mut schedule, 1, access(&[], &[user("a")]));
+                let second = admit(&mut schedule, 2, access(&[], &[user("b")]));
+
+                // THEN
+                assert!(first);
+                assert!(second);
+            }
+
+            #[test]
+            fn admit_readers_should_run_together_and_a_writer_after_them() {
+                // GIVEN
+                let mut schedule = Schedule::<u64>::default();
+                assert!(admit(&mut schedule, 1, access(&[user("a")], &[user("x")])));
+                assert!(admit(&mut schedule, 2, access(&[user("a")], &[user("y")])));
+
+                // WHEN
+                let writer = admit(&mut schedule, 3, access(&[], &[user("a")]));
+                let reader = admit(&mut schedule, 4, access(&[user("a")], &[]));
+
+                // THEN
+                assert!(!writer);
+                assert!(!reader, "a reader waits for the earlier writer");
+                assert_eq!(schedule.complete(2), Vec::<u64>::new());
+                assert_eq!(schedule.complete(1), vec![3]);
+                assert_eq!(schedule.complete(3), vec![4]);
+            }
+
+            #[test]
+            fn admit_barrier_should_wait_for_all_and_all_wait_for_it() {
+                // GIVEN
+                let mut schedule = Schedule::<u64>::default();
+                assert!(admit(&mut schedule, 1, access(&[], &[user("a")])));
+                assert!(admit(&mut schedule, 2, access(&[], &[user("b")])));
+
+                // WHEN
+                let barrier = admit(&mut schedule, 3, Access::Barrier);
+                let after = admit(&mut schedule, 4, access(&[], &[user("c")]));
+                let after_too = admit(&mut schedule, 5, access(&[user("d")], &[]));
+
+                // THEN
+                assert!(!barrier);
+                assert!(!after);
+                assert!(!after_too);
+                assert_eq!(schedule.complete(1), Vec::<u64>::new());
+                assert_eq!(schedule.complete(2), vec![3]);
+                assert_eq!(schedule.complete(3), vec![4, 5]);
+            }
+
+            #[test]
+            fn admit_should_ignore_finished_logs() {
+                // GIVEN
+                let mut schedule = Schedule::<u64>::default();
+                assert!(admit(&mut schedule, 1, access(&[], &[user("a")])));
+                schedule.complete(1);
+
+                // WHEN
+                let writer = admit(&mut schedule, 2, access(&[], &[user("a")]));
+                let barrier = admit(&mut schedule, 3, Access::Barrier);
+
+                // THEN
+                assert!(writer);
+                assert!(!barrier);
+                assert_eq!(schedule.complete(2), vec![3]);
+                assert!(
+                    !admit(&mut schedule, 4, access(&[], &[user("a")])),
+                    "it waits for the barrier"
+                );
+                assert_eq!(schedule.complete(3), vec![4]);
+            }
+        }
+
+        mod complete {
+            use super::*;
+
+            #[test]
+            fn complete_should_forget_resources_of_finished_logs() {
+                // GIVEN
+                let mut schedule = Schedule::<u64>::default();
+                admit(
+                    &mut schedule,
+                    1,
+                    access(&[user("a")], &[user("b"), user("b")]),
+                );
+                admit(&mut schedule, 2, access(&[user("a"), user("c")], &[]));
+
+                // WHEN
+                schedule.complete(1);
+                schedule.complete(2);
+
+                // THEN
+                assert!(schedule.resources.is_empty());
+                assert!(schedule.unfinished.is_empty());
+                assert_eq!(schedule.barrier, None);
+            }
+        }
+    }
+
+    mod cluster_storage {
+        use super::*;
+
+        mod new {
+            use super::*;
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn new_unexecuted_logs_should_be_replayed() {
+                // GIVEN
+                let logs = vec![
+                    (db_add("a").into(), false),
+                    (insert_node("a", 0).into(), false),
+                    (
+                        ClusterAction::RemoveAllTokens(
+                            crate::action::remove_all_tokens::RemoveAllTokens {},
+                        ),
+                        true,
+                    ),
+                ];
+
+                // WHEN
+                let test = restarted_storage("restart", logs).await;
+                let mut executed = test.storage.executed.subscribe();
+                let replayed =
+                    tokio::time::timeout(WAIT, executed.wait_for(|e| e.prefix() == 3)).await;
+
+                // THEN
+                assert!(replayed.is_ok(), "{:?}", test.storage.executed.borrow());
+                let user_db =
+                    test.storage.db_pool.pool.read().await[&DbName::new("admin", "a")].clone();
+                let inserted = user_db
+                    .0
+                    .transaction(|t| t.exec(agdb::QueryBuilder::select().ids(1).query()));
+                assert_eq!(
+                    inserted.unwrap().elements[0].values[0]
+                        .value
+                        .to_u64()
+                        .unwrap(),
+                    0
+                );
+            }
+        }
+
+        mod execute_log {
+            use super::*;
+
+            async fn node_count(storage: &ClusterStorage<TestPlatform>, db: &str) -> u64 {
+                let user_db = storage.db_pool.pool.read().await[&DbName::new("admin", db)].clone();
+                user_db
+                    .0
+                    .transaction(|t| t.exec(agdb::QueryBuilder::select().node_count().query()))
+                    .unwrap()
+                    .result as u64
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn execute_log_db_exec_crashing_at_any_write_should_never_apply_it_twice() {
+                for writes in 0.. {
+                    assert!(writes < 500, "the exec never completed");
+                    // GIVEN: a file db and a committed exec that crashes the node at the given write
+                    let config = Config::new(agdb_api::config_impl::ConfigImpl {
+                        data_dir: format!("/exec_crash_{writes}"),
+                        storage: agdb::StorageConfig {
+                            sync_mode: agdb::SyncMode::Strict,
+                            ..Default::default()
+                        },
+                        ..crate::config::default_config()
+                    });
+                    crate::password::init(None);
+                    let platform = Arc::new(agplatform::test_platform::test_platform());
+                    let mut test = storage_on(platform.clone(), &config, Vec::new()).await;
+                    let add = commit(
+                        &mut test.storage,
+                        crate::action::db_add::DbAdd {
+                            db_type: agdb_api::DbKind::File,
+                            ..db_add("a")
+                        },
+                    )
+                    .await;
+                    finished(add).await;
+                    // WHY: the exec waits for the snapshot lock before its first write.
+                    let held = test.storage.snapshot_lock.clone().write_owned().await;
+                    let exec = commit(&mut test.storage, insert_node("a", 0)).await;
+                    let fault = std::iter::repeat_n(None, writes)
+                        .chain([Some(std::io::ErrorKind::Other), None]);
+                    let write = agplatform::test_platform::test_fs::FsOp::Write;
+                    platform.fs.set_io_errors(write, &config.data_dir, fault);
+                    drop(held);
+                    let index = test.storage.log_index();
+                    let _ = tokio::time::timeout(WAIT, exec).await;
+                    let mut executed = test.storage.executed.subscribe();
+                    let _ = tokio::time::timeout(WAIT, executed.wait_for(|e| e.prefix() >= index))
+                        .await;
+                    // WHY: the probe takes the fault only if every write of the exec succeeded.
+                    let past_every_write = platform
+                        .fs
+                        .write(format!("{}/probe", config.data_dir), "probe")
+                        .is_err();
+
+                    // WHEN
+                    platform.fs.crash();
+                    platform.fs.clear_faults();
+                    drop(executed);
+                    drop(test);
+                    let restarted = storage_on(platform.clone(), &config, Vec::new()).await;
+                    let mut executed = restarted.storage.executed.subscribe();
+                    let replayed =
+                        tokio::time::timeout(WAIT, executed.wait_for(|e| e.prefix() >= index))
+                            .await;
+
+                    // THEN
+                    assert!(replayed.is_ok(), "a crash at write {writes}");
+                    let count = node_count(&restarted.storage, "a").await;
+                    let failed = restarted.storage.local_failed_indices().contains(&index);
+                    assert!(
+                        count <= 1,
+                        "applied {count} times, a crash at write {writes}"
+                    );
+                    // WHY: an exec not known to be applied is reported failed, the leader resyncs its db.
+                    assert!(
+                        count == 1 || failed,
+                        "lost without a resync, a crash at write {writes}"
+                    );
+
+                    if past_every_write {
+                        assert!(count == 1 && !failed);
+                        break;
+                    }
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn execute_log_beyond_the_parallelism_should_wait_for_a_running_one() {
+                // GIVEN
+                let mut test = test_storage("parallelism").await;
+                let storage = &mut test.storage;
+                let add_a = commit(storage, db_add("a")).await;
+                let add_b = commit(storage, db_add("b")).await;
+                finished(add_a).await;
+                finished(add_b).await;
+                restart_worker(storage, 1).await;
+                let release = block_db(storage, "a").await;
+                let exec_a = commit(storage, insert_node("a", 0)).await;
+
+                // WHEN
+                let mut exec_b = commit(storage, insert_node("b", 0)).await;
+
+                // THEN
+                assert!(
+                    still_running(&mut exec_b).await,
+                    "the blocked log takes the only slot"
+                );
+                drop(release);
+                finished(exec_a).await;
+                finished(exec_b).await;
+                assert_eq!(storage.executed.borrow().prefix(), storage.log_index());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn execute_log_of_another_db_should_not_wait_for_a_blocked_db() {
+                // GIVEN
+                let mut test = test_storage("other_dbs").await;
+                let storage = &mut test.storage;
+                let add_a = commit(storage, db_add("a")).await;
+                let add_b = commit(storage, db_add("b")).await;
+                finished(add_a).await;
+                finished(add_b).await;
+                let release = block_db(storage, "a").await;
+
+                // WHEN
+                let mut exec_a = commit(storage, insert_node("a", 0)).await;
+                let a_index = storage.log_index();
+                let exec_b = commit(storage, insert_node("b", 0)).await;
+                let add_c = commit(storage, db_add("c")).await;
+                let mut barrier = commit(storage, remove_all_tokens()).await;
+                let barrier_index = storage.log_index();
+                let (b_index, _) = finished(exec_b).await;
+                finished(add_c).await;
+
+                // THEN
+                assert!(still_running(&mut exec_a).await);
+                assert!(
+                    still_running(&mut barrier).await,
+                    "a barrier waits for all earlier logs"
+                );
+                {
+                    let executed = storage.executed.borrow();
+                    assert_eq!(executed.prefix(), a_index - 1);
+                    assert!(executed.is_executed(b_index));
+                    assert!(!executed.is_executed(a_index));
+                }
+                storage
+                    .journal
+                    .write_log(&raft::Write::Prune(u64::MAX))
+                    .unwrap();
+                assert_eq!(
+                    storage.prune_index(),
+                    a_index - 1,
+                    "a log not executed yet is not pruned"
+                );
+
+                drop(release);
+                finished(exec_a).await;
+                finished(barrier).await;
+                assert_eq!(storage.executed.borrow().prefix(), barrier_index);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn execute_log_with_more_blocked_dbs_than_workers_should_not_stall_other_dbs() {
+                // GIVEN
+                let mut test = test_storage("blocked_dbs").await;
+                let storage = &mut test.storage;
+                let dbs = ["a", "b", "c", "d"];
+                for db in dbs {
+                    let add = commit(storage, db_add(db)).await;
+                    finished(add).await;
+                }
+                let mut releases = Vec::new();
+                for db in &dbs[..3] {
+                    releases.push(block_db(storage, db).await);
+                }
+                let mut blocked = Vec::new();
+                for db in &dbs[..3] {
+                    blocked.push(commit(storage, insert_node(db, 0)).await);
+                }
+
+                // WHEN
+                let exec_d = commit(storage, insert_node("d", 0)).await;
+                let (_, result) = finished(exec_d).await;
+
+                // THEN
+                assert_eq!(inserted_id(result), 1);
+                for exec in &mut blocked {
+                    assert!(still_running(exec).await);
+                }
+                drop(releases);
+                for exec in blocked {
+                    finished(exec).await;
+                }
+                assert_eq!(storage.executed.borrow().prefix(), storage.log_index());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn execute_log_of_one_db_should_run_in_commit_order() {
+                // GIVEN
+                let mut test = test_storage("db_order").await;
+                let storage = &mut test.storage;
+                let add_a = commit(storage, db_add("a")).await;
+                let add_b = commit(storage, db_add("b")).await;
+                finished(add_a).await;
+                finished(add_b).await;
+                let mut execs = Vec::new();
+
+                // WHEN
+                for k in 0..30 {
+                    execs.push(("a", k, commit(storage, insert_node("a", k)).await));
+                    execs.push(("b", k, commit(storage, insert_node("b", k)).await));
+                }
+
+                // THEN
+                for (db, k, exec) in execs {
+                    let (_, result) = finished(exec).await;
+                    assert_eq!(inserted_id(result), k as i64 + 1, "{db}: {k}");
+                }
+                assert_eq!(storage.executed.borrow().prefix(), storage.log_index());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn execute_log_of_a_user_should_not_wait_for_a_blocked_db() {
+                // GIVEN
+                let mut test = test_storage("keys_users").await;
+                let storage = &mut test.storage;
+                let add_a = commit(storage, db_add("a")).await;
+                finished(add_a).await;
+                let release = block_db(storage, "a").await;
+                let mut exec_a = commit(storage, insert_node("a", 0)).await;
+
+                // WHEN
+                let add_bob = commit(storage, user_add("bob")).await;
+                let logout_bob = commit(
+                    storage,
+                    crate::action::remove_user_tokens::RemoveUserTokens {
+                        user: "bob".to_string(),
+                    },
+                )
+                .await;
+
+                // THEN
+                finished(add_bob).await;
+                finished(logout_bob).await;
+                assert!(still_running(&mut exec_a).await);
+                drop(release);
+                finished(exec_a).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn execute_log_copy_should_wait_for_the_writes_to_its_source() {
+                // GIVEN
+                let mut test = test_storage("keys_copy").await;
+                let storage = &mut test.storage;
+                let add_a = commit(storage, db_add("a")).await;
+                let add_b = commit(storage, db_add("b")).await;
+                finished(add_a).await;
+                finished(add_b).await;
+                let release = block_db(storage, "a").await;
+                let exec_a = commit(storage, insert_node("a", 7)).await;
+
+                // WHEN
+                let mut copy = commit(
+                    storage,
+                    crate::action::db_copy::DbCopy {
+                        owner: "admin".to_string(),
+                        db: "a".to_string(),
+                        new_owner: "admin".to_string(),
+                        new_db: "c".to_string(),
+                        db_type: agdb_api::DbKind::Memory,
+                    },
+                )
+                .await;
+                let exec_b = commit(storage, insert_node("b", 0)).await;
+
+                // THEN
+                finished(exec_b).await;
+                assert!(still_running(&mut copy).await);
+                drop(release);
+                finished(exec_a).await;
+                finished(copy).await;
+                let copied = storage.db_pool.pool.read().await[&DbName::new("admin", "c")].clone();
+                let node = copied
+                    .0
+                    .transaction(|t| t.exec(agdb::QueryBuilder::select().ids(1).query()))
+                    .unwrap();
+                assert_eq!(node.elements[0].values[0].value.to_u64().unwrap(), 7);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn execute_log_after_a_barrier_should_wait_for_it() {
+                // GIVEN
+                let mut test = test_storage("keys_barrier").await;
+                let storage = &mut test.storage;
+                let add_a = commit(storage, db_add("a")).await;
+                let add_b = commit(storage, db_add("b")).await;
+                finished(add_a).await;
+                finished(add_b).await;
+                let release = block_db(storage, "a").await;
+                let exec_a = commit(storage, insert_node("a", 0)).await;
+                let mut barrier = commit(storage, remove_all_tokens()).await;
+
+                // WHEN
+                let mut exec_b = commit(storage, insert_node("b", 0)).await;
+                let mut add_bob = commit(storage, user_add("bob")).await;
+
+                // THEN
+                assert!(still_running(&mut barrier).await);
+                assert!(still_running(&mut exec_b).await);
+                assert!(still_running(&mut add_bob).await);
+                drop(release);
+                finished(exec_a).await;
+                finished(barrier).await;
+                finished(exec_b).await;
+                finished(add_bob).await;
+                assert_eq!(storage.executed.borrow().prefix(), storage.log_index());
+            }
+
+            #[tokio::test]
+            async fn execute_log_noop_should_execute_as_nothing_and_advance_the_executed_prefix() {
+                // GIVEN
+                let mut test = test_storage("noop_executes").await;
+                let storage = &mut test.storage;
+
+                // WHEN
+                let receiver = commit(storage, ClusterAction::Noop).await;
+                let (index, result) = finished(receiver).await;
+
+                // THEN
+                assert_eq!(index, 1);
+                assert!(matches!(result, ClusterActionResult::None));
+            }
+        }
+
+        mod storage {
+            use super::*;
+
+            mod append {
+                use super::*;
+
+                #[tokio::test]
+                async fn append_crashing_at_any_write_should_keep_the_old_tail_or_store_the_new_log()
+                 {
+                    for writes in 0.. {
+                        // GIVEN
+                        let config = Config::new(agdb_api::config_impl::ConfigImpl {
+                            data_dir: format!("/append_crash_{writes}"),
+                            storage: agdb::StorageConfig {
+                                sync_mode: agdb::SyncMode::Strict,
+                                ..Default::default()
+                            },
+                            ..crate::config::default_config()
+                        });
+                        let mut test = storage_with(&config, Vec::new()).await;
+                        let platform = test.storage.db_pool.platform.clone();
+                        for index in 1..=3 {
+                            test.storage.append(log(index), None).unwrap();
+                        }
+                        platform.fs.set_io_errors(
+                            agplatform::test_platform::test_fs::FsOp::Write,
+                            &config.data_dir,
+                            std::iter::repeat_n(None, writes)
+                                .chain([Some(std::io::ErrorKind::Other)]),
+                        );
+                        let replacement = Log { term: 2, ..log(2) };
+
+                        // WHEN
+                        let appended = test.storage.append(replacement, None);
+                        platform.fs.crash();
+
+                        // THEN
+                        platform.fs.clear_faults();
+                        drop(test);
+                        let reopened = crate::cluster_log::new(platform, &config).await.unwrap();
+                        let (index, term, _) = reopened.cluster_log().unwrap();
+                        if appended.is_ok() {
+                            assert_eq!((index, term), (2, 2));
+                            break;
+                        }
+                        assert_eq!((index, term), (3, 1), "a crash at write {writes}");
+                    }
+                }
+
+                #[tokio::test]
+                async fn append_of_a_stored_entry_should_keep_the_entries_after_it() {
+                    // GIVEN: e.g. a delayed append of the leader arriving after a log catch-up stored more
+                    let mut test = test_storage("append_stored").await;
+                    let storage = &mut test.storage;
+                    for index in 1..=3 {
+                        storage.append(log(index), None).unwrap();
+                    }
+
+                    // WHEN
+                    storage.append(log(2), None).unwrap();
+
+                    // THEN
+                    assert_eq!(storage.log_index(), 3);
+                    assert_eq!(storage.cluster_log.cluster_log().unwrap().0, 3);
+                }
+            }
+
+            mod commit {
+                use super::*;
+
+                #[tokio::test]
+                async fn commit_failing_cluster_log_should_not_advance_the_commit() {
+                    // GIVEN
+                    let mut test = test_storage("commit_failing").await;
+                    let storage = &mut test.storage;
+                    storage.append(log(1), None).unwrap();
+                    storage.append(log(2), None).unwrap();
+                    for file in [CLUSTER_LOG_FILE.to_string(), format!(".{CLUSTER_LOG_FILE}")] {
+                        storage.db_pool.platform.fs.set_io_error(
+                            agplatform::test_platform::test_fs::FsOp::Write,
+                            format!("/commit_failing/{file}"),
+                            std::io::ErrorKind::Other,
+                        );
+                    }
+
+                    // WHEN
+                    let committed = storage.commit(2);
+
+                    // THEN
+                    assert!(committed.is_err());
+                    assert_eq!(storage.log_commit(), 0);
+
+                    // AND
+                    storage.db_pool.platform.fs.clear_faults();
+                    storage.commit(2).unwrap();
+                    let mut executed = storage.executed.subscribe();
+                    tokio::time::timeout(WAIT, executed.wait_for(|e| e.prefix() == 2))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(storage.log_commit(), 2);
+                }
+            }
+
+            mod prune {
+                use super::*;
+
+                #[tokio::test]
+                async fn prune_with_an_uncommitted_log_should_keep_the_commit_for_a_restart() {
+                    // GIVEN
+                    let mut test = test_storage("prune_commit").await;
+                    let storage = &mut test.storage;
+                    for _ in 0..3 {
+                        let receiver = commit(storage, remove_all_tokens()).await;
+                        finished(receiver).await;
+                    }
+                    storage.append(log(4), None).unwrap();
+
+                    // WHEN
+                    storage.journal.write_log(&raft::Write::Prune(3)).unwrap();
+
+                    // THEN
+                    let (index, _, restarted_commit) = storage.cluster_log.cluster_log().unwrap();
+                    assert_eq!((index, restarted_commit), (4, storage.log_commit()));
+                }
+            }
+
+            mod abandon_pending {
+                use super::*;
+
+                #[tokio::test]
+                async fn abandon_pending_should_fail_uncommitted_notifiers_with_service_unavailable()
+                 {
+                    // GIVEN
+                    let mut test = test_storage("abandon_pending").await;
+                    let storage = &mut test.storage;
+                    let (sender, receiver) = tokio::sync::oneshot::channel();
+                    storage.append(log(1), Some(sender)).unwrap();
+
+                    // WHEN
+                    storage.abandon_pending();
+
+                    // THEN
+                    let error = receiver.await.unwrap().err().unwrap();
+                    assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+
+                    // AND
+                    assert!(storage.journal.exec().notifiers.is_empty());
+                }
+            }
+
+            mod set_current_term {
+                use super::*;
+
+                #[tokio::test]
+                async fn set_current_term_should_persist_in_the_cluster_log() {
+                    // GIVEN
+                    let mut test = test_storage("current_term").await;
+                    let storage = &mut test.storage;
+                    assert_eq!(storage.current_term(), 0);
+
+                    // WHEN
+                    storage.journal.write_log(&raft::Write::Term(5)).unwrap();
+
+                    // THEN
+                    assert_eq!(storage.current_term(), 5);
+                    assert_eq!(storage.cluster_log.current_term().unwrap(), 5);
+                }
+            }
         }
     }
 }

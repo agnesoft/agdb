@@ -43,24 +43,8 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::IntoResponse;
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-
-struct ResyncInProgressGuard {
-    set: Arc<Mutex<HashSet<(String, String)>>>,
-    key: (String, String),
-}
-
-impl Drop for ResyncInProgressGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.set.lock() {
-            guard.remove(&self.key);
-        }
-    }
-}
 
 // Accepts the binary protocol and JSON (older leaders) and answers in kind.
 pub(crate) async fn cluster<P: ServerPlatform>(
@@ -91,7 +75,12 @@ pub(crate) async fn cluster<P: ServerPlatform>(
         return Ok(reply(with_node_state(response, &cluster), binary));
     }
 
-    let response = with_node_state(cluster.raft.write().await.request(&request).await, &cluster);
+    // WHY: a failure is recorded before the prefix passes it, so a prefix read first is covered by the reported failures.
+    let executed_index = cluster.executed.borrow().prefix();
+    let response = Response {
+        executed_index,
+        ..cluster.request(&request).await
+    };
 
     if let Some(dbs) = request.resync_dbs()
         && response.result == ResponseType::Ok
@@ -99,16 +88,15 @@ pub(crate) async fn cluster<P: ServerPlatform>(
         // Drain matching failed indices from memory synchronously so
         // the very next OkReport won't re-trigger ResyncDbs.
         {
-            let raft = cluster.raft.read().await;
-            let all: Vec<u64> = raft
-                .storage
+            let storage = &cluster.storage;
+            let all: Vec<u64> = storage
                 .failed_indices
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             let mut matched = Vec::new();
             for &idx in &all {
-                if let Ok(Some(action)) = raft.storage.cluster_log.action_at_index(idx).await
+                if let Ok(Some(action)) = storage.cluster_log.action_at_index(idx)
                     && action.resync_targets().iter().any(|t| match t {
                         ResyncTarget::UserDb(o, d) => {
                             dbs.iter().any(|(ow, db)| *o == *ow && *d == *db)
@@ -122,7 +110,7 @@ pub(crate) async fn cluster<P: ServerPlatform>(
                 }
             }
             if !matched.is_empty() {
-                raft.storage
+                storage
                     .failed_indices
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -130,76 +118,12 @@ pub(crate) async fn cluster<P: ServerPlatform>(
             }
         }
 
-        let resync_dbs = dbs.clone();
-        let resync_cluster = cluster.clone();
-        let resync_config = config.clone();
-
-        tokio::spawn(async move {
-            for (owner, db) in resync_dbs {
-                let key = (owner.clone(), db.clone());
-
-                // Skip if a resync is already in flight for this (owner, db).
-                {
-                    let mut in_progress = resync_cluster
-                        .resync_in_progress
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-
-                    if !in_progress.insert(key.clone()) {
-                        crate::info!(
-                            "[{}] Skipping per-DB resync for {}/{}: already in progress",
-                            resync_cluster.index,
-                            owner,
-                            db,
-                        );
-                        continue;
-                    }
-                }
-
-                // RAII guard: removes the key on drop (normal exit or panic).
-                let _guard = ResyncInProgressGuard {
-                    set: resync_cluster.resync_in_progress.clone(),
-                    key: key.clone(),
-                };
-
-                crate::info!(
-                    "[{}] Leader-instructed per-DB resync: {}/{}",
-                    resync_cluster.index,
-                    owner,
-                    db
-                );
-                if let Err(e) =
-                    crate::resync::resync_single_db(&resync_cluster, &resync_config, &owner, &db)
-                        .await
-                {
-                    crate::error!(
-                        "[{}] Per-DB resync failed for {}/{}: {}",
-                        resync_cluster.index,
-                        owner,
-                        db,
-                        e.description
-                    );
-                    // Rebuild failed indices from persistent log so the
-                    // leader retries on the next heartbeat.
-                    let raft = resync_cluster.raft.read().await;
-                    if let Ok(indices) = raft.storage.cluster_log.failed_indices().await {
-                        *raft
-                            .storage
-                            .failed_indices
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner()) = indices;
-                    }
-                } else {
-                    resync_cluster
-                        .raft
-                        .read()
-                        .await
-                        .storage
-                        .clear_resolved_indices(&owner, &db)
-                        .await;
-                }
-            }
-        });
+        crate::resync::spawn_db_resyncs(
+            cluster.clone(),
+            config.clone(),
+            dbs.clone(),
+            request.index as usize,
+        );
     }
 
     Ok(reply(response, binary))
@@ -399,7 +323,7 @@ pub(crate) async fn status<P: ServerPlatform>(
         return Ok((StatusCode::OK, Json(vec![status])));
     }
 
-    let leader = cluster.raft.read().await.leader();
+    let leader = cluster.raft().leader();
 
     let mut statuses = match leader {
         Some(leader) if leader as usize == cluster.index => leader_view(&config, &cluster),
@@ -530,7 +454,7 @@ mod tests {
     }
 
     async fn resync(node: &Node, owner: &str, db: &str) {
-        let request = node.cluster.raft.read().await.request_from(
+        let request = node.cluster.raft().request_from(
             1,
             RequestType::ResyncDbs(vec![(owner.to_string(), db.to_string())]),
         );
@@ -561,31 +485,130 @@ mod tests {
     }
 
     async fn failed_action(node: &Node, index: u64, data: ClusterAction) {
-        let storage = &node.cluster.raft.read().await.storage;
+        let storage = &node.cluster.raft().storage;
         let log = Log {
             db_id: None,
             index,
             term: 1,
             data,
         };
-        let id = storage.cluster_log.append_log(&log).await.unwrap();
-        storage.cluster_log.set_log_failed(id).await.unwrap();
-        *storage.failed_indices.write().unwrap() =
-            storage.cluster_log.failed_indices().await.unwrap();
+        let id = storage.cluster_log.append_log(&log).unwrap();
+        storage.cluster_log.set_log_failed(id).unwrap();
+        *storage.failed_indices.write().unwrap() = storage.cluster_log.failed_indices().unwrap();
+        storage.executed.send_modify(|e| e.complete(index));
     }
 
     async fn failed_indices(node: &Node) -> (Vec<u64>, Vec<u64>) {
-        let storage = &node.cluster.raft.read().await.storage;
+        let storage = &node.cluster.raft().storage;
         let local = storage.failed_indices.read().unwrap().clone();
-        (local, storage.cluster_log.failed_indices().await.unwrap())
+        (local, storage.cluster_log.failed_indices().unwrap())
     }
 
     fn resyncing(node: &Node) -> bool {
         !node.cluster.resync_in_progress.lock().unwrap().is_empty()
     }
 
+    // WHY: of the leader in the term the follower knows already, so no term write is needed.
+    async fn from_leader(
+        node: &Node,
+        last: (u64, u64),
+        data: RequestType<ClusterAction>,
+    ) -> Request<ClusterAction> {
+        node.cluster.raft().request_in_term(1, last, data)
+    }
+
+    async fn post(node: &Node, request: &Request<ClusterAction>) -> Response {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        let response = cluster(
+            ClusterId(),
+            State(node.cluster.clone()),
+            State(node.config.clone()),
+            headers,
+            Bytes::from(serde_json::to_vec(request).unwrap()),
+        )
+        .await
+        .unwrap();
+        serde_json::from_slice(&output(response).await.body).unwrap()
+    }
+
     mod cluster {
         use super::*;
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn cluster_heartbeat_while_an_append_is_held_should_be_answered() {
+            // GIVEN: a follower whose append of log 1 is held writing the cluster log
+            let follower = follower().await;
+            let gates = hold_cluster_log(&follower.platform, "/data");
+            let log = Log {
+                db_id: None,
+                index: 1,
+                term: 1,
+                data: ClusterAction::Noop,
+            };
+            let append = from_leader(&follower, (1, 1), RequestType::Append(vec![log])).await;
+            let heartbeat = from_leader(&follower, (0, 0), RequestType::Heartbeat).await;
+            let node = follower.clone();
+            let appending = tokio::spawn(async move { post(&node, &append).await });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+            // WHEN
+            let answer = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                post(&follower, &heartbeat),
+            )
+            .await;
+
+            // THEN
+            assert!(matches!(
+                answer.expect("the heartbeat should be answered").result,
+                ResponseType::OkReport(_)
+            ));
+            assert!(!appending.is_finished());
+
+            // AND: the append is answered once its write is released
+            drop(gates);
+            assert!(matches!(
+                appending.await.unwrap().result,
+                ResponseType::OkReport(_)
+            ));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn cluster_append_should_report_every_failure_up_to_its_executed_index() {
+            // GIVEN: a follower whose append is held writing the cluster log
+            let follower = follower().await;
+            let gates = hold_cluster_log(&follower.platform, "/data");
+            let log = Log {
+                db_id: None,
+                index: 1,
+                term: 1,
+                data: ClusterAction::Noop,
+            };
+            let append = from_leader(&follower, (1, 1), RequestType::Append(vec![log])).await;
+            let node = follower.clone();
+            let appending = tokio::spawn(async move { post(&node, &append).await });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+            // WHEN: a log fails and completes before the append is answered
+            {
+                let raft = follower.cluster.raft();
+                raft.storage.failed_indices.write().unwrap().push(1);
+                raft.storage.executed.send_modify(|e| e.complete(1));
+            }
+            drop(gates);
+            let response = appending.await.unwrap();
+
+            // THEN
+            let ResponseType::OkReport(failed) = response.result else {
+                panic!("{:?}", response.result);
+            };
+            assert!(
+                response.executed_index < 1 || failed.contains(&1),
+                "executed {} failed {failed:?}",
+                response.executed_index
+            );
+        }
 
         #[tokio::test]
         async fn cluster_resync_dbs_during_a_resync_of_the_db_should_not_download_it_again() {
@@ -596,7 +619,7 @@ mod tests {
             let download = follower
                 .platform
                 .request
-                .set_pending(DB_SNAPSHOT, db_snapshot(&leader).await);
+                .set_pending(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
             resync_dbs(&follower).await;
             until(async || follower.platform.request.calls().len() == 1).await;
 
@@ -627,7 +650,7 @@ mod tests {
             let download = follower
                 .platform
                 .request
-                .set_pending(DB_SNAPSHOT, db_snapshot(&leader).await);
+                .set_pending(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
 
             // WHEN
             resync_dbs(&follower).await;
@@ -655,10 +678,10 @@ mod tests {
             .await;
             failed_log(&follower, 2, "db").await;
             let leader = leader(0).await;
-            follower
-                .platform
-                .request
-                .set_response(SERVER_DB_SNAPSHOT, server_db_snapshot(&leader).await);
+            follower.platform.request.set_response(
+                SERVER_DB_SNAPSHOT,
+                server_db_snapshot(&leader, admitted(&follower)).await,
+            );
 
             // WHEN
             resync(&follower, RESYNC_SERVER_DB_OWNER, RESYNC_SERVER_DB_NAME).await;

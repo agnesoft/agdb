@@ -96,6 +96,27 @@ pub(crate) enum ResyncTarget<'a> {
     ServerDb,
 }
 
+impl ResyncTarget<'_> {
+    /// The access of a resync: its own db, or the whole server state for the server db.
+    pub(crate) fn access(&self) -> Access {
+        match self {
+            Self::UserDb(owner, db) => Access::Resources {
+                read: vec![],
+                write: vec![Resource::Db(DbName::new(owner, db))],
+            },
+            Self::ServerDb => Access::Barrier,
+        }
+    }
+}
+
+/// How much of the effect of a log a per-db snapshot of a resync target holds.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Share {
+    None,
+    All,
+    Part,
+}
+
 #[derive(Clone, DbSerialize)]
 pub(crate) enum ClusterAction {
     UserAdd(UserAdd),
@@ -200,6 +221,53 @@ impl ClusterAction {
             Self::DashboardPublicSet(_) => "DashboardPublicSet",
             Self::DbAuditTrim(_) => "DbAuditTrim",
             Self::Noop => "Noop",
+        }
+    }
+
+    // WHY: a log the snapshot holds is skipped, one it does not runs, one it holds only in part cannot be either.
+    pub(crate) fn snapshot_share(&self, target: &ResyncTarget) -> Share {
+        let server_db = matches!(target, ResyncTarget::ServerDb);
+        let files = |owner: &str, db: &str| matches!(target, ResyncTarget::UserDb(o, d) if *o == owner && *d == db);
+        let only = |held: bool| if held { Share::All } else { Share::None };
+        let both = |held: bool| if held { Share::Part } else { Share::None };
+
+        match self {
+            Self::DbExec(a) => only(files(&a.owner, &a.db)),
+            Self::DbAuditTrim(a) => only(files(&a.owner, &a.db)),
+            Self::DbOptimize(a) => only(files(&a.owner, &a.db)),
+            Self::UserAdd(_)
+            | Self::SaveUserToken(_)
+            | Self::RemoveUserToken(_)
+            | Self::RemoveUserTokens(_)
+            | Self::RemoveUserTokensExcept(_)
+            | Self::RemoveUserSession(_)
+            | Self::RemoveAllTokens(_)
+            | Self::ChangePassword(_)
+            | Self::DbUserAdd(_)
+            | Self::DbUserRemove(_)
+            | Self::DashboardSave(_)
+            | Self::DashboardRename(_)
+            | Self::DashboardRemove(_)
+            | Self::DashboardUserAdd(_)
+            | Self::DashboardUserRemove(_)
+            | Self::DashboardHomeSet(_)
+            | Self::DashboardPublicSet(_) => only(server_db),
+            Self::DbAdd(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbBackup(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbClear(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbConvert(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbDelete(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbRemove(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbRollback(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbRestore(a) => both(server_db || files(&a.owner, &a.db)),
+            Self::DbCopy(a) => {
+                both(server_db || files(&a.owner, &a.db) || files(&a.new_owner, &a.new_db))
+            }
+            Self::DbRename(a) => {
+                both(server_db || files(&a.owner, &a.db) || files(&a.new_owner, &a.new_db))
+            }
+            Self::UserDelete(_) => Share::Part,
+            Self::Noop => Share::None,
         }
     }
 
@@ -725,6 +793,398 @@ mod tests {
             Access::Resources {
                 read: read.to_vec(),
                 write: write.to_vec(),
+            }
+        }
+
+        mod exec {
+            use super::*;
+            use crate::error_code::ErrorCode;
+            use agdb::QueryBuilder;
+            use axum::http::StatusCode;
+
+            async fn fingerprint(
+                state: &crate::server_state::ServerState<agplatform::test_platform::TestPlatform>,
+            ) -> String {
+                let server = state
+                    .server_db
+                    .db
+                    .exec(QueryBuilder::select().search().elements().query())
+                    .map(|r| format!("{:?}", r.elements))
+                    .unwrap_or_else(|e| format!("{e:?}"));
+                let mut dbs = String::new();
+
+                for db in state.server_db.dbs().await.unwrap() {
+                    let content = state
+                        .db_pool
+                        .exec(
+                            &db.owner,
+                            &db.db,
+                            agdb_api::Queries(vec![
+                                QueryBuilder::select().search().elements().query().into(),
+                            ]),
+                        )
+                        .await
+                        .map(|r| format!("{:?}", r[0].elements))
+                        .unwrap_or_else(|e| format!("{e:?}"));
+                    dbs.push_str(&format!("{}/{}: {content}\n", db.owner, db.db));
+                }
+
+                let server = server
+                    .split("DbKeyValue")
+                    .map(|part| {
+                        let secret = part.contains("String(\"password\")")
+                            || part.contains("String(\"salt\")");
+                        if secret && part.contains(", ") && part.contains("Bytes([") {
+                            " masked"
+                        } else {
+                            part
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("DbKeyValue");
+                format!("{server}\n{dbs}")
+            }
+
+            async fn prepared()
+            -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
+            {
+                let state = crate::server_state::test_state().await;
+                let (o, n) = ("alice".to_string(), "mydb".to_string());
+                let setup: Vec<ClusterAction> = vec![
+                    UserAdd {
+                        user: o.clone(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    UserAdd {
+                        user: "bob".into(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    UserAdd {
+                        user: "carol".into(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    DbAdd {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }
+                    .into(),
+                    DbExec {
+                        user: o.clone(),
+                        owner: o.clone(),
+                        db: n.clone(),
+                        queries: agdb_api::Queries(vec![
+                            QueryBuilder::insert().nodes().count(1).query().into(),
+                        ]),
+                    }
+                    .into(),
+                    DbUserAdd {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        user: "bob".into(),
+                        db_role: DbUserRole::Read,
+                    }
+                    .into(),
+                    DashboardSave {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        config: "{}".into(),
+                        create: true,
+                        updated: 0,
+                    }
+                    .into(),
+                    DashboardUserAdd {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        user: "bob".into(),
+                        role: DbUserRole::Read,
+                    }
+                    .into(),
+                    SaveUserToken {
+                        user: o.clone(),
+                        new_token: "t".into(),
+                        agent: String::new(),
+                        session: "s".into(),
+                    }
+                    .into(),
+                    DbBackup {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                ];
+
+                for action in setup {
+                    let name = action.name();
+                    action
+                        .exec(state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .unwrap_or_else(|e| panic!("setup {name}: {e:?}"));
+                }
+
+                state
+            }
+
+            #[tokio::test]
+            async fn exec_every_action_run_twice_should_leave_the_state_of_one_run() {
+                // GIVEN
+                let (o, n) = ("alice".to_string(), "mydb".to_string());
+                // WHY: a crash between the effect and the executed flag runs the log again on restart. DbExec is not in the list, a restart finds it started and resyncs its db instead.
+                let cases: Vec<ClusterAction> = vec![
+                    UserAdd {
+                        user: "dave".into(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    SaveUserToken {
+                        user: o.clone(),
+                        new_token: "t2".into(),
+                        agent: String::new(),
+                        session: "s2".into(),
+                    }
+                    .into(),
+                    RemoveUserToken {
+                        token: "t".into(),
+                        user: o.clone(),
+                    }
+                    .into(),
+                    RemoveUserTokens { user: o.clone() }.into(),
+                    RemoveUserTokensExcept {
+                        user: o.clone(),
+                        token: "t".into(),
+                    }
+                    .into(),
+                    RemoveUserSession {
+                        session: "s".into(),
+                        user: o.clone(),
+                    }
+                    .into(),
+                    ChangePassword {
+                        user: o.clone(),
+                        new_password: vec![3],
+                        new_salt: vec![4],
+                    }
+                    .into(),
+                    DbAdd {
+                        owner: o.clone(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }
+                    .into(),
+                    DbAuditTrim {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        first_day: 0,
+                    }
+                    .into(),
+                    DbBackup {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbClear {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        resource: agdb_api::DbResource::All,
+                    }
+                    .into(),
+                    DbConvert {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into(),
+                    DbCopy {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        new_owner: "bob".into(),
+                        new_db: "copy".into(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }
+                    .into(),
+                    DbDelete {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRemove {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbOptimize {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRollback {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRestore {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRename {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        new_owner: "bob".into(),
+                        new_db: "other".into(),
+                    }
+                    .into(),
+                    DbUserAdd {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        user: "carol".into(),
+                        db_role: DbUserRole::Read,
+                    }
+                    .into(),
+                    DbUserRemove {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        user: "bob".into(),
+                    }
+                    .into(),
+                    DashboardSave {
+                        owner: o.clone(),
+                        name: "dash2".into(),
+                        config: "{}".into(),
+                        create: true,
+                        updated: 0,
+                    }
+                    .into(),
+                    DashboardSave {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        config: "{\"a\":1}".into(),
+                        create: false,
+                        updated: 5,
+                    }
+                    .into(),
+                    DashboardRename {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        new_name: "new".into(),
+                        updated: 0,
+                    }
+                    .into(),
+                    DashboardRemove {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                    }
+                    .into(),
+                    DashboardUserAdd {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        user: "carol".into(),
+                        role: DbUserRole::Read,
+                    }
+                    .into(),
+                    DashboardUserRemove {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        user: "bob".into(),
+                    }
+                    .into(),
+                    DashboardHomeSet {
+                        user: "bob".into(),
+                        dashboard: Some((o.clone(), "dash".into())),
+                    }
+                    .into(),
+                    DashboardHomeSet {
+                        user: "bob".into(),
+                        dashboard: None,
+                    }
+                    .into(),
+                    DashboardPublicSet {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        public: true,
+                    }
+                    .into(),
+                    RemoveAllTokens {}.into(),
+                    UserDelete { user: "bob".into() }.into(),
+                ];
+
+                for action in cases {
+                    let name = action.name();
+                    let once = prepared().await;
+                    let twice = prepared().await;
+
+                    // WHEN
+                    let first = action
+                        .clone()
+                        .exec(once.server_db.clone(), once.db_pool.clone())
+                        .await;
+                    let _ = action
+                        .clone()
+                        .exec(twice.server_db.clone(), twice.db_pool.clone())
+                        .await;
+                    let _ = action
+                        .exec(twice.server_db.clone(), twice.db_pool.clone())
+                        .await;
+
+                    // THEN
+                    assert!(first.as_ref().err().is_none(), "{name}: {:?}", first.err());
+                    assert_eq!(
+                        fingerprint(&once).await,
+                        fingerprint(&twice).await,
+                        "{name}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_user_add_of_a_user_with_another_password_should_fail_with_user_exists() {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = UserAdd {
+                    user: "bob".into(),
+                    password: vec![9],
+                    salt: vec![2],
+                }
+                .into();
+
+                // WHEN
+                let error = action
+                    .exec(state.server_db.clone(), state.db_pool.clone())
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::UserExists));
+            }
+
+            #[tokio::test]
+            async fn exec_db_add_of_a_db_of_another_type_should_fail_with_db_exists() {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = DbAdd {
+                    owner: "alice".into(),
+                    db: "mydb".into(),
+                    db_type: agdb_api::DbKind::Mapped,
+                }
+                .into();
+
+                // WHEN
+                let error = action
+                    .exec(state.server_db.clone(), state.db_pool.clone())
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
             }
         }
 

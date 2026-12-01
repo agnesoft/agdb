@@ -60,7 +60,7 @@ pub use test_platform::test_clock::TestClock;
 #[cfg(all(feature = "testing", feature = "env"))]
 pub use test_platform::test_env::TestEnv;
 #[cfg(all(feature = "testing", feature = "fs"))]
-pub use test_platform::test_fs::TestFs;
+pub use test_platform::test_fs::{TestFs, TestFsGate};
 #[cfg(all(feature = "testing", feature = "process"))]
 pub use test_platform::test_process::{TestCall, TestProcess, TestProcessGate};
 #[cfg(all(feature = "testing", feature = "request"))]

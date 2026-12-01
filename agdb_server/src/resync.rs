@@ -1,6 +1,9 @@
 use crate::action::ClusterAction;
+use crate::action::ResyncTarget;
+use crate::action::Share;
 use crate::cluster::Cluster;
 use crate::config::Config;
+use crate::raft;
 use crate::raft::Log;
 use crate::raft::Storage;
 use crate::server_db::SERVER_DB_FILE;
@@ -80,7 +83,7 @@ pub(crate) async fn resync_from_leader<P: ServerPlatform>(
     config: &Config,
     force_snapshot: bool,
 ) -> ResyncResult<()> {
-    let leader = cluster.raft.read().await.leader();
+    let leader = cluster.raft().leader();
     let leader_index = match leader {
         Some(l) if l as usize != cluster.index => l as usize,
         _ => {
@@ -92,8 +95,14 @@ pub(crate) async fn resync_from_leader<P: ServerPlatform>(
 
     cluster.resync.store(true, Ordering::Relaxed);
 
+    // WHY: a write queued before the resync must not land in the log the resync replaces.
+    if let Err(e) = cluster.flush().await {
+        cluster.resync.store(false, Ordering::Relaxed);
+        return Err(ResyncError::from(e.description));
+    }
+
     if !force_snapshot {
-        let from_index = cluster.raft.read().await.storage.log_commit();
+        let from_index = cluster.storage.log_commit();
         match catchup_logs_from_leader(cluster, config, leader_index, from_index).await {
             Ok(()) => {
                 cluster.resync.store(false, Ordering::Relaxed);
@@ -183,13 +192,7 @@ async fn catchup_logs_from_leader<P: ServerPlatform>(
         .map_err(|e| request_error("log catch-up", e))?;
     let (entries, commit_index) = sink.finish()?;
     let entry_count = entries.len();
-
-    let mut raft = cluster.raft.write().await;
     let last_index = entries.last().map(|log| log.index);
-
-    for log in entries {
-        raft.storage.append(log, None).await?;
-    }
 
     if let Some(last_index) = last_index {
         if commit_index > last_index {
@@ -198,12 +201,23 @@ async fn catchup_logs_from_leader<P: ServerPlatform>(
             )));
         }
 
-        if commit_index > raft.storage.commit {
-            raft.storage.commit(commit_index).await?;
+        let mut writes: Vec<raft::Write<ClusterAction>> =
+            entries.into_iter().map(raft::Write::Append).collect();
+        writes.push(raft::Write::Commit(commit_index));
+        // WHY: one job, the writer runs it whole, so no other write lands between the entries and their commit.
+        cluster.write(writes).await?;
+
+        let position = cluster.storage.journal.position();
+
+        if position.index < last_index || position.commit < commit_index {
+            return Err(ResyncError::from(format!(
+                "log catch-up stored the log to {} committed at {}, expected {last_index} committed at {commit_index}",
+                position.index, position.commit
+            )));
         }
     }
 
-    raft.refresh_local_from_storage();
+    cluster.raft().refresh_local_from_storage();
 
     crate::info!(
         "[{}] Log catch-up complete: {} entries applied, commit_index={}",
@@ -480,7 +494,7 @@ async fn do_resync<P: ServerPlatform>(
     download_snapshot_to_partial(fs, cluster, config, node_index, &partial_dir).await?;
 
     let partial_file = partial_dir.join(SNAPSHOT_PARTIAL_FILE);
-    let current_commit = cluster.raft.read().await.storage.commit;
+    let current_commit = cluster.storage.log_commit();
     validate_snapshot_header(fs, &partial_file, current_commit)?;
 
     if let Err(e) = extract_snapshot(
@@ -497,27 +511,59 @@ async fn do_resync<P: ServerPlatform>(
         return Err(e);
     }
 
-    let mut raft = cluster.raft.write().await;
-    raft.storage.close_handles(&partial_dir).await?;
+    // WHY: nothing may write the cluster log while it is replaced, and the raft lock stays free for the ceremonies.
+    let writer = cluster.hold_writer().await?;
+    let installed =
+        install_snapshot(cluster, config, &partial_dir, &install_dir, &backup_dir).await;
 
-    // WHY: the marker swap lets recover_snapshot_install finish or undo it after a crash at any step.
-    swap_entries(fs, data_dir, &install_dir, &backup_dir)?;
-
-    if let Err(e) = raft.storage.reinit(config).await {
-        let _ = swap_entries(fs, data_dir, &install_dir, &backup_dir);
-        let _ = remove_any(fs, &install_dir);
-        let _ = remove_any(fs, &partial_dir);
-        drop(raft);
-        return Err(e.into());
+    // WHY: the handles point to the placeholders since close_handles, the node serves its own data until the next attempt.
+    if installed.is_err()
+        && let Err(e) = reopen_data(cluster, config).await
+    {
+        crate::error!(
+            "[{}] Failed to reopen the data after a failed snapshot install: {}",
+            cluster.index,
+            e.description
+        );
     }
 
-    raft.refresh_local_from_storage();
-    drop(raft);
+    cluster.raft().refresh_local_from_storage();
+    drop(writer);
+    installed?;
 
     let _ = remove_any(fs, &install_dir);
     let _ = remove_any(fs, &partial_dir);
 
     Ok(())
+}
+
+async fn install_snapshot<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    config: &Config,
+    partial_dir: &Path,
+    install_dir: &Path,
+    backup_dir: &Path,
+) -> ResyncResult<()> {
+    let fs = cluster.platform.fs();
+    let data_dir = Path::new(&config.data_dir);
+    cluster.storage.close_handles(partial_dir).await?;
+
+    // WHY: the marker swap lets recover_snapshot_install finish or undo it after a crash at any step.
+    swap_entries(fs, data_dir, install_dir, backup_dir)?;
+
+    if let Err(e) = cluster.storage.reinit(config).await {
+        let _ = swap_entries(fs, data_dir, install_dir, backup_dir);
+        let _ = remove_any(fs, install_dir);
+        let _ = remove_any(fs, partial_dir);
+        return Err(e.into());
+    }
+
+    Ok(())
+}
+
+async fn reopen_data<P: ServerPlatform>(cluster: &Cluster<P>, config: &Config) -> ResyncResult<()> {
+    recover_snapshot_install(cluster.platform.fs(), Path::new(&config.data_dir))?;
+    Ok(cluster.storage.reinit(config).await?)
 }
 
 async fn download_snapshot_to_partial<F: Fs, P: ServerPlatform>(
@@ -800,12 +846,46 @@ fn validate_resync_name(name: &str, label: &str) -> ResyncResult<()> {
     Ok(())
 }
 
+/// The logs after `from` up to `to` the snapshot of the target holds, they are
+/// skipped. Fails on a log the snapshot holds only in part.
+fn skipped_logs<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    target: &ResyncTarget,
+    from: u64,
+    to: u64,
+) -> ResyncResult<Vec<Log<ClusterAction>>> {
+    let mut skipped = Vec::new();
+
+    for log in cluster.storage.cluster_log.logs_since(from)? {
+        if log.index > to {
+            break;
+        }
+
+        match log.data.snapshot_share(target) {
+            Share::All => skipped.push(log),
+            Share::None => {}
+            Share::Part => {
+                return Err(ResyncError::from(format!(
+                    "per-DB resync: log {} ({}) changed the db and the server db",
+                    log.index,
+                    log.data.name()
+                )));
+            }
+        }
+    }
+
+    Ok(skipped)
+}
+
+/// Replaces the db with the one of the source node and returns the log index
+/// up to which the downloaded db holds every log of it.
 pub(crate) async fn resync_single_db<P: ServerPlatform>(
     cluster: &Cluster<P>,
     config: &Config,
     owner: &str,
     db: &str,
-) -> ResyncResult<()> {
+    source: usize,
+) -> ResyncResult<u64> {
     let fs = cluster.platform.fs();
     let is_server_db = owner == RESYNC_SERVER_DB_OWNER && db == RESYNC_SERVER_DB_NAME;
 
@@ -814,30 +894,33 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
         validate_resync_name(db, "db")?;
     }
 
-    let (leader_index, snapshot_lock, db_pool, server_db) = {
-        let raft = cluster.raft.read().await;
-        let leader = raft
-            .leader()
-            .ok_or_else(|| ResyncError::from("per-DB resync: no leader available"))?;
+    if source == cluster.index {
+        return Err(ResyncError::from("per-DB resync: the source is this node"));
+    }
 
-        if leader as usize == cluster.index {
-            return Err(ResyncError::from("per-DB resync: this node is the leader"));
-        }
-
-        (
-            leader as usize,
-            raft.storage.snapshot_lock.clone(),
-            raft.storage.db_pool.clone(),
-            raft.storage.db.clone(),
-        )
+    let target = if is_server_db {
+        ResyncTarget::ServerDb
+    } else {
+        ResyncTarget::UserDb(owner, db)
     };
+    let snapshot_lock = cluster.storage.snapshot_lock.clone();
+    let db_pool = cluster.storage.db_pool.clone();
+    let server_db = cluster.storage.db.clone();
 
-    let leader_base_url = cluster.nodes[leader_index].base_url();
+    // WHY: the logs of the db wait from here, the snapshot must hold every log of it up to this point.
+    let hold = cluster.storage.hold(target.access()).await?;
+    let source_base_url = cluster.nodes[source].base_url();
 
     let url = if is_server_db {
-        format!("{leader_base_url}/api/v1/cluster/snapshot/server_db")
+        format!(
+            "{source_base_url}/api/v1/cluster/snapshot/server_db?log_index={}",
+            hold.admitted
+        )
     } else {
-        format!("{leader_base_url}/api/v1/cluster/snapshot/{owner}/{db}")
+        format!(
+            "{source_base_url}/api/v1/cluster/snapshot/{owner}/{db}?log_index={}",
+            hold.admitted
+        )
     };
 
     let temp_dir = resync_temp_dir(Path::new(&config.data_dir), owner, db, is_server_db);
@@ -851,7 +934,7 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
     };
     let data_bin = temp_dir.join(SNAPSHOT_PARTIAL_FILE);
 
-    let request = cluster.nodes[leader_index]
+    let request = cluster.nodes[source]
         .http_client()
         .get(&url)
         .bearer_auth(&config.cluster_token)
@@ -876,10 +959,11 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
                     .is_some_and(|output| output.status == StatusCode::NOT_FOUND.as_u16()) =>
         {
             crate::info!(
-                "[{}] per-DB resync: {}/{} not found on leader, removing locally",
+                "[{}] per-DB resync: {}/{} not found on node {}, removing locally",
                 cluster.index,
                 owner,
                 db,
+                source,
             );
             let _snapshot_guard = snapshot_lock.write().await;
 
@@ -888,7 +972,7 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
                 Err(e) if e.status == StatusCode::NOT_FOUND => {}
                 Err(e) => return Err(e.into()),
             }
-            return Ok(());
+            return Ok(hold.admitted);
         }
         Err(e) => return Err(request_error("per-DB resync download", e)),
     };
@@ -902,6 +986,12 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
         Some("file") => DbKind::File,
         _ => DbKind::Mapped,
     };
+    let snapshot_log_index = response
+        .headers
+        .get(crate::routes::resync::SNAPSHOT_LOG_INDEX)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| ResyncError::from("per-DB resync: the snapshot has no log index"))?;
 
     let written = sink.written;
     // WHY: closes the download, the extraction reads it.
@@ -924,7 +1014,39 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
     )
     .await?;
 
+    if snapshot_log_index < hold.admitted {
+        return Err(ResyncError::from(format!(
+            "per-DB resync: the snapshot at log {snapshot_log_index} misses logs up to {}",
+            hold.admitted
+        )));
+    }
+
+    let timeout = Duration::from_millis(config.cluster_term_timeout_ms * 2);
+
+    if !cluster
+        .storage
+        .wait_admitted(snapshot_log_index, timeout)
+        .await
+    {
+        return Err(ResyncError::from(format!(
+            "per-DB resync: log {snapshot_log_index} of the snapshot was not reached"
+        )));
+    }
+
+    let skipped = skipped_logs(cluster, &target, hold.admitted, snapshot_log_index)?;
+    // WHY: a restart before the release must not run them on the installed db, nor drop them on the old one.
+    cluster
+        .storage
+        .cluster_log
+        .logs_started(skipped.iter().filter_map(|log| log.db_id).collect())?;
+
     let _snapshot_guard = snapshot_lock.write().await;
+
+    if !hold.is_active() {
+        return Err(ResyncError::from(
+            "per-DB resync: the execution of the logs restarted",
+        ));
+    }
 
     if is_server_db {
         install_server_db(
@@ -939,14 +1061,100 @@ pub(crate) async fn resync_single_db<P: ServerPlatform>(
             .await?;
     }
 
+    hold.release(skipped.iter().map(|log| log.index).collect());
+
     crate::info!(
-        "[{}] per-DB resync complete: {}/{}",
+        "[{}] per-DB resync complete: {}/{} at log {} from node {}",
         cluster.index,
         owner,
         db,
+        snapshot_log_index,
+        source,
     );
 
-    Ok(())
+    Ok(snapshot_log_index)
+}
+
+struct ResyncInProgressGuard {
+    set: Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
+    key: (String, String),
+}
+
+impl Drop for ResyncInProgressGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.key);
+        }
+    }
+}
+
+/// Resyncs the dbs from the source node one after another in the background,
+/// skipping those already being resynced.
+pub(crate) fn spawn_db_resyncs<P: ServerPlatform>(
+    cluster: Cluster<P>,
+    config: Config,
+    dbs: Vec<(String, String)>,
+    source: usize,
+) {
+    tokio::spawn(async move {
+        for (owner, db) in dbs {
+            let key = (owner.clone(), db.clone());
+
+            if !cluster
+                .resync_in_progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone())
+            {
+                crate::info!(
+                    "[{}] Skipping per-DB resync for {}/{}: already in progress",
+                    cluster.index,
+                    owner,
+                    db,
+                );
+                continue;
+            }
+
+            let _guard = ResyncInProgressGuard {
+                set: cluster.resync_in_progress.clone(),
+                key,
+            };
+
+            crate::info!(
+                "[{}] Per-DB resync of {}/{} from node {}",
+                cluster.index,
+                owner,
+                db,
+                source
+            );
+
+            match resync_single_db(&cluster, &config, &owner, &db, source).await {
+                Ok(through) => {
+                    cluster
+                        .storage
+                        .clear_resolved_indices(&owner, &db, through)
+                        .await;
+                }
+                Err(e) => {
+                    crate::error!(
+                        "[{}] Per-DB resync failed for {}/{}: {}",
+                        cluster.index,
+                        owner,
+                        db,
+                        e.description
+                    );
+                    // WHY: the failures stay reported so the leader asks again.
+                    let storage = &cluster.storage;
+                    if let Ok(indices) = storage.cluster_log.failed_indices() {
+                        *storage
+                            .failed_indices
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner()) = indices;
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Replaces the server_db in `data_dir` with the validated one of an
@@ -1040,10 +1248,11 @@ pub(crate) mod test_cluster {
             ..config
         })
         .await;
-        let mut raft = node.cluster.raft.write().await;
-        let request = raft.request_from(1, RequestType::ResyncDbs(Vec::new()));
-        raft.request(&request).await;
-        drop(raft);
+        let request = node
+            .cluster
+            .raft()
+            .request_from(1, RequestType::ResyncDbs(Vec::new()));
+        node.cluster.request(&request).await;
         node
     }
 
@@ -1114,33 +1323,50 @@ pub(crate) mod test_cluster {
         }
     }
 
-    pub(crate) async fn db_snapshot(leader: &Node) -> RequestOutput {
-        output(
+    /// Every log up to this index of the node was given to its execution.
+    pub(crate) fn admitted(node: &Node) -> u64 {
+        node.cluster.storage.executed.borrow().admitted()
+    }
+
+    // WHY: the leader of these tests runs its own log, its snapshot is stamped as one taken at the log of the follower.
+    fn at(mut output: RequestOutput, log_index: u64) -> RequestOutput {
+        output
+            .headers
+            .insert(crate::routes::resync::SNAPSHOT_LOG_INDEX, log_index.into());
+        output
+    }
+
+    pub(crate) async fn db_snapshot(leader: &Node, log_index: u64) -> RequestOutput {
+        let output = output(
             crate::routes::resync::snapshot_db(
                 ClusterId(),
                 State(leader.cluster.clone()),
                 State(leader.config.clone()),
                 State(leader.server_db.clone()),
                 Path(("admin".to_string(), "db".to_string())),
+                Query(crate::routes::resync::DbSnapshotQuery::default()),
             )
             .await
             .unwrap(),
         )
-        .await
+        .await;
+        at(output, log_index)
     }
 
-    pub(crate) async fn server_db_snapshot(leader: &Node) -> RequestOutput {
-        output(
+    pub(crate) async fn server_db_snapshot(leader: &Node, log_index: u64) -> RequestOutput {
+        let output = output(
             crate::routes::resync::snapshot_server_db(
                 ClusterId(),
                 State(leader.cluster.clone()),
                 State(leader.config.clone()),
                 State(leader.server_db.clone()),
+                Query(crate::routes::resync::DbSnapshotQuery::default()),
             )
             .await
             .unwrap(),
         )
-        .await
+        .await;
+        at(output, log_index)
     }
 
     pub(crate) async fn snapshot(leader: &Node) -> RequestOutput {
@@ -1177,15 +1403,47 @@ pub(crate) mod test_cluster {
         .await
     }
 
-    /// Waits until `done`, failing after about 10 seconds.
-    pub(crate) async fn until(mut done: impl AsyncFnMut() -> bool) {
-        for _ in 0..10_000 {
-            if done().await {
-                return;
-            }
+    pub(crate) fn hold_cluster_log(
+        platform: &TestPlatform,
+        data_dir: &str,
+    ) -> Vec<agplatform::TestFsGate> {
+        [
+            crate::cluster_log::CLUSTER_LOG_FILE.to_string(),
+            format!(".{}", crate::cluster_log::CLUSTER_LOG_FILE),
+        ]
+        .into_iter()
+        .map(|file| {
+            platform.fs.set_pending(
+                agplatform::test_platform::test_fs::FsOp::Write,
+                format!("{data_dir}/{file}"),
+            )
+        })
+        .collect()
+    }
+
+    pub(crate) async fn advance(node: &Node, duration: std::time::Duration) {
+        let step = std::time::Duration::from_millis(10);
+
+        for _ in 0..duration.as_millis() / step.as_millis() {
+            node.platform.clock.advance(step);
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
-        panic!("timed out");
+    }
+
+    /// Waits until `done`, failing after about 10 seconds.
+    #[track_caller]
+    pub(crate) fn until(mut done: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
+        let caller = std::panic::Location::caller();
+
+        async move {
+            for _ in 0..10_000 {
+                if done().await {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            panic!("timed out waiting at {caller}");
+        }
     }
 }
 
@@ -2202,12 +2460,10 @@ mod tests {
     mod resync_single_db {
         use super::*;
         use crate::resync::test_cluster::*;
-        use crate::server_state::test_state_with;
-        use agdb_api::config_impl::ConfigImpl;
         use agplatform::TransportErrorKind;
 
-        async fn resync(node: &Node) -> ResyncResult {
-            resync_single_db(&node.cluster, &node.config, "admin", "db").await
+        async fn resync(node: &Node) -> ResyncResult<u64> {
+            resync_single_db(&node.cluster, &node.config, "admin", "db", 1).await
         }
 
         #[tokio::test]
@@ -2219,7 +2475,7 @@ mod tests {
             follower
                 .platform
                 .request
-                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
 
             // WHEN
             resync(&follower).await.unwrap();
@@ -2244,7 +2500,7 @@ mod tests {
             follower
                 .platform
                 .request
-                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
             let fs = &follower.platform.fs;
             fs.create_dir_all("/data.resync/admin/db/install/admin")
                 .unwrap();
@@ -2269,15 +2525,8 @@ mod tests {
             follower
                 .platform
                 .request
-                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
-            let snapshot_lock = follower
-                .cluster
-                .raft
-                .read()
-                .await
-                .storage
-                .snapshot_lock
-                .clone();
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
+            let snapshot_lock = follower.cluster.raft().storage.snapshot_lock.clone();
             // WHY: a log holds the snapshot lock for reading while it executes, see ExecContext::run.
             let executing = snapshot_lock.read_owned().await;
 
@@ -2308,7 +2557,7 @@ mod tests {
                 let follower = follower().await;
                 add_db(&follower, 1).await;
                 let leader = leader(2).await;
-                let mut snapshot = db_snapshot(&leader).await;
+                let mut snapshot = db_snapshot(&leader, admitted(&follower)).await;
                 snapshot
                     .headers
                     .insert("x-db-type", db_type.parse().unwrap());
@@ -2332,7 +2581,7 @@ mod tests {
                 let follower = follower().await;
 
                 // WHEN
-                let error = resync_single_db(&follower.cluster, &follower.config, owner, db)
+                let error = resync_single_db(&follower.cluster, &follower.config, owner, db, 1)
                     .await
                     .unwrap_err();
 
@@ -2343,32 +2592,25 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn resync_single_db_without_a_leader_or_on_it_should_fail() {
+        async fn resync_single_db_from_this_node_should_fail() {
             // GIVEN
-            let without_leader = test_state_with(ConfigImpl {
-                data_dir: "/data".to_string(),
-                cluster: vec![
-                    crate::config::default_config().server_url(),
-                    LEADER.to_string(),
-                ],
-                ..crate::config::default_config()
-            })
-            .await;
-            let on_leader = leader(0).await;
+            let follower = follower().await;
+            add_db(&follower, 1).await;
 
             // WHEN
-            let without_leader = resync(&without_leader).await.unwrap_err();
-            let on_leader = resync(&on_leader).await.unwrap_err();
+            let error = resync_single_db(
+                &follower.cluster,
+                &follower.config,
+                "admin",
+                "db",
+                follower.cluster.index,
+            )
+            .await
+            .unwrap_err();
 
             // THEN
-            assert_eq!(
-                without_leader.description,
-                "per-DB resync: no leader available"
-            );
-            assert_eq!(
-                on_leader.description,
-                "per-DB resync: this node is the leader"
-            );
+            assert_eq!(error.description, "per-DB resync: the source is this node");
+            assert!(follower.platform.request.calls().is_empty());
         }
 
         #[tokio::test]
@@ -2484,9 +2726,9 @@ mod tests {
         #[tokio::test]
         async fn resync_single_db_unusable_snapshot_should_fail_and_keep_the_db() {
             let leader = leader(2).await;
-            let mut corrupt = db_snapshot(&leader).await;
+            let mut corrupt = db_snapshot(&leader, 0).await;
             *corrupt.body.last_mut().unwrap() ^= 0xff;
-            let server_db = server_db_snapshot(&leader).await;
+            let server_db = server_db_snapshot(&leader, 0).await;
 
             for (snapshot, error) in [
                 (corrupt, "CRC64 mismatch"),
@@ -2526,7 +2768,7 @@ mod tests {
             follower
                 .platform
                 .request
-                .set_response(DB_SNAPSHOT, db_snapshot(&leader).await);
+                .set_response(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
             follower.platform.fs.set_io_error(
                 FsOp::Open,
                 "/data.resync/admin/db/data.bin",
@@ -2546,10 +2788,10 @@ mod tests {
             // GIVEN
             let follower = follower().await;
             let leader = leader(0).await;
-            follower
-                .platform
-                .request
-                .set_response(SERVER_DB_SNAPSHOT, server_db_snapshot(&leader).await);
+            follower.platform.request.set_response(
+                SERVER_DB_SNAPSHOT,
+                server_db_snapshot(&leader, admitted(&follower)).await,
+            );
 
             // WHEN
             resync_single_db(
@@ -2557,6 +2799,7 @@ mod tests {
                 &follower.config,
                 RESYNC_SERVER_DB_OWNER,
                 RESYNC_SERVER_DB_NAME,
+                1,
             )
             .await
             .unwrap();
@@ -2579,10 +2822,10 @@ mod tests {
             // GIVEN
             let follower = follower().await;
             let leader = leader(0).await;
-            follower
-                .platform
-                .request
-                .set_response(SERVER_DB_SNAPSHOT, db_snapshot(&leader).await);
+            follower.platform.request.set_response(
+                SERVER_DB_SNAPSHOT,
+                db_snapshot(&leader, admitted(&follower)).await,
+            );
 
             // WHEN
             let error = resync_single_db(
@@ -2590,6 +2833,7 @@ mod tests {
                 &follower.config,
                 RESYNC_SERVER_DB_OWNER,
                 RESYNC_SERVER_DB_NAME,
+                1,
             )
             .await
             .unwrap_err();
@@ -2618,6 +2862,7 @@ mod tests {
                 &follower.config,
                 RESYNC_SERVER_DB_OWNER,
                 RESYNC_SERVER_DB_NAME,
+                1,
             )
             .await
             .unwrap_err();
@@ -2636,7 +2881,170 @@ mod tests {
         }
 
         async fn commit(node: &Node) -> u64 {
-            node.cluster.raft.read().await.storage.commit
+            node.cluster.storage.log_commit()
+        }
+
+        async fn status_answered(node: &Node) -> bool {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                crate::routes::cluster::status(
+                    axum::extract::State(node.config.clone()),
+                    axum::extract::State(node.cluster.clone()),
+                    axum::http::HeaderMap::new(),
+                ),
+            )
+            .await
+            .is_ok_and(|status| status.is_ok())
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn resync_from_leader_holding_its_catch_up_should_keep_answering_the_status() {
+            // GIVEN: a follower whose catch-up of the logs of the leader is held writing the cluster log
+            let follower = follower().await;
+            let leader = leader(0).await;
+            follower
+                .platform
+                .request
+                .set_response(LOGS, logs(&leader, 0).await);
+            let gates = hold_cluster_log(&follower.platform, "/data");
+            let node = follower.clone();
+            let resyncing = tokio::spawn(async move { resync(&node, false).await });
+            until(async || follower.platform.request.calls().len() == 1).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            // WHEN
+            let answered = status_answered(&follower).await;
+
+            // THEN
+            assert!(answered);
+            assert!(!resyncing.is_finished());
+
+            // AND: the catch-up completes once the write is released
+            drop(gates);
+            resyncing.await.unwrap().unwrap();
+            assert_eq!(commit(&follower).await, commit(&leader).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn resync_from_leader_holding_its_snapshot_install_should_keep_answering_the_status()
+        {
+            // GIVEN: a follower whose install of the snapshot of the leader is held swapping its data
+            let follower = follower().await;
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(SNAPSHOT, snapshot(&leader).await);
+            let gate = follower.platform.fs.set_pending(FsOp::Rename, "/data");
+            let node = follower.clone();
+            let resyncing = tokio::spawn(async move { resync(&node, true).await });
+            until(async || follower.platform.request.calls().len() == 1).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            // WHEN
+            let answered = status_answered(&follower).await;
+
+            // THEN
+            assert!(answered);
+            assert!(!resyncing.is_finished());
+
+            // AND: the install completes once the swap is released
+            drop(gate);
+            resyncing.await.unwrap().unwrap();
+            assert_eq!(node_count(&follower).await, 2);
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failing_install_should_keep_the_node_on_its_data() {
+            // GIVEN: the swap of the data for the snapshot of the leader fails
+            let follower = follower().await;
+            let admin = follower
+                .server_db
+                .find_user_id(&follower.config.admin)
+                .await
+                .unwrap();
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(SNAPSHOT, snapshot(&leader).await);
+            follower
+                .platform
+                .fs
+                .set_io_error(FsOp::Rename, "/data", ErrorKind::Other);
+
+            // WHEN
+            let result = resync(&follower, true).await;
+
+            // THEN
+            assert!(result.is_err());
+            follower.platform.fs.clear_faults();
+            assert!(admin.is_some());
+            assert_eq!(
+                follower
+                    .server_db
+                    .find_user_id(&follower.config.admin)
+                    .await
+                    .unwrap(),
+                admin
+            );
+
+            // AND: the cluster log writer runs
+            tokio::time::timeout(Duration::from_secs(5), follower.cluster.flush())
+                .await
+                .unwrap()
+                .unwrap();
+
+            // AND: the next resync installs the snapshot
+            resync(&follower, true).await.unwrap();
+            assert_eq!(node_count(&follower).await, 2);
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failing_open_of_the_installed_data_should_keep_the_node_on_its_data()
+         {
+            // GIVEN: the server db of the installed snapshot of the leader fails to open
+            let follower = follower().await;
+            let admin = follower
+                .server_db
+                .find_user_id(&follower.config.admin)
+                .await
+                .unwrap();
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(SNAPSHOT, snapshot(&leader).await);
+            follower.platform.fs.set_io_errors(
+                FsOp::Open,
+                format!("/data/{}", crate::server_db::SERVER_DB_FILE),
+                [Some(ErrorKind::Other), None],
+            );
+
+            // WHEN
+            let result = resync(&follower, true).await;
+
+            // THEN
+            assert!(result.is_err());
+            assert!(admin.is_some());
+            assert_eq!(
+                follower
+                    .server_db
+                    .find_user_id(&follower.config.admin)
+                    .await
+                    .unwrap(),
+                admin
+            );
+
+            // AND: the cluster log writer runs
+            tokio::time::timeout(Duration::from_secs(5), follower.cluster.flush())
+                .await
+                .unwrap()
+                .unwrap();
+
+            // AND: the next resync installs the snapshot
+            resync(&follower, true).await.unwrap();
+            assert_eq!(node_count(&follower).await, 2);
         }
 
         #[tokio::test]
@@ -2671,12 +3079,9 @@ mod tests {
             resync(&follower, false).await.unwrap();
 
             // THEN
-            let raft = follower.cluster.raft.read().await;
-            assert_eq!(raft.storage.commit, 0);
-            assert_eq!(
-                raft.storage.log_index(),
-                leader.cluster.raft.read().await.storage.log_index()
-            );
+            let raft = follower.cluster.raft();
+            assert_eq!(raft.storage.log_commit(), 0);
+            assert_eq!(raft.storage.log_index(), leader.cluster.storage.log_index());
         }
 
         #[tokio::test]
@@ -2712,6 +3117,36 @@ mod tests {
                 assert_eq!(commit(&follower).await, commit(&leader).await);
                 assert!(!follower.cluster.resync.load(Ordering::Relaxed));
             }
+        }
+
+        #[tokio::test]
+        async fn resync_from_leader_failing_catch_up_write_should_fall_back_to_a_snapshot() {
+            // GIVEN: the first write of the catch-up fails
+            let follower = follower().await;
+            let leader = leader(2).await;
+            follower
+                .platform
+                .request
+                .set_response(LOGS, logs(&leader, 0).await);
+            follower
+                .platform
+                .request
+                .set_response(SNAPSHOT, snapshot(&leader).await);
+            follower.platform.fs.set_io_errors(
+                FsOp::Write,
+                "/data",
+                [Some(std::io::ErrorKind::Other), None],
+            );
+
+            // WHEN
+            resync(&follower, false).await.unwrap();
+
+            // THEN
+            let calls = follower.platform.request.calls();
+            assert!(calls[0].starts_with(LOGS), "{calls:?}");
+            assert_eq!(calls[1], SNAPSHOT);
+            assert_eq!(node_count(&follower).await, 2);
+            assert_eq!(commit(&follower).await, commit(&leader).await);
         }
 
         #[tokio::test]

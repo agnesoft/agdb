@@ -52,7 +52,7 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(ErrorCode::UserExists.into());
     }
 
-    let pswd = Password::create(&username, &request.password);
+    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
 
     let (commit_index, _result) = cluster
         .exec(UserAdd {
@@ -91,7 +91,7 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     Json(request): Json<UserCredentials>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _user = server_db.user_id(&username).await?;
-    let pswd = Password::create(&username, &request.password);
+    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
 
     let (commit_index, _result) = cluster
         .exec(ChangePasswordAction {

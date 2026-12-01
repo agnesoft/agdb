@@ -884,6 +884,15 @@ impl<P: ServerPlatform> ServerDb<P> {
             .map(|e| e.id))
     }
 
+    pub(crate) async fn find_token_id(&self, token: &str) -> ServerResult<Option<DbId>> {
+        Ok(self
+            .db
+            .exec(QueryBuilder::search().index(TOKEN).value(token).query())?
+            .elements
+            .first()
+            .map(|e| e.id))
+    }
+
     pub(crate) async fn find_user_id(&self, username: &str) -> ServerResult<Option<DbId>> {
         Ok(self
             .db
@@ -1707,6 +1716,24 @@ fn user_not_found(name: &str) -> ServerError {
     ServerError::new(StatusCode::NOT_FOUND, &format!("user not found: {name}"))
 }
 
+// WHY: a select leaves out the keys an element does not have, so the values are found by key.
+fn log_value<'a>(
+    element: &'a agdb::DbElement,
+    key: &str,
+) -> Result<&'a agdb::DbValue, agdb::DbError> {
+    element
+        .values
+        .iter()
+        .find(|kv| kv.key == key.into())
+        .map(|kv| &kv.value)
+        .ok_or_else(|| {
+            agdb::DbError::db(
+                agdb::DbErrorType::NotFound,
+                format!("Key '{key}' not found"),
+            )
+        })
+}
+
 impl DbType for Log<ClusterAction> {
     type ValueType = Log<ClusterAction>;
 
@@ -1719,9 +1746,9 @@ impl DbType for Log<ClusterAction> {
     }
 
     fn from_db_element(element: &agdb::DbElement) -> Result<Self::ValueType, agdb::DbError> {
-        let index = element.values[0].value.to_u64()?;
-        let term = element.values[1].value.to_u64()?;
-        let data = element.values[2].value.bytes()?;
+        let index = log_value(element, "index")?.to_u64()?;
+        let term = log_value(element, "term")?.to_u64()?;
+        let data = log_value(element, "data")?.bytes()?;
 
         Ok(Log {
             db_id: Some(element.id),
@@ -2450,6 +2477,79 @@ mod tests {
             // THEN the cleanup stops waiting for the clock
             until(async || platform.clock.sleepers() == 0).await;
             Ok(())
+        }
+    }
+
+    mod db_type {
+        use super::*;
+        use crate::action::user_add::UserAdd;
+        use agdb::DbElement;
+        use agdb::DbKeyValue;
+
+        fn element(values: Vec<DbKeyValue>) -> DbElement {
+            DbElement {
+                id: DbId(1),
+                from: DbId(0),
+                to: DbId(0),
+                values,
+            }
+        }
+
+        fn action() -> ClusterAction {
+            ClusterAction::UserAdd(UserAdd {
+                user: "user".to_string(),
+                password: vec![1],
+                salt: vec![2],
+            })
+        }
+
+        mod from_db_element {
+            use super::*;
+
+            #[test]
+            fn from_db_element_should_find_the_values_by_key() {
+                // GIVEN
+                let element = element(vec![
+                    ("data", action().serialize()).into(),
+                    ("term", 2).into(),
+                    ("index", 3).into(),
+                ]);
+
+                // WHEN
+                let log = Log::<ClusterAction>::from_db_element(&element).unwrap();
+
+                // THEN
+                assert_eq!(log.db_id, Some(DbId(1)));
+                assert_eq!((log.index, log.term), (3, 2));
+                assert_eq!(log.data.serialize(), action().serialize());
+            }
+
+            #[test]
+            fn from_db_element_invalid_values_should_fail() {
+                let data: DbKeyValue = ("data", action().serialize()).into();
+                for values in [
+                    vec![("term", 2).into(), data.clone()],
+                    vec![("index", "x").into(), ("term", 2).into(), data.clone()],
+                    vec![("index", 3).into(), data.clone()],
+                    vec![("index", 3).into(), ("term", "x").into(), data.clone()],
+                    vec![("index", 3).into(), ("term", 2).into()],
+                    vec![("index", 3).into(), ("term", 2).into(), ("data", 1).into()],
+                    vec![
+                        ("index", 3).into(),
+                        ("term", 2).into(),
+                        ("data", vec![255_u8]).into(),
+                    ],
+                ] {
+                    // GIVEN
+                    let element = element(values);
+
+                    // WHEN
+                    let log = Log::<ClusterAction>::from_db_element(&element);
+
+                    // THEN
+                    assert!(log.is_err(), "{:?}", element.values);
+                }
+            }
         }
     }
 }

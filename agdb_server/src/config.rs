@@ -214,7 +214,10 @@ pub(crate) fn from_str(content: &str) -> Result<ConfigImpl, String> {
                 "cluster_max_log_entries" => {
                     config.cluster_max_log_entries = value
                         .parse()
-                        .map_err(|e| format!("Invalid cluster_max_log_entries: {e:?}"))?
+                        .map_err(|e| format!("Invalid cluster_max_log_entries: {e:?}"))?;
+                    if config.cluster_max_log_entries == 0 {
+                        return Err("cluster_max_log_entries must be greater than 0".to_string());
+                    }
                 }
                 "cluster_max_chunk_size" => {
                     config.cluster_max_chunk_size = value
@@ -829,6 +832,18 @@ mod tests {
                 config.cluster_max_parallel_logs,
                 DEFAULT_CLUSTER_MAX_PARALLEL_LOGS
             );
+        }
+
+        #[test]
+        fn from_str_zero_cluster_max_log_entries_should_fail() {
+            // GIVEN
+            let text = "cluster_max_log_entries: 0";
+
+            // WHEN
+            let error = from_str(text).unwrap_err();
+
+            // THEN
+            assert_eq!(error, "cluster_max_log_entries must be greater than 0");
         }
 
         #[test]

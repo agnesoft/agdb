@@ -57,6 +57,13 @@ pub async fn wait_for_leader(
 async fn wait_for_agreement(
     apis: &[&AgdbApi<ReqwestClient>],
 ) -> Result<Vec<ClusterStatus>, TestError> {
+    wait_for_statuses(apis, |status| status.iter().all(|node| node.status)).await
+}
+
+pub async fn wait_for_statuses(
+    apis: &[&AgdbApi<ReqwestClient>],
+    settled: impl Fn(&[ClusterStatus]) -> bool,
+) -> Result<Vec<ClusterStatus>, TestError> {
     let start = platform().clock().instant();
 
     while elapsed_millis(start) < TEST_TIMEOUT {
@@ -68,7 +75,7 @@ async fn wait_for_agreement(
 
         if statuses
             .iter()
-            .all(|status| *status == statuses[0] && status.iter().all(|node| node.status))
+            .all(|status| *status == statuses[0] && settled(status))
         {
             return Ok(statuses.swap_remove(0));
         }

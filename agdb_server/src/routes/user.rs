@@ -55,7 +55,7 @@ pub(crate) async fn do_login<P: ServerPlatform>(
         .map_err(|_| ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized"))?;
     let pswd = Password::new(&user.username, &user.password, &user.salt)?;
 
-    if !pswd.verify_password(password) {
+    if !pswd.verify_password_async(password.to_string()).await? {
         return Err(ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
 
@@ -154,7 +154,10 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     let user = server_db.user_by_id(user.0).await?;
     let old_pswd = Password::new(&user.username, &user.password, &user.salt)?;
 
-    if !old_pswd.verify_password(&request.password) {
+    if !old_pswd
+        .verify_password_async(request.password.clone())
+        .await?
+    {
         return Err(ServerError::new(
             StatusCode::FORBIDDEN,
             "invalid credentials",
@@ -162,7 +165,7 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     }
 
     password::validate_password(&request.new_password)?;
-    let pswd = Password::create(&user.username, &request.new_password);
+    let pswd = Password::create_async(user.username.clone(), request.new_password.clone()).await?;
 
     let (commit_index, _result) = cluster
         .exec(ChangePasswordAction {

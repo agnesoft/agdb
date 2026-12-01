@@ -1,5 +1,7 @@
 use crate::action::ClusterAction;
+use crate::action::ResyncTarget;
 use crate::cluster::Cluster;
+use crate::cluster::Held;
 use crate::cluster_log::CLUSTER_LOG_FILE;
 use crate::config::Config;
 use crate::db_pool;
@@ -37,6 +39,40 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 const SNAPSHOT_STAGING_TTL_SECS: u64 = 600;
+/// The log index up to which a per-db snapshot holds every log of its db.
+pub(crate) const SNAPSHOT_LOG_INDEX: &str = "x-agdb-log-index";
+
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct DbSnapshotQuery {
+    log_index: Option<u64>,
+}
+
+// WHY: the receiver holds the db at `from`, a snapshot that misses a log up to it would lose that log.
+async fn hold_from<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    config: &Config,
+    target: ResyncTarget<'_>,
+    from: u64,
+) -> ServerResult<Held> {
+    let clock = cluster.platform.clock();
+    let timeout = std::time::Duration::from_millis(config.cluster_term_timeout_ms * 2);
+    let unavailable = |message: &str| ServerError::new(StatusCode::SERVICE_UNAVAILABLE, message);
+
+    if !cluster.storage.wait_admitted(from, timeout).await {
+        return Err(unavailable(&format!("log {from} was not reached")));
+    }
+
+    let hold = tokio::select! {
+        hold = cluster.storage.hold(target.access()) => hold?,
+        () = clock.sleep(timeout) => return Err(unavailable("the db is held by another resync")),
+    };
+
+    if hold.admitted < from {
+        return Err(unavailable(&format!("log {from} was not reached")));
+    }
+
+    Ok(hold)
+}
 const SNAPSHOT_ID_FILE: &str = ".id";
 
 struct SnapshotInFlightGuard<P: ServerPlatform> {
@@ -102,10 +138,8 @@ pub(crate) async fn snapshot<P: ServerPlatform>(
 
     let data_dir = std::path::Path::new(&config.data_dir);
 
-    let (_, log_term_curr, log_commit_curr) = {
-        let raft = cluster.raft.read().await;
-        (raft.storage.index, raft.storage.term, raft.storage.commit)
-    };
+    let position = cluster.storage.journal.position();
+    let (log_term_curr, log_commit_curr) = (position.term, position.commit);
 
     if cluster.snapshot_in_flight.load(Ordering::Acquire) == 0 {
         cleanup_stale_snapshot_stagings(
@@ -213,10 +247,8 @@ async fn ensure_snapshot_staged<P: ServerPlatform>(
     config: &Config,
 ) -> ServerResult<PathBuf> {
     let data_dir = std::path::Path::new(&config.data_dir);
-    let (log_index, log_term, log_commit) = {
-        let raft = cluster.raft.read().await;
-        (raft.storage.index, raft.storage.term, raft.storage.commit)
-    };
+    let position = cluster.storage.journal.position();
+    let (log_index, log_term, log_commit) = (position.index, position.term, position.commit);
 
     let staging_dir = data_dir.with_file_name(format!(".snapshot_staging_{log_commit}_{log_term}"));
     let fs = cluster.platform.fs();
@@ -258,15 +290,12 @@ async fn stage_snapshot_files<P: ServerPlatform>(
 ) -> ServerResult<()> {
     let data_dir = std::path::Path::new(&config.data_dir);
 
-    let (snapshot_lock_arc, server_db, cluster_log_ref, db_pool_ref) = {
-        let raft = cluster.raft.read().await;
-        (
-            raft.storage.snapshot_lock.clone(),
-            raft.storage.db.clone(),
-            raft.storage.cluster_log.clone(),
-            raft.storage.db_pool.clone(),
-        )
-    };
+    let (snapshot_lock_arc, server_db, cluster_log_ref, db_pool_ref) = (
+        cluster.storage.snapshot_lock.clone(),
+        cluster.storage.db.clone(),
+        cluster.storage.cluster_log.clone(),
+        cluster.storage.db_pool.clone(),
+    );
     let _snapshot_lock = snapshot_lock_arc.write_owned().await;
 
     let dbs = server_db.dbs().await?;
@@ -609,11 +638,9 @@ pub(crate) async fn logs<P: ServerPlatform>(
             .map_err(|e| ServerError::from(e.to_string()));
     }
 
-    let (cluster_log, commit_index) = {
-        let raft = cluster.raft.read().await;
-        (raft.storage.cluster_log.clone(), raft.storage.commit)
-    };
-    let entries = cluster_log.logs_since(params.from_index).await?;
+    let cluster_log = cluster.storage.cluster_log.clone();
+    let commit_index = cluster.storage.journal.position().commit;
+    let entries = cluster_log.logs_since(params.from_index)?;
 
     if entries.is_empty() {
         return axum::response::Response::builder()
@@ -695,6 +722,7 @@ pub(crate) async fn snapshot_db<P: ServerPlatform>(
     State(config): State<Config>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
+    Query(query): Query<DbSnapshotQuery>,
 ) -> ServerResult<axum::response::Response> {
     if cluster.resync.load(Ordering::Acquire) {
         return axum::response::Response::builder()
@@ -703,7 +731,10 @@ pub(crate) async fn snapshot_db<P: ServerPlatform>(
             .map_err(|e| ServerError::from(e.to_string()));
     }
 
-    let snapshot_lock_arc = cluster.raft.read().await.storage.snapshot_lock.clone();
+    let target = ResyncTarget::UserDb(&owner, &db);
+    let hold = hold_from(&cluster, &config, target, query.log_index.unwrap_or(0)).await?;
+    let snapshot_log_index = hold.admitted;
+    let snapshot_lock_arc = cluster.storage.snapshot_lock.clone();
     let _snapshot_lock = snapshot_lock_arc.read().await;
 
     let data_dir = std::path::Path::new(&config.data_dir);
@@ -727,6 +758,7 @@ pub(crate) async fn snapshot_db<P: ServerPlatform>(
         &db,
     )
     .await;
+    drop(hold);
     if let Err(e) = result {
         let _ = fs.remove_dir_all(&staging_dir);
         return Err(e);
@@ -772,6 +804,7 @@ pub(crate) async fn snapshot_db<P: ServerPlatform>(
         .status(StatusCode::OK)
         .header("content-type", "application/octet-stream")
         .header("x-db-type", db_type_str)
+        .header(SNAPSHOT_LOG_INDEX, snapshot_log_index)
         .body(body)
         .map_err(|e| ServerError::from(e.to_string()))
 }
@@ -785,7 +818,7 @@ async fn stage_single_db<P: ServerPlatform>(
     owner: &str,
     db: &str,
 ) -> ServerResult<()> {
-    let db_pool_ref = cluster.raft.read().await.storage.db_pool.clone();
+    let db_pool_ref = cluster.storage.db_pool.clone();
     let db_key = DbName {
         owner: owner.to_string(),
         db: db.to_string(),
@@ -895,6 +928,7 @@ pub(crate) async fn snapshot_server_db<P: ServerPlatform>(
     State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
     State(server_db): State<ServerDb<P>>,
+    Query(query): Query<DbSnapshotQuery>,
 ) -> ServerResult<axum::response::Response> {
     if cluster.resync.load(Ordering::Acquire) {
         return axum::response::Response::builder()
@@ -903,7 +937,10 @@ pub(crate) async fn snapshot_server_db<P: ServerPlatform>(
             .map_err(|e| ServerError::from(e.to_string()));
     }
 
-    let snapshot_lock_arc = cluster.raft.read().await.storage.snapshot_lock.clone();
+    let target = ResyncTarget::ServerDb;
+    let hold = hold_from(&cluster, &config, target, query.log_index.unwrap_or(0)).await?;
+    let snapshot_log_index = hold.admitted;
+    let snapshot_lock_arc = cluster.storage.snapshot_lock.clone();
     let _snapshot_lock = snapshot_lock_arc.read().await;
 
     let fs = cluster.platform.fs();
@@ -920,7 +957,9 @@ pub(crate) async fn snapshot_server_db<P: ServerPlatform>(
         .to_string();
 
     let db_ref = server_db.db.clone();
-    tokio::task::spawn_blocking(move || db_ref.backup(&staging_path)).await??;
+    let backup = tokio::task::spawn_blocking(move || db_ref.backup(&staging_path)).await;
+    drop(hold);
+    backup??;
 
     cluster.snapshot_in_flight.fetch_add(1, Ordering::Release);
 
@@ -949,6 +988,7 @@ pub(crate) async fn snapshot_server_db<P: ServerPlatform>(
     axum::response::Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "application/octet-stream")
+        .header(SNAPSHOT_LOG_INDEX, snapshot_log_index)
         .body(body)
         .map_err(|e| ServerError::from(e.to_string()))
 }
@@ -956,6 +996,7 @@ pub(crate) async fn snapshot_server_db<P: ServerPlatform>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raft::Storage;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_platform;
     use futures::TryStreamExt;
@@ -1307,10 +1348,11 @@ mod tests {
         }
 
         async fn staging_dir(state: &ServerState<TestPlatform>) -> PathBuf {
-            let raft = state.cluster.raft.read().await;
+            let raft = state.cluster.raft();
             Path::new(&state.config.data_dir).with_file_name(format!(
                 ".snapshot_staging_{}_{}",
-                raft.storage.commit, raft.storage.term
+                raft.storage.log_commit(),
+                raft.storage.log_term()
             ))
         }
 
@@ -1345,11 +1387,15 @@ mod tests {
             // THEN
             assert_eq!(dir, staging_dir(&state).await);
             assert_staged(&state, &dir);
-            let raft = state.cluster.raft.read().await;
+            let raft = state.cluster.raft();
             let (_, index, term, commit) = read_snapshot_meta(state.platform.fs(), &dir).unwrap();
             assert_eq!(
                 (index, term, commit),
-                (raft.storage.index, raft.storage.term, raft.storage.commit)
+                (
+                    raft.storage.log_index(),
+                    raft.storage.log_term(),
+                    raft.storage.log_commit()
+                )
             );
         }
 

@@ -8,8 +8,7 @@ use std::task::Waker;
 ///
 /// Holds the runs of a test double until it is opened, with a failure `F`
 /// or without one. Clones share the gate. Waiting blocks only the task, so
-/// a blocking run waits on its thread, see
-/// [`block_on`](crate::interceptor::block_on).
+/// a blocking run waits on its thread.
 pub(crate) struct Gate<F>(Arc<Mutex<GateState<F>>>);
 
 struct GateState<F> {
@@ -58,6 +57,13 @@ impl<F: Clone> Gate<F> {
         .await
     }
 
+    /// Like [`wait`](Self::wait), blocking the thread, for the synchronous
+    /// test doubles.
+    #[cfg(feature = "fs")]
+    pub(crate) fn wait_blocking(&self) -> Option<F> {
+        block_on(self.wait())
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, GateState<F>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -66,6 +72,31 @@ impl<F: Clone> Gate<F> {
 impl<F> Clone for Gate<F> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
+    }
+}
+
+/// Runs `future` to completion on the current thread, parking it while
+/// the future is pending.
+#[cfg(any(feature = "fs", test))]
+fn block_on<T: Future>(future: T) -> T::Output {
+    struct Unpark(std::thread::Thread);
+
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+
+        std::thread::park();
     }
 }
 
@@ -126,7 +157,6 @@ impl Future for YieldOnce {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interceptor::block_on;
 
     mod gate {
         use super::*;
@@ -168,6 +198,21 @@ mod tests {
                 opener.open(Some(4));
 
                 assert_eq!(waiter.join().unwrap(), Some(4));
+            }
+
+            #[test]
+            #[cfg(feature = "fs")]
+            fn wait_blocking_should_block_the_thread_until_opened() {
+                let gate = Gate::new();
+                let opener = gate.clone();
+
+                let waiter = std::thread::spawn(move || gate.wait_blocking());
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                let waiting = !waiter.is_finished();
+                opener.open(Some(6));
+
+                assert!(waiting);
+                assert_eq!(waiter.join().unwrap(), Some(6));
             }
 
             #[test]

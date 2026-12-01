@@ -57,7 +57,7 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     if !served_locally && state.cluster.resync.load(Ordering::Relaxed) {
         // Not inlined into the condition: an `if let` temporary would keep the
         // raft guard alive across the forward and stall every other request.
-        let leader = state.cluster.raft.read().await.leader();
+        let leader = state.cluster.raft().leader();
 
         if let Some(leader) = leader
             && state.cluster.index != leader as usize
@@ -70,7 +70,7 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     }
 
     if is_redirect_path(&request) {
-        let leader = state.cluster.raft.read().await.leader();
+        let leader = state.cluster.raft().leader();
         if let Some(leader) = leader {
             if state.cluster.index != leader as usize {
                 let mut response = match state.cluster.nodes[leader as usize]

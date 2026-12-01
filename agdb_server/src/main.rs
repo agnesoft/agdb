@@ -13,6 +13,8 @@ mod api;
 mod app;
 mod cluster;
 mod cluster_log;
+#[cfg(test)]
+mod cluster_sim;
 mod config;
 mod db_pool;
 mod error_code;

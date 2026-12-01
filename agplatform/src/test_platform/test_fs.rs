@@ -50,6 +50,8 @@ use crate::fs::resolve_path;
 use crate::fs::windows_symlink_target;
 use crate::fs::with_current_dir;
 pub use crate::test_platform::ROOT;
+use crate::test_platform::gate::Gate;
+use crate::test_platform::gate::HeldGate;
 
 /// An operation of [`TestFs`] whose failure can be injected, see
 /// [`TestFs::set_io_error`].
@@ -131,6 +133,8 @@ enum Fault {
     Errors(VecDeque<Option<std::io::ErrorKind>>),
     /// Reads or writes of at most the given number of bytes.
     Short(usize),
+    /// Calls held until the gate is released, then succeeding.
+    Held(Gate<std::convert::Infallible>),
 }
 
 /// A fault set for an operation on the paths starting with `path`.
@@ -147,6 +151,23 @@ struct Faults {
 }
 
 impl Faults {
+    /// Returns the gate holding the `op` on `path`, if the fault matching it
+    /// holds it.
+    fn held(&self, op: FsOp, path: &Path) -> Option<Gate<std::convert::Infallible>> {
+        match self
+            .rules
+            .iter()
+            .rev()
+            .find(|rule| rule.op == op && path.starts_with(&rule.path))
+        {
+            Some(Rule {
+                fault: Fault::Held(gate),
+                ..
+            }) => Some(gate.clone()),
+            _ => None,
+        }
+    }
+
     /// Returns the bytes a read or write `op` on `path` is limited to, if
     /// any, or the error it fails with, advancing the matching sequence.
     fn take(&mut self, op: FsOp, path: &Path) -> std::io::Result<Option<usize>> {
@@ -161,6 +182,7 @@ impl Faults {
 
         match &mut rule.fault {
             Fault::Short(max) => Ok(Some(*max)),
+            Fault::Held(_) => Ok(None),
             Fault::Errors(results) => {
                 let result = if results.len() > 1 {
                     results.pop_front().flatten()
@@ -610,7 +632,18 @@ impl Shared {
             return Ok(None);
         }
 
-        lock(&self.faults).take(op, path)
+        // WHY: waiting with the faults locked would hold every other operation of the fs too.
+        let held = {
+            let mut faults = lock(&self.faults);
+
+            match faults.held(op, path) {
+                Some(gate) => gate,
+                None => return faults.take(op, path),
+            }
+        };
+        held.wait_blocking();
+
+        Ok(None)
     }
 
     fn capacity(&self) -> Option<u64> {
@@ -665,6 +698,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.clear_poison();
         error.into_inner()
     })
+}
+
+/// Enabled by the `testing` and `fs` feature flags.
+///
+/// Holds the operations matched by [`TestFs::set_pending`] until it is
+/// released. Clones share the gate, so it can be released from another
+/// thread or task. Dropping all clones releases it, so that a test failing
+/// before it releases the gate does not hang on the held operations.
+#[derive(Clone)]
+pub struct TestFsGate(HeldGate<std::convert::Infallible>);
+
+impl TestFsGate {
+    /// Lets the held operations and the later ones through. Does nothing if
+    /// the gate was released already.
+    pub fn release(&self) {
+        self.0.gate().open(None);
+    }
 }
 
 /// A purely in-memory filesystem for testing.
@@ -853,6 +903,36 @@ impl TestFs {
     /// ```
     pub fn set_short_io<P: AsRef<Path>>(&self, op: FsOp, path: P, max: usize) {
         self.add_rule(op, path.as_ref(), Fault::Short(max));
+    }
+
+    /// Holds the `op` on the paths starting with `path` until the returned
+    /// gate is released, then lets them and the later ones succeed, e.g. to
+    /// check what else keeps working while a write takes long. A held call
+    /// blocks its thread. Paths match as in
+    /// [`set_io_error`](Self::set_io_error).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::Fs;
+    /// use agplatform::test_platform::test_fs::{FsOp, TestFs};
+    ///
+    /// let fs = TestFs::new();
+    /// fs.create_dir("/slow").unwrap();
+    ///
+    /// std::thread::scope(|scope| {
+    ///     let gate = fs.set_pending(FsOp::Write, "/slow");
+    ///     let writing = scope.spawn(|| fs.write("/slow/a.txt", "hello"));
+    ///     assert!(fs.write("/fast.txt", "hello").is_ok());
+    ///     assert!(!writing.is_finished());
+    ///     gate.release();
+    ///     assert!(writing.join().unwrap().is_ok());
+    /// });
+    /// ```
+    pub fn set_pending<P: AsRef<Path>>(&self, op: FsOp, path: P) -> TestFsGate {
+        let gate = TestFsGate(HeldGate::new());
+        self.add_rule(op, path.as_ref(), Fault::Held(gate.0.gate().clone()));
+        gate
     }
 
     /// Limits the total length of the files to `capacity` bytes, `None` for
@@ -3821,6 +3901,58 @@ mod tests {
                     fs.metadata("/a.txt").unwrap().modified,
                     SystemTime::UNIX_EPOCH
                 );
+            }
+        }
+
+        mod set_pending {
+            use super::*;
+
+            #[test]
+            fn set_pending_should_hold_matching_ops_until_released() {
+                let fs = TestFs::new();
+                fs.create_dir("/data").unwrap();
+
+                std::thread::scope(|scope| {
+                    let gate = fs.set_pending(FsOp::Write, "/data");
+                    let writing = scope.spawn(|| fs.write("/data/a.txt", "a"));
+                    while fs.metadata("/data/a.txt").is_err() {
+                        std::thread::yield_now();
+                    }
+
+                    assert!(fs.write("/b.txt", "b").is_ok());
+                    assert!(fs.metadata("/data/a.txt").is_ok());
+                    assert!(!writing.is_finished());
+                    gate.release();
+                    assert!(writing.join().unwrap().is_ok());
+                });
+                assert_eq!(fs.read_to_string("/data/a.txt").unwrap(), "a");
+            }
+
+            #[test]
+            fn set_pending_released_should_not_hold_later_ops() {
+                let fs = TestFs::new();
+                let gate = fs.set_pending(FsOp::Write, "");
+
+                gate.release();
+
+                assert!(fs.write("/a.txt", "a").is_ok());
+            }
+
+            #[test]
+            fn set_pending_dropped_gate_should_release_held_ops() {
+                let fs = TestFs::new();
+                drop(fs.set_pending(FsOp::Write, ""));
+
+                assert!(fs.write("/a.txt", "a").is_ok());
+            }
+
+            #[test]
+            fn set_pending_should_be_overridden_by_later_faults() {
+                let fs = TestFs::new();
+                let _gate = fs.set_pending(FsOp::Write, "");
+                fs.set_io_error(FsOp::Write, "", ErrorKind::Other);
+
+                assert_eq!(kind(fs.write("/a.txt", "a")), ErrorKind::Other);
             }
         }
 

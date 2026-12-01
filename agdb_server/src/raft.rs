@@ -58,6 +58,8 @@ pub(crate) enum ResponseType {
     Unreachable,
     // WHY: produced by the leader's transport on HTTP 413, never sent over the wire.
     PayloadTooLarge,
+    // WHY: a pre-vote grant of a restarted node that has not heard a leader yet, it may have one.
+    Uninformed,
 }
 
 #[derive(Debug)]
@@ -81,6 +83,9 @@ pub(crate) struct Request<T> {
     prune_index: u64,
     #[serde(default)]
     pub(crate) exec_reconciled: u64,
+    // WHY: the term of the entry before an append's first, the follower keeps the entries only on top of the same log.
+    #[serde(default)]
+    prev_log_term: u64,
     data: RequestType<T>,
 }
 
@@ -99,6 +104,23 @@ impl<T> Request<T> {
             _ => None,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn summary(&self) -> String {
+        let data = match &self.data {
+            RequestType::Append(logs) => format!("Append({})", logs.len()),
+            RequestType::Heartbeat => "Heartbeat".to_string(),
+            RequestType::Resync => "Resync".to_string(),
+            RequestType::ResyncDbs(dbs) => format!("ResyncDbs({})", dbs.len()),
+            RequestType::PreVote => "PreVote".to_string(),
+            RequestType::Vote => "Vote".to_string(),
+        };
+
+        format!(
+            "{data} term {} log {}/{} commit {}",
+            self.term, self.log_index, self.log_term, self.log_commit
+        )
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, DbSerialize)]
@@ -114,6 +136,74 @@ impl Response {
             target,
             result,
             executed_index: 0,
+        }
+    }
+}
+
+pub(crate) enum Write<T> {
+    Term(u64),
+    Append(Log<T>),
+    Commit(u64),
+    Prune(u64),
+    ClearFailed(Vec<u64>),
+}
+
+impl<T> Write<T> {
+    pub(crate) fn awaited(&self) -> bool {
+        matches!(self, Write::Term(_) | Write::Append(_))
+    }
+}
+
+pub(crate) struct Step<T> {
+    pub(crate) writes: Vec<Write<T>>,
+    // WHY: `None` asks the request again once the writes are durable.
+    pub(crate) reply: Option<Response>,
+}
+
+impl Response {
+    pub(crate) fn commit_error(request: &Request<impl Sized>, error: ServerError) -> Self {
+        Self::new(request.index, ResponseType::CommitError(error.description))
+    }
+}
+
+pub(crate) fn skipped_write() -> ServerError {
+    ServerError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "skipped after a failed write of the cluster log",
+    )
+}
+
+pub(crate) fn run_writes<T>(
+    writes: &[Write<T>],
+    mut run: impl FnMut(&Write<T>, bool) -> ServerResult<()>,
+    release: impl FnOnce(Option<ServerError>),
+) {
+    let last_awaited = writes.iter().rposition(Write::awaited);
+    let mut release = Some(release);
+    let mut failure = None;
+    let mut failed = false;
+
+    if last_awaited.is_none()
+        && let Some(release) = release.take()
+    {
+        release(None);
+    }
+
+    for (i, write) in writes.iter().enumerate() {
+        if let Err(e) = run(write, !failed) {
+            failed = true;
+
+            if write.awaited() {
+                failure = Some(e);
+            } else {
+                crate::warn!("Failed to write the cluster log: {}", e.description);
+            }
+        }
+
+        if Some(i) == last_awaited
+            && let Some(release) = release.take()
+        {
+            release(failure.take());
         }
     }
 }
@@ -147,9 +237,8 @@ impl<T: AgdbSerialize> AgdbSerialize for Log<T> {
 }
 
 const APPEND_FAILURE_THRESHOLD: u32 = 3;
-// WHY: a leader under load or briefly cut off must not flap, only a sustained silence is isolation.
-const STEP_DOWN_TERMS: u32 = 3;
 pub(crate) const NOT_READY: &str = "cluster is not ready yet";
+const NO_MAJORITY: &str = "the leader has not heard from a majority of the cluster";
 
 struct Node {
     index: u64,
@@ -157,40 +246,44 @@ struct Node {
     log_term: u64,
     log_commit: u64,
     timer: Instant,
+    heard: Instant,
     voted: bool,
     append_failures: u32,
     force_resync: bool,
     in_flight: Option<Instant>,
+    append_patience: Duration,
+    heartbeat_in_flight: Option<Instant>,
     pending_resync_dbs: Vec<(String, String)>,
     sent_resync_dbs: Vec<(String, String)>,
     exec_reconciled: u64,
     resynced_through: u64,
-    resync_floor: u64,
     resync_retry: Option<Instant>,
-    heard: Instant,
 }
 
 pub(crate) trait Storage<T, N> {
-    async fn append(&mut self, log: Log<T>, notifier: Option<N>) -> ServerResult<()>;
-    async fn commit(&mut self, index: u64) -> ServerResult<()>;
-    async fn prune(&mut self, up_to_index: u64) -> ServerResult<()>;
     fn log_index(&self) -> u64;
     fn log_term(&self) -> u64;
     fn log_commit(&self) -> u64;
     fn prune_index(&self) -> u64;
     /// The highest index up to which all logs were executed.
     fn executed_index(&self) -> u64;
-    async fn logs(&self, from_index: u64) -> ServerResult<Vec<Log<T>>>;
+    fn logs(&self, from_index: u64) -> ServerResult<Vec<Log<T>>>;
     fn local_failed_indices(&self) -> Vec<u64>;
-    async fn resolve_resync_targets(&self, _indices: &[u64]) -> Vec<(String, String)>;
-    async fn clear_failed_up_to(&mut self, _up_to: u64);
+    fn resolve_resync_targets(&self, _indices: &[u64]) -> Vec<(String, String)>;
+    fn take_failed_up_to(&mut self, up_to: u64) -> Vec<u64>;
+    fn term_at(&self, index: u64) -> Option<u64>;
     /// The highest term this node took part in, kept across restarts.
     fn current_term(&self) -> u64;
-    async fn set_current_term(&mut self, term: u64) -> ServerResult<()>;
     /// The entry a new leader appends to commit the earlier-term entries.
     fn noop(&self) -> T;
+    /// Whether a log was executing when the node stopped, its effect is unknown.
+    fn interrupted(&self) -> bool;
+    /// The given failed logs that failed because the node stopped while they were executing.
+    fn interrupted_among(&self, indices: &[u64]) -> Vec<u64>;
     /// Fails the waiters of the entries that are not committed yet, the leader lost its leadership.
     fn abandon_pending(&mut self);
+    fn register(&mut self, index: u64, notifier: N);
+    fn fail_pending(&mut self, indices: std::ops::RangeInclusive<u64>, error: &ServerError);
 }
 
 pub(crate) struct Cluster<T, N, S: Storage<T, N>, C: Clock> {
@@ -203,6 +296,7 @@ pub(crate) struct Cluster<T, N, S: Storage<T, N>, C: Clock> {
     index: u64,
     term: u64,
     first_election_timeout: Duration,
+    uninformed_until: Option<Instant>,
     election_timeout: Duration,
     heartbeat_timeout: Duration,
     term_timeout: Duration,
@@ -210,6 +304,16 @@ pub(crate) struct Cluster<T, N, S: Storage<T, N>, C: Clock> {
     max_append_size: u64,
     in_flight_timeout: Duration,
     needs_resync: bool,
+    processed: Instant,
+    term_stored: u64,
+    commit_queued: u64,
+    prune_queued: bool,
+    reserved: u64,
+    noop: Option<u64>,
+    campaign: Option<u64>,
+    writes: Vec<Write<T>>,
+    pulls: Vec<(u64, Vec<(String, String)>)>,
+    pull_retry: Option<Instant>,
     phantom_data: PhantomData<(T, N)>,
 }
 
@@ -254,17 +358,19 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                         0
                     },
                     timer: now,
+                    heard: now,
                     voted: i == settings.index,
                     append_failures: 0,
                     force_resync: false,
                     in_flight: None,
+                    // WHY: a loaded follower stores an append slower than a heartbeat, sending it again only adds to its load.
+                    append_patience: settings.term_timeout,
+                    heartbeat_in_flight: None,
                     pending_resync_dbs: vec![],
                     sent_resync_dbs: vec![],
                     exec_reconciled: 0,
                     resynced_through: 0,
-                    resync_floor: 0,
                     resync_retry: None,
-                    heard: now,
                 })
                 .collect(),
             hash: settings.hash,
@@ -278,42 +384,135 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             first_election_timeout: Duration::from_millis(
                 settings.election_factor_ms.saturating_mul(settings.index),
             ),
+            // WHY: a leader forces its db state on the followers, one that may lack an exec lets a clean node lead first.
             election_timeout: Duration::from_millis(
                 settings.election_factor_ms.saturating_mul(settings.index),
-            ),
+            ) + if storage.interrupted() {
+                settings.term_timeout * 2
+            } else {
+                Duration::ZERO
+            },
+            // WHY: a restarted node may have a leader it did not hear yet, its grants could depose it.
+            uninformed_until: (settings.size > 1
+                && storage.log_term().max(storage.current_term()) > 0)
+                .then(|| now + settings.term_timeout),
             heartbeat_timeout: settings.heartbeat_timeout,
             term_timeout: settings.term_timeout,
             max_log_entries: settings.max_log_entries,
             max_append_size: settings.max_append_size,
             in_flight_timeout: settings.in_flight_timeout,
             needs_resync: false,
+            processed: now,
+            term_stored: storage.current_term(),
+            commit_queued: 0,
+            prune_queued: false,
+            reserved: 0,
+            noop: None,
+            campaign: None,
+            writes: vec![],
+            pulls: vec![],
+            pull_retry: None,
             storage,
             clock,
             phantom_data: PhantomData {},
         }
     }
 
-    pub(crate) async fn append(
-        &mut self,
-        data: T,
-        notifier: Option<N>,
-    ) -> ServerResult<Vec<Request<T>>> {
+    pub(crate) fn append(&mut self, data: T, notifier: Option<N>) -> ServerResult<()> {
         if !matches!(self.state, ClusterState::Leader) {
             return Err(ServerError::new(StatusCode::SERVICE_UNAVAILABLE, NOT_READY));
         }
 
-        let previous = (self.local().log_index, self.local().log_term);
-        let log = Log {
+        // WHY: an isolated leader keeps its term, a write it took would wait for the heal and then fail anyway.
+        if !self.hears_a_majority() {
+            return Err(ServerError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                NO_MAJORITY,
+            ));
+        }
+
+        let index = self.local().log_index.max(self.reserved) + 1;
+        self.reserved = index;
+
+        if let Some(notifier) = notifier {
+            self.storage.register(index, notifier);
+        }
+
+        self.writes.push(Write::Append(Log {
             db_id: None,
-            index: previous.0 + 1,
+            index,
             term: self.term,
             data,
+        }));
+
+        Ok(())
+    }
+
+    fn hears_a_majority(&self) -> bool {
+        let now = self.clock.instant();
+        let heard = self
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.index == self.index || now.duration_since(node.heard) <= self.term_timeout
+            })
+            .count() as u64;
+
+        heard > self.size / 2
+    }
+
+    pub(crate) fn take_writes(&mut self) -> Vec<Write<T>> {
+        std::mem::take(&mut self.writes)
+    }
+
+    fn appended(&mut self, log: &Log<T>, result: &ServerResult<()>) -> Vec<Request<T>> {
+        let previous = (self.local().log_index, self.local().log_term);
+        self.sync_local();
+
+        if !matches!(self.state, ClusterState::Leader) || log.term != self.term {
+            return vec![];
+        }
+
+        let noop = self.noop == Some(log.index);
+
+        if noop {
+            self.noop = None;
+        }
+
+        if let Err(e) = result {
+            self.reserved = self.reserved.min(log.index - 1);
+            self.storage.fail_pending(log.index..=log.index, e);
+
+            if noop {
+                crate::warn!(
+                    "[{}] Failed to append the entry of the new term: {}",
+                    self.index,
+                    e.description
+                );
+                self.step_down();
+            }
+
+            return vec![];
+        }
+
+        if self.size == 1 {
+            self.writes.push(Write::Commit(log.index));
+        }
+
+        let mut requests = if previous.0 + 1 == log.index {
+            self.replicate(log, previous)
+        } else {
+            vec![]
         };
 
-        self.storage.append(log.clone(), notifier).await?;
-        self.local_mut().log_index = log.index;
-        self.local_mut().log_term = log.term;
+        if noop {
+            requests.extend(self.heartbeat_no_timer());
+        }
 
+        requests
+    }
+
+    fn replicate(&mut self, log: &Log<T>, previous: (u64, u64)) -> Vec<Request<T>> {
         let prune_index = self.storage.prune_index();
         let requests: Vec<Request<T>> = self
             .nodes
@@ -333,18 +532,14 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 log_commit: self.local().log_commit,
                 prune_index,
                 exec_reconciled: node.exec_reconciled,
+                prev_log_term: previous.1,
                 data: RequestType::Append(vec![log.clone()]),
             })
             .collect();
         requests.iter().for_each(|request| {
             self.node_mut(request.target).in_flight = Some(self.clock.instant());
         });
-
-        if self.size == 1 {
-            self.commit_storage(self.local().log_index).await?;
-        }
-
-        Ok(requests)
+        requests
     }
 
     pub(crate) fn needs_resync(&self) -> bool {
@@ -355,10 +550,74 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         self.needs_resync = false;
     }
 
+    /// The dbs this leader resyncs from the follower that executed the logs it
+    /// was executing when it stopped, with the follower.
+    pub(crate) fn take_pulls(&mut self) -> Vec<(u64, Vec<(String, String)>)> {
+        std::mem::take(&mut self.pulls)
+    }
+
     pub(crate) fn refresh_local_from_storage(&mut self) {
+        self.sync_local();
+        self.term_stored = self.term_stored.max(self.storage.current_term());
+        self.commit_queued = 0;
+    }
+
+    fn sync_local(&mut self) {
         self.local_mut().log_index = self.storage.log_index();
         self.local_mut().log_term = self.storage.log_term();
         self.local_mut().log_commit = self.storage.log_commit();
+    }
+
+    pub(crate) fn applied(
+        &mut self,
+        write: &Write<T>,
+        result: &ServerResult<()>,
+    ) -> Vec<Request<T>> {
+        match write {
+            Write::Term(term) => {
+                if result.is_ok() {
+                    self.term_stored = self.term_stored.max(*term);
+                }
+
+                return self.campaigned(*term, result);
+            }
+            Write::Append(log) => return self.appended(log, result),
+            Write::Commit(index) => {
+                let commit = self.local().log_commit;
+
+                if let Err(e) = result {
+                    self.commit_queued = self.storage.log_commit();
+
+                    // WHY: a single node has no heartbeat that would retry the commit for the waiters.
+                    if self.size == 1 && matches!(self.state, ClusterState::Leader) {
+                        self.storage
+                            .fail_pending(self.storage.log_commit() + 1..=*index, e);
+                    }
+                }
+
+                self.sync_local();
+
+                // WHY: the heartbeats carry the stored commit, so they go out once the writer stored it.
+                if matches!(self.state, ClusterState::Leader) && self.local().log_commit > commit {
+                    self.prune();
+                    return self.heartbeat_no_timer();
+                }
+            }
+            Write::Prune(_) => self.prune_queued = false,
+            Write::ClearFailed(_) => {}
+        }
+
+        vec![]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn term(&self) -> u64 {
+        self.term
+    }
+
+    #[cfg(test)]
+    pub(crate) fn processed(&self) -> Instant {
+        self.processed
     }
 
     pub(crate) fn leader(&self) -> Option<u64> {
@@ -387,21 +646,35 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             log_commit: 0,
             prune_index: 0,
             exec_reconciled: 0,
+            prev_log_term: 0,
             data,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn request_in_term(
+        &self,
+        from: u64,
+        last: (u64, u64),
+        data: RequestType<T>,
+    ) -> Request<T> {
+        Request {
+            term: self.term,
+            log_index: last.0,
+            log_term: last.1,
+            ..self.request_from(from, data)
+        }
+    }
+
     pub(crate) fn process(&mut self) -> Option<Vec<Request<T>>> {
-        if let ClusterState::Leader = self.state
-            && !self.has_quorum()
-        {
-            crate::warn!(
-                "[{}] Leader of term {} heard no quorum within {:?}, stepping down",
-                self.index,
-                self.term,
-                self.step_down_window(),
-            );
-            self.step_down();
+        let now = self.clock.instant();
+        let stalled = now.duration_since(self.processed);
+        self.processed = now;
+
+        // WHY: time the node could not process is no evidence that its leader went silent.
+        if stalled > self.heartbeat_timeout {
+            let local = self.local_mut();
+            local.timer = (local.timer + stalled).min(now);
         }
 
         if let ClusterState::Leader = self.state {
@@ -426,6 +699,12 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             if !matches!(self.state, ClusterState::Election)
                 && self.clock.instant().duration_since(self.local().timer) > self.term_timeout
             {
+                crate::warn!(
+                    "[{}] No leader heard for {:?} in term {}, starting the pre-vote",
+                    self.index,
+                    self.clock.instant().duration_since(self.local().timer),
+                    self.term
+                );
                 self.state = ClusterState::Election;
                 self.local_mut().timer = self.clock.instant();
                 self.election_timeout = self.first_election_timeout;
@@ -435,18 +714,40 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         None
     }
 
-    pub(crate) async fn request(&mut self, request: &Request<T>) -> Response {
+    pub(crate) fn request(&mut self, request: &Request<T>) -> Step<T> {
+        // WHY: nothing may depend on a term before it is stored, or a restart could act in it again.
+        if let Some(term) = self.term_to_store(request) {
+            return Step {
+                writes: vec![Write::Term(term)],
+                reply: None,
+            };
+        }
+
+        let mut writes = vec![];
         let response = match request.data {
-            RequestType::Append(ref logs) => self.append_request(request, logs).await,
-            RequestType::Heartbeat => self.heartbeat_request(request).await,
-            RequestType::Resync => self.resync_request(request).await,
-            RequestType::ResyncDbs(_) => self.resync_dbs_request(request).await,
+            RequestType::Append(ref logs) => self.append_request(request, logs, &mut writes),
+            RequestType::Heartbeat => self.heartbeat_request(request, &mut writes),
+            RequestType::Resync => self.resync_request(request),
+            RequestType::ResyncDbs(_) => self.resync_dbs_request(request),
             RequestType::PreVote => self.pre_vote_request(request),
-            RequestType::Vote => self.vote_request(request).await,
+            RequestType::Vote => self.vote_request(request),
         };
 
         if !matches!(request.data, RequestType::PreVote) {
             self.local_mut().timer = self.clock.instant();
+        }
+
+        if matches!(
+            request.data,
+            RequestType::Heartbeat | RequestType::Append(_)
+        ) && !matches!(
+            response,
+            Err(Response {
+                result: ResponseType::TermMismatch(_),
+                ..
+            })
+        ) {
+            self.uninformed_until = None;
         }
 
         let mut response = match response {
@@ -459,9 +760,11 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             RequestType::Heartbeat | RequestType::Append(_)
         ) && request.exec_reconciled > 0
         {
-            self.storage
-                .clear_failed_up_to(request.exec_reconciled)
-                .await;
+            let cleared = self.storage.take_failed_up_to(request.exec_reconciled);
+
+            if !cleared.is_empty() {
+                writes.push(Write::ClearFailed(cleared));
+            }
         }
 
         if response.result == ResponseType::Ok
@@ -473,10 +776,35 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             response.result = ResponseType::OkReport(self.storage.local_failed_indices());
         }
 
-        response
+        Step {
+            writes,
+            reply: Some(response),
+        }
     }
 
-    pub(crate) async fn response(
+    fn term_to_store(&self, request: &Request<T>) -> Option<u64> {
+        if request.term <= self.term_stored {
+            return None;
+        }
+
+        let valid = match request.data {
+            RequestType::PreVote => false,
+            RequestType::Vote => self
+                .validate_hash(request)
+                .and_then(|_| self.validate_vote_state(request))
+                .and_then(|_| self.validate_term_for_vote(request))
+                .and_then(|_| self.validate_log_for_vote(request))
+                .is_ok(),
+            _ => self
+                .validate_hash(request)
+                .and_then(|_| self.validate_term(request))
+                .is_ok(),
+        };
+
+        valid.then_some(request.term)
+    }
+
+    pub(crate) fn response(
         &mut self,
         request: &Request<T>,
         response: &Response,
@@ -501,28 +829,43 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             return Ok(None);
         }
 
-        if let Leader = self.state
-            && matches!(request.data, Heartbeat | Append(_))
-        {
+        if let Leader = self.state {
+            let term_timeout = self.term_timeout;
             let now = self.clock.instant();
             let node = self.node_mut(request.target);
-            node.in_flight = None;
 
-            // WHY: an answer proves the follower is reachable in this term, a transport failure does not.
-            if !matches!(
-                response.result,
-                Unreachable | ResponseType::ClusterMismatch(_)
-            ) {
+            if !matches!(response.result, Unreachable) {
                 node.heard = now;
+            }
+
+            match request.data {
+                Heartbeat => node.heartbeat_in_flight = None,
+                Append(_) => {
+                    node.in_flight = None;
+
+                    if matches!(response.result, OK | OkReport(_)) {
+                        node.append_patience = term_timeout;
+                    }
+                }
+                _ => {}
             }
         }
 
         match (&self.state, &request.data, &response.result) {
-            (Election, PreVote, OK) => Ok(self.pre_vote_received(request).await),
-            (Candidate, Vote, OK) => self.vote_received(request).await,
+            (Election, PreVote, OK) => {
+                self.pre_vote_received(request);
+                Ok(None)
+            }
+            (Election, PreVote, ResponseType::Uninformed) if self.informed() => {
+                self.pre_vote_received(request);
+                Ok(None)
+            }
+            (Candidate, Vote, OK) => self.vote_received(request),
             (Leader, Heartbeat | Append(_), OkReport(follower_failed)) => {
                 self.node_mut(request.target).append_failures = 0;
 
+                // WHY: a failure is recorded before the prefix passes it, so the prefix is read first.
+                let leader_executed = self.storage.executed_index();
                 let leader_failed = self.storage.local_failed_indices();
                 let node_reconciled = self.node(request.target).exec_reconciled;
                 // WHY: logs complete out of order, so one is compared only once both nodes executed it and all before it.
@@ -530,7 +873,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                     .node(request.target)
                     .log_commit
                     .min(response.executed_index)
-                    .min(self.storage.executed_index());
+                    .min(leader_executed);
 
                 let need_resync: Vec<u64> = follower_failed
                     .iter()
@@ -543,7 +886,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                     .collect();
 
                 if !need_resync.is_empty() {
-                    let dbs = self.storage.resolve_resync_targets(&need_resync).await;
+                    let dbs = self.storage.resolve_resync_targets(&need_resync);
                     let node = self.node_mut(request.target);
                     let mut new_dbs = false;
                     for db in dbs {
@@ -566,48 +909,87 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                     }
                 }
 
-                let follower_set: std::collections::HashSet<u64> =
-                    follower_failed.iter().copied().collect();
-                let node = self.node(request.target);
-                let resynced_through = node.resynced_through;
-                let backing_off = node
-                    .resync_retry
-                    .is_some_and(|at| self.clock.instant().duration_since(at) < self.term_timeout);
-                // WHY: a failure already handed to a resync is not forced again on every heartbeat.
-                let need_force = !backing_off
-                    && leader_failed.iter().any(|&idx| {
-                        idx > node_reconciled
-                            && idx > resynced_through
-                            && idx <= reconciled
-                            && !follower_set.contains(&idx)
-                    });
+                let diverged: Vec<u64> = leader_failed
+                    .iter()
+                    .filter(|idx| {
+                        **idx > node_reconciled
+                            && **idx <= reconciled
+                            && !follower_failed.contains(idx)
+                    })
+                    .copied()
+                    .collect();
+                // WHY: no client got the result of an interrupted log, the follower that ran it holds the committed state.
+                let interrupted = self.storage.interrupted_among(&diverged);
+                let (pull, push): (Vec<u64>, Vec<u64>) =
+                    diverged.iter().partition(|idx| interrupted.contains(idx));
+                // WHY: the resync leaves the failure on the leader, it is handed to the follower only once.
+                let resynced_through = self.node(request.target).resynced_through;
+                let push: Vec<u64> = push
+                    .into_iter()
+                    .filter(|idx| *idx > resynced_through)
+                    .collect();
 
-                if need_force {
+                let mut push_waiting = false;
+                if let Some(last) = push.iter().max().copied() {
+                    let dbs = self.storage.resolve_resync_targets(&push);
+                    let node = self.node_mut(request.target);
+                    // WHY: a resync still in flight may predate these logs, they are handed over once it is answered.
+                    push_waiting = dbs.iter().any(|db| node.sent_resync_dbs.contains(db));
+                    if !push_waiting {
+                        node.resynced_through = last;
+                        for db in dbs {
+                            if !node.pending_resync_dbs.contains(&db) {
+                                node.pending_resync_dbs.push(db);
+                            }
+                        }
+                        crate::warn!(
+                            "[{}] Node {} ran the logs {:?} that failed on the leader, resyncing their dbs from the leader",
+                            self.index,
+                            request.target,
+                            push,
+                        );
+                    }
+                }
+
+                let now = self.clock.instant();
+                let pulling = self
+                    .pull_retry
+                    .is_some_and(|at| now.duration_since(at) < self.term_timeout);
+
+                if !pull.is_empty() && !pulling {
                     crate::warn!(
-                        "[{}] Node {} leader-failed divergence detected, forcing resync",
+                        "[{}] Node {} ran the logs {:?} interrupted on the leader, resyncing their dbs from it",
                         self.index,
                         request.target,
+                        pull,
                     );
-                    let node = self.node_mut(request.target);
-                    node.force_resync = true;
-                    node.resynced_through = reconciled;
-                    node.resync_floor = node_reconciled;
+                    let dbs = self.storage.resolve_resync_targets(&pull);
+                    self.pulls.push((request.target, dbs));
+                    self.pull_retry = Some(now);
                 }
 
                 {
                     let node = self.node(request.target);
-                    if node.pending_resync_dbs.is_empty() && !node.force_resync && !backing_off {
+                    let backing_off = node
+                        .resync_retry
+                        .is_some_and(|at| now.duration_since(at) < self.term_timeout);
+                    if node.pending_resync_dbs.is_empty()
+                        && !node.force_resync
+                        && !backing_off
+                        && pull.is_empty()
+                        && !push_waiting
+                    {
                         self.node_mut(request.target).exec_reconciled =
                             node_reconciled.max(reconciled);
                     }
                 }
 
-                self.commit_and_catch_up(request).await
+                self.commit_and_catch_up(request)
             }
             // WHY: followers of an older version answer a plain Ok.
             (Leader, Heartbeat | Append(_), OK) => {
                 self.node_mut(request.target).append_failures = 0;
-                self.commit_and_catch_up(request).await
+                self.commit_and_catch_up(request)
             }
             (
                 Leader,
@@ -624,27 +1006,46 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 if matches!(request.data, Resync) && !matches!(response.result, OK) {
                     let now = self.clock.instant();
                     let node = self.node_mut(request.target);
-                    node.resynced_through = 0;
-                    node.exec_reconciled = node.exec_reconciled.min(node.resync_floor);
+                    node.exec_reconciled = 0;
                     node.resync_retry = Some(now);
                 }
                 Ok(None)
             }
+            // WHY: a heartbeat overtaking an append mismatches, the response to the append reconciles.
+            (Leader, Heartbeat, LogMismatch(_)) if self.is_append_awaited(request.target) => {
+                Ok(None)
+            }
+            // WHY: heartbeats get through but the append did not land, a hung connection holds it.
+            (Leader, Heartbeat, LogMismatch(mismatch))
+                if self.node(request.target).in_flight.is_some() =>
+            {
+                let in_flight_timeout = self.in_flight_timeout;
+                let node = self.node_mut(request.target);
+                node.in_flight = None;
+                let patience = node.append_patience;
+                node.append_patience = (patience * 2).min(in_flight_timeout);
+                crate::warn!(
+                    "[{}] Node {} did not store the append within {patience:?}, sending it again",
+                    self.index,
+                    request.target,
+                );
+                self.reconcile(request, mismatch)
+            }
             (Leader, Heartbeat | Append(_), LogMismatch(mismatch)) => {
-                self.reconcile(request, mismatch).await
+                self.reconcile(request, mismatch)
             }
             (_, _, TermMismatch(mismatch)) => {
                 if let Some(remote_term) = mismatch.local
                     && remote_term > self.term
                 {
-                    if let Err(e) = self.save_term(remote_term).await {
-                        crate::warn!(
-                            "[{}] Failed to persist term {remote_term}: {}",
-                            self.index,
-                            e.description
-                        );
-                    }
-
+                    crate::info!(
+                        "[{}] Node {} is in term {remote_term}, leaving term {} as {:?}",
+                        self.index,
+                        request.target,
+                        self.term,
+                        self.state
+                    );
+                    self.queue_term(remote_term);
                     self.abandon_leadership();
                     self.term = remote_term;
                     self.state = ClusterState::Election;
@@ -719,7 +1120,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         }
     }
 
-    async fn reconcile(
+    fn reconcile(
         &mut self,
         request: &Request<T>,
         mismatch: &LogMismatch,
@@ -729,7 +1130,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             .commit
             .local
             .unwrap_or(self.node(target).log_commit);
-        let mut logs = self.storage.logs(commit).await?;
+        let mut logs = self.storage.logs(commit)?;
 
         // WHY: an entry the follower got through resync (e.g. too large to append) is not resent.
         if let (Some(index), Some(term)) = (mismatch.index.local, mismatch.term.local)
@@ -739,23 +1140,28 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 .any(|log| log.index == index && log.term == term)
         {
             logs.retain(|log| log.index > index);
-            return self.send_logs(target, index, logs).await;
+            return self.send_logs(target, index, logs);
         }
 
-        self.send_logs(target, commit, logs).await
+        self.send_logs(target, commit, logs)
     }
 
-    async fn commit_and_catch_up(
+    fn commit_and_catch_up(
         &mut self,
         request: &Request<T>,
     ) -> ServerResult<Option<Vec<Request<T>>>> {
         let target = request.target;
-        let mut requests = self.commit(request).await?.unwrap_or_default();
+        self.commit(request);
+        let mut requests = vec![];
 
         let node = self.node(target);
         if node.log_index < self.local().log_index {
+            if self.is_in_flight(node) {
+                return Ok(None);
+            }
+
             let from_index = node.log_index;
-            if let Some(append) = self.append_from(target, from_index).await? {
+            if let Some(append) = self.append_from(target, from_index)? {
                 requests.extend(append);
             }
         } else if node.log_commit < self.local().log_commit {
@@ -765,16 +1171,16 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         Ok((!requests.is_empty()).then_some(requests))
     }
 
-    async fn append_from(
+    fn append_from(
         &mut self,
         target: u64,
         from_index: u64,
     ) -> ServerResult<Option<Vec<Request<T>>>> {
-        let logs = self.storage.logs(from_index).await?;
-        self.send_logs(target, from_index, logs).await
+        let logs = self.storage.logs(from_index)?;
+        self.send_logs(target, from_index, logs)
     }
 
-    async fn send_logs(
+    fn send_logs(
         &mut self,
         target: u64,
         from_index: u64,
@@ -806,6 +1212,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             log_commit: self.local().log_commit,
             prune_index: self.storage.prune_index(),
             exec_reconciled,
+            prev_log_term: 0,
             data: RequestType::Append(vec![]),
         };
         let overhead = request.serialized_size();
@@ -817,6 +1224,10 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             request.log_term = last.term;
             request.log_commit = request.log_commit.min(last.index);
         }
+        request.prev_log_term = logs
+            .first()
+            .and_then(|first| self.storage.term_at(first.index.saturating_sub(1)))
+            .unwrap_or(0);
         request.data = RequestType::Append(logs);
 
         let now = self.clock.instant();
@@ -896,6 +1307,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 log_commit: self.local().log_commit,
                 prune_index: 0,
                 exec_reconciled: 0,
+                prev_log_term: 0,
                 data: RequestType::PreVote,
             })
             .collect()
@@ -925,49 +1337,69 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             }
             _ => {
                 self.validate_log_for_vote(request)?;
-                Self::ok(request)
+
+                if self.informed() {
+                    Self::ok(request)
+                } else {
+                    Ok(Response::new(request.index, ResponseType::Uninformed))
+                }
             }
         }
     }
 
-    async fn pre_vote_received(&mut self, request: &Request<T>) -> Option<Vec<Request<T>>> {
+    fn informed(&self) -> bool {
+        self.uninformed_until
+            .is_none_or(|until| self.clock.instant() >= until)
+    }
+
+    fn pre_vote_received(&mut self, request: &Request<T>) {
         self.node_mut(request.target).voted = true;
 
         let votes = self.nodes.iter().filter(|node| node.voted).count() as u64;
         let quorum = self.size / 2;
 
-        if votes > quorum {
+        if votes > quorum && self.campaign != Some(self.term + 1) {
             self.local_mut().timer = self.clock.instant();
-
-            return match self.election().await {
-                Ok(requests) => Some(requests),
-                Err(e) => {
-                    crate::warn!(
-                        "[{}] Failed to persist the term of the election: {}",
-                        self.index,
-                        e.description
-                    );
-                    None
-                }
-            };
+            // WHY: the node votes for itself, a restart must not let it vote again in the term.
+            self.campaign = Some(self.term + 1);
+            self.writes.push(Write::Term(self.term + 1));
         }
-
-        None
     }
 
-    // WHY: the node votes for itself, a restart must not let it vote again in the term.
-    async fn election(&mut self) -> ServerResult<Vec<Request<T>>> {
-        self.save_term(self.term + 1).await?;
+    fn campaigned(&mut self, term: u64, result: &ServerResult<()>) -> Vec<Request<T>> {
+        if self.campaign != Some(term) {
+            return vec![];
+        }
+
+        self.campaign = None;
+
+        if let Err(e) = result {
+            crate::warn!(
+                "[{}] Failed to persist the term of the election: {}",
+                self.index,
+                e.description
+            );
+            return vec![];
+        }
+
+        if !matches!(self.state, ClusterState::Election) || self.term + 1 != term {
+            return vec![];
+        }
+
+        self.election()
+    }
+
+    fn election(&mut self) -> Vec<Request<T>> {
         self.term += 1;
         self.state = ClusterState::Candidate;
+        crate::info!("[{}] Asking for votes in term {}", self.index, self.term);
         self.nodes
             .iter_mut()
             .filter(|node| self.index != node.index)
             .for_each(|node| {
                 node.voted = false;
             });
-        let requests = self
-            .nodes
+        self.nodes
             .iter()
             .filter(|node| self.index != node.index)
             .map(|node| Request {
@@ -980,29 +1412,27 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 log_commit: self.local().log_commit,
                 prune_index: 0,
                 exec_reconciled: 0,
+                prev_log_term: 0,
                 data: RequestType::Vote,
             })
-            .collect();
-
-        Ok(requests)
+            .collect()
     }
 
-    async fn save_term(&mut self, term: u64) -> ServerResult<()> {
-        if term > self.storage.current_term() {
-            self.storage.set_current_term(term).await?;
+    fn queue_term(&mut self, term: u64) {
+        if term > self.term_stored {
+            self.writes.push(Write::Term(term));
         }
-
-        Ok(())
     }
 
-    async fn append_request(
+    fn append_request(
         &mut self,
         request: &Request<T>,
         logs: &[Log<T>],
+        writes: &mut Vec<Write<T>>,
     ) -> Result<Response, Response> {
         self.validate_hash(request)?;
         self.validate_term(request)?;
-        self.become_follower(request).await?;
+        self.become_follower(request);
         self.update_node(
             request.index,
             request.log_index,
@@ -1010,49 +1440,74 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             request.log_commit,
         );
 
+        let local = self.local();
+        let mut view = (
+            local.log_index,
+            local.log_term,
+            local.log_commit.max(self.commit_queued),
+        );
+        let mut result = Self::ok(request);
+
+        if let Some(first) = logs.first() {
+            self.validate_prev_log(request, first, view)?;
+        }
+
         for log in logs {
-            if self.validate_log_append(request, log).await? {
-                self.append_storage(log)
-                    .await
-                    .map_err(|e| self.commit_error(request, e.description))?;
+            match self.validate_log_append(request, log, view) {
+                Ok(true) => {
+                    writes.push(Write::Append(log.clone()));
+                    view.0 = log.index;
+                    view.1 = log.term;
+                }
+                Ok(false) => {}
+                Err(response) => {
+                    result = Err(response);
+                    break;
+                }
             }
 
-            if log.index <= request.log_commit && self.local().log_commit < log.index {
-                self.commit_storage(log.index)
-                    .await
-                    .map_err(|e| self.commit_error(request, e.description))?;
+            if log.index <= request.log_commit && view.2 < log.index {
+                view.2 = log.index;
             }
         }
 
-        if request.prune_index > 0
-            && let Err(e) = self.storage.prune(request.prune_index).await
-        {
-            crate::warn!("Failed to prune cluster log: {:?}", e);
+        writes.extend(self.queue_commit(view.2));
+
+        if result.is_ok() {
+            writes.extend(self.queue_prune(request.prune_index));
         }
 
-        Self::ok(request)
+        result
     }
 
-    async fn append_storage(&mut self, log: &Log<T>) -> ServerResult<()> {
-        self.storage.append(log.clone(), None).await?;
-        self.local_mut().log_index = log.index;
-        self.local_mut().log_term = log.term;
-        Ok(())
+    fn queue_commit(&mut self, index: u64) -> Option<Write<T>> {
+        if self.local().log_commit.max(self.commit_queued) >= index {
+            return None;
+        }
+
+        self.commit_queued = index;
+        Some(Write::Commit(index))
     }
 
-    async fn commit_storage(&mut self, index: u64) -> ServerResult<()> {
-        self.storage.commit(index).await?;
-        self.local_mut().log_commit = index;
-        Ok(())
+    fn queue_prune(&mut self, index: u64) -> Option<Write<T>> {
+        if index == 0 || self.prune_queued {
+            return None;
+        }
+
+        self.prune_queued = true;
+        Some(Write::Prune(index))
     }
 
-    async fn commit(&mut self, request: &Request<T>) -> ServerResult<Option<Vec<Request<T>>>> {
-        self.node_mut(request.target).log_index = request.log_index;
-        self.node_mut(request.target).log_term = request.log_term;
-        self.node_mut(request.target).log_commit = request.log_commit;
+    fn commit(&mut self, request: &Request<T>) {
+        // WHY: heartbeats and appends are answered out of order, an older answer must not move the node back.
+        let node = self.node_mut(request.target);
+        if request.log_index >= node.log_index {
+            node.log_index = request.log_index;
+            node.log_term = request.log_term;
+        }
+        node.log_commit = node.log_commit.max(request.log_commit);
 
         let quorum = self.size / 2 + 1;
-        let mut heartbeats = None;
 
         // WHY: counting replicas commits only an entry of the current term (Raft paper, figure 8).
         if self.local().log_commit < request.log_index
@@ -1064,21 +1519,33 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 .count() as u64
                 >= quorum
         {
-            self.commit_storage(request.log_index).await?;
-            heartbeats = Some(self.heartbeat_no_timer(Some(request.target)));
+            let commit = self.queue_commit(request.log_index);
+            self.writes.extend(commit);
         }
 
+        self.prune();
+    }
+
+    fn prune(&mut self) {
         let min_commit = self.nodes.iter().map(|n| n.log_commit).min().unwrap_or(0);
+        // WHY: a pruned log loses its failure flag, so it is kept until every follower compared its execution.
+        let min_reconciled = self
+            .nodes
+            .iter()
+            .filter(|n| n.index != self.index)
+            .map(|n| n.exec_reconciled)
+            .min()
+            .unwrap_or(u64::MAX);
         let safety_cap = self.local().log_commit.saturating_sub(self.max_log_entries);
-        let prune_to = min_commit.max(safety_cap).saturating_sub(1);
+        let prune_to = min_commit
+            .min(min_reconciled)
+            .max(safety_cap)
+            .saturating_sub(1);
 
-        if prune_to > self.storage.prune_index()
-            && let Err(e) = self.storage.prune(prune_to).await
-        {
-            crate::warn!("Failed to prune cluster log: {:?}", e);
+        if prune_to > self.storage.prune_index() {
+            let prune = self.queue_prune(prune_to);
+            self.writes.extend(prune);
         }
-
-        Ok(heartbeats)
     }
 
     fn heartbeat(&mut self) -> Vec<Request<T>> {
@@ -1087,14 +1554,15 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             .iter()
             .filter(|node| {
                 self.index != node.index
-                    && !self.is_in_flight(node)
+                    && !self.is_heartbeat_in_flight(node)
                     && self.clock.instant().duration_since(node.timer) > self.heartbeat_timeout
             })
             .map(|node| node.index)
             .collect();
 
         for &target in &targets {
-            if self.node(target).in_flight.is_some() {
+            if self.node(target).in_flight.is_some() && !self.is_in_flight(self.node(target)) {
+                self.node_mut(target).in_flight = None;
                 crate::warn!(
                     "[{}] Node {} request got no response within {:?}, resending",
                     self.index,
@@ -1110,12 +1578,14 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             .collect()
     }
 
-    fn heartbeat_no_timer(&mut self, skip: Option<u64>) -> Vec<Request<T>> {
+    fn heartbeat_no_timer(&mut self) -> Vec<Request<T>> {
         let targets: Vec<u64> = self
             .nodes
             .iter()
             .filter(|node| {
-                self.index != node.index && Some(node.index) != skip && !self.is_in_flight(node)
+                self.index != node.index
+                    && !self.is_in_flight(node)
+                    && !self.is_heartbeat_in_flight(node)
             })
             .map(|node| node.index)
             .collect();
@@ -1133,7 +1603,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         let exec_reconciled = node.exec_reconciled;
         node.force_resync = false;
         node.timer = self.clock.instant();
-        node.in_flight = Some(node.timer);
+        node.heartbeat_in_flight = Some(node.timer);
 
         let mut requests = vec![Request {
             hash: self.hash,
@@ -1145,6 +1615,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             log_commit: self.local().log_commit,
             prune_index: self.storage.prune_index(),
             exec_reconciled,
+            prev_log_term: 0,
             data: RequestType::Heartbeat,
         }];
 
@@ -1178,6 +1649,7 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 log_commit: self.local().log_commit,
                 prune_index: 0,
                 exec_reconciled,
+                prev_log_term: 0,
                 data: RequestType::Resync,
             });
         }
@@ -1199,15 +1671,20 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                 log_commit: self.local().log_commit,
                 prune_index: 0,
                 exec_reconciled,
+                prev_log_term: 0,
                 data: RequestType::ResyncDbs(resync_dbs),
             });
         }
     }
 
-    async fn heartbeat_request(&mut self, request: &Request<T>) -> Result<Response, Response> {
+    fn heartbeat_request(
+        &mut self,
+        request: &Request<T>,
+        writes: &mut Vec<Write<T>>,
+    ) -> Result<Response, Response> {
         self.validate_hash(request)?;
         self.validate_term(request)?;
-        self.become_follower(request).await?;
+        self.become_follower(request);
         self.validate_log(request)?;
         self.update_node(
             request.index,
@@ -1215,26 +1692,15 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             request.log_term,
             request.log_commit,
         );
-
-        if self.local().log_commit < request.log_commit {
-            self.commit_storage(request.log_commit)
-                .await
-                .map_err(|e| self.commit_error(request, e.description))?;
-        }
-
-        if request.prune_index > 0
-            && let Err(e) = self.storage.prune(request.prune_index).await
-        {
-            crate::warn!("Failed to prune cluster log: {:?}", e);
-        }
-
+        writes.extend(self.queue_commit(request.log_commit));
+        writes.extend(self.queue_prune(request.prune_index));
         Self::ok(request)
     }
 
-    async fn resync_request(&mut self, request: &Request<T>) -> Result<Response, Response> {
+    fn resync_request(&mut self, request: &Request<T>) -> Result<Response, Response> {
         self.validate_hash(request)?;
         self.validate_term(request)?;
-        self.become_follower(request).await?;
+        self.become_follower(request);
 
         if self.local().log_index != request.log_index || self.local().log_term != request.log_term
         {
@@ -1244,99 +1710,68 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         Self::ok(request)
     }
 
-    async fn resync_dbs_request(&mut self, request: &Request<T>) -> Result<Response, Response> {
+    fn resync_dbs_request(&mut self, request: &Request<T>) -> Result<Response, Response> {
         self.validate_hash(request)?;
         self.validate_term(request)?;
-        self.become_follower(request).await?;
+        self.become_follower(request);
         Self::ok(request)
     }
 
-    fn commit_error(&mut self, request: &Request<T>, error: String) -> Response {
-        Response::new(request.index, ResponseType::CommitError(error))
-    }
+    fn become_follower(&mut self, request: &Request<T>) {
+        if !matches!(self.state, ClusterState::Follower(leader) if leader == request.index) {
+            crate::info!(
+                "[{}] Following node {} in term {}, was {:?} in term {}",
+                self.index,
+                request.index,
+                request.term,
+                self.state,
+                self.term
+            );
+        }
 
-    async fn become_follower(&mut self, request: &Request<T>) -> Result<(), Response> {
-        self.save_term(request.term)
-            .await
-            .map_err(|e| self.commit_error(request, e.description))?;
         self.abandon_leadership();
+        self.campaign = None;
         self.term = request.term;
         self.state = ClusterState::Follower(request.index);
-        Ok(())
     }
 
-    async fn vote_received(
-        &mut self,
-        request: &Request<T>,
-    ) -> ServerResult<Option<Vec<Request<T>>>> {
+    fn vote_received(&mut self, request: &Request<T>) -> ServerResult<Option<Vec<Request<T>>>> {
         self.node_mut(request.target).voted = true;
 
         let votes = self.nodes.iter().filter(|node| node.voted).count() as u64;
         let quorum = self.size / 2;
 
         if votes > quorum {
+            crate::info!("[{}] Leading in term {}", self.index, request.term);
             self.state = ClusterState::Leader;
             self.term = request.term;
             let local = self.index;
+            let now = self.clock.instant();
             self.nodes
                 .iter_mut()
                 .filter(|node| node.index != local)
                 .for_each(|node| {
+                    node.heard = now;
                     node.in_flight = None;
+                    node.heartbeat_in_flight = None;
                     node.log_index = 0;
                     node.log_term = 0;
                     node.log_commit = 0;
                     node.resynced_through = 0;
                     node.resync_retry = None;
-                    node.heard = self.clock.instant();
                 });
 
             // WHY: an entry of the new term is the only one that can commit the earlier-term entries.
             let noop = self.storage.noop();
-            let mut requests = match self.append(noop, None).await {
-                Ok(requests) => requests,
-                Err(e) => {
-                    crate::warn!(
-                        "[{}] Failed to append the entry of the new term: {}",
-                        self.index,
-                        e.description
-                    );
-                    self.step_down();
-                    return Ok(None);
-                }
-            };
-            requests.extend(self.heartbeat_no_timer(None));
-            return Ok(Some(requests));
+            self.append(noop, None)?;
+            self.noop = Some(self.reserved);
+            return Ok(None);
         }
 
         Ok(None)
     }
 
-    fn step_down_window(&self) -> Duration {
-        #[cfg(test)]
-        return self.term_timeout * rule::step_terms();
-
-        #[cfg(not(test))]
-        return self.term_timeout * STEP_DOWN_TERMS;
-    }
-
-    fn has_quorum(&self) -> bool {
-        let heard = self
-            .nodes
-            .iter()
-            .filter(|node| {
-                node.index == self.index
-                    || self.clock.instant().duration_since(node.heard) <= self.step_down_window()
-            })
-            .count() as u64;
-
-        heard > self.size / 2
-    }
-
     fn step_down(&mut self) {
-        #[cfg(test)]
-        rule::count_step_down();
-
         self.abandon_leadership();
         self.state = ClusterState::Election;
         self.local_mut().timer = self.clock.instant();
@@ -1346,18 +1781,16 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
     fn abandon_leadership(&mut self) {
         if let ClusterState::Leader = self.state {
             self.storage.abandon_pending();
+            self.reserved = 0;
+            self.noop = None;
         }
     }
 
-    async fn vote_request(&mut self, request: &Request<T>) -> Result<Response, Response> {
+    fn vote_request(&mut self, request: &Request<T>) -> Result<Response, Response> {
         self.validate_hash(request)?;
         self.validate_vote_state(request)?;
         self.validate_term_for_vote(request)?;
         self.validate_log_for_vote(request)?;
-        // WHY: the vote must not leave the node before the term is stored, or a restart could vote again.
-        self.save_term(request.term)
-            .await
-            .map_err(|e| self.commit_error(request, e.description))?;
         self.term = request.term;
         self.state = ClusterState::Voted(request.term);
         Self::ok(request)
@@ -1387,13 +1820,18 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
                     requested: None,
                 }),
             )),
-            ClusterState::Follower(leader) => Err(Response::new(
-                request.index,
-                ResponseType::LeaderMismatch(MismatchedValues {
-                    local: Some(leader),
-                    requested: None,
-                }),
-            )),
+            // WHY: the same silence that granted the pre-vote, a follower whose timer did not fire yet would fail the election.
+            ClusterState::Follower(leader)
+                if self.clock.instant().duration_since(self.local().timer) <= self.term_timeout =>
+            {
+                Err(Response::new(
+                    request.index,
+                    ResponseType::LeaderMismatch(MismatchedValues {
+                        local: Some(leader),
+                        requested: None,
+                    }),
+                ))
+            }
             ClusterState::Voted(term) if request.term <= term => Err(Response::new(
                 request.index,
                 ResponseType::AlreadyVoted(MismatchedValues {
@@ -1430,23 +1868,57 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
         Ok(())
     }
 
-    async fn validate_log_append(
+    // WHY: a committed entry is the same on every node, only an uncommitted one can be of another term.
+    fn validate_prev_log(
+        &self,
+        request: &Request<T>,
+        first: &Log<T>,
+        (index, term, commit): (u64, u64, u64),
+    ) -> Result<(), Response> {
+        let prev = first.index.saturating_sub(1);
+
+        if prev <= commit
+            || prev > index
+            || self.storage.term_at(prev) == Some(request.prev_log_term)
+        {
+            return Ok(());
+        }
+
+        Err(Response::new(
+            request.index,
+            ResponseType::LogMismatch(LogMismatch {
+                index: MismatchedValues {
+                    local: Some(index),
+                    requested: Some(first.index),
+                },
+                term: MismatchedValues {
+                    local: Some(term),
+                    requested: Some(request.prev_log_term),
+                },
+                commit: MismatchedValues {
+                    local: Some(commit),
+                    requested: Some(first.index),
+                },
+            }),
+        ))
+    }
+
+    fn validate_log_append(
         &self,
         request: &Request<T>,
         log: &Log<T>,
+        (index, term, commit): (u64, u64, u64),
     ) -> Result<bool, Response> {
-        let local = self.local();
-
-        if log.index == local.log_index + 1 {
-            if log.term >= local.log_term && local.log_commit < log.index {
+        if log.index == index + 1 {
+            if log.term >= term && commit < log.index {
                 return Ok(true);
             }
-        } else if log.index <= local.log_index {
+        } else if log.index <= index {
             // WHY: an entry of another term at the same index conflicts and replaces the uncommitted tail.
-            match self.stored_term(log.index).await {
-                Some(term) if term == log.term => return Ok(false),
-                Some(_) if local.log_commit < log.index => return Ok(true),
-                None if log.index <= local.log_commit => return Ok(false),
+            match self.storage.term_at(log.index) {
+                Some(stored) if stored == log.term => return Ok(false),
+                Some(_) if commit < log.index => return Ok(true),
+                None if log.index <= commit => return Ok(false),
                 _ => {}
             }
         }
@@ -1455,42 +1927,24 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             request.index,
             ResponseType::LogMismatch(LogMismatch {
                 index: MismatchedValues {
-                    local: Some(local.log_index),
+                    local: Some(index),
                     requested: Some(log.index),
                 },
                 term: MismatchedValues {
-                    local: Some(local.log_term),
+                    local: Some(term),
                     requested: Some(log.term),
                 },
                 commit: MismatchedValues {
-                    local: Some(local.log_commit),
+                    local: Some(commit),
                     requested: Some(log.index),
                 },
             }),
         ))
     }
 
-    async fn stored_term(&self, index: u64) -> Option<u64> {
-        self.storage
-            .logs(index - 1)
-            .await
-            .ok()?
-            .first()
-            .filter(|log| log.index == index)
-            .map(|log| log.term)
-    }
-
     // WHY: the candidate must hold every committed entry, that is the later last term or the same one and not a shorter log.
     fn candidate_up_to_date(&self, request: &Request<T>) -> bool {
         let local = self.local();
-
-        #[cfg(test)]
-        if rule::legacy() {
-            return local.log_index <= request.log_index
-                && local.log_term <= request.log_term
-                && local.log_commit <= request.log_commit;
-        }
-
         request.log_term > local.log_term
             || (request.log_term == local.log_term && request.log_index >= local.log_index)
     }
@@ -1562,6 +2016,20 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
             .is_some_and(|sent| self.clock.instant().duration_since(sent) < self.in_flight_timeout)
     }
 
+    fn is_append_awaited(&self, target: u64) -> bool {
+        let node = self.node(target);
+        node.in_flight.is_some_and(|sent| {
+            self.clock.instant().duration_since(sent)
+                < node.append_patience.min(self.in_flight_timeout)
+        })
+    }
+
+    // WHY: a lost or slow heartbeat must not delay the next one, the followers time out on silence.
+    fn is_heartbeat_in_flight(&self, node: &Node) -> bool {
+        node.heartbeat_in_flight
+            .is_some_and(|sent| self.clock.instant().duration_since(sent) < self.heartbeat_timeout)
+    }
+
     fn node(&self, index: u64) -> &Node {
         &self.nodes[index as usize]
     }
@@ -1579,63 +2047,11 @@ impl<T: Clone + AgdbSerialize, N, S: Storage<T, N>, C: Clock> Cluster<T, N, S, C
     }
 }
 
-// WHY: the simulator compares the rule used before the standard Raft one with it.
-#[cfg(test)]
-pub(crate) mod rule {
-    use std::cell::Cell;
-
-    thread_local! {
-        static LEGACY: Cell<bool> = const { Cell::new(false) };
-        static STEP_TERMS: Cell<u32> = const { Cell::new(super::STEP_DOWN_TERMS) };
-        static STEP_DOWNS: Cell<u64> = const { Cell::new(0) };
-    }
-
-    pub(crate) fn step_terms() -> u32 {
-        STEP_TERMS.get()
-    }
-
-    pub(crate) fn set_step_terms(terms: u32) {
-        STEP_TERMS.set(terms);
-    }
-
-    pub(crate) fn count_step_down() {
-        STEP_DOWNS.set(STEP_DOWNS.get() + 1);
-    }
-
-    pub(crate) fn step_downs() -> u64 {
-        STEP_DOWNS.get()
-    }
-
-    pub(crate) fn legacy() -> bool {
-        LEGACY.get()
-    }
-
-    pub(crate) fn set_legacy(legacy: bool) {
-        LEGACY.set(legacy);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use agplatform::TestClock;
     use std::collections::BTreeMap;
-    use std::future::Future;
-    use std::task::Context;
-    use std::task::Poll;
-    use std::task::Waker;
-
-    fn block_on<F: Future>(future: F) -> F::Output {
-        let mut future = std::pin::pin!(future);
-
-        match future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(output) => output,
-            Poll::Pending => panic!("test storage must not suspend"),
-        }
-    }
 
     fn failure(what: &str) -> crate::server_error::ServerError {
         crate::server_error::ServerError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, what)
@@ -1657,14 +2073,27 @@ mod tests {
         fail_logs: bool,
         pending: Vec<u64>,
         abandoned: u64,
+        failed_pending: u64,
         term: u64,
         fail_term: bool,
         volatile_term: bool,
         dynamic: bool,
         term_writes: u64,
+        interrupted: bool,
+        // WHY: a log that fails and completes right after the first read of the execution state.
+        late_failure: Option<u64>,
+        late_failed: std::cell::Cell<bool>,
     }
 
     impl MemStorage {
+        fn late(&self) -> Option<u64> {
+            self.late_failure.filter(|_| self.late_failed.get())
+        }
+
+        fn read_execution(&self) {
+            self.late_failed.set(self.late_failure.is_some());
+        }
+
         // WHY: a resynced database carries the state of its logs, their failures are resolved with it.
         fn clear_db(&mut self, name: &str) {
             let logs = &self.logs;
@@ -1676,55 +2105,70 @@ mod tests {
         }
     }
 
+    impl MemStorage {
+        fn write(&mut self, write: &Write<u64>) -> ServerResult<()> {
+            match write {
+                Write::Term(term) => {
+                    if self.fail_term {
+                        return Err(failure("term failed"));
+                    }
+
+                    self.term_writes += 1;
+
+                    if !self.volatile_term {
+                        self.term = *term;
+                    }
+                }
+                Write::Append(log) => {
+                    if self.fail_append {
+                        return Err(failure("append failed"));
+                    }
+
+                    if log.index > self.log_index() + 1 {
+                        return Err(failure("append leaves a gap"));
+                    }
+
+                    let commit = self.commit;
+                    self.logs
+                        .retain(|l| l.index < log.index || l.index <= commit);
+                    self.logs.push(log.clone());
+                }
+                Write::Commit(index) => {
+                    if self.fail_commit {
+                        return Err(failure("commit failed"));
+                    }
+
+                    for log in self
+                        .logs
+                        .iter()
+                        .filter(|l| l.index > self.commit && l.index <= *index)
+                    {
+                        self.applied.push((log.index, log.term, log.data));
+                    }
+
+                    self.commit = *index;
+                    self.pending.retain(|i| *i > *index);
+                }
+                Write::Prune(up_to_index) => {
+                    if self.fail_prune {
+                        return Err(failure("prune failed"));
+                    }
+
+                    let ceiling = (*up_to_index)
+                        .min(self.log_index().saturating_sub(1))
+                        .min(self.executed_index())
+                        .max(self.prune_index);
+                    self.logs.retain(|log| log.index > ceiling);
+                    self.prune_index = ceiling;
+                }
+                Write::ClearFailed(_) => {}
+            }
+
+            Ok(())
+        }
+    }
+
     impl Storage<u64, ()> for MemStorage {
-        async fn append(&mut self, log: Log<u64>, notifier: Option<()>) -> ServerResult<()> {
-            if self.fail_append {
-                return Err(failure("append failed"));
-            }
-
-            if notifier.is_some() {
-                self.pending.push(log.index);
-            }
-
-            let commit = self.commit;
-            self.logs
-                .retain(|l| l.index < log.index || l.index <= commit);
-            self.logs.push(log);
-            Ok(())
-        }
-
-        async fn commit(&mut self, index: u64) -> ServerResult<()> {
-            if self.fail_commit {
-                return Err(failure("commit failed"));
-            }
-
-            for log in self
-                .logs
-                .iter()
-                .filter(|l| l.index > self.commit && l.index <= index)
-            {
-                self.applied.push((log.index, log.term, log.data));
-            }
-
-            self.commit = index;
-            self.pending.retain(|i| *i > index);
-            Ok(())
-        }
-
-        async fn prune(&mut self, up_to_index: u64) -> ServerResult<()> {
-            if self.fail_prune {
-                return Err(failure("prune failed"));
-            }
-
-            let ceiling = up_to_index
-                .min(self.log_index().saturating_sub(1))
-                .min(self.executed_index())
-                .max(self.prune_index);
-            self.logs.retain(|log| log.index > ceiling);
-            self.prune_index = ceiling;
-            Ok(())
-        }
-
         fn log_index(&self) -> u64 {
             self.logs
                 .last()
@@ -1745,10 +2189,15 @@ mod tests {
         }
 
         fn executed_index(&self) -> u64 {
-            self.executed.unwrap_or(self.commit)
+            let executed = self
+                .executed
+                .unwrap_or(self.commit)
+                .max(self.late().unwrap_or(0));
+            self.read_execution();
+            executed
         }
 
-        async fn logs(&self, index: u64) -> ServerResult<Vec<Log<u64>>> {
+        fn logs(&self, index: u64) -> ServerResult<Vec<Log<u64>>> {
             if self.fail_logs {
                 return Err(failure("logs failed"));
             }
@@ -1762,10 +2211,13 @@ mod tests {
         }
 
         fn local_failed_indices(&self) -> Vec<u64> {
-            self.failed.clone()
+            let mut failed = self.failed.clone();
+            failed.extend(self.late());
+            self.read_execution();
+            failed
         }
 
-        async fn resolve_resync_targets(&self, indices: &[u64]) -> Vec<(String, String)> {
+        fn resolve_resync_targets(&self, indices: &[u64]) -> Vec<(String, String)> {
             if !self.dynamic {
                 return self.resolve_result.clone();
             }
@@ -1787,36 +2239,54 @@ mod tests {
             dbs
         }
 
-        async fn clear_failed_up_to(&mut self, up_to: u64) {
+        fn take_failed_up_to(&mut self, up_to: u64) -> Vec<u64> {
             self.cleared_up_to = up_to;
-            self.failed.retain(|&idx| idx > up_to);
+            let (cleared, kept) = self.failed.iter().partition(|&&idx| idx <= up_to);
+            self.failed = kept;
+            cleared
+        }
+
+        fn term_at(&self, index: u64) -> Option<u64> {
+            if self.fail_logs {
+                return None;
+            }
+
+            self.logs.iter().find(|l| l.index == index).map(|l| l.term)
         }
 
         fn current_term(&self) -> u64 {
             self.term
         }
 
-        async fn set_current_term(&mut self, term: u64) -> ServerResult<()> {
-            if self.fail_term {
-                return Err(failure("term failed"));
-            }
-
-            self.term_writes += 1;
-
-            if !self.volatile_term {
-                self.term = term;
-            }
-
-            Ok(())
-        }
-
         fn noop(&self) -> u64 {
             0
+        }
+
+        fn interrupted(&self) -> bool {
+            self.interrupted
+        }
+
+        fn interrupted_among(&self, indices: &[u64]) -> Vec<u64> {
+            if self.interrupted {
+                indices.to_vec()
+            } else {
+                vec![]
+            }
         }
 
         fn abandon_pending(&mut self) {
             self.abandoned += self.pending.len() as u64;
             self.pending.clear();
+        }
+
+        fn register(&mut self, index: u64, _notifier: ()) {
+            self.pending.push(index);
+        }
+
+        fn fail_pending(&mut self, indices: std::ops::RangeInclusive<u64>, _error: &ServerError) {
+            let before = self.pending.len();
+            self.pending.retain(|index| !indices.contains(index));
+            self.failed_pending += (before - self.pending.len()) as u64;
         }
     }
 
@@ -1906,6 +2376,7 @@ mod tests {
             log_commit: commit,
             prune_index: 0,
             exec_reconciled: 0,
+            prev_log_term: 0,
             data,
         }
     }
@@ -1922,14 +2393,17 @@ mod tests {
         commit: u64,
     ) -> Request<u64> {
         let last = entries.last().copied().unwrap_or((0, 0));
-        request(
-            from,
-            to,
-            term,
-            last,
-            commit,
-            RequestType::Append(entries.iter().map(|(i, t)| log(*i, *t)).collect()),
-        )
+        Request {
+            prev_log_term: entries.first().map_or(0, |(_, t)| *t),
+            ..request(
+                from,
+                to,
+                term,
+                last,
+                commit,
+                RequestType::Append(entries.iter().map(|(i, t)| log(*i, *t)).collect()),
+            )
+        }
     }
 
     fn vote(from: u64, to: u64, term: u64, last: (u64, u64), commit: u64) -> Request<u64> {
@@ -2197,6 +2671,7 @@ mod tests {
         rounds_to_converge: u64,
         quiet_resync_requests: u64,
         max_db_repeat: u64,
+        refused: u64,
     }
 
     enum Kind {
@@ -2420,7 +2895,7 @@ mod tests {
             }
 
             let node = &mut self.nodes[target];
-            let mut response = block_on(node.cluster.request(&request));
+            let mut response = answer(&mut node.cluster, &request);
             response.executed_index = node.cluster.storage.executed_index();
 
             if let Some(dbs) = request.resync_dbs() {
@@ -2455,19 +2930,24 @@ mod tests {
             if self.nodes[from].up && reachable {
                 let node = &mut self.nodes[from];
 
-                if let Some(requests) =
-                    block_on(node.cluster.response(&request, &response)).unwrap()
-                {
-                    self.send(requests);
-                }
+                let requests = node.cluster.response(&request, &response).unwrap();
+                let more = drain(&mut node.cluster).unwrap_or_default();
+                self.send(requests.into_iter().flatten().chain(more).collect());
             }
         }
 
         fn resync(&mut self, target: usize) {
             self.stats.snapshots += 1;
-            let source = (0..self.nodes.len()).find(|i| {
-                self.nodes[*i].up && matches!(self.nodes[*i].cluster.state, ClusterState::Leader)
-            });
+            // WHY: a node resyncs from its own leader like the server, an isolated old leader may still lead its term.
+            let source = self.nodes[target]
+                .cluster
+                .leader()
+                .map(|leader| leader as usize)
+                .filter(|i| {
+                    *i != target
+                        && self.nodes[*i].up
+                        && matches!(self.nodes[*i].cluster.state, ClusterState::Leader)
+                });
 
             if let Some(source) = source {
                 let mut storage = self.nodes[source].cluster.storage.clone();
@@ -2492,9 +2972,17 @@ mod tests {
 
             let i = leaders[self.rng.below(leaders.len() as u64) as usize];
             let value = self.next_value;
-            self.next_value += 1;
-            let requests = block_on(self.nodes[i].cluster.append(value, Some(()))).unwrap();
-            self.send(requests);
+
+            match append(&mut self.nodes[i].cluster, value, Some(())) {
+                Ok(requests) => {
+                    self.next_value += 1;
+                    self.send(requests);
+                }
+                Err(e) => {
+                    assert_eq!(e.status, StatusCode::SERVICE_UNAVAILABLE);
+                    self.stats.refused += 1;
+                }
+            }
         }
 
         fn exec_node(&mut self, i: usize) {
@@ -2984,8 +3472,9 @@ mod tests {
                 s.is_leader(1) && s.nodes[1].cluster.storage.commit >= 11
             })?;
             self.crash(2);
-            self.wait(500, |s| !s.is_leader(1))?;
             self.group = vec![0, 0, 0];
+            self.wait(1000, |s| s.is_leader(1) && !s.is_leader(0))?;
+            self.write();
             self.wait(1000, |s| {
                 s.is_leader(1) && s.nodes[0].cluster.storage.commit >= 12
             })?;
@@ -3089,6 +3578,7 @@ mod tests {
             log_commit: 7,
             prune_index: 8,
             exec_reconciled: 9,
+            prev_log_term: 13,
             data,
         }
     }
@@ -3169,7 +3659,7 @@ mod tests {
 
         #[test]
         fn request_should_keep_wire_format_stable() {
-            let header = le(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+            let header = le(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 13]);
             let payloads: Vec<(RequestType<u64>, Vec<u8>)> = vec![
                 (
                     RequestType::Append(vec![Log {
@@ -3322,6 +3812,7 @@ mod tests {
                 ),
                 (ResponseType::Unreachable, vec![9]),
                 (ResponseType::PayloadTooLarge, vec![10]),
+                (ResponseType::Uninformed, vec![11]),
             ];
 
             for (result, payload) in results {
@@ -3349,6 +3840,7 @@ mod tests {
                 ResponseType::Resyncing,
                 term_mismatch(2, 1),
                 mismatch_of((7, 8), (1, 2), (3, 4)),
+                ResponseType::Uninformed,
             ];
 
             for result in results {
@@ -3431,25 +3923,82 @@ mod tests {
         request: &Request<u64>,
         response: &Response,
     ) -> Option<Vec<Request<u64>>> {
-        block_on(cluster.response(request, response)).unwrap()
+        let requests = cluster.response(request, response).unwrap();
+        let more = drain(cluster).unwrap_or_default();
+
+        match requests {
+            None if more.is_empty() => None,
+            requests => Some(requests.into_iter().flatten().chain(more).collect()),
+        }
+    }
+
+    fn append(
+        cluster: &mut TestCluster,
+        data: u64,
+        notifier: Option<()>,
+    ) -> ServerResult<Vec<Request<u64>>> {
+        cluster.append(data, notifier)?;
+        drain(cluster)
+    }
+
+    // WHY: the writes left for the writer of the cluster, run in its order, with the requests that follow them.
+    fn drain(cluster: &mut TestCluster) -> ServerResult<Vec<Request<u64>>> {
+        let mut requests = vec![];
+        let mut failure = None;
+
+        loop {
+            let writes = cluster.take_writes();
+
+            if writes.is_empty() {
+                return failure.map_or(Ok(requests), Err);
+            }
+
+            for write in writes {
+                let result = cluster.storage.write(&write);
+                requests.extend(cluster.applied(&write, &result));
+
+                if let Err(e) = result
+                    && failure.is_none()
+                {
+                    failure = Some(e);
+                }
+            }
+        }
     }
 
     fn serve(cluster: &mut TestCluster, request: &Request<u64>) -> ResponseType {
-        block_on(cluster.request(request)).result
+        answer(cluster, request).result
+    }
+
+    // WHY: the same order of the writes and the reply as the writer of the cluster.
+    fn answer(cluster: &mut TestCluster, request: &Request<u64>) -> Response {
+        loop {
+            let step = cluster.request(request);
+            let mut failure = None;
+            run_writes(
+                &step.writes,
+                |write, run| {
+                    let result = if run {
+                        cluster.storage.write(write)
+                    } else {
+                        Err(skipped_write())
+                    };
+                    cluster.applied(write, &result);
+                    if run { result } else { Ok(()) }
+                },
+                |e| failure = e,
+            );
+
+            match (step.reply, failure) {
+                (_, Some(e)) => return Response::commit_error(request, e),
+                (Some(reply), None) => return reply,
+                (None, None) => {}
+            }
+        }
     }
 
     mod cluster {
         use super::*;
-
-        fn env_var(key: &str) -> Option<String> {
-            use agplatform::Env;
-            use agplatform::Platform;
-
-            agplatform::platform()
-                .env()
-                .var(key)
-                .and_then(|value| value.into_string().ok())
-        }
 
         #[test]
         fn cluster_calm_network_should_hold_invariants() {
@@ -3493,12 +4042,6 @@ mod tests {
         }
 
         #[test]
-        #[should_panic(expected = "must not suspend")]
-        fn cluster_suspending_storage_should_panic_the_test_driver() {
-            block_on(std::future::pending::<()>());
-        }
-
-        #[test]
         fn cluster_crash_anywhere_should_keep_election_safety() {
             explore(|| CRASHES, 3, 200, 5000, 1000);
         }
@@ -3509,7 +4052,7 @@ mod tests {
 
             assert!(matches!(cluster.state, ClusterState::Leader));
             assert_eq!(cluster.term, 1);
-            assert!(block_on(cluster.append(9, None)).unwrap().is_empty());
+            assert!(append(&mut cluster, 9, None).unwrap().is_empty());
             assert_eq!(cluster.storage.commit, 1);
             assert_eq!(committed_data(&cluster), vec![9]);
         }
@@ -3517,11 +4060,11 @@ mod tests {
         #[test]
         fn cluster_elected_leader_should_replicate_commit_and_apply() {
             let mut leader = leader(0, 3, 1, MemStorage::default());
-            let requests = block_on(leader.append(5, None)).unwrap();
+            let requests = append(&mut leader, 5, None).unwrap();
             assert_eq!(requests.len(), 2);
 
             let mut follower = node(1, 3, MemStorage::default());
-            let response = block_on(follower.request(&requests[0]));
+            let response = answer(&mut follower, &requests[0]);
             assert_eq!(response.result, ResponseType::OkReport(vec![]));
 
             let more = respond(&mut leader, &requests[0], &response).unwrap();
@@ -3529,7 +4072,7 @@ mod tests {
             assert!(!more.is_empty());
             assert_eq!(follower.storage.commit, 0);
 
-            let response = block_on(follower.request(&more[0]));
+            let response = answer(&mut follower, &more[0]);
             assert_eq!(response.result, ResponseType::OkReport(vec![]));
             assert_eq!(follower.storage.commit, 1);
             assert_eq!(committed_data(&follower), vec![5]);
@@ -3565,6 +4108,7 @@ mod tests {
         fn cluster_vote_should_not_deadlock_two_nodes_with_crossed_logs() {
             let mut a = node(0, 3, storage(&[(10, 2), (11, 2), (12, 2)], 10));
             let mut b = node(1, 3, storage(&[(10, 2), (11, 3)], 10));
+            clock().advance(ms(301));
 
             let a_asks_b = serve(&mut b, &pre_vote(0, 1, 4, (12, 2), 10));
             let b_asks_a = serve(&mut a, &pre_vote(1, 0, 4, (11, 3), 10));
@@ -3576,6 +4120,7 @@ mod tests {
         #[test]
         fn cluster_vote_should_ignore_the_commit_of_the_candidate() {
             let mut voter = node(0, 3, storage(&[(1, 1), (2, 1), (3, 1)], 3));
+            clock().advance(ms(301));
 
             assert_eq!(
                 serve(&mut voter, &pre_vote(1, 0, 2, (3, 1), 0)),
@@ -3624,13 +4169,15 @@ mod tests {
             sim.write();
             sim.write();
             assert_eq!(sim.nodes[0].cluster.storage.pending, vec![4, 5]);
-            sim.wait(100, |s| !s.is_leader(0)).unwrap();
-            sim.wait(500, |s| s.is_leader(1)).unwrap();
+            sim.wait(500, |s| s.is_leader(1) || s.is_leader(2)).unwrap();
 
-            assert_eq!(sim.nodes[0].cluster.storage.abandoned, 2);
-            assert!(sim.nodes[0].cluster.storage.pending.is_empty());
+            assert!(sim.is_leader(0));
+            assert_eq!(sim.nodes[0].cluster.storage.abandoned, 0);
 
             sim.group = vec![0, 0, 0];
+            sim.wait(100, |s| !s.is_leader(0)).unwrap();
+
+            assert_eq!(sim.nodes[0].cluster.storage.abandoned, 2);
             sim.settle().unwrap();
 
             assert!(
@@ -3650,189 +4197,6 @@ mod tests {
             });
 
             assert!(broken);
-        }
-
-        // WHY: the table that compared the step-down windows, run with `-- --ignored --nocapture`.
-        #[test]
-        #[ignore = "compares the step-down windows over thousands of simulated runs"]
-        fn cluster_step_down_windows_should_be_compared() {
-            let seeds: u64 = env_var("RAFT_SEEDS")
-                .and_then(|seeds| seeds.parse().ok())
-                .unwrap_or(100);
-            let profiles: [(&str, Faults, u64, u64, u64); 9] = [
-                ("network", NETWORK, 3, 4000, 1000),
-                ("crashes", CRASHES, 3, 4000, 1000),
-                ("heavy", HEAVY, 3, 4000, 1000),
-                ("flaky links", FLAKY_LINKS, 3, 4000, 1000),
-                ("long partitions", LONG_PARTITIONS, 3, 6000, 1000),
-                ("leader churn", LEADER_CHURN, 3, 4000, 1000),
-                ("choppy", CHOPPY, 3, 4000, 1000),
-                ("slow follower", SLOW_FOLLOWER, 3, 4000, 1000),
-                ("everything", EVERYTHING, 3, 6000, 16),
-            ];
-
-            println!(
-                "{:<16} {:>6} {:>7} {:>7} {:>9} {:>8}",
-                "profile", "window", "safety", "stuck", "stepdowns", "elected"
-            );
-
-            for (name, faults, size, steps, max_log) in profiles {
-                for terms in [1, STEP_DOWN_TERMS] {
-                    rule::set_step_terms(terms);
-                    let before = rule::step_downs();
-                    let (mut safety, mut stuck, mut elections) = (0, 0, 0);
-
-                    for seed in 0..seeds {
-                        match Sim::new(seed, size, faults, max_log).run(steps) {
-                            Ok(stats) => elections += stats.elections,
-                            Err(Failure::Safety(_)) => safety += 1,
-                            Err(Failure::Liveness(_)) => stuck += 1,
-                        }
-                    }
-
-                    println!(
-                        "{:<16} {:>5}x {:>7} {:>7} {:>9} {:>8}",
-                        name,
-                        terms,
-                        safety,
-                        stuck,
-                        rule::step_downs() - before,
-                        elections
-                    );
-                    assert_eq!(safety, 0, "{name}: safety failures with {terms} terms");
-                }
-            }
-
-            rule::set_step_terms(STEP_DOWN_TERMS);
-        }
-
-        // WHY: the table that compared the vote rules, run with `-- --ignored --nocapture`.
-        #[test]
-        #[ignore = "compares the vote rules over thousands of simulated runs"]
-        fn cluster_vote_rules_should_be_compared() {
-            let seeds: u64 = env_var("RAFT_SEEDS")
-                .and_then(|seeds| seeds.parse().ok())
-                .unwrap_or(100);
-            let profiles: [(&str, Faults, u64, u64, u64); 12] = [
-                ("network", NETWORK, 3, 4000, 1000),
-                ("crashes", CRASHES, 3, 4000, 1000),
-                ("crashes x5", CRASHES, 5, 4000, 1000),
-                ("heavy", HEAVY, 3, 4000, 1000),
-                ("busy prune", BUSY, 3, 4000, 8),
-                ("flaky links", FLAKY_LINKS, 3, 4000, 1000),
-                ("long partitions", LONG_PARTITIONS, 3, 6000, 1000),
-                ("leader churn", LEADER_CHURN, 3, 4000, 1000),
-                ("lagging prune", LAGGING_PRUNE, 3, 6000, 8),
-                ("slow follower", SLOW_FOLLOWER, 3, 4000, 1000),
-                ("exec failures", EXEC_FAILURES, 3, 5000, 16),
-                ("everything", EVERYTHING, 3, 6000, 16),
-            ];
-            let mut worst_safety = 0;
-
-            println!(
-                "{:<16} {:<7} {:>6} {:>6} {:>6} {:>7} {:>7} {:>8} {:>7} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6}",
-                "profile",
-                "rule",
-                "safety",
-                "stuck",
-                "other",
-                "leader",
-                "slowest",
-                "leaderl",
-                "elected",
-                "resync",
-                "dbs",
-                "snaps",
-                "dbmax",
-                "loops",
-                "quiet"
-            );
-
-            for (name, faults, size, steps, max_log) in profiles {
-                if env_var("RAFT_PROFILE").is_some_and(|only| only != name) {
-                    continue;
-                }
-
-                for legacy in [true, false] {
-                    rule::set_legacy(legacy);
-                    let (mut safety, mut stuck, mut other, mut loops) = (0, 0, 0, 0);
-                    let mut total = Stats::default();
-                    let mut ok = 0;
-                    let mut slowest = 0;
-                    let mut first = String::new();
-
-                    for seed in 0..seeds {
-                        match Sim::new(seed, size, faults, max_log).run(steps) {
-                            Ok(stats) => {
-                                ok += 1;
-                                total.rounds_to_leader += stats.rounds_to_leader;
-                                slowest = slowest.max(stats.rounds_to_converge);
-                                total.leaderless_steps += stats.leaderless_steps;
-                                total.elections += stats.elections;
-                                total.resync_requests += stats.resync_requests;
-                                total.db_resync_requests += stats.db_resync_requests;
-                                total.snapshots += stats.snapshots;
-                                total.quiet_resync_requests += stats.quiet_resync_requests;
-                                total.max_db_repeat = total.max_db_repeat.max(stats.max_db_repeat);
-                                loops += u64::from(stats.quiet_resync_requests >= 10);
-                            }
-                            Err(Failure::Safety(message)) => {
-                                safety += 1;
-                                first = message;
-                            }
-                            Err(Failure::Liveness(message)) if message.contains("converge") => {
-                                stuck += 1;
-                            }
-                            Err(Failure::Liveness(message)) => {
-                                other += 1;
-                                first = message;
-                            }
-                        }
-                    }
-
-                    let n = ok.max(1) as f64;
-                    println!(
-                        "{:<16} {:<7} {:>6} {:>6} {:>6} {:>7.1} {:>7} {:>8.0} {:>7.1} {:>7.1} {:>6.1} {:>6.1} {:>6} {:>6} {:>6.1} {}",
-                        name,
-                        if legacy { "legacy" } else { "raft" },
-                        safety,
-                        stuck,
-                        other,
-                        total.rounds_to_leader as f64 / n,
-                        slowest,
-                        total.leaderless_steps as f64 / n,
-                        total.elections as f64 / n,
-                        total.resync_requests as f64 / n,
-                        total.db_resync_requests as f64 / n,
-                        total.snapshots as f64 / n,
-                        total.max_db_repeat,
-                        loops,
-                        total.quiet_resync_requests as f64 / n,
-                        first
-                    );
-
-                    if !legacy {
-                        worst_safety += safety;
-                        assert_eq!(
-                            stuck + other,
-                            0,
-                            "{name}: liveness failures with the raft rule"
-                        );
-                    }
-                }
-            }
-
-            rule::set_legacy(true);
-            let legacy = Sim::scripted(3).crossed_logs();
-            rule::set_legacy(false);
-            let standard = Sim::scripted(3).crossed_logs();
-            println!(
-                "crossed logs scenario: legacy {:?}, raft {:?}",
-                legacy.err().map(|e| e.to_string()),
-                standard.err().map(|e| e.to_string())
-            );
-
-            assert_eq!(worst_safety, 0);
         }
 
         #[test]
@@ -3888,22 +4252,10 @@ mod tests {
         }
 
         #[test]
-        fn cluster_isolated_leader_should_step_down() {
-            let mut leader = leader(0, 3, 1, full_log(1));
-
-            for _ in 0..100 {
-                clock().advance(ms(100));
-                leader.process();
-            }
-
-            assert!(!matches!(leader.state, ClusterState::Leader));
-        }
-
-        #[test]
         fn cluster_follower_should_reject_append() {
             let mut follower = follower(1, 3, 2, 0, full_log(1));
 
-            assert!(block_on(follower.append(7, None)).is_err());
+            assert!(append(&mut follower, 7, None).is_err());
         }
 
         mod new {
@@ -3934,6 +4286,88 @@ mod tests {
         mod append {
             use super::*;
 
+            fn hear(cluster: &mut TestCluster, steps: u64, answering: &[u64]) {
+                for _ in 0..steps {
+                    clock().advance(ms(50));
+
+                    for request in cluster.process().unwrap_or_default() {
+                        let result = if answering.contains(&request.target) {
+                            ResponseType::Ok
+                        } else {
+                            ResponseType::Unreachable
+                        };
+                        respond(cluster, &request, &reply(result));
+                    }
+                }
+            }
+
+            #[test]
+            fn append_leader_hearing_no_majority_for_the_term_timeout_should_be_service_unavailable()
+             {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, full_log(1));
+                hear(&mut cluster, 8, &[]);
+                // WHEN
+                let result = append(&mut cluster, 2, Some(()));
+                // THEN
+                assert_eq!(
+                    result.err().map(|e| e.status),
+                    Some(StatusCode::SERVICE_UNAVAILABLE)
+                );
+                // AND
+                assert!(matches!(cluster.state, ClusterState::Leader));
+                assert_eq!(cluster.storage.logs.len(), 1);
+                assert_eq!(cluster.storage.failed_pending, 0);
+            }
+
+            #[test]
+            fn append_leader_hearing_one_follower_of_three_should_append() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, full_log(1));
+                hear(&mut cluster, 8, &[1]);
+                // WHEN
+                let result = append(&mut cluster, 2, None);
+                // THEN
+                assert!(result.is_ok());
+                assert_eq!(cluster.storage.logs.len(), 2);
+            }
+
+            #[test]
+            fn append_leader_hearing_no_majority_within_the_term_timeout_should_append() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, full_log(1));
+                hear(&mut cluster, 5, &[]);
+                // WHEN
+                let result = append(&mut cluster, 2, None);
+                // THEN
+                assert!(result.is_ok());
+            }
+
+            #[test]
+            fn append_leader_hearing_a_majority_again_should_append() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, full_log(1));
+                hear(&mut cluster, 8, &[]);
+                assert!(append(&mut cluster, 2, None).is_err());
+                // WHEN
+                hear(&mut cluster, 3, &[2]);
+                let result = append(&mut cluster, 2, None);
+                // THEN
+                assert!(result.is_ok());
+            }
+
+            #[test]
+            fn append_single_node_hearing_nobody_should_append() {
+                // GIVEN
+                let mut cluster = node(0, 1, MemStorage::default());
+                cluster.state = ClusterState::Leader;
+                clock().advance(ms(1000));
+                // WHEN
+                let result = append(&mut cluster, 1, None);
+                // THEN
+                assert!(result.is_ok());
+            }
+
             #[test]
             fn append_should_send_only_to_synced_idle_nodes() {
                 let mut cluster = leader(0, 4, 2, storage(&[(1, 1), (2, 1)], 0));
@@ -3945,7 +4379,7 @@ mod tests {
                 cluster.node_mut(3).log_term = 1;
                 cluster.node_mut(3).in_flight = Some(clock().instant());
 
-                let requests = block_on(cluster.append(3, None)).unwrap();
+                let requests = append(&mut cluster, 3, None).unwrap();
 
                 assert_eq!(requests.len(), 1);
                 assert_eq!(requests[0].target, 1);
@@ -3954,45 +4388,140 @@ mod tests {
             }
 
             #[test]
-            fn append_storage_failure_should_leave_the_local_state_untouched() {
-                let mut cluster = leader(0, 3, 1, full_log(2));
-                cluster.storage.fail_append = true;
+            fn append_should_send_the_term_of_the_previous_entry() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 2, storage(&[(1, 1), (2, 1)], 0));
+                cluster.node_mut(1).log_index = 2;
+                cluster.node_mut(1).log_term = 1;
 
-                assert!(block_on(cluster.append(3, None)).is_err());
-                assert_eq!(cluster.local().log_index, 2);
-                assert!(cluster.node(1).in_flight.is_none());
+                // WHEN
+                let requests = append(&mut cluster, 3, None).unwrap();
+
+                // THEN
+                assert_eq!(requests[0].prev_log_term, 1);
             }
 
             #[test]
-            fn append_single_node_commit_failure_should_fail() {
+            fn append_storage_failure_should_fail_its_waiter_and_leave_the_local_state_untouched() {
+                // GIVEN: a leader whose log append fails
+                let mut cluster = leader(0, 3, 1, full_log(2));
+                cluster.storage.fail_append = true;
+
+                // WHEN
+                let result = append(&mut cluster, 3, Some(()));
+
+                // THEN
+                assert!(result.is_err());
+                assert_eq!(cluster.local().log_index, 2);
+                assert!(cluster.node(1).in_flight.is_none());
+                assert_eq!(cluster.storage.failed_pending, 1);
+
+                // AND: the next append takes the index again
+                cluster.storage.fail_append = false;
+                append(&mut cluster, 4, None).unwrap();
+                assert_eq!(
+                    cluster.storage.logs.last().map(|l| (l.index, l.data)),
+                    Some((3, 4))
+                );
+            }
+
+            #[test]
+            fn append_single_node_commit_failure_should_fail_its_waiter() {
+                // GIVEN: a single node whose commit fails
                 let mut cluster = node(0, 1, MemStorage::default());
                 cluster.storage.fail_commit = true;
 
-                assert!(block_on(cluster.append(1, None)).is_err());
+                // WHEN
+                let result = append(&mut cluster, 1, Some(()));
+
+                // THEN
+                assert!(result.is_err());
+                assert_eq!(cluster.storage.failed_pending, 1);
+            }
+
+            #[test]
+            fn append_should_send_only_once_the_log_is_stored() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, MemStorage::default());
+
+                // WHEN
+                cluster.append(5, None).unwrap();
+
+                // THEN
+                assert_eq!(cluster.local().log_index, 0);
+                assert!(cluster.node(1).in_flight.is_none());
+
+                // AND: the stored log goes to the synced nodes
+                let requests = drain(&mut cluster).unwrap();
+                assert_eq!(requests.len(), 2);
+                assert!(requests.iter().all(|r| sent_indices(r) == vec![1]));
+            }
+
+            #[test]
+            fn append_before_the_previous_is_stored_should_take_the_next_index() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, full_log(2));
+
+                // WHEN
+                cluster.append(3, None).unwrap();
+                cluster.append(4, None).unwrap();
+                drain(&mut cluster).unwrap();
+
+                // THEN
+                assert_eq!(
+                    cluster
+                        .storage
+                        .logs
+                        .iter()
+                        .map(|l| (l.index, l.data))
+                        .collect::<Vec<_>>()[2..],
+                    [(3, 3), (4, 4)]
+                );
+                assert_eq!(cluster.local().log_index, 4);
+            }
+
+            #[test]
+            fn append_after_a_failed_one_should_fail_too_and_take_its_index_again() {
+                // GIVEN: two appends reserved, the first fails to store
+                let mut cluster = leader(0, 3, 1, full_log(2));
+                cluster.append(3, Some(())).unwrap();
+                cluster.append(4, Some(())).unwrap();
+                let writes = cluster.take_writes();
+                cluster.storage.fail_append = true;
+                let result = cluster.storage.write(&writes[0]);
+                cluster.applied(&writes[0], &result);
+                cluster.storage.fail_append = false;
+
+                // WHEN
+                let result = cluster.storage.write(&writes[1]);
+                cluster.applied(&writes[1], &result);
+
+                // THEN
+                assert!(result.is_err());
+                assert_eq!(cluster.storage.failed_pending, 2);
+
+                // AND
+                append(&mut cluster, 5, None).unwrap();
+                assert_eq!(
+                    cluster.storage.logs.last().map(|l| (l.index, l.data)),
+                    Some((3, 5))
+                );
             }
 
             #[test]
             fn append_on_a_node_that_is_not_the_leader_should_report_the_cluster_not_ready() {
                 let mut cluster = follower(1, 3, 2, 0, full_log(1));
 
-                let error = block_on(cluster.append(7, Some(()))).unwrap_err();
+                let error = cluster.append(7, Some(())).unwrap_err();
 
                 assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
                 assert_eq!(error.description, NOT_READY);
                 assert_eq!(cluster.storage.log_index(), 1);
                 assert!(cluster.storage.pending.is_empty());
-                assert!(block_on(node(0, 3, MemStorage::default()).append(7, None)).is_err());
-                assert!(
-                    block_on(
-                        {
-                            let mut candidate = node(0, 3, MemStorage::default());
-                            candidate.state = ClusterState::Candidate;
-                            candidate
-                        }
-                        .append(7, None)
-                    )
-                    .is_err()
-                );
+                assert!(node(0, 3, MemStorage::default()).append(7, None).is_err());
+                let mut candidate = node(0, 3, MemStorage::default());
+                candidate.state = ClusterState::Candidate;
+                assert!(candidate.append(7, None).is_err());
             }
         }
 
@@ -4077,9 +4606,93 @@ mod tests {
             }
 
             #[test]
+            fn process_leader_with_an_append_in_flight_should_keep_sending_heartbeats() {
+                // GIVEN: appends to both followers that got no response yet
+                let mut cluster = synced_leader();
+                cluster.node_mut(1).in_flight = Some(clock().instant());
+                cluster.node_mut(2).in_flight = Some(clock().instant());
+
+                // WHEN
+                clock().advance(ms(100));
+                cluster.process();
+                clock().advance(ms(50));
+                let requests = cluster.process().unwrap_or_default();
+
+                // THEN: the followers keep hearing their leader
+                assert_eq!(requests.len(), 2);
+                assert!(requests.iter().all(|r| r.is_heartbeat()));
+            }
+
+            #[test]
+            fn process_leader_with_an_unanswered_heartbeat_should_send_the_next_one() {
+                // GIVEN: heartbeats lost on the way, e.g. a partition that dropped them
+                let mut cluster = synced_leader();
+                clock().advance(ms(100));
+                cluster.process();
+                clock().advance(ms(50));
+                let lost = cluster.process().unwrap_or_default();
+
+                // WHEN
+                clock().advance(ms(100));
+                cluster.process();
+                clock().advance(ms(50));
+                let requests = cluster.process().unwrap_or_default();
+
+                // THEN
+                assert_eq!(lost.len(), 2);
+                assert_eq!(requests.len(), 2);
+                assert!(requests.iter().all(|r| r.is_heartbeat()));
+            }
+
+            #[test]
+            fn process_restarted_node_should_pre_vote_without_waiting_the_term_timeout() {
+                // GIVEN: a node of a cluster that elected a leader before it restarted
+                let mut cluster = node(1, 3, storage(&[(1, 1)], 1));
+                let early = cluster.process();
+                // WHEN
+                clock().advance(ms(100));
+                let due = cluster.process();
+                // THEN: its pre-vote cannot disrupt a leader, the informed nodes answer it
+                assert!(early.is_none());
+                assert!(
+                    due.is_some_and(|requests| matches!(requests[0].data, RequestType::PreVote))
+                );
+            }
+
+            #[test]
+            fn process_restarted_node_with_an_interrupted_exec_should_pre_vote_two_terms_later() {
+                // GIVEN: a node whose db may lack a committed exec, a leader forces its db on the followers
+                let mut cluster = node(
+                    1,
+                    3,
+                    MemStorage {
+                        interrupted: true,
+                        ..storage(&[(1, 1)], 1)
+                    },
+                );
+                // WHEN
+                let mut early = vec![];
+                for _ in 0..6 {
+                    clock().advance(ms(100));
+                    early.push(cluster.process());
+                }
+                clock().advance(ms(100));
+                let due = cluster.process();
+                // THEN
+                assert!(early.iter().all(Option::is_none));
+                assert!(
+                    due.is_some_and(|requests| matches!(requests[0].data, RequestType::PreVote))
+                );
+            }
+
+            #[test]
             fn process_follower_should_fall_back_to_election_after_term_timeout() {
                 let mut cluster = follower(1, 3, 1, 0, MemStorage::default());
-                clock().advance(ms(301));
+                for _ in 0..3 {
+                    clock().advance(ms(100));
+                    cluster.process();
+                }
+                clock().advance(ms(1));
 
                 assert!(cluster.process().is_none());
                 assert!(matches!(cluster.state, ClusterState::Election));
@@ -4092,7 +4705,11 @@ mod tests {
                 let mut cluster = node(4, 5, MemStorage::default());
 
                 // WHEN
-                clock().advance(ms(310));
+                for _ in 0..3 {
+                    clock().advance(ms(100));
+                    cluster.process();
+                }
+                clock().advance(ms(10));
                 let early = cluster.process();
                 clock().advance(ms(90));
                 let due = cluster.process();
@@ -4111,65 +4728,36 @@ mod tests {
             }
 
             #[test]
-            fn process_leader_should_step_down_only_after_three_term_timeouts_without_a_quorum() {
+            fn process_follower_after_a_stall_should_not_start_an_election() {
                 // GIVEN
-                let mut at_the_boundary = leader(0, 3, 1, full_log(1));
-                let mut beyond = leader(0, 3, 1, full_log(1));
+                let mut cluster = follower(1, 3, 1, 0, full_log(1));
+                cluster.process();
 
                 // WHEN
-                clock().advance(ms(900));
-                at_the_boundary.process();
-                clock().advance(ms(1));
-                beyond.process();
+                clock().advance(ms(3000));
+                cluster.process();
 
                 // THEN
-                assert!(matches!(at_the_boundary.state, ClusterState::Leader));
+                assert!(matches!(cluster.state, ClusterState::Follower(0)));
 
                 // AND
-                assert!(!matches!(beyond.state, ClusterState::Leader));
-            }
-
-            #[test]
-            fn process_leader_hearing_a_quorum_every_two_term_timeouts_should_stay_leader() {
-                // GIVEN
-                let mut cluster = leader(0, 3, 1, full_log(1));
-
-                // WHEN
-                for _ in 0..10 {
-                    clock().advance(ms(600));
-                    cluster.process();
-                    cluster.node_mut(1).heard = clock().instant();
-                }
-
-                // THEN
-                assert!(matches!(cluster.state, ClusterState::Leader));
-            }
-
-            #[test]
-            fn process_leader_hearing_a_quorum_should_stay_leader() {
-                let mut cluster = leader(0, 3, 1, full_log(1));
-                cluster.storage.pending = vec![2];
-
-                for _ in 0..20 {
+                for _ in 0..3 {
                     clock().advance(ms(100));
-
-                    for request in cluster.process().unwrap_or_default() {
-                        if request.target == 1 {
-                            respond(&mut cluster, &request, &report(vec![], 1));
-                        }
-                    }
+                    cluster.process();
                 }
-
-                assert!(matches!(cluster.state, ClusterState::Leader));
-                assert_eq!(cluster.storage.abandoned, 0);
+                clock().advance(ms(1));
+                cluster.process();
+                assert!(matches!(cluster.state, ClusterState::Election));
             }
 
             #[test]
-            fn process_leader_hearing_nobody_should_step_down_and_abandon_pending() {
+            fn process_leader_hearing_nobody_should_stay_leader_and_keep_pending() {
+                // GIVEN
                 let mut cluster = leader(0, 3, 1, full_log(1));
                 cluster.storage.pending = vec![2, 3];
 
-                for _ in 0..10 {
+                // WHEN
+                for _ in 0..30 {
                     clock().advance(ms(100));
 
                     for request in cluster.process().unwrap_or_default() {
@@ -4177,59 +4765,19 @@ mod tests {
                     }
                 }
 
-                assert!(matches!(cluster.state, ClusterState::Election));
-                assert_eq!(cluster.storage.abandoned, 2);
-                assert!(cluster.storage.pending.is_empty());
-            }
-
-            #[test]
-            fn process_leader_should_not_count_foreign_nodes_as_heard() {
-                let mut cluster = leader(0, 3, 1, full_log(1));
-
-                for _ in 0..10 {
-                    clock().advance(ms(100));
-
-                    for request in cluster.process().unwrap_or_default() {
-                        let answer = ResponseType::ClusterMismatch(MismatchedValues {
-                            local: Some(1),
-                            requested: Some(2),
-                        });
-                        respond(&mut cluster, &request, &reply(answer));
-                    }
-                }
-
-                assert!(matches!(cluster.state, ClusterState::Election));
-            }
-
-            #[test]
-            fn process_leader_of_five_should_need_three_nodes_to_stay() {
-                let mut cluster = leader(0, 5, 1, full_log(1));
-
-                for _ in 0..10 {
-                    clock().advance(ms(100));
-
-                    for request in cluster.process().unwrap_or_default() {
-                        if request.target == 1 {
-                            respond(&mut cluster, &request, &report(vec![], 1));
-                        }
-                    }
-                }
-
-                assert!(matches!(cluster.state, ClusterState::Election));
-
-                let mut cluster = leader(0, 5, 1, full_log(1));
-
-                for _ in 0..10 {
-                    clock().advance(ms(100));
-
-                    for request in cluster.process().unwrap_or_default() {
-                        if request.target <= 2 {
-                            respond(&mut cluster, &request, &report(vec![], 1));
-                        }
-                    }
-                }
-
+                // THEN
+                // WHY: an isolated leader cannot commit anyway, a new leader of a higher term replaces it.
                 assert!(matches!(cluster.state, ClusterState::Leader));
+                clock().advance(ms(200));
+                assert!(
+                    cluster
+                        .process()
+                        .is_some_and(|requests| requests.len() == 2)
+                );
+
+                // AND
+                assert_eq!(cluster.storage.abandoned, 0);
+                assert_eq!(cluster.storage.pending, vec![2, 3]);
             }
         }
 
@@ -4311,16 +4859,24 @@ mod tests {
             }
 
             #[test]
-            fn request_heartbeat_commit_failure_should_report_commit_error() {
+            fn request_heartbeat_commit_failure_should_be_retried_by_the_next_heartbeat() {
+                // GIVEN: a follower of log 1 whose commit fails
                 let mut cluster = follower(1, 3, 1, 0, full_log(0));
                 cluster.storage = storage(&[(1, 1)], 0);
                 cluster.refresh_local_from_storage();
                 cluster.storage.fail_commit = true;
 
-                assert!(matches!(
-                    serve(&mut cluster, &heartbeat(0, 1, 1, (1, 1), 1)),
-                    ResponseType::CommitError(_)
-                ));
+                // WHEN
+                let result = serve(&mut cluster, &heartbeat(0, 1, 1, (1, 1), 1));
+
+                // THEN
+                assert_eq!(result, ResponseType::OkReport(vec![]));
+                assert_eq!(cluster.local().log_commit, 0);
+
+                // AND: the next heartbeat commits it once the storage recovers
+                cluster.storage.fail_commit = false;
+                serve(&mut cluster, &heartbeat(0, 1, 1, (1, 1), 1));
+                assert_eq!(cluster.local().log_commit, 1);
             }
 
             #[test]
@@ -4368,14 +4924,25 @@ mod tests {
             }
 
             #[test]
-            fn request_append_commit_failure_should_report_commit_error() {
+            fn request_append_commit_failure_should_keep_the_log_and_retry_the_commit() {
+                // GIVEN: a follower whose commit fails
                 let mut cluster = follower(1, 3, 1, 0, MemStorage::default());
                 cluster.storage.fail_commit = true;
 
-                assert!(matches!(
-                    serve(&mut cluster, &append_of(0, 1, 1, &[(1, 1)], 1)),
-                    ResponseType::CommitError(_)
-                ));
+                // WHEN
+                let result = serve(&mut cluster, &append_of(0, 1, 1, &[(1, 1)], 1));
+
+                // THEN
+                assert_eq!(result, ResponseType::OkReport(vec![]));
+                assert_eq!(
+                    (cluster.local().log_index, cluster.local().log_commit),
+                    (1, 0)
+                );
+
+                // AND: the next heartbeat commits it once the storage recovers
+                cluster.storage.fail_commit = false;
+                serve(&mut cluster, &heartbeat(0, 1, 1, (1, 1), 1));
+                assert_eq!(cluster.local().log_commit, 1);
             }
 
             #[test]
@@ -4386,6 +4953,46 @@ mod tests {
                 append.prune_index = 1;
 
                 assert_eq!(serve(&mut cluster, &append), ResponseType::OkReport(vec![]));
+            }
+
+            #[test]
+            fn request_append_on_an_entry_of_another_term_should_mismatch() {
+                // GIVEN: the follower's uncommitted entry 2 is of term 1, the leader's of term 2
+                let mut cluster = follower(1, 3, 2, 0, storage(&[(1, 1), (2, 1)], 1));
+                let append = Request {
+                    prev_log_term: 2,
+                    ..append_of(0, 1, 2, &[(3, 2)], 1)
+                };
+
+                // WHEN
+                let result = serve(&mut cluster, &append);
+
+                // THEN
+                assert_eq!(result, mismatch_of((2, 3), (1, 2), (1, 3)));
+                let stored: Vec<(u64, u64)> = cluster
+                    .storage
+                    .logs
+                    .iter()
+                    .map(|l| (l.index, l.term))
+                    .collect();
+                assert_eq!(stored, vec![(1, 1), (2, 1)]);
+            }
+
+            #[test]
+            fn request_append_on_a_committed_entry_should_not_check_its_term() {
+                // GIVEN
+                let mut cluster = follower(1, 3, 2, 0, storage(&[(1, 1), (2, 1)], 2));
+                let append = Request {
+                    prev_log_term: 0,
+                    ..append_of(0, 1, 2, &[(3, 2)], 2)
+                };
+
+                // WHEN
+                let result = serve(&mut cluster, &append);
+
+                // THEN
+                assert_eq!(result, ResponseType::OkReport(vec![]));
+                assert_eq!(cluster.local().log_index, 3);
             }
 
             #[test]
@@ -4577,6 +5184,49 @@ mod tests {
             }
 
             #[test]
+            fn request_pre_vote_on_a_restarted_node_that_has_not_heard_a_leader_should_answer_uninformed()
+             {
+                // GIVEN
+                let mut restarted = node(1, 3, storage(&[(1, 1)], 1));
+                // WHEN
+                let result = serve(&mut restarted, &pre_vote(0, 1, 2, (1, 1), 1));
+                // THEN
+                assert_eq!(result, ResponseType::Uninformed);
+            }
+
+            #[test]
+            fn request_pre_vote_on_a_restarted_node_past_the_term_timeout_should_be_granted() {
+                // GIVEN
+                let mut restarted = node(1, 3, storage(&[(1, 1)], 1));
+                clock().advance(ms(301));
+                // WHEN
+                let result = serve(&mut restarted, &pre_vote(0, 1, 2, (1, 1), 1));
+                // THEN
+                assert_eq!(result, ResponseType::Ok);
+            }
+
+            #[test]
+            fn request_pre_vote_on_a_restarted_node_that_heard_the_leader_should_be_refused() {
+                // GIVEN
+                let mut restarted = node(1, 3, storage(&[(1, 1)], 1));
+                serve(&mut restarted, &heartbeat(0, 1, 1, (1, 1), 1));
+                // WHEN
+                let result = serve(&mut restarted, &pre_vote(2, 1, 2, (1, 1), 1));
+                // THEN
+                assert!(matches!(result, ResponseType::LeaderMismatch(_)));
+            }
+
+            #[test]
+            fn request_pre_vote_on_a_new_node_should_be_granted() {
+                // GIVEN
+                let mut fresh = node(1, 3, MemStorage::default());
+                // WHEN
+                let result = serve(&mut fresh, &pre_vote(0, 1, 1, (0, 0), 0));
+                // THEN
+                assert_eq!(result, ResponseType::Ok);
+            }
+
+            #[test]
             fn request_pre_vote_with_a_shorter_log_should_mismatch() {
                 let mut cluster = node(1, 3, full_log(3));
 
@@ -4631,9 +5281,28 @@ mod tests {
             }
 
             #[test]
+            fn request_vote_follower_with_a_leader_silent_past_the_term_timeout_should_be_granted()
+            {
+                // GIVEN: a follower that granted the pre-vote before its own timer moved it to an election
+                let mut following = follower(2, 3, 5, 1, MemStorage::default());
+                clock().advance(ms(400));
+                assert_eq!(
+                    serve(&mut following, &pre_vote(0, 2, 6, (0, 0), 0)),
+                    ResponseType::Ok
+                );
+
+                // WHEN
+                let response = serve(&mut following, &vote(0, 2, 6, (0, 0), 0));
+
+                // THEN
+                assert_eq!(response, ResponseType::Ok);
+                assert_eq!(following.term, 6);
+            }
+
+            #[test]
             fn request_vote_should_let_a_candidate_yield_to_a_higher_term() {
                 let mut candidate = node(1, 3, MemStorage::default());
-                block_on(candidate.election()).unwrap();
+                candidate.election();
                 assert_eq!(candidate.term, 1);
 
                 assert!(matches!(
@@ -4652,6 +5321,150 @@ mod tests {
             use super::*;
 
             #[test]
+            fn response_heartbeat_log_mismatch_with_an_append_in_flight_should_wait_for_the_append()
+            {
+                // GIVEN: a heartbeat that overtook the append of the entry it announces
+                let mut cluster = synced_leader();
+                let appends = append(&mut cluster, 6, None).unwrap();
+                let beat = heartbeat(0, 1, 1, (6, 1), 5);
+
+                // WHEN
+                let requests = respond(
+                    &mut cluster,
+                    &beat,
+                    &reply(mismatch_of((5, 6), (1, 1), (5, 5))),
+                );
+
+                // THEN
+                assert_eq!(appends.len(), 2);
+                assert!(requests.is_none());
+                assert!(cluster.node(1).in_flight.is_some());
+            }
+
+            #[test]
+            fn response_heartbeat_log_mismatch_with_an_append_pending_within_the_term_timeout_should_wait_for_the_append()
+             {
+                // GIVEN: a follower slower to store the append than the heartbeat timeout
+                let mut cluster = synced_leader();
+                append(&mut cluster, 6, None).unwrap();
+                clock().advance(ms(250));
+                let beat = heartbeat(0, 1, 1, (6, 1), 5);
+
+                // WHEN
+                let requests = respond(
+                    &mut cluster,
+                    &beat,
+                    &reply(mismatch_of((5, 6), (1, 1), (5, 5))),
+                );
+
+                // THEN
+                assert!(requests.is_none());
+                assert!(cluster.node(1).in_flight.is_some());
+            }
+
+            #[test]
+            fn response_heartbeat_log_mismatch_with_an_append_pending_past_the_term_timeout_should_send_it_again()
+             {
+                // GIVEN: an append lost on the way, the heartbeats get through again
+                let mut cluster = synced_leader();
+                append(&mut cluster, 6, None).unwrap();
+                clock().advance(ms(350));
+                let beat = heartbeat(0, 1, 1, (6, 1), 5);
+
+                // WHEN
+                let requests = respond(
+                    &mut cluster,
+                    &beat,
+                    &reply(mismatch_of((5, 6), (1, 1), (5, 5))),
+                )
+                .unwrap();
+
+                // THEN
+                assert!(
+                    requests
+                        .iter()
+                        .any(|r| r.target == 1 && sent_indices(r) == vec![6])
+                );
+                assert_eq!(cluster.node(1).in_flight, Some(clock().instant()));
+            }
+
+            #[test]
+            fn response_heartbeat_log_mismatch_after_a_sent_again_append_should_wait_twice_as_long()
+            {
+                // GIVEN: an append sent again after the first was lost
+                let mut cluster = synced_leader();
+                append(&mut cluster, 6, None).unwrap();
+                clock().advance(ms(350));
+                let beat = heartbeat(0, 1, 1, (6, 1), 5);
+                let mismatch = reply(mismatch_of((5, 6), (1, 1), (5, 5)));
+                respond(&mut cluster, &beat, &mismatch);
+                clock().advance(ms(350));
+
+                // WHEN
+                let waited = respond(&mut cluster, &beat, &mismatch);
+                clock().advance(ms(300));
+                let sent = respond(&mut cluster, &beat, &mismatch).unwrap();
+
+                // THEN
+                assert!(waited.is_none());
+
+                // AND: the third append goes out after twice the term timeout
+                assert!(
+                    sent.iter()
+                        .any(|r| r.target == 1 && sent_indices(r) == vec![6])
+                );
+            }
+
+            #[test]
+            fn response_append_ok_after_a_sent_again_append_should_wait_the_term_timeout_again() {
+                // GIVEN: an append sent again and then stored
+                let mut cluster = synced_leader();
+                append(&mut cluster, 6, None).unwrap();
+                clock().advance(ms(350));
+                let beat = heartbeat(0, 1, 1, (6, 1), 5);
+                let mismatch = reply(mismatch_of((5, 6), (1, 1), (5, 5)));
+                let again = respond(&mut cluster, &beat, &mismatch).unwrap();
+                let stored = again
+                    .into_iter()
+                    .find(|r| r.target == 1 && sent_indices(r) == vec![6])
+                    .unwrap();
+                respond(&mut cluster, &stored, &reply(ResponseType::Ok));
+                append(&mut cluster, 7, None).unwrap();
+                clock().advance(ms(350));
+                let beat = heartbeat(0, 1, 1, (7, 1), 6);
+
+                // WHEN
+                let requests = respond(
+                    &mut cluster,
+                    &beat,
+                    &reply(mismatch_of((6, 7), (1, 1), (6, 6))),
+                )
+                .unwrap();
+
+                // THEN
+                assert!(
+                    requests
+                        .iter()
+                        .any(|r| r.target == 1 && sent_indices(r) == vec![7])
+                );
+            }
+
+            #[test]
+            fn response_heartbeat_ok_with_an_append_in_flight_should_not_send_it_again() {
+                // GIVEN: a heartbeat sent before the append of a new entry
+                let mut cluster = synced_leader();
+                let beat = heartbeat(0, 1, 1, (5, 1), 5);
+                let appends = append(&mut cluster, 6, None).unwrap();
+
+                // WHEN
+                let requests = respond(&mut cluster, &beat, &reply(ResponseType::Ok));
+
+                // THEN
+                assert_eq!(appends.len(), 2);
+                assert!(requests.is_none_or(|r| r.iter().all(|r| sent_indices(r).is_empty())));
+            }
+
+            #[test]
             fn response_stale_term_should_be_ignored() {
                 let mut cluster = leader(0, 3, 4, full_log(1));
                 let old = vote(0, 1, 2, (1, 1), 1);
@@ -4664,8 +5477,8 @@ mod tests {
             #[test]
             fn response_stale_vote_should_not_move_the_term_back() {
                 let mut candidate = node(0, 3, MemStorage::default());
-                block_on(candidate.election()).unwrap();
-                block_on(candidate.election()).unwrap();
+                candidate.election();
+                candidate.election();
                 assert_eq!(candidate.term, 2);
 
                 let old = vote(0, 1, 1, (0, 0), 0);
@@ -4718,7 +5531,7 @@ mod tests {
             #[test]
             fn response_vote_majority_should_append_a_noop_that_commits_the_earlier_terms() {
                 let mut cluster = node(0, 3, storage(&[(1, 1), (2, 1)], 0));
-                let votes = block_on(cluster.election()).unwrap();
+                let votes = cluster.election();
 
                 let heartbeats =
                     respond(&mut cluster, &votes[0], &Response::new(1, ResponseType::Ok)).unwrap();
@@ -4746,7 +5559,7 @@ mod tests {
             #[test]
             fn response_vote_majority_on_an_empty_log_should_send_the_noop_to_everyone() {
                 let mut cluster = node(0, 3, MemStorage::default());
-                let votes = block_on(cluster.election()).unwrap();
+                let votes = cluster.election();
 
                 let requests =
                     respond(&mut cluster, &votes[0], &Response::new(1, ResponseType::Ok)).unwrap();
@@ -4763,7 +5576,7 @@ mod tests {
             fn response_vote_majority_with_a_failing_append_should_step_down() {
                 let mut cluster = node(0, 3, full_log(1));
                 cluster.storage.fail_append = true;
-                let votes = block_on(cluster.election()).unwrap();
+                let votes = cluster.election();
 
                 let requests =
                     respond(&mut cluster, &votes[0], &Response::new(1, ResponseType::Ok));
@@ -4795,23 +5608,49 @@ mod tests {
                 assert_eq!(cluster.term, 7);
             }
 
+            fn resync_dbs_sent(cluster: &mut TestCluster) -> Vec<Vec<(String, String)>> {
+                resync_dbs_requests(cluster)
+                    .into_iter()
+                    .filter_map(|r| match r.data {
+                        RequestType::ResyncDbs(dbs) => Some(dbs),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn resync_dbs_requests(cluster: &mut TestCluster) -> Vec<Request<u64>> {
+                cluster
+                    .heartbeat_to(1)
+                    .into_iter()
+                    .filter(|r| matches!(r.data, RequestType::ResyncDbs(_)))
+                    .collect()
+            }
+
+            fn answer_resync_dbs(cluster: &mut TestCluster) {
+                for request in resync_dbs_requests(cluster) {
+                    respond(cluster, &request, &Response::new(1, ResponseType::Ok));
+                }
+            }
+
             #[test]
-            fn response_leader_failure_should_not_force_the_resync_on_every_heartbeat() {
+            fn response_leader_failure_should_resync_its_dbs_on_the_follower_once() {
+                // GIVEN
                 let mut cluster = synced_leader();
                 cluster.storage.failed = vec![4];
-                let mut resyncs = 0;
+                cluster.storage.resolve_result = vec![db("a")];
+                let mut sent_dbs = Vec::new();
 
+                // WHEN
                 for _ in 0..5 {
                     let sent = heartbeat(0, 1, 1, (5, 1), 5);
                     respond(&mut cluster, &sent, &report(vec![], 5));
-                    resyncs += cluster
-                        .heartbeat_to(1)
-                        .iter()
-                        .filter(|r| matches!(r.data, RequestType::Resync))
-                        .count();
+                    sent_dbs.extend(resync_dbs_sent(&mut cluster));
                 }
 
-                assert!(resyncs <= 1);
+                // THEN
+                assert_eq!(sent_dbs, vec![vec![db("a")]]);
+                assert!(!cluster.node(1).force_resync);
+                assert!(cluster.take_pulls().is_empty());
             }
 
             #[test]
@@ -4819,27 +5658,29 @@ mod tests {
                 // GIVEN
                 let mut cluster = synced_leader();
                 cluster.storage.failed = vec![4];
+                cluster.storage.resolve_result = vec![db("a")];
                 let sent = heartbeat(0, 1, 1, (5, 1), 5);
                 respond(&mut cluster, &sent, &report(vec![], 5));
-                let resyncs = cluster.heartbeat_to(1);
+                let before = cluster.node(1).exec_reconciled;
+                resync_dbs_sent(&mut cluster);
 
                 // WHEN
                 respond(&mut cluster, &sent, &report(vec![], 5));
 
                 // THEN
-                assert!(matches!(resyncs[1].data, RequestType::Resync));
-                assert!(!cluster.node(1).force_resync);
+                assert_eq!(before, 0);
                 assert_eq!(cluster.node(1).exec_reconciled, 5);
             }
 
             #[test]
-            fn response_second_leader_failure_after_a_resync_should_force_it_again() {
+            fn response_second_leader_failure_after_a_resync_should_resync_it_again() {
                 // GIVEN
                 let mut cluster = synced_leader();
                 cluster.storage.failed = vec![4];
+                cluster.storage.resolve_result = vec![db("a")];
                 let sent = heartbeat(0, 1, 1, (5, 1), 5);
                 respond(&mut cluster, &sent, &report(vec![], 5));
-                cluster.heartbeat_to(1);
+                answer_resync_dbs(&mut cluster);
                 respond(&mut cluster, &sent, &report(vec![], 5));
                 cluster.storage.failed = vec![4, 7];
                 cluster.storage.executed = Some(8);
@@ -4850,16 +5691,124 @@ mod tests {
                 respond(&mut cluster, &sent, &report(vec![], 8));
 
                 // THEN
-                assert!(cluster.node(1).force_resync);
+                assert_eq!(resync_dbs_sent(&mut cluster), vec![vec![db("a")]]);
             }
 
             #[test]
-            fn response_failed_resync_should_be_retried_only_after_a_term_timeout() {
+            fn response_leader_failure_on_a_db_still_resyncing_should_wait_for_the_resync() {
                 // GIVEN
                 let mut cluster = synced_leader();
                 cluster.storage.failed = vec![4];
+                cluster.storage.resolve_result = vec![db("a")];
                 let sent = heartbeat(0, 1, 1, (5, 1), 5);
                 respond(&mut cluster, &sent, &report(vec![], 5));
+                let in_flight = resync_dbs_requests(&mut cluster);
+                respond(&mut cluster, &sent, &report(vec![], 5));
+                cluster.storage.failed = vec![4, 7];
+                cluster.storage.executed = Some(8);
+                cluster.node_mut(1).log_commit = 8;
+                let sent = heartbeat(0, 1, 1, (5, 1), 8);
+                respond(&mut cluster, &sent, &report(vec![], 8));
+                let while_in_flight = resync_dbs_sent(&mut cluster);
+                let watermark = cluster.node(1).exec_reconciled;
+
+                // WHEN
+                for request in &in_flight {
+                    respond(&mut cluster, request, &Response::new(1, ResponseType::Ok));
+                }
+                respond(&mut cluster, &sent, &report(vec![], 8));
+
+                // THEN
+                assert!(while_in_flight.is_empty());
+                assert_eq!(watermark, 5);
+
+                // AND
+                assert_eq!(resync_dbs_sent(&mut cluster), vec![vec![db("a")]]);
+            }
+
+            #[test]
+            fn response_leader_failure_completing_during_the_report_should_be_compared() {
+                // GIVEN
+                let mut cluster = synced_leader();
+                cluster.storage.executed = Some(4);
+                cluster.storage.late_failure = Some(5);
+                cluster.storage.resolve_result = vec![db("a")];
+                let sent = heartbeat(0, 1, 1, (5, 1), 5);
+
+                // WHEN
+                respond(&mut cluster, &sent, &report(vec![], 5));
+                respond(&mut cluster, &sent, &report(vec![], 5));
+
+                // THEN
+                assert_eq!(resync_dbs_sent(&mut cluster), vec![vec![db("a")]]);
+            }
+
+            #[test]
+            fn response_interrupted_leader_log_should_pull_its_dbs_from_the_follower() {
+                // GIVEN
+                let mut cluster = synced_leader();
+                cluster.storage.failed = vec![4];
+                cluster.storage.interrupted = true;
+                cluster.storage.resolve_result = vec![db("a")];
+                let sent = heartbeat(0, 1, 1, (5, 1), 5);
+
+                // WHEN
+                respond(&mut cluster, &sent, &report(vec![], 5));
+
+                // THEN
+                assert_eq!(cluster.take_pulls(), vec![(1, vec![db("a")])]);
+                assert!(resync_dbs_sent(&mut cluster).is_empty());
+                assert!(!cluster.node(1).force_resync);
+                assert_eq!(cluster.node(1).exec_reconciled, 0);
+            }
+
+            #[test]
+            fn response_interrupted_leader_log_should_be_pulled_again_only_after_a_term_timeout() {
+                // GIVEN
+                let mut cluster = synced_leader();
+                cluster.storage.failed = vec![4];
+                cluster.storage.interrupted = true;
+                cluster.storage.resolve_result = vec![db("a")];
+                let sent = heartbeat(0, 1, 1, (5, 1), 5);
+                respond(&mut cluster, &sent, &report(vec![], 5));
+                cluster.take_pulls();
+
+                // WHEN
+                respond(&mut cluster, &sent, &report(vec![], 5));
+                let immediately = cluster.take_pulls();
+                clock().advance(ms(301));
+                respond(&mut cluster, &sent, &report(vec![], 5));
+
+                // THEN
+                assert!(immediately.is_empty());
+                assert_eq!(cluster.take_pulls(), vec![(1, vec![db("a")])]);
+            }
+
+            #[test]
+            fn response_interrupted_leader_log_pulled_should_let_the_watermark_advance() {
+                // GIVEN
+                let mut cluster = synced_leader();
+                cluster.storage.failed = vec![4];
+                cluster.storage.interrupted = true;
+                cluster.storage.resolve_result = vec![db("a")];
+                let sent = heartbeat(0, 1, 1, (5, 1), 5);
+                respond(&mut cluster, &sent, &report(vec![], 5));
+                cluster.storage.failed.clear();
+
+                // WHEN
+                respond(&mut cluster, &sent, &report(vec![], 5));
+
+                // THEN
+                assert_eq!(cluster.node(1).exec_reconciled, 5);
+            }
+
+            #[test]
+            fn response_failed_resync_should_hold_the_watermark_for_a_term_timeout() {
+                // GIVEN
+                let mut cluster = synced_leader();
+                cluster.node_mut(1).exec_reconciled = 3;
+                cluster.node_mut(1).force_resync = true;
+                let sent = heartbeat(0, 1, 1, (5, 1), 5);
                 let resync = cluster.heartbeat_to(1).remove(1);
                 respond(
                     &mut cluster,
@@ -4869,24 +5818,23 @@ mod tests {
 
                 // WHEN
                 respond(&mut cluster, &sent, &report(vec![], 5));
-                let immediately = cluster.node(1).force_resync;
+                let immediately = cluster.node(1).exec_reconciled;
                 clock().advance(ms(301));
                 respond(&mut cluster, &sent, &report(vec![], 5));
 
                 // THEN
-                assert!(!immediately);
+                assert!(matches!(resync.data, RequestType::Resync));
+                assert_eq!(immediately, 0);
 
                 // AND
-                assert!(cluster.node(1).force_resync);
+                assert_eq!(cluster.node(1).exec_reconciled, 5);
             }
 
             #[test]
             fn response_answered_resync_should_not_back_off() {
                 // GIVEN
                 let mut cluster = synced_leader();
-                cluster.storage.failed = vec![4];
-                let sent = heartbeat(0, 1, 1, (5, 1), 5);
-                respond(&mut cluster, &sent, &report(vec![], 5));
+                cluster.node_mut(1).force_resync = true;
                 let resync = cluster.heartbeat_to(1).remove(1);
 
                 // WHEN
@@ -4894,6 +5842,52 @@ mod tests {
 
                 // THEN
                 assert!(cluster.node(1).resync_retry.is_none());
+            }
+
+            #[test]
+            fn response_pre_vote_uninformed_on_a_restarted_node_should_not_campaign() {
+                // GIVEN: two nodes that restarted together, neither heard the leader yet
+                let mut restarted = node(0, 3, storage(&[(1, 1)], 1));
+                let pre = restarted.pre_election();
+                // WHEN
+                let votes = respond(
+                    &mut restarted,
+                    &pre[0],
+                    &Response::new(1, ResponseType::Uninformed),
+                );
+                // THEN
+                assert!(votes.is_none());
+                assert!(matches!(restarted.state, ClusterState::Election));
+                assert_eq!(restarted.storage.term_writes, 0);
+            }
+
+            #[test]
+            fn response_pre_vote_ok_on_a_restarted_node_should_campaign() {
+                // GIVEN
+                let mut restarted = node(0, 3, storage(&[(1, 1)], 1));
+                let pre = restarted.pre_election();
+                // WHEN
+                let votes = respond(&mut restarted, &pre[0], &Response::new(1, ResponseType::Ok));
+                // THEN
+                assert!(matches!(restarted.state, ClusterState::Candidate));
+                assert!(votes.is_some_and(|votes| matches!(votes[0].data, RequestType::Vote)));
+            }
+
+            #[test]
+            fn response_pre_vote_uninformed_on_a_node_past_the_term_timeout_should_campaign() {
+                // GIVEN
+                let mut restarted = node(0, 3, storage(&[(1, 1)], 1));
+                clock().advance(ms(301));
+                let pre = restarted.pre_election();
+                // WHEN
+                let votes = respond(
+                    &mut restarted,
+                    &pre[0],
+                    &Response::new(1, ResponseType::Uninformed),
+                );
+                // THEN
+                assert!(matches!(restarted.state, ClusterState::Candidate));
+                assert!(votes.is_some_and(|votes| matches!(votes[0].data, RequestType::Vote)));
             }
 
             #[test]
@@ -4912,7 +5906,7 @@ mod tests {
                 cluster.node_mut(1).log_index = 2;
                 cluster.node_mut(1).log_term = 1;
                 cluster.node_mut(1).in_flight = Some(clock().instant());
-                let votes = block_on(cluster.election()).unwrap();
+                let votes = cluster.election();
                 let ok = Response::new(1, ResponseType::Ok);
 
                 let heartbeats = respond(&mut cluster, &votes[0], &ok).unwrap();
@@ -4927,7 +5921,7 @@ mod tests {
             #[test]
             fn response_vote_without_majority_should_stay_candidate() {
                 let mut cluster = node(0, 5, MemStorage::default());
-                let votes = block_on(cluster.election()).unwrap();
+                let votes = cluster.election();
                 let ok = Response::new(1, ResponseType::Ok);
 
                 assert!(respond(&mut cluster, &votes[0], &ok).is_none());
@@ -4960,18 +5954,6 @@ mod tests {
             }
 
             #[test]
-            fn response_leader_failure_should_force_resync() {
-                let mut cluster = synced_leader();
-                cluster.storage.failed = vec![4];
-                let sent = heartbeat(0, 1, 1, (5, 1), 5);
-
-                respond(&mut cluster, &sent, &report(vec![], 5));
-
-                assert!(cluster.node(1).force_resync);
-                assert_eq!(cluster.node(1).exec_reconciled, 0);
-            }
-
-            #[test]
             fn response_failures_outside_the_reconciled_window_should_be_ignored() {
                 let mut cluster = synced_leader();
                 cluster.node_mut(1).exec_reconciled = 2;
@@ -5001,6 +5983,8 @@ mod tests {
             fn response_plain_ok_should_reset_failures_and_catch_up() {
                 let mut cluster = synced_leader();
                 cluster.node_mut(1).append_failures = 2;
+                cluster.node_mut(1).log_index = 3;
+                cluster.node_mut(1).log_commit = 3;
                 let sent = heartbeat(0, 1, 1, (3, 1), 3);
 
                 let requests = respond(&mut cluster, &sent, &Response::new(1, ResponseType::Ok));
@@ -5015,6 +5999,9 @@ mod tests {
                 let mut cluster = synced_leader();
                 cluster.storage.logs.retain(|l| l.index > 3);
                 cluster.storage.prune_index = 3;
+                cluster.node_mut(1).log_index = 0;
+                cluster.node_mut(1).log_term = 0;
+                cluster.node_mut(1).log_commit = 0;
                 let sent = heartbeat(0, 1, 1, (0, 0), 0);
 
                 let requests = respond(&mut cluster, &sent, &Response::new(1, ResponseType::Ok));
@@ -5026,6 +6013,7 @@ mod tests {
             #[test]
             fn response_ok_with_lagging_commit_should_send_a_heartbeat() {
                 let mut cluster = synced_leader();
+                cluster.node_mut(1).log_commit = 2;
                 let sent = heartbeat(0, 1, 1, (5, 1), 2);
 
                 let requests = respond(&mut cluster, &sent, &Response::new(1, ResponseType::Ok));
@@ -5035,16 +6023,39 @@ mod tests {
             }
 
             #[test]
-            fn response_commit_error_of_the_commit_should_fail() {
-                let mut cluster = leader(0, 3, 1, full_log(0));
-                cluster.storage = storage(&[(1, 1)], 0);
-                cluster.refresh_local_from_storage();
-                cluster.storage.fail_commit = true;
-                let sent = append_of(0, 1, 1, &[(1, 1)], 0);
+            fn response_ok_of_a_node_behind_should_send_the_term_of_the_entry_before_the_append() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 2, storage(&[(1, 1), (2, 1), (3, 2)], 3));
+                cluster.node_mut(1).log_index = 1;
+                cluster.node_mut(1).log_term = 1;
+                cluster.node_mut(1).log_commit = 1;
+                let sent = heartbeat(0, 1, 2, (1, 1), 1);
 
-                assert!(
-                    block_on(cluster.response(&sent, &Response::new(1, ResponseType::Ok))).is_err()
-                );
+                // WHEN
+                let requests = respond(&mut cluster, &sent, &report(vec![], 1)).unwrap();
+
+                // THEN
+                let append = requests.iter().find(|r| r.is_append()).unwrap();
+                assert_eq!(append.prev_log_term, 1);
+                assert!(matches!(&append.data, RequestType::Append(logs) if logs[0].index == 2));
+            }
+
+            #[test]
+            fn response_ok_of_an_older_heartbeat_should_not_move_the_node_back() {
+                // GIVEN: the append of log 6 was answered before the heartbeat sent ahead of it
+                let mut cluster = leader(0, 3, 1, full_log(6));
+                cluster.node_mut(1).log_index = 6;
+                cluster.node_mut(1).log_term = 1;
+                cluster.node_mut(1).log_commit = 6;
+                let older = heartbeat(0, 1, 1, (5, 1), 5);
+
+                // WHEN
+                let requests = respond(&mut cluster, &older, &report(vec![], 5));
+
+                // THEN
+                assert_eq!(cluster.node(1).log_index, 6);
+                assert_eq!(cluster.node(1).log_commit, 6);
+                assert!(requests.unwrap_or_default().iter().all(|r| !r.is_append()));
             }
 
             #[test]
@@ -5053,6 +6064,7 @@ mod tests {
                 cluster.storage.executed = Some(3);
                 cluster.node_mut(1).log_commit = 2;
                 cluster.node_mut(2).log_commit = 2;
+                cluster.node_mut(2).exec_reconciled = 2;
                 let sent = append_of(0, 1, 1, &[(3, 1)], 2);
 
                 let requests = respond(&mut cluster, &sent, &report(vec![], 3)).unwrap();
@@ -5060,6 +6072,165 @@ mod tests {
                 assert_eq!(cluster.storage.commit, 3);
                 assert_eq!(cluster.storage.prune_index, 1);
                 assert!(requests.iter().any(|r| r.target == 2));
+            }
+
+            #[test]
+            fn response_quorum_ack_should_not_prune_a_log_whose_execution_is_not_compared() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, storage(&[(1, 1), (2, 1), (3, 1)], 0));
+                cluster.storage.executed = Some(3);
+                cluster.node_mut(1).log_commit = 2;
+                cluster.node_mut(2).log_commit = 2;
+                cluster.node_mut(2).exec_reconciled = 2;
+                let sent = append_of(0, 1, 1, &[(3, 1)], 2);
+
+                // WHEN
+                respond(&mut cluster, &sent, &report(vec![], 1));
+
+                // THEN
+                assert_eq!(cluster.storage.commit, 3);
+                assert_eq!(cluster.storage.prune_index, 0);
+            }
+
+            #[test]
+            fn response_quorum_ack_should_commit_and_prune_only_once_stored() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, storage(&[(1, 1), (2, 1), (3, 1)], 0));
+                cluster.storage.executed = Some(3);
+                cluster.node_mut(1).log_commit = 2;
+                cluster.node_mut(2).log_commit = 2;
+                cluster.node_mut(2).exec_reconciled = 2;
+                let sent = append_of(0, 1, 1, &[(3, 1)], 2);
+
+                // WHEN
+                let requests = cluster.response(&sent, &report(vec![], 3)).unwrap();
+
+                // THEN
+                assert_eq!(cluster.storage.commit, 0);
+                assert_eq!(cluster.storage.prune_index, 0);
+                assert!(
+                    requests
+                        .unwrap_or_default()
+                        .iter()
+                        .all(|r| r.log_commit < 3)
+                );
+
+                // AND: the commit goes out once the writer stored it
+                let requests = drain(&mut cluster).unwrap();
+                assert_eq!(cluster.storage.commit, 3);
+                assert_eq!(cluster.storage.prune_index, 1);
+                assert!(requests.iter().any(|r| r.target == 2 && r.log_commit == 3));
+            }
+
+            #[test]
+            fn response_failed_commit_should_be_written_again_by_the_next_ack() {
+                // GIVEN
+                let mut cluster = leader(0, 3, 1, storage(&[(1, 1)], 0));
+                cluster.storage.fail_commit = true;
+                let sent = append_of(0, 1, 1, &[(1, 1)], 0);
+                respond(&mut cluster, &sent, &Response::new(1, ResponseType::Ok));
+                cluster.storage.fail_commit = false;
+
+                // WHEN
+                respond(&mut cluster, &sent, &Response::new(1, ResponseType::Ok));
+
+                // THEN
+                assert_eq!(cluster.storage.commit, 1);
+                assert_eq!(cluster.local().log_commit, 1);
+            }
+
+            #[test]
+            fn response_pre_vote_majority_should_ask_for_votes_only_once_the_term_is_stored() {
+                // GIVEN
+                let mut cluster = node(0, 3, MemStorage::default());
+                let pre = cluster.pre_election();
+
+                // WHEN
+                let votes = cluster
+                    .response(&pre[0], &Response::new(1, ResponseType::Ok))
+                    .unwrap();
+
+                // THEN
+                assert!(votes.is_none());
+                assert_eq!(cluster.storage.term_writes, 0);
+                assert!(matches!(cluster.state, ClusterState::Election));
+
+                // AND: the votes go out once the writer stored the term
+                let votes = drain(&mut cluster).unwrap();
+                assert_eq!(cluster.storage.term, 1);
+                assert!(matches!(cluster.state, ClusterState::Candidate));
+                assert_eq!(votes.len(), 2);
+                assert!(votes.iter().all(|v| matches!(v.data, RequestType::Vote)));
+            }
+
+            #[test]
+            fn response_higher_term_should_store_the_term_through_the_writer() {
+                // GIVEN
+                let mut cluster = synced_leader();
+                let sent = heartbeat(0, 1, 1, (5, 1), 5);
+
+                // WHEN
+                cluster
+                    .response(&sent, &reply(term_mismatch(7, 1)))
+                    .unwrap();
+
+                // THEN
+                assert_eq!(cluster.storage.term_writes, 0);
+                assert!(matches!(cluster.state, ClusterState::Election));
+
+                // AND
+                drain(&mut cluster).unwrap();
+                assert_eq!(cluster.storage.term, 7);
+            }
+
+            #[test]
+            fn response_pre_vote_majority_with_a_held_follower_append_should_campaign_with_it() {
+                // GIVEN: a follower whose append of entry 5 waits for the writer
+                let mut stored = full_log(4);
+                stored.term = 1;
+                let mut cluster = follower(0, 3, 1, 1, stored);
+                let step = cluster.request(&append_of(1, 0, 1, &[(5, 1)], 4));
+                let mut queue = step.writes;
+                let pre = cluster.pre_election();
+                cluster.state = ClusterState::Election;
+
+                // WHEN: it wins the pre-vote before the writer stored the entry
+                let votes = cluster
+                    .response(&pre[0], &Response::new(1, ResponseType::Ok))
+                    .unwrap()
+                    .unwrap_or_default();
+                queue.extend(cluster.take_writes());
+                let mut requests = votes;
+                for write in queue {
+                    let result = cluster.storage.write(&write);
+                    requests.extend(cluster.applied(&write, &result));
+                }
+
+                // THEN: the votes ask with the entry
+                assert!(!requests.is_empty());
+                assert!(
+                    requests
+                        .iter()
+                        .all(|r| matches!(r.data, RequestType::Vote) && r.log_index == 5)
+                );
+
+                // AND: the entry of the new term follows it
+                respond(
+                    &mut cluster,
+                    &requests[0],
+                    &Response::new(1, ResponseType::Ok),
+                );
+                assert_eq!(
+                    cluster
+                        .storage
+                        .logs
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .map(|l| (l.index, l.term))
+                        .collect::<Vec<_>>(),
+                    vec![(6, 2), (5, 1)]
+                );
             }
 
             #[test]
@@ -5173,7 +6344,7 @@ mod tests {
                 let sent = heartbeat(0, 1, 1, (5, 1), 5);
                 let mismatch = reply(mismatch_of((1, 5), (1, 1), (1, 5)));
 
-                assert!(block_on(cluster.response(&sent, &mismatch)).is_err());
+                assert!(cluster.response(&sent, &mismatch).is_err());
             }
 
             #[test]

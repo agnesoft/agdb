@@ -6,6 +6,7 @@ use super::DbPool;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
+use crate::error_code::ErrorCode;
 use crate::server_db::Database;
 use crate::server_error::ServerResult;
 use agdb::DbSerialize;
@@ -29,6 +30,24 @@ impl Action for DbCopy {
         db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
         let new_owner_id = db.user_id(&self.new_owner).await?;
+
+        // WHY: a restart runs a log again when it crashed before the executed flag, copying again would undo later writes.
+        if db
+            .find_user_db_id(new_owner_id, &self.new_owner, &self.new_db)
+            .await?
+            .is_some()
+        {
+            return if db
+                .user_db(new_owner_id, &self.new_owner, &self.new_db)
+                .await?
+                .db_type
+                == self.db_type
+            {
+                Ok(ClusterActionResult::None)
+            } else {
+                Err(ErrorCode::DbExists.into())
+            };
+        }
         db_pool
             .copy_db(&self.owner, &self.db, &self.new_owner, &self.new_db)
             .await?;

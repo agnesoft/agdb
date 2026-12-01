@@ -371,10 +371,11 @@ impl TestServerImpl {
         loop {
             let port = std::net::TcpListener::bind((HOST, 0))?.local_addr()?.port();
 
-            if PORTS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(port)
+            if free_on_loopback(port)
+                && PORTS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(port)
             {
                 return Ok(port);
             }
@@ -453,6 +454,63 @@ impl Drop for TestServerImpl {
             }
 
             let _ = Self::remove_dir_if_exists(&dir).inspect_err(|e| println!("{e:?}"));
+        }
+    }
+}
+
+// WHY: `localhost` resolves to both families, another process may hold the port on the one not probed.
+fn free_on_loopback(port: u16) -> bool {
+    [
+        std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST),
+        std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+    ]
+    .into_iter()
+    .all(|ip| match std::net::TcpListener::bind((ip, port)) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::AddrNotAvailable,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    mod free_on_loopback {
+
+        #[test]
+        fn free_on_loopback_with_the_port_held_on_ipv4_should_be_false() {
+            // GIVEN
+            let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = held.local_addr().unwrap().port();
+            // WHEN
+            let free = super::super::free_on_loopback(port);
+            // THEN
+            assert!(!free);
+        }
+
+        #[test]
+        fn free_on_loopback_with_the_port_held_on_ipv6_should_be_false() {
+            // GIVEN
+            let Ok(held) = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) else {
+                return;
+            };
+            let port = held.local_addr().unwrap().port();
+            // WHEN
+            let free = super::super::free_on_loopback(port);
+            // THEN
+            assert!(!free);
+        }
+
+        #[test]
+        fn free_on_loopback_with_the_port_released_should_be_true() {
+            // GIVEN
+            let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            // WHEN
+            let free = super::super::free_on_loopback(port);
+            // THEN
+            assert!(free);
         }
     }
 }

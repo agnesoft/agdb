@@ -32,6 +32,25 @@ pub(crate) fn app<P: ServerPlatform>(
     #[cfg(feature = "studio")]
     routes::studio::init(&config)?;
 
+    router(
+        cluster,
+        config,
+        db_pool,
+        server_db,
+        shutdown_sender,
+        platform,
+    )
+}
+
+// WHY: the studio files are process-global, the cluster simulator builds a router per node in one process.
+pub(crate) fn router<P: ServerPlatform>(
+    cluster: Cluster<P>,
+    config: Config,
+    db_pool: DbPool<P>,
+    server_db: ServerDb<P>,
+    shutdown_sender: Sender<()>,
+    platform: Arc<P>,
+) -> ServerResult<Router> {
     let server_url = config.server_url();
     let basepath = config.basepath.clone();
     let static_roots = config.static_roots.clone();

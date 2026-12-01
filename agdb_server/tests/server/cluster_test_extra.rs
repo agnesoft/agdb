@@ -7,6 +7,7 @@ use crate::test_server::send;
 use crate::test_server::test_cluster::create_cluster;
 use crate::test_server::test_cluster::create_cluster_with_max_log_entries;
 use crate::test_server::test_cluster::wait_for_leader;
+use crate::test_server::test_cluster::wait_for_same_status;
 use crate::test_server::test_error::TestError;
 use crate::test_server::wait_for_ready;
 use agdb::QueryBuilder;
@@ -140,38 +141,25 @@ async fn rebalance() -> Result<(), TestError> {
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
 
-    let mut statuses = Vec::with_capacity(servers.len() - 1);
+    let apis: Vec<AgdbApi<ReqwestClient>> = servers
+        .iter()
+        .map(|server| {
+            AgdbApi::new(
+                ReqwestClient::with_client(reqwest_client()),
+                &server.address,
+            )
+        })
+        .collect();
+    let others: Vec<&AgdbApi<ReqwestClient>> = apis[1..].iter().collect();
 
-    for server in &servers[1..] {
-        let status = wait_for_leader(&AgdbApi::new(
-            ReqwestClient::with_client(reqwest_client()),
-            &server.address,
-        ))
-        .await?;
-        statuses.push(status);
-    }
-
-    for status in &statuses {
-        assert_eq!(statuses[0], *status);
-    }
+    wait_for_same_status(&others).await?;
 
     servers[0].restart()?;
     wait_for_ready(&leader).await?;
 
-    statuses.clear();
+    let all: Vec<&AgdbApi<ReqwestClient>> = apis.iter().collect();
 
-    for server in &servers {
-        let status = wait_for_leader(&AgdbApi::new(
-            ReqwestClient::with_client(reqwest_client()),
-            &server.address,
-        ))
-        .await?;
-        statuses.push(status);
-    }
-
-    for status in &statuses {
-        assert_eq!(statuses[0], *status);
-    }
+    wait_for_same_status(&all).await?;
 
     Ok(())
 }
@@ -311,22 +299,18 @@ async fn log_compaction_bounds_log_size() -> Result<(), TestError> {
 
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
+    // WHY: with the leader down first the others elect a new one, whose no-op entry the stopped leader never acks.
+    for server in servers.iter_mut().skip(1) {
+        let mut api = AgdbApi::new(
+            ReqwestClient::with_client(reqwest_client()),
+            &server.address,
+        );
+        api.user_login(ADMIN, ADMIN).await?;
+        api.admin_shutdown().await?;
+        server.wait().await?;
+    }
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
-    let mut api1 = AgdbApi::new(
-        ReqwestClient::with_client(reqwest_client()),
-        &servers[1].address,
-    );
-    api1.user_login(ADMIN, ADMIN).await?;
-    api1.admin_shutdown().await?;
-    servers[1].wait().await?;
-    let mut api2 = AgdbApi::new(
-        ReqwestClient::with_client(reqwest_client()),
-        &servers[2].address,
-    );
-    api2.user_login(ADMIN, ADMIN).await?;
-    api2.admin_shutdown().await?;
-    servers[2].wait().await?;
 
     for server in &servers {
         let count = cluster_log_entry_count(&server.data_dir);
@@ -419,8 +403,9 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
         "{statuses:?}"
     );
 
-    leader.admin_shutdown().await?;
-    servers[0].wait().await?;
+    // WHY: with the leader down first the others elect a new one, whose no-op entry the stopped leader never acks.
+    follower_api.admin_shutdown().await?;
+    servers[2].wait().await?;
     let mut api1 = AgdbApi::new(
         ReqwestClient::with_client(reqwest_client()),
         &servers[1].address,
@@ -428,8 +413,8 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
     api1.user_login(ADMIN, ADMIN).await?;
     api1.admin_shutdown().await?;
     servers[1].wait().await?;
-    follower_api.admin_shutdown().await?;
-    servers[2].wait().await?;
+    leader.admin_shutdown().await?;
+    servers[0].wait().await?;
 
     for server in &servers {
         let count = cluster_log_entry_count(&server.data_dir);
@@ -1003,9 +988,9 @@ async fn cluster_endpoint_negotiates_encoding() -> Result<(), TestError> {
     let body: serde_json::Value = serde_json::from_slice(&json.body)?;
     assert!(body["result"].is_object() || body["result"].is_string());
 
-    // agdb serialization of a Request: nine u64 header fields, then the
+    // agdb serialization of a Request: ten u64 header fields, then the
     // RequestType::Heartbeat variant index.
-    let mut binary_request = vec![0u8; 9 * 8];
+    let mut binary_request = vec![0u8; 10 * 8];
     binary_request.push(1);
     let binary = send(
         client

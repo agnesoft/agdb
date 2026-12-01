@@ -79,9 +79,19 @@ pub(crate) async fn test_state() -> ServerState<agplatform::test_platform::TestP
 pub(crate) async fn test_state_with(
     config: agdb_api::config_impl::ConfigImpl,
 ) -> ServerState<agplatform::test_platform::TestPlatform> {
+    test_state_on(
+        Arc::new(agplatform::test_platform::test_platform()),
+        Arc::new(config),
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn test_state_on(
+    platform: Arc<agplatform::test_platform::TestPlatform>,
+    config: Config,
+) -> ServerState<agplatform::test_platform::TestPlatform> {
     crate::password::init(None);
-    let platform = Arc::new(agplatform::test_platform::test_platform());
-    let config: Config = Arc::new(config);
     let (shutdown_sender, shutdown_receiver) = tokio::sync::broadcast::channel(1);
     let server_db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
         .await

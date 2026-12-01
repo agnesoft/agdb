@@ -6,6 +6,7 @@ use super::DbPool;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
+use crate::error_code::ErrorCode;
 use crate::server_db::Database;
 use crate::server_error::ServerResult;
 use agdb::DbSerialize;
@@ -26,8 +27,22 @@ impl Action for DbAdd {
         db: ServerDb<P>,
         db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
-        let backup = db_pool.add_db(&self.owner, &self.db, self.db_type).await?;
         let owner = db.user_id(&self.owner).await?;
+
+        // WHY: a restart runs a log again when it crashed before the executed flag, adding again would reset the db.
+        if db
+            .find_user_db_id(owner, &self.owner, &self.db)
+            .await?
+            .is_some()
+        {
+            return if db.user_db(owner, &self.owner, &self.db).await?.db_type == self.db_type {
+                Ok(ClusterActionResult::None)
+            } else {
+                Err(ErrorCode::DbExists.into())
+            };
+        }
+
+        let backup = db_pool.add_db(&self.owner, &self.db, self.db_type).await?;
 
         db.insert_db(
             owner,

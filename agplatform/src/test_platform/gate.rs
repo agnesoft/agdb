@@ -135,8 +135,10 @@ impl<F: Clone> Drop for Opener<F> {
 ///
 /// A future pending once before it is ready, e.g. a delay of a test double
 /// during which its run can be cancelled.
+#[cfg(any(feature = "process", feature = "request"))]
 pub(crate) struct YieldOnce(pub(crate) bool);
 
+#[cfg(any(feature = "process", feature = "request"))]
 impl Future for YieldOnce {
     type Output = ();
 
@@ -257,6 +259,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "process", feature = "request"))]
     mod yield_once {
         use super::*;
 

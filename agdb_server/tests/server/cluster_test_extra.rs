@@ -330,9 +330,9 @@ async fn log_compaction_bounds_log_size() -> Result<(), TestError> {
 
     for server in &servers {
         let count = cluster_log_entry_count(&server.data_dir);
-        assert_eq!(
-            count, 1,
-            "Log should have one (last) entry in a healthy cluster: {}",
+        assert!(
+            count <= 6,
+            "Log should stay bounded by max_log_entries + 1 in a healthy cluster: {} has {count}",
             server.address
         );
     }

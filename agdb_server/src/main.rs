@@ -42,6 +42,12 @@ const CONFIG_FILE: &str = "agdb_server.yaml";
 
 #[tokio::main]
 async fn main() -> ServerResult {
+    let result = run().await;
+    logger::flush();
+    result
+}
+
+async fn run() -> ServerResult {
     let platform = Arc::new(agplatform::platform());
     let config = config::new(&platform, CONFIG_FILE)?;
     logger::init(config.log_level);

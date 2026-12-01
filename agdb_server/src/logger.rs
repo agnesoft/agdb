@@ -1,38 +1,93 @@
 use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
-use crate::user_id::UserName;
+use crate::user_id::UserSlot;
 use crate::utilities;
 use agdb_api::LogLevelFilter;
 use agplatform::Clock;
 use agplatform::Platform;
 use axum::Error as AxumError;
-use axum::RequestPartsExt;
 use axum::body::Body;
+use axum::body::Bytes;
+use axum::body::HttpBody;
 use axum::extract::Request;
 use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::http::Method;
 use axum::http::StatusCode;
+use axum::http::Uri;
+use axum::http::header::CONTENT_LENGTH;
+use axum::http::header::CONTENT_TYPE;
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use axum::response::Response;
+use futures::StreamExt;
 use http_body_util::BodyExt;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Arguments;
+use std::fmt::Write as _;
 use std::io::IsTerminal;
+use std::io::Write as _;
+use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicU8;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::SyncSender;
 use std::time::SystemTime;
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
+
+// WHY: the lines wait here for the writer thread, when it is full (slow stdout) the lines are dropped and counted instead of blocking the server.
+#[cfg_attr(test, allow(dead_code))]
+const QUEUE_CAPACITY: usize = 8192;
+const WRITE_BATCH: usize = 1024;
+// WHY: a writer that sleeps between batches is never parked on the channel, so the request path never pays a wake-up syscall per line.
+const WRITE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
+const WRITE_BUFFER: usize = 64 * 1024;
+const KEPT_LINE_CAPACITY: usize = 64 * 1024;
 
 const DIM: &str = "\x1b[2m";
 const BLUE: &str = "\x1b[34m";
 const RED: &str = "\x1b[31m";
 const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
-#[allow(dead_code)]
 const CYAN: &str = "\x1b[36m";
 const MAGENTA: &str = "\x1b[35m";
 const RESET: &str = "\x1b[0m";
+
+struct Colors {
+    dim: &'static str,
+    blue: &'static str,
+    red: &'static str,
+    green: &'static str,
+    yellow: &'static str,
+    cyan: &'static str,
+    magenta: &'static str,
+    reset: &'static str,
+}
+
+static COLORS_ON: Colors = Colors {
+    dim: DIM,
+    blue: BLUE,
+    red: RED,
+    green: GREEN,
+    yellow: YELLOW,
+    cyan: CYAN,
+    magenta: MAGENTA,
+    reset: RESET,
+};
+
+static COLORS_OFF: Colors = Colors {
+    dim: "",
+    blue: "",
+    red: "",
+    green: "",
+    yellow: "",
+    cyan: "",
+    magenta: "",
+    reset: "",
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
@@ -56,35 +111,140 @@ impl From<u8> for Level {
 }
 
 impl Level {
-    fn colored_label(self) -> String {
+    fn label(self, colors: &Colors) -> (&'static str, &'static str) {
         match self {
-            Self::Error => colored_label(RED, "ERROR"),
-            Self::Warn => colored_label(YELLOW, " WARN"),
-            Self::Info => colored_label(GREEN, " INFO"),
-            Self::Debug => colored_label(CYAN, "DEBUG"),
+            Self::Error => (colors.red, "ERROR"),
+            Self::Warn => (colors.yellow, " WARN"),
+            Self::Info => (colors.green, " INFO"),
+            Self::Debug => (colors.cyan, "DEBUG"),
         }
     }
 }
 
-fn colors_enabled() -> bool {
-    static IS_TTY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IS_TTY.get_or_init(|| std::io::stdin().is_terminal())
-}
-
-fn colorize(color: &str, value: impl AsRef<str>) -> String {
-    if colors_enabled() {
-        format!("{color}{}{RESET}", value.as_ref())
+fn palette(stdout_is_terminal: bool) -> &'static Colors {
+    if stdout_is_terminal {
+        &COLORS_ON
     } else {
-        value.as_ref().to_owned()
+        &COLORS_OFF
     }
 }
 
-fn colored_label(color: &str, value: &str) -> String {
-    if colors_enabled() {
-        format!("{color}{value}{RESET}")
-    } else {
-        value.to_owned()
+fn colors() -> &'static Colors {
+    static COLORS: OnceLock<&'static Colors> = OnceLock::new();
+    COLORS.get_or_init(|| palette(std::io::stdout().is_terminal()))
+}
+
+enum Message {
+    Line(String),
+    Flush(SyncSender<()>),
+}
+
+struct LineQueue {
+    sender: SyncSender<Message>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl LineQueue {
+    fn new<W: std::io::Write + Send + 'static>(capacity: usize, sink: W) -> std::io::Result<Self> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(capacity);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let counter = dropped.clone();
+        std::thread::Builder::new()
+            .name("agdb-log-writer".to_string())
+            .spawn(move || write_lines(&receiver, sink, &counter))?;
+
+        Ok(Self { sender, dropped })
     }
+
+    fn send(&self, line: String) {
+        if self.sender.try_send(Message::Line(line)).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn flush(&self) {
+        let (ack, acked) = std::sync::mpsc::sync_channel(1);
+
+        if self.sender.send(Message::Flush(ack)).is_ok() {
+            let _ = acked.recv();
+        }
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+fn write_lines<W: std::io::Write>(
+    receiver: &std::sync::mpsc::Receiver<Message>,
+    sink: W,
+    dropped: &AtomicU64,
+) {
+    let mut out = std::io::BufWriter::with_capacity(WRITE_BUFFER, sink);
+    let mut reported = 0;
+
+    while let Ok(first) = receiver.recv() {
+        let mut acks = Vec::new();
+        let mut handle = |message: Message| match message {
+            Message::Line(line) => {
+                let _ = out.write_all(line.as_bytes());
+            }
+            Message::Flush(ack) => acks.push(ack),
+        };
+        handle(first);
+
+        for _ in 0..WRITE_BATCH {
+            match receiver.try_recv() {
+                Ok(message) => handle(message),
+                Err(_) => break,
+            }
+        }
+
+        let total = dropped.load(Ordering::Relaxed);
+
+        if total > reported {
+            let mut notice = String::new();
+            write_header(&mut notice, Level::Warn, colors());
+            let _ = writeln!(notice, "{} log lines were dropped", total - reported);
+            let _ = out.write_all(notice.as_bytes());
+            reported = total;
+        }
+
+        let _ = out.flush();
+
+        for ack in acks {
+            let _ = ack.send(());
+        }
+
+        std::thread::sleep(WRITE_INTERVAL);
+    }
+
+    let _ = out.flush();
+}
+
+static QUEUE: OnceLock<Option<LineQueue>> = OnceLock::new();
+
+#[cfg_attr(test, allow(dead_code))]
+fn queue() -> Option<&'static LineQueue> {
+    QUEUE
+        .get_or_init(|| LineQueue::new(QUEUE_CAPACITY, std::io::stdout()).ok())
+        .as_ref()
+}
+
+/// Blocks until the lines logged so far are written.
+pub(crate) fn flush() {
+    if let Some(Some(queue)) = QUEUE.get() {
+        queue.flush();
+    }
+}
+
+/// The number of lines dropped because the writer could not keep up.
+#[allow(dead_code)]
+pub(crate) fn dropped_lines() -> u64 {
+    QUEUE
+        .get()
+        .and_then(Option::as_ref)
+        .map_or(0, LineQueue::dropped)
 }
 
 pub(crate) fn init(level: LogLevelFilter) {
@@ -189,12 +349,75 @@ macro_rules! error {
     }};
 }
 
-fn print_log_args(level: Level, message: Arguments<'_>) {
+fn write_header(line: &mut String, level: Level, colors: &Colors) {
+    let (color, label) = level.label(colors);
+    line.push_str(colors.dim);
     // WHY: the log lines go to the process's stdout, not through the platform, and so does their time.
-    let ts = utilities::timestamp(SystemTime::now());
-    let label = level.colored_label();
-    let ts = colorize(DIM, ts);
-    println!("{ts} {label} {message}");
+    utilities::write_timestamp(line, SystemTime::now());
+    let _ = write!(line, "{} {color}{label}{} ", colors.reset, colors.reset);
+}
+
+thread_local! {
+    static LINE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn emit(level: Level, body: impl FnOnce(&mut String, &Colors)) {
+    LINE.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut line) => {
+            format_line(&mut line, level, body);
+
+            if line.capacity() > KEPT_LINE_CAPACITY {
+                *line = String::new();
+            }
+        }
+        Err(_) => format_line(&mut String::new(), level, body),
+    });
+}
+
+fn format_line(line: &mut String, level: Level, body: impl FnOnce(&mut String, &Colors)) {
+    let colors = colors();
+    line.clear();
+    write_header(line, level, colors);
+    body(line, colors);
+    line.push('\n');
+    output(line);
+}
+
+#[cfg(not(test))]
+fn output(line: &str) {
+    match queue() {
+        Some(queue) => queue.send(line.to_owned()),
+        None => print!("{line}"),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn output(line: &str) {
+    CAPTURE.with_borrow_mut(|capture| match capture {
+        Some(lines) => lines.push(line.to_owned()),
+        None => print!("{line}"),
+    });
+}
+
+#[cfg(test)]
+fn capture_start() {
+    CAPTURE.with_borrow_mut(|capture| *capture = Some(Vec::new()));
+}
+
+#[cfg(test)]
+fn capture_take() -> Vec<String> {
+    CAPTURE.with_borrow_mut(|capture| capture.take().unwrap_or_default())
+}
+
+fn print_log_args(level: Level, message: Arguments<'_>) {
+    emit(level, |line, _| {
+        let _ = write!(line, "{message}");
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -218,102 +441,117 @@ pub(crate) fn log_exec(
         return;
     }
 
-    let duration = colorize(DIM, format!("{}μs", duration_us));
-    let exec = colorize(BLUE, "EXEC");
-    let mut message = format!("[{node}] {exec} {action} [{log_index}] {duration}");
+    emit(level, |line, c| {
+        let _ = write!(
+            line,
+            "[{node}] {}EXEC{} {action} [{log_index}] {}{duration_us}μs{}",
+            c.blue, c.reset, c.dim, c.reset
+        );
 
-    if let Some(detail) = result_detail {
-        message.push_str(&format!("\n  {} {detail}", colorize(DIM, "< R:")));
-    }
-    if let Some(detail) = error_detail {
-        message.push_str(&format!("\n  {} {detail}", colorize(DIM, "< E:")));
-    }
-
-    for note in notes {
-        message.push_str(&format!("\n  {} {note}", colorize(RED, "< !:")));
-    }
-
-    print_log_args(level, format_args!("{message}"));
-}
-
-fn status_colored(status: u16) -> String {
-    match status {
-        ..=399 => colorize(GREEN, status.to_string()),
-        400..=499 => colorize(YELLOW, status.to_string()),
-        500.. => colorize(RED, status.to_string()),
-    }
-}
-
-fn method_colored(method: &str) -> String {
-    match method {
-        "GET" => colorize(GREEN, method),
-        "DELETE" => colorize(RED, method),
-        _ => colorize(BLUE, method),
-    }
-}
-
-struct LogRecord {
-    node: usize,
-    method: String,
-    uri: String,
-    user: String,
-    status: u16,
-    duration: u128,
-    request_headers: HashMap<String, String>,
-    request_body: String,
-    response_headers: HashMap<String, String>,
-    response_body: String,
-}
-
-impl LogRecord {
-    fn print(&self, level: Level, show_details: bool) {
-        let status = status_colored(self.status);
-        let method = method_colored(&self.method);
-        let user = if self.user.is_empty() {
-            String::new()
-        } else {
-            format!(" [{}]", colorize(MAGENTA, &self.user))
-        };
-        let duration = colorize(DIM, format!("{}μs", self.duration));
-        let node = self.node;
-        let uri = &self.uri;
-
-        let mut message = format!("[{node}] {status} {method} {uri}{user} {duration}");
-
-        if show_details {
-            if !self.request_headers.is_empty() {
-                let headers_json = serde_json::to_string(&self.request_headers).unwrap_or_default();
-                message.push_str(&format!("\n  {} {headers_json}", colorize(DIM, "> [H]:")));
-            }
-            if !self.request_body.is_empty() {
-                message.push_str(&format!(
-                    "\n  {} {}",
-                    colorize(DIM, "> [B]:"),
-                    self.request_body
-                ));
-            }
-            if !self.response_headers.is_empty() {
-                let headers_json =
-                    serde_json::to_string(&self.response_headers).unwrap_or_default();
-                message.push_str(&format!("\n  {} {headers_json}", colorize(DIM, "< [H]:")));
-            }
-            if !self.response_body.is_empty() {
-                message.push_str(&format!(
-                    "\n  {} {}",
-                    colorize(DIM, "< [B]:"),
-                    self.response_body
-                ));
-            }
+        if let Some(detail) = &result_detail {
+            let _ = write!(line, "\n  {}< R:{} {detail}", c.dim, c.reset);
+        }
+        if let Some(detail) = &error_detail {
+            let _ = write!(line, "\n  {}< E:{} {detail}", c.dim, c.reset);
         }
 
-        print_log_args(level, format_args!("{message}"));
+        for note in notes {
+            let _ = write!(line, "\n  {}< !:{} {note}", c.red, c.reset);
+        }
+    });
+}
+
+struct Details<'a> {
+    headers: Cow<'a, HeaderMap>,
+    body: String,
+}
+
+struct LogRecord<'a> {
+    node: usize,
+    method: &'a Method,
+    uri: &'a Uri,
+    user: &'a str,
+    status: u16,
+    duration_us: u128,
+    request: Option<Details<'a>>,
+    response: Option<Details<'a>>,
+}
+
+fn write_details(
+    line: &mut String,
+    colors: &Colors,
+    direction: &str,
+    details: &Details<'_>,
+    mask_authorization: bool,
+) {
+    if !details.headers.is_empty() {
+        let headers: BTreeMap<&str, &str> = details
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                if mask_authorization && k == axum::http::header::AUTHORIZATION {
+                    (k.as_str(), "***")
+                } else {
+                    (k.as_str(), v.to_str().unwrap_or(""))
+                }
+            })
+            .collect();
+        let json = serde_json::to_string(&headers).unwrap_or_default();
+        let _ = write!(
+            line,
+            "\n  {}{direction} [H]:{} {json}",
+            colors.dim, colors.reset
+        );
+    }
+
+    if !details.body.is_empty() {
+        let _ = write!(
+            line,
+            "\n  {}{direction} [B]:{} {}",
+            colors.dim, colors.reset, details.body
+        );
+    }
+}
+
+impl LogRecord<'_> {
+    fn print(&self, level: Level) {
+        emit(level, |line, c| {
+            let status_color = match self.status {
+                ..=399 => c.green,
+                400..=499 => c.yellow,
+                500.. => c.red,
+            };
+            let method_color = match *self.method {
+                Method::GET => c.green,
+                Method::DELETE => c.red,
+                _ => c.blue,
+            };
+            let _ = write!(
+                line,
+                "[{}] {status_color}{}{} {method_color}{}{} {}",
+                self.node, self.status, c.reset, self.method, c.reset, self.uri
+            );
+
+            if !self.user.is_empty() {
+                let _ = write!(line, " [{}{}{}]", c.magenta, self.user, c.reset);
+            }
+
+            let _ = write!(line, " {}{}μs{}", c.dim, self.duration_us, c.reset);
+
+            if let Some(details) = &self.request {
+                write_details(line, c, ">", details, true);
+            }
+            if let Some(details) = &self.response {
+                write_details(line, c, "<", details, false);
+            }
+        });
     }
 }
 
 #[allow(clippy::result_large_err)]
 pub(crate) async fn logger<P: ServerPlatform>(
     state: State<ServerState<P>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<impl IntoResponse, Response> {
     let level = LEVEL.load(Ordering::Relaxed);
@@ -328,38 +566,55 @@ pub(crate) async fn logger<P: ServerPlatform>(
         return Ok(next.run(request).await);
     }
 
-    let mut record = LogRecord {
-        node: state.config.cluster_node_id,
-        method: request.method().to_string(),
-        uri: request.uri().to_string(),
-        user: String::new(),
-        status: 0,
-        duration: 0,
-        request_headers: HashMap::new(),
-        request_body: String::new(),
-        response_headers: HashMap::new(),
-        response_body: String::new(),
+    let slot = UserSlot::new();
+    request.extensions_mut().insert(slot.clone());
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let limit = state.config.log_body_limit;
+    let (request, request_details) = if log_level >= Level::Debug && limit != 0 {
+        let (request, details) = inspect_request(&uri, limit, request).await?;
+        (request, Some(details))
+    } else {
+        (request, None)
     };
-
-    let request = inspect_request(&mut record, log_level, &state, request).await?;
 
     let start = state.platform.clock().instant();
     let response = next.run(request).await;
-    record.duration = state
+    let duration_us = state
         .platform
         .clock()
         .instant()
         .duration_since(start)
         .as_micros();
-    record.status = response.status().as_u16();
+    let status = response.status().as_u16();
 
-    if let Some(status_level) = should_log_status(log_level, record.status) {
-        let show_details = state.config.log_body_limit != 0
-            && (log_level == Level::Debug || status_level == Level::Error);
-        let response = inspect_response(&mut record, response, show_details, &state).await?;
-        record.print(status_level, show_details);
+    let Some(status_level) = should_log_status(log_level, status) else {
         return Ok(response);
+    };
+
+    let (response, response_details) =
+        if limit != 0 && (log_level == Level::Debug || status_level == Level::Error) {
+            let (response, details) = inspect_response(limit, response).await?;
+            (response, Some(details))
+        } else {
+            (response, None)
+        };
+    let user = match slot.get() {
+        Some(id) => state.server_db.user_name(id).await.unwrap_or_default(),
+        None => String::new(),
+    };
+
+    LogRecord {
+        node: state.config.cluster_node_id,
+        method: &method,
+        uri: &uri,
+        user: &user,
+        status,
+        duration_us,
+        request: request_details,
+        response: response_details,
     }
+    .print(status_level);
 
     Ok(response)
 }
@@ -381,88 +636,126 @@ fn should_log_status(log_level: Level, status: u16) -> Option<Level> {
     }
 }
 
-fn body_text(headers: &axum::http::HeaderMap, bytes: &[u8], limit: u64) -> String {
-    if headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .is_some_and(|value| {
-            value == crate::wire::CONTENT_TYPE || value == agdb_api::BINARY_CONTENT_TYPE
-        })
-    {
-        return format!("<{} bytes binary message>", bytes.len());
-    }
-
-    let limit = bytes.len().min(limit as usize);
-    String::from_utf8_lossy(&bytes[..limit]).into_owned()
+fn is_binary(headers: &HeaderMap) -> bool {
+    headers.get(CONTENT_TYPE).is_some_and(|value| {
+        value == crate::wire::CONTENT_TYPE || value == agdb_api::BINARY_CONTENT_TYPE
+    })
 }
 
+/// Reads at most `limit` bytes of the body for the log and passes the whole
+/// body on. Binary bodies are not read, streams of unknown size are read only
+/// if `read_unknown_size`.
 #[allow(clippy::result_large_err)]
-async fn inspect_request<P: ServerPlatform>(
-    record: &mut LogRecord,
-    log_level: Level,
-    state: &State<ServerState<P>>,
-    request: axum::http::Request<Body>,
-) -> Result<axum::http::Request<Body>, axum::http::Response<Body>> {
-    let (mut parts, mut body) = request.into_parts();
+async fn capture_body(
+    headers: &HeaderMap,
+    mut body: Body,
+    limit: u64,
+    read_unknown_size: bool,
+) -> Result<(Body, String), Response> {
+    let exact = body.size_hint().exact();
 
-    record.user = parts
-        .extract_with_state::<UserName, ServerState<P>>(state)
-        .await
-        .unwrap_or_default()
-        .0;
+    if is_binary(headers) {
+        let text = match exact {
+            Some(size) => format!("<{size} bytes binary message>"),
+            None => "<binary message>".to_string(),
+        };
+        return Ok((body, text));
+    }
 
-    if log_level >= Level::Debug && state.config.log_body_limit != 0 {
-        let bytes = body.collect().await.map_err(map_error)?.to_bytes();
-        record.request_body = body_text(&parts.headers, &bytes, state.config.log_body_limit);
+    if exact.is_none() && !read_unknown_size {
+        return Ok((body, "<streaming body>".to_string()));
+    }
 
-        if record.uri.contains("/login")
-            || record.uri.contains("/change_password")
-            || (record.uri.contains("/admin/user/") && record.uri.contains("/add"))
-        {
-            mask_password(&mut record.request_body);
-        }
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut chunks: Vec<Bytes> = Vec::new();
+    let mut read = 0;
+    let mut finished = false;
 
-        body = Body::from(bytes);
-
-        record.request_headers = parts
-            .headers
-            .iter()
-            .map(|(k, v)| {
-                if k.as_str() == "authorization" {
-                    (k.to_string(), "***".to_string())
-                } else {
-                    (k.to_string(), v.to_str().unwrap_or("").to_string())
+    while read < limit {
+        match body.frame().await {
+            None => {
+                finished = true;
+                break;
+            }
+            Some(Err(error)) => return Err(map_error(error)),
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    read += data.len();
+                    chunks.push(data);
                 }
-            })
-            .collect();
+            }
+        }
     }
 
-    Ok(Request::from_parts(parts, body))
+    let mut prefix = Vec::with_capacity(read.min(limit));
+
+    for chunk in &chunks {
+        let take = (limit - prefix.len()).min(chunk.len());
+        prefix.extend_from_slice(&chunk[..take]);
+    }
+
+    let text = String::from_utf8_lossy(&prefix).into_owned();
+
+    let body = if finished {
+        Body::from(chunks.concat())
+    } else {
+        Body::from_stream(
+            futures::stream::iter(chunks.into_iter().map(Ok::<_, axum::Error>))
+                .chain(body.into_data_stream()),
+        )
+    };
+
+    Ok((body, text))
 }
 
 #[allow(clippy::result_large_err)]
-async fn inspect_response<P: ServerPlatform>(
-    record: &mut LogRecord,
-    response: axum::http::Response<Body>,
-    show_details: bool,
-    state: &State<ServerState<P>>,
-) -> Result<axum::http::Response<Body>, axum::http::Response<Body>> {
-    if !show_details {
-        return Ok(response);
+async fn inspect_request(
+    uri: &Uri,
+    limit: u64,
+    request: Request,
+) -> Result<(Request, Details<'static>), Response> {
+    let (parts, body) = request.into_parts();
+    let (body, mut text) = capture_body(&parts.headers, body, limit, true).await?;
+    let path = uri.path();
+
+    if path.contains("/login")
+        || path.contains("/change_password")
+        || (path.contains("/admin/user/") && path.contains("/add"))
+    {
+        mask_password(&mut text);
     }
 
-    let (parts, mut body) = response.into_parts();
+    let details = Details {
+        headers: Cow::Owned(parts.headers.clone()),
+        body: text,
+    };
 
-    let bytes = body.collect().await.map_err(map_error)?.to_bytes();
-    record.response_body = body_text(&parts.headers, &bytes, state.config.log_body_limit);
-    body = Body::from(bytes);
+    Ok((Request::from_parts(parts, body), details))
+}
 
-    record.response_headers = parts
-        .headers
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
-        .collect();
+#[allow(clippy::result_large_err)]
+async fn inspect_response(
+    limit: u64,
+    response: Response,
+) -> Result<(Response, Details<'static>), Response> {
+    let (mut parts, body) = response.into_parts();
+    let exact = body.size_hint().exact();
+    let (body, text) = capture_body(&parts.headers, body, limit, false).await?;
 
-    Ok(Response::from_parts(parts, body))
+    // WHY: a body rebuilt as a stream has no exact size, keep the length the client was going to be sent.
+    if let Some(size) = exact
+        && size > limit
+        && !parts.headers.contains_key(CONTENT_LENGTH)
+    {
+        parts.headers.insert(CONTENT_LENGTH, size.into());
+    }
+
+    let details = Details {
+        headers: Cow::Owned(parts.headers.clone()),
+        body: text,
+    };
+
+    Ok((Response::from_parts(parts, body), details))
 }
 
 fn mask_password(body: &mut String) {
@@ -495,17 +788,158 @@ fn mask_password(body: &mut String) {
 }
 
 fn map_error(error: AxumError) -> Response {
+    let mut source = std::error::Error::source(&error);
+    let mut status = StatusCode::BAD_REQUEST;
+
+    while let Some(cause) = source {
+        if cause.is::<http_body_util::LengthLimitError>() {
+            status = StatusCode::PAYLOAD_TOO_LARGE;
+            break;
+        }
+
+        source = cause.source();
+    }
+
     let mut response = Response::new(Body::from(error.to_string()));
-    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    *response.status_mut() = status;
     response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server_db::ServerUser;
+    use crate::user_id::UserId;
+    use agdb_api::config_impl::ConfigImpl;
+    use agplatform::test_platform::TestPlatform;
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::http::HeaderMap;
+    use axum::http::header::AUTHORIZATION;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::middleware;
+    use axum::routing::get;
+    use axum::routing::post;
+    use std::sync::Arc;
     use std::sync::Mutex;
+    use std::time::Duration;
+    use tower::Service;
 
-    static LEVEL_LOCK: Mutex<()> = Mutex::new(());
+    static LEVEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    const TOKEN: &str = "alice-token";
+
+    fn plain(line: &str) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars();
+
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+
+        out
+    }
+
+    fn endless_body() -> Body {
+        Body::from_stream(futures::stream::unfold((), |()| async {
+            tokio::task::yield_now().await;
+            Some((
+                Ok::<_, std::io::Error>(Bytes::from_static(&[b'a'; 1024])),
+                (),
+            ))
+        }))
+    }
+
+    async fn public() -> &'static str {
+        "ok"
+    }
+
+    async fn user(_user: UserId) -> &'static str {
+        "ok"
+    }
+
+    async fn echo(body: Bytes) -> String {
+        body.len().to_string()
+    }
+
+    async fn take_three(mut body: Body) -> &'static str {
+        for _ in 0..3 {
+            body.frame().await;
+        }
+
+        "done"
+    }
+
+    async fn stream() -> Body {
+        endless_body()
+    }
+
+    async fn binary() -> (HeaderMap, Vec<u8>) {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, agdb_api::BINARY_CONTENT_TYPE.parse().unwrap());
+        (headers, vec![0; 5])
+    }
+
+    async fn app(log_body_limit: u64) -> Router {
+        let state = crate::server_state::test_state_with(ConfigImpl {
+            data_dir: "/data".to_string(),
+            log_body_limit,
+            ..crate::config::default_config()
+        })
+        .await;
+        let alice = state
+            .server_db
+            .insert_user(ServerUser {
+                db_id: None,
+                username: "alice".to_string(),
+                password: vec![],
+                salt: vec![],
+            })
+            .await
+            .unwrap();
+        state
+            .server_db
+            .save_token(alice, TOKEN, "agent".to_string(), String::new())
+            .await
+            .unwrap();
+
+        Router::new()
+            .route("/public", get(public))
+            .route("/user", get(user))
+            .route("/echo", post(echo))
+            .route("/take", post(take_three))
+            .route("/stream", get(stream))
+            .route("/binary", get(binary))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                logger::<TestPlatform>,
+            ))
+            .with_state(state)
+    }
+
+    fn request(method: &str, uri: &str, body: Body) -> Request {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(body)
+            .unwrap()
+    }
+
+    async fn call(app: &mut Router, request: Request) -> Response {
+        tokio::time::timeout(Duration::from_secs(5), app.call(request))
+            .await
+            .expect("the logger must not wait for the whole body")
+            .unwrap()
+    }
 
     mod level {
         use super::*;
@@ -523,7 +957,7 @@ mod tests {
 
         #[test]
         fn set_level_should_change_the_current_level() {
-            let _guard = LEVEL_LOCK.lock().unwrap();
+            let _guard = LEVEL_LOCK.blocking_lock();
 
             set_level(LogLevelFilter::Warn);
             assert_eq!(current_level(), LogLevelFilter::Warn);
@@ -533,7 +967,7 @@ mod tests {
 
         #[test]
         fn set_level_trace_should_map_to_debug() {
-            let _guard = LEVEL_LOCK.lock().unwrap();
+            let _guard = LEVEL_LOCK.blocking_lock();
 
             set_level(LogLevelFilter::Trace);
 
@@ -543,7 +977,7 @@ mod tests {
 
         #[test]
         fn set_level_off_should_disable_logging() {
-            let _guard = LEVEL_LOCK.lock().unwrap();
+            let _guard = LEVEL_LOCK.blocking_lock();
 
             set_level(LogLevelFilter::Off);
 
@@ -557,15 +991,315 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn map_error_should_respond_with_the_error_text() -> anyhow::Result<()> {
+        async fn map_error_should_respond_with_bad_request_and_the_error_text() -> anyhow::Result<()>
+        {
             let error = AxumError::new(anyhow::Error::msg("error"));
 
             let response = map_error(error);
 
-            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let body = response.into_body().collect().await?.to_bytes();
             assert_eq!(&body[..], b"error");
             Ok(())
+        }
+
+        #[tokio::test]
+        async fn map_error_length_limit_should_respond_with_payload_too_large() {
+            let limited = http_body_util::Limited::new(Body::from(vec![0_u8; 10]), 5);
+            let error = AxumError::new(limited.collect().await.unwrap_err());
+
+            let response = map_error(error);
+
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    mod log_exec {
+        use super::*;
+
+        #[test]
+        fn log_exec_failure_should_print_details_in_order() {
+            let _guard = LEVEL_LOCK.blocking_lock();
+            set_level(LogLevelFilter::Info);
+            capture_start();
+
+            log_exec(
+                1,
+                false,
+                "action",
+                5,
+                12,
+                Some("res".to_string()),
+                Some("err".to_string()),
+                &["note".to_string()],
+            );
+
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1);
+            assert!(
+                plain(&lines[0]).ends_with(
+                    "WARN [1] EXEC action [5] 12μs\n  < R: res\n  < E: err\n  < !: note\n"
+                )
+            );
+        }
+
+        #[test]
+        fn log_exec_success_at_info_should_print_nothing() {
+            let _guard = LEVEL_LOCK.blocking_lock();
+            set_level(LogLevelFilter::Info);
+            capture_start();
+
+            log_exec(1, true, "action", 5, 12, None, None, &[]);
+
+            assert!(capture_take().is_empty());
+        }
+    }
+
+    mod logger {
+        use super::*;
+
+        #[tokio::test]
+        async fn logger_without_user_extractor_should_not_look_up_the_user() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Info);
+            let mut app = app(0).await;
+            capture_start();
+
+            let response = call(&mut app, request("GET", "/public", Body::empty())).await;
+
+            let lines = capture_take();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).contains("200 GET /public"));
+            assert!(!lines[0].contains("alice"));
+        }
+
+        #[tokio::test]
+        async fn logger_with_user_extractor_should_print_the_user() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Info);
+            let mut app = app(0).await;
+            capture_start();
+
+            call(&mut app, request("GET", "/user", Body::empty())).await;
+
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).contains("200 GET /user [alice]"));
+        }
+
+        #[tokio::test]
+        async fn logger_warn_successful_request_should_print_nothing() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Warn);
+            let mut app = app(0).await;
+            capture_start();
+
+            call(&mut app, request("GET", "/user", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            assert!(capture_take().is_empty());
+        }
+
+        #[tokio::test]
+        async fn logger_warn_client_error_should_print_the_user() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Warn);
+            let mut app = app(0).await;
+            capture_start();
+
+            let response = call(&mut app, request("GET", "/missing", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            let lines = capture_take();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).contains("404 GET /missing"));
+        }
+
+        #[tokio::test]
+        async fn logger_debug_endless_request_body_should_stream_after_the_limit() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Debug);
+            let mut app = app(16).await;
+            capture_start();
+
+            let response = call(&mut app, request("POST", "/take", endless_body())).await;
+            set_level(LogLevelFilter::Info);
+
+            let lines = capture_take();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).contains("> [B]: aaaaaaaaaaaaaaaa\n"));
+        }
+
+        #[tokio::test]
+        async fn logger_debug_known_request_body_should_pass_it_whole() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Debug);
+            let mut app = app(16).await;
+            capture_start();
+
+            let response = call(
+                &mut app,
+                request("POST", "/echo", Body::from(vec![b'b'; 1000])),
+            )
+            .await;
+            set_level(LogLevelFilter::Info);
+
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let lines = capture_take();
+            assert_eq!(&body[..], b"1000");
+            assert!(plain(&lines[0]).contains("> [B]: bbbbbbbbbbbbbbbb\n"));
+        }
+
+        #[tokio::test]
+        async fn logger_debug_streaming_response_should_not_be_collected() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Debug);
+            let mut app = app(16).await;
+            capture_start();
+
+            let response = call(&mut app, request("GET", "/stream", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            let mut body = response.into_body();
+            let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            let lines = capture_take();
+            assert_eq!(frame.len(), 1024);
+            assert!(plain(&lines[0]).contains("< [B]: <streaming body>\n"));
+        }
+
+        #[tokio::test]
+        async fn logger_debug_binary_response_should_log_only_its_size() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Debug);
+            let mut app = app(16).await;
+            capture_start();
+
+            let response = call(&mut app, request("GET", "/binary", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let lines = capture_take();
+            assert_eq!(&body[..], &[0; 5]);
+            assert!(plain(&lines[0]).contains("< [B]: <5 bytes binary message>\n"));
+        }
+
+        #[tokio::test]
+        async fn logger_debug_aborted_request_body_should_respond_bad_request() {
+            let _guard = LEVEL_LOCK.lock().await;
+            set_level(LogLevelFilter::Debug);
+            let mut app = app(16).await;
+            let body = Body::from_stream(futures::stream::iter([
+                Ok(Bytes::from_static(b"abc")),
+                Err(std::io::Error::other("client aborted")),
+            ]));
+
+            let response = call(&mut app, request("POST", "/echo", body)).await;
+            set_level(LogLevelFilter::Info);
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    mod palette {
+        use super::*;
+
+        #[test]
+        fn palette_terminal_should_use_color_codes() {
+            let colors = palette(true);
+
+            assert_eq!(colors.red, RED);
+            assert_eq!(colors.reset, RESET);
+        }
+
+        #[test]
+        fn palette_without_terminal_should_be_empty() {
+            let colors = palette(false);
+
+            assert_eq!(colors.red, "");
+            assert_eq!(colors.dim, "");
+            assert_eq!(colors.reset, "");
+        }
+    }
+
+    struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct StallingSink {
+        written: Arc<Mutex<Vec<u8>>>,
+        entered: Option<std::sync::mpsc::SyncSender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl std::io::Write for StallingSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Some(entered) = self.entered.take() {
+                entered.send(()).unwrap();
+                self.release.recv().unwrap();
+            }
+
+            self.written.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    mod line_queue {
+        use super::*;
+
+        #[test]
+        fn line_queue_should_write_lines_in_order() {
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let queue = LineQueue::new(8, SharedSink(written.clone())).unwrap();
+
+            queue.send("one\n".to_string());
+            queue.send("two\n".to_string());
+            queue.flush();
+
+            assert_eq!(&written.lock().unwrap()[..], b"one\ntwo\n");
+            assert_eq!(queue.dropped(), 0);
+        }
+
+        #[test]
+        fn line_queue_full_should_drop_lines_and_count_them() {
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let (entered, entered_receiver) = std::sync::mpsc::sync_channel(1);
+            let (release_sender, release) = std::sync::mpsc::channel();
+            let sink = StallingSink {
+                written: written.clone(),
+                entered: Some(entered),
+                release,
+            };
+            let queue = LineQueue::new(2, sink).unwrap();
+            queue.send("first\n".to_string());
+            entered_receiver.recv().unwrap();
+
+            for i in 0..5 {
+                queue.send(format!("line{i}\n"));
+            }
+
+            assert_eq!(queue.dropped(), 3);
+            release_sender.send(()).unwrap();
+            queue.flush();
+            let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+            assert!(text.starts_with("first\nline0\nline1\n"));
+            assert!(text.contains("3 log lines were dropped"));
+            assert!(!text.contains("line2"));
         }
     }
 

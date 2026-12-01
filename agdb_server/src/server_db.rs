@@ -965,7 +965,7 @@ impl<P: ServerPlatform> ServerDb<P> {
         })
     }
 
-    pub(crate) async fn is_admin(&self, token: &str) -> ServerResult<bool> {
+    pub(crate) async fn admin_id(&self, token: &str) -> ServerResult<Option<DbId>> {
         self.db.transaction(|t| {
             let (id, expires_at) = t
                 .exec(
@@ -982,12 +982,16 @@ impl<P: ServerPlatform> ServerDb<P> {
                 .ok_or_else(|| token_not_found(token))?;
 
             if expires_at < self.now() {
-                return Ok(false);
+                return Ok(None);
             }
 
+            // WHY: the path is token, edge, user, edge, admin; the first node after the token is the user.
             Ok(t.exec(QueryBuilder::search().from(id).to(ADMIN).query())?
-                .result
-                != 0)
+                .elements
+                .iter()
+                .skip(1)
+                .find(|e| e.id.0 > 0)
+                .map(|e| e.id))
         })
     }
 

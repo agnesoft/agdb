@@ -303,7 +303,7 @@ pub(crate) fn now_secs(clock: &impl Clock) -> u64 {
         .as_secs()
 }
 
-pub(crate) fn timestamp(now: SystemTime) -> String {
+pub(crate) fn write_timestamp(out: &mut String, now: SystemTime) {
     let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 
     TIMESTAMP_CACHE.with(|cache| {
@@ -313,7 +313,7 @@ pub(crate) fn timestamp(now: SystemTime) -> String {
             cache.1 = format_unix_timestamp(secs);
         }
 
-        cache.1.clone()
+        out.push_str(&cache.1);
     })
 }
 
@@ -1403,19 +1403,26 @@ mod tests {
         }
     }
 
-    mod timestamp {
+    mod write_timestamp {
         use super::*;
 
         #[test]
-        fn timestamp_should_be_utc_iso_8601() {
-            let ts = timestamp(UNIX_EPOCH + std::time::Duration::from_secs(86_400 + 3_661));
+        fn write_timestamp_should_be_utc_iso_8601() {
+            let mut ts = String::new();
+
+            write_timestamp(
+                &mut ts,
+                UNIX_EPOCH + std::time::Duration::from_secs(86_400 + 3_661),
+            );
 
             assert_eq!(ts, "1970-01-02T01:01:01Z");
         }
 
         #[test]
-        fn timestamp_before_the_epoch_should_be_epoch() {
-            let ts = timestamp(UNIX_EPOCH - std::time::Duration::from_secs(1));
+        fn write_timestamp_before_the_epoch_should_be_epoch() {
+            let mut ts = String::new();
+
+            write_timestamp(&mut ts, UNIX_EPOCH - std::time::Duration::from_secs(1));
 
             assert_eq!(ts, "1970-01-01T00:00:00Z");
         }

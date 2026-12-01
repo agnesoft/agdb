@@ -120,7 +120,15 @@ test.describe("Notification System", () => {
     );
     await ui.element(testIds.NOTIFICATION_ITEM).isVisible();
 
-    // Trigger second error
+    // Trigger a different second error (the same one again is not repeated)
+    await page.unroute(DB_LIST_API);
+    await page.route(DB_LIST_API, async (route) => {
+      route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Second Error" }),
+      });
+    });
     await withResponse(page, DB_LIST_API, () =>
       ui.click(testIds.REFRESH_BUTTON),
     );

@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { clearRouter, createRouter, getRouter } from "./router";
+import {
+  clearRouter,
+  createRouter,
+  getRouter,
+  setOnAdminDenied,
+} from "./router";
 import { createWebHistory, type Router } from "vue-router";
+import { rememberRedirect, takeRedirect } from "./loginRedirect";
 
 const { isLoggedInMock, logoutMock, admin, fetchUserStatus } = vi.hoisted(
   () => {
@@ -84,6 +90,25 @@ describe("router", () => {
 
     expect(router.currentRoute.value.name).toBe("login");
   });
+  it("keeps the ended session's user with the page it was going to", async () => {
+    sessionStorage.clear();
+    isLoggedInMock.value = true;
+    // The status call finds the session ended: its handler remembers the
+    // page for that user and logs out.
+    fetchUserStatus.mockImplementationOnce(async () => {
+      rememberRedirect("/admin", "alice");
+      isLoggedInMock.value = false;
+      throw new Error("401");
+    });
+
+    await router.push("/db");
+
+    expect(router.currentRoute.value.name).toBe("login");
+    expect(takeRedirect("bob")).toBeUndefined();
+    rememberRedirect("/db", "alice");
+    expect(takeRedirect("alice")).toBe("/db");
+    isLoggedInMock.value = true;
+  });
   it("navigates to home if logged in", async () => {
     isLoggedInMock.value = true;
 
@@ -119,6 +144,19 @@ describe("router", () => {
     await router.push("/admin");
 
     expect(router.currentRoute.value.name).toBe("home");
+  });
+  it("tells why an admin page was not opened", async () => {
+    const denied = vi.fn();
+    setOnAdminDenied(denied);
+    admin.value = false;
+    await router.push("/admin");
+    expect(denied).toHaveBeenLastCalledWith("not-admin");
+
+    await router.push("/");
+    fetchUserStatus.mockRejectedValueOnce(new Error("offline"));
+    await router.push("/admin/db");
+    expect(denied).toHaveBeenLastCalledWith("unchecked");
+    setOnAdminDenied(undefined);
   });
   it("loads the admin page if user is admin", async () => {
     admin.value = true;

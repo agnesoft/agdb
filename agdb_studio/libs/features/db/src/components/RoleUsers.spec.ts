@@ -75,6 +75,9 @@ describe("RoleUsers", () => {
     const names = wrapper.findAll(".username");
     expect(names[0]!.classes()).not.toContain("clickable");
     expect(names[1]!.classes()).toContain("clickable");
+    // Editable names are buttons, reachable with the keyboard.
+    expect(names[0]!.element.tagName).toBe("SPAN");
+    expect(names[1]!.element.tagName).toBe("BUTTON");
     await names[0]!.trigger("click");
     expect(wrapper.emitted("edit")).toBeUndefined();
     await names[1]!.trigger("click");

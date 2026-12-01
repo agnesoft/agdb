@@ -5,6 +5,22 @@
     <link rel="icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agdb Studio</title>
+    <script>
+      // Sets the theme before the page paints, so it does not flash light
+      // first. Keep in sync with theme.ts.
+      (function () {
+        var stored = null;
+        try {
+          stored = localStorage.getItem("studio_theme");
+        } catch (e) {}
+        var dark =
+          stored === "dark" ||
+          (stored !== "light" &&
+            !!window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

@@ -1,5 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@400;600;700&display=swap");
-
 :root {
   --white: #ffffff;
   --white-soft: #f8f8f8;
@@ -25,10 +23,10 @@
   --divider-dark-2: rgba(84, 84, 84, 0.48);
 
   --text-light-1: var(--indigo);
-  --text-light-2: rgba(60, 60, 60, 0.66);
+  --text-light-2: rgba(60, 60, 60, 0.8);
   --text-dark-1: var(--white);
   --text-dark-2: rgba(235, 235, 235, 0.64);
-  --text-dark-3: rgba(235, 235, 235, 0.4);
+  --text-dark-3: rgba(235, 235, 235, 0.55);
 
   --base-font: "Red Hat Display", sans-serif;
 
@@ -36,6 +34,8 @@
   --orange-2: #ffa02c;
   --orange-light: #ffc835;
   --orange-dark: #dd8300;
+  /* Orange dark enough for text on light backgrounds (5.5:1 on white). */
+  --orange-text: #9a5800;
   --red: #af2836;
   --red-2: #dc3545;
   --red-light: #ff3333;
@@ -49,10 +49,12 @@
   --blue-light: #4fcbff;
   --blue-dark: #0460bf;
 
-  --z-index-modal: 1000;
-  --z-index-notification: 10;
-  --z-index-notification-new: 1100;
+  /* Lowest to highest: the notification panel opens above dropdowns, a
+     modal covers both, and new toasts stay readable above a modal. */
   --z-index-dropdown: 400;
+  --z-index-notification: 500;
+  --z-index-modal: 1000;
+  --z-index-notification-new: 1100;
   /* Popovers stay above a maximised dashboard widget (at the dropdown level). */
   --z-index-popover: 401;
   /* A context menu opens above an open popover. */
@@ -62,7 +64,7 @@
 
   --crown-color: #d4af37;
 
-  --link-color: var(--orange-2);
+  --link-color: var(--orange-text);
 
   --graph-node-color: var(--orange-light);
   --graph-node-color-accent: var(--orange-dark);
@@ -71,6 +73,7 @@
 }
 
 :root {
+  color-scheme: light;
   --color-background: var(--white);
   --color-background-soft: var(--white-soft);
   --color-background-mute: var(--white-mute);
@@ -96,6 +99,14 @@
 
   --info-color: var(--blue);
   --info-color-2: var(--blue-dark);
+
+  /* Keyboard focus ring and raised surfaces (menus, popovers, dialogs). */
+  --focus-color: var(--blue-2);
+  --shadow-color: rgb(0 0 0 / 20%);
+  /* Behind a modal dialog. */
+  --overlay-color: rgb(0 0 0 / 50%);
+  /* For dialogs that edit what is behind them, which stays readable. */
+  --overlay-color-soft: rgb(0 0 0 / 20%);
 
   --scrollbar-background: var(--divider-light-2);
   --scrollbar-thumb: var(--color-text-muted);
@@ -163,9 +174,14 @@
   --graph-uncolored-color: var(--gray-5);
 }
 
-/* Printouts keep the light colours (see print.css). */
-@media screen and (prefers-color-scheme: dark) {
-  :root:not(.print-theme) {
+/*
+ * Dark colours when `data-theme="dark"` is on the document: the user's choice
+ * or, by default, the system's (see the script in index.html and theme.ts).
+ * Printouts keep the light colours (see print.css).
+ */
+@media screen {
+  :root[data-theme="dark"]:not(.print-theme) {
+    color-scheme: dark;
     --color-background: var(--black);
     --color-background-soft: var(--black-soft);
     --color-background-mute: var(--black-mute);
@@ -189,6 +205,14 @@
     --scrollbar-border-color: var(--divider-dark-2);
 
     --error-color: var(--red-light);
+    --success-color: var(--green-light);
+    --warning-color: var(--orange-light);
+    --link-color: var(--orange-2);
+
+    --focus-color: var(--blue-light);
+    --shadow-color: rgb(0 0 0 / 50%);
+    --overlay-color: rgb(0 0 0 / 65%);
+    --overlay-color-soft: rgb(0 0 0 / 35%);
 
     --graph-edge-color: var(--gray-4);
     --graph-edge-color-accent: var(--orange-light);
@@ -240,7 +264,46 @@
 *::after {
   box-sizing: border-box;
   margin: 0;
-  font-weight: normal;
+}
+
+/* Bold text keeps its meaning (strong, table headers); headings are semibold. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 600;
+}
+
+/* Keyboard focus is always visible; mouse clicks don't show the ring. */
+:focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+/* Fields sit close to their labels: the ring is drawn inside the border. */
+input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"]
+  ):focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[contenteditable="true"]:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Motion is reduced to a cut for users who ask for it. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 button,
@@ -264,4 +327,43 @@ body {
   transition:
     color 0.4s ease,
     background-color 0.4s ease;
+}
+
+/*
+ * An inline message, styled like the notifications: a rounded box with a
+ * border in the message colour. The <strong> lead-in takes that colour.
+ */
+.callout {
+  --callout-color: var(--info-color-2);
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--callout-color);
+  border-radius: 0.5rem;
+  background-color: var(--color-background-soft);
+  color: var(--color-text);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.callout strong {
+  color: var(--callout-color);
+  font-weight: 600;
+}
+.callout-warning {
+  --callout-color: var(--warning-color-2);
+}
+.callout-error {
+  --callout-color: var(--error-color-2);
+}
+
+/* Read by screen readers, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }

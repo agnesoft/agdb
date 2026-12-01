@@ -41,6 +41,8 @@ export const useDbDetails = (dbParams: Ref<DbDetailsParams>) => {
     }
     openModal({
       header: "Remove user",
+      danger: true,
+      confirmText: "Remove user",
       content: [
         {
           paragraph: [
@@ -73,25 +75,37 @@ export const useDbDetails = (dbParams: Ref<DbDetailsParams>) => {
     if (!canEditUsers.value) {
       return;
     }
+    // Editing an existing user changes the role only: the name stays fixed.
+    const editing = !!username;
     openModal({
-      header: "Add user",
+      header: editing ? "Change role" : "Add user",
       content: [
         {
-          paragraph: [
-            { text: "Add/change user role in the database " },
-            { text: dbName.value, className: EMPHASIZED_CLASSNAME },
-          ],
+          paragraph: editing
+            ? [
+                { text: "Change the role of " },
+                { text: username, className: EMPHASIZED_CLASSNAME },
+                { text: " in the database " },
+                { text: dbName.value, className: EMPHASIZED_CLASSNAME },
+              ]
+            : [
+                { text: "Add a user to the database " },
+                { text: dbName.value, className: EMPHASIZED_CLASSNAME },
+              ],
         },
-        {
-          input: {
-            key: "username",
-            label: "Username",
-            type: "text",
-            autofocus: true,
-            required: true,
-            value: username,
-          },
-        },
+        ...(editing
+          ? []
+          : [
+              {
+                input: {
+                  key: "username",
+                  label: "Username",
+                  type: "text" as const,
+                  autofocus: true,
+                  required: true,
+                },
+              },
+            ]),
         {
           input: {
             key: "role",
@@ -108,16 +122,15 @@ export const useDbDetails = (dbParams: Ref<DbDetailsParams>) => {
         },
       ],
       onConfirm: () => {
-        const username = getInputValue<string>(
-          KEY_MODAL,
-          "username",
-        )?.toString();
+        const name = editing
+          ? username
+          : getInputValue<string>(KEY_MODAL, "username")?.toString();
         const db_role = getInputValue<string>(KEY_MODAL, "role")?.toString();
 
-        if (username?.length && db_role && isDbRoleType(db_role)) {
+        if (name?.length && db_role && isDbRoleType(db_role)) {
           return addUser({
             ...dbParams.value,
-            username,
+            username: name,
             db_role,
           }).then(() => {
             fetchDbUsers(dbParams.value);

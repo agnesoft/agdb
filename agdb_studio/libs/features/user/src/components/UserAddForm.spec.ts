@@ -29,8 +29,8 @@ describe("UserAddForm", () => {
     addUser.mockResolvedValueOnce(true);
     expect(addUser).not.toHaveBeenCalled();
     const wrapper = mount(UserAddForm);
-    await wrapper.find("input#username").setValue("test_user");
-    await wrapper.find("input#password").setValue("test_password");
+    await wrapper.find("input#user-add-username").setValue("test_user");
+    await wrapper.find("input#user-add-password").setValue("test_password");
     await wrapper.find("form").trigger("submit");
     await wrapper.vm.$nextTick();
     expect(addUser).toHaveBeenCalledOnce();
@@ -40,8 +40,8 @@ describe("UserAddForm", () => {
     addUser.mockResolvedValueOnce(true);
     expect(addUser).not.toHaveBeenCalled();
     const wrapper = mount(UserAddForm);
-    await wrapper.find("input#username").setValue("test_user");
-    await wrapper.find("input#password").setValue("test_password");
+    await wrapper.find("input#user-add-username").setValue("test_user");
+    await wrapper.find("input#user-add-password").setValue("test_password");
     await wrapper.find("form").trigger("submit");
     await wrapper.vm.$nextTick();
     expect(addUser).toHaveBeenCalledOnce();
@@ -57,8 +57,8 @@ describe("UserAddForm", () => {
   it("should handle addUser failure", async () => {
     addUser.mockRejectedValueOnce(new Error("fail"));
     const wrapper = mount(UserAddForm);
-    await wrapper.find("input#username").setValue("test_user");
-    await wrapper.find("input#password").setValue("test_password");
+    await wrapper.find("input#user-add-username").setValue("test_user");
+    await wrapper.find("input#user-add-password").setValue("test_password");
     await wrapper.find("form").trigger("submit");
     await wrapper.vm.$nextTick();
     expect(addUser).toHaveBeenCalledOnce();

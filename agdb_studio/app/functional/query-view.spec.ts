@@ -76,7 +76,7 @@ const QUERY_PAGE = "/studio/query/admin/users";
 const rows = (page: Page) => page.getByTestId(testIds.QUERY_ROW);
 
 const stepInput = (page: Page, row: number) =>
-  rows(page).nth(row).getByRole("textbox", { name: "Query input" });
+  rows(page).nth(row).getByRole("combobox", { name: "Next query step" });
 
 /** Types each step into the row's input and confirms it with Enter. */
 const addSteps = async (page: Page, row: number, steps: string[]) => {
@@ -233,6 +233,60 @@ test.describe("Query builder", () => {
     ]);
   });
 
+  test("builds, edits and runs a query with the keyboard only", async ({
+    page,
+  }) => {
+    await stepInput(page, 0).focus();
+    await page.keyboard.type("select");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("node_c");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => rowQueries(page)).toEqual(["select.node_count"]);
+
+    // Backspace in the empty input removes the previous step.
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => rowQueries(page)).toEqual(["select"]);
+    await page.keyboard.type("indexes");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => rowQueries(page)).toEqual(["select.indexes"]);
+
+    // A step label can be focused and removed with Delete.
+    await page.getByRole("button", { name: "Step indexes" }).focus();
+    await page.keyboard.press("Delete");
+    await expect.poll(() => rowQueries(page)).toEqual(["select"]);
+    await expect(stepInput(page, 0)).toBeFocused();
+    await page.keyboard.type("node_count");
+    await page.keyboard.press("Enter");
+
+    const request = page.waitForRequest(DB_EXEC_API);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    expect((await request).postDataJSON()).toEqual([{ SelectNodeCount: {} }]);
+  });
+
+  test("undoes and redoes builder changes", async ({ page }) => {
+    await addSteps(page, 0, ["select", "node_count"]);
+    await addQueryButton(page).click();
+    await expect(rows(page)).toHaveCount(2);
+
+    // Ctrl+Z from the empty step input is the builder's undo.
+    await stepInput(page, 1).focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(rows(page)).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(rows(page)).toHaveCount(2);
+
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(rows(page)).toHaveCount(1);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect
+      .poll(() => rowQueries(page))
+      .not.toEqual(["select.node_count"]);
+    await page.getByRole("button", { name: "Redo", exact: true }).click();
+    await expect.poll(() => rowQueries(page)).toEqual(["select.node_count"]);
+  });
+
   test("hides and shows queries per tab", async ({ page }) => {
     await addSteps(page, 0, ["select", "node_count"]);
     await addQueryButton(page).click();
@@ -335,7 +389,7 @@ const mockMutations = async (page: Page) => {
 };
 
 const runQuery = (page: Page) =>
-  page.getByRole("button", { name: "Run query" }).click();
+  page.getByRole("button", { name: /^Run (query|mutation)$/ }).click();
 
 test.describe("Query results", () => {
   test.beforeEach(async ({ page }) => {
@@ -387,6 +441,34 @@ test.describe("Query results", () => {
     await expect(page.getByTestId(testIds.RESULTS_JSON)).toContainText(
       '"alice"',
     );
+  });
+
+  test("pages a big table and says when the graph leaves nodes out", async ({
+    page,
+  }) => {
+    const nodes = Array.from({ length: 2050 }, (_, i) => ({
+      id: i + 1,
+      from: 0,
+      to: 0,
+      values: [],
+    }));
+    await mockQueries(page, [{ result: nodes.length, elements: nodes }]);
+    await gotoAndWaitForLoad(page, QUERY_PAGE);
+    await addSteps(page, 0, ["search", "elements"]);
+    await runQuery(page);
+
+    await expect(page.getByTestId("graph-capped")).toContainText(
+      "first 2,000 of 2,050 nodes",
+    );
+
+    await page.getByTestId(testIds.VIEW_TABLE).click();
+    const tableRows = page.getByTestId(testIds.RESULTS_TABLE_ROW);
+    await expect(tableRows).toHaveCount(100);
+    const pager = page.getByRole("navigation", { name: "Result pages" });
+    await expect(pager).toContainText("Rows 1–100 of 2,050");
+    await pager.getByRole("button", { name: "Next" }).click();
+    await expect(pager).toContainText("Rows 101–200 of 2,050");
+    await expect(tableRows.first()).toContainText("101");
   });
 
   test("views and edits an element's values from the table", async ({
@@ -708,7 +790,10 @@ test.describe("Query link", () => {
     ]);
 
     // Confirmed once: later runs do not ask again.
-    await expect(page.getByRole("button", { name: "Run query" })).toBeEnabled();
+    await expect(modal).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Run mutation" }),
+    ).toBeEnabled();
     const again = page.waitForRequest(DB_EXEC_MUT_API);
     await runQuery(page);
     await again;

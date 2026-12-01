@@ -69,8 +69,8 @@ test.describe("Admin User Management", () => {
     await mockAdminUserListApi(page);
 
     // Fill in the add user form
-    await page.locator("#username").fill("newuser");
-    await page.locator("#password").fill("newpassword");
+    await page.locator("#user-add-username").fill("newuser");
+    await page.locator("#user-add-password").fill("newpassword");
     await page.locator('button[type="submit"]').click();
   });
 
@@ -102,7 +102,8 @@ test.describe("Admin User Management", () => {
     await expect(modal.locator(".modal-header h3")).toContainText(
       "Change password",
     );
-    const passwordInput = modal.locator('input[type="text"]');
+    // A password field: the new password is not shown as it is typed.
+    const passwordInput = modal.locator('input[type="password"]');
     await expect(passwordInput).toBeVisible();
 
     await passwordInput.fill("newpassword123");

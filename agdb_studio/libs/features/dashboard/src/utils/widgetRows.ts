@@ -126,6 +126,10 @@ const stableJson = (value: unknown): string | undefined =>
       : item,
   );
 
+/** The two widgets save the same (key order aside). */
+export const sameWidget = (a: Widget, b: Widget): boolean =>
+  stableJson(a) === stableJson(b);
+
 /** Colours worth keeping: unset when nothing is coloured. */
 const coloring = (colors: ColorConfig | undefined) =>
   colors && hasColoring(colors) ? colors : undefined;

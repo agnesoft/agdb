@@ -119,4 +119,154 @@ describe("AgdbMenu", () => {
 
     expect(wrapper.find(".sub-menu").classes()).toContain("sub-menu-left");
   });
+  it("keeps a surrounding dropdown open when a submenu parent is clicked", async () => {
+    const outer = vi.fn();
+    const wrapper = mount(
+      {
+        components: { AgdbMenu },
+        setup: () => ({ actions: submenuActions, outer }),
+        template: `<div @click="outer"><AgdbMenu :actions="actions" /></div>`,
+      },
+      { attachTo: document.body },
+    );
+
+    await wrapper.find(".menu-item[data-key='convert']").trigger("click");
+    expect(outer).not.toHaveBeenCalled();
+    expect(wrapper.find(".sub-menu").exists()).toBe(true);
+
+    await wrapper.find(".sub-menu .menu-item").trigger("click");
+    expect(outer).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  describe("keyboard", () => {
+    const run = vi.fn();
+    const actions = [
+      { key: "one", label: "One", action: run },
+      {
+        key: "more",
+        label: "More",
+        actions: [
+          { key: "a", label: "A", action: run },
+          { key: "b", label: "B", action: run },
+        ],
+      },
+      { key: "three", label: "Three", action: run },
+    ];
+    const mountMenu = () =>
+      mount(AgdbMenu, {
+        props: { actions, label: "Row actions" },
+        attachTo: document.body,
+      });
+    const items = (wrapper: ReturnType<typeof mountMenu>) =>
+      wrapper.findAll(":scope > li > [role=menuitem]");
+    const press = (key: string) =>
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    const focused = () => document.activeElement?.textContent?.trim();
+
+    it("uses menu roles", () => {
+      const wrapper = mountMenu();
+      expect(wrapper.attributes("role")).toBe("menu");
+      expect(wrapper.attributes("aria-label")).toBe("Row actions");
+      expect(wrapper.find("li").attributes("role")).toBe("none");
+      const more = items(wrapper)[1]!;
+      expect(more.attributes("aria-haspopup")).toBe("menu");
+      expect(more.attributes("aria-expanded")).toBe("false");
+      expect(items(wrapper)[0]!.attributes("aria-haspopup")).toBeUndefined();
+      wrapper.unmount();
+    });
+
+    it("moves between items and wraps around", async () => {
+      const wrapper = mountMenu();
+      (items(wrapper)[0]!.element as HTMLElement).focus();
+      press("ArrowDown");
+      expect(focused()).toBe("More");
+      press("End");
+      expect(focused()).toBe("Three");
+      press("ArrowDown");
+      expect(focused()).toBe("One");
+      press("ArrowUp");
+      expect(focused()).toBe("Three");
+      press("Home");
+      expect(focused()).toBe("One");
+      // Other keys are left alone.
+      const event = new KeyboardEvent("keydown", {
+        key: "x",
+        cancelable: true,
+      });
+      document.activeElement!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      wrapper.unmount();
+    });
+
+    it("chooses with Enter or Space", async () => {
+      const wrapper = mountMenu();
+      (items(wrapper)[0]!.element as HTMLElement).focus();
+      press("Enter");
+      press(" ");
+      expect(run).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    });
+
+    it("opens a submenu with ArrowRight or Enter and leaves it with ArrowLeft", async () => {
+      const wrapper = mountMenu();
+      (items(wrapper)[1]!.element as HTMLElement).focus();
+      press("ArrowRight");
+      await flushPromises();
+      expect(focused()).toBe("A");
+      expect(items(wrapper)[1]!.attributes("aria-expanded")).toBe("true");
+
+      // Keys in the submenu stay there.
+      press("ArrowDown");
+      expect(focused()).toBe("B");
+
+      press("ArrowLeft");
+      await flushPromises();
+      expect(focused()).toBe("More");
+      expect(wrapper.find(".sub-menu").exists()).toBe(false);
+
+      press("Enter");
+      await flushPromises();
+      expect(focused()).toBe("A");
+      press(" ");
+      expect(run).toHaveBeenCalledOnce();
+      wrapper.unmount();
+    });
+
+    it("ignores ArrowRight on an item without a submenu", async () => {
+      const wrapper = mountMenu();
+      (items(wrapper)[0]!.element as HTMLElement).focus();
+      press("ArrowRight");
+      await flushPromises();
+      expect(focused()).toBe("One");
+      wrapper.unmount();
+    });
+  });
+
+  it("shows a choice as radio items, the chosen one checked", () => {
+    const wrapper = mount(AgdbMenu, {
+      props: {
+        actions: [
+          { key: "light", label: "Light", checked: true },
+          { key: "dark", label: "Dark", checked: false },
+          { key: "plain", label: "Plain" },
+        ],
+      },
+    });
+    const links = wrapper.findAll("a");
+    expect(links.map((a) => a.attributes("role"))).toEqual([
+      "menuitemradio",
+      "menuitemradio",
+      "menuitem",
+    ]);
+    expect(links.map((a) => a.attributes("aria-checked"))).toEqual([
+      "true",
+      "false",
+      undefined,
+    ]);
+    expect(links[1]?.find(".check-icon").classes()).toContain("unchecked");
+    expect(links[2]?.find(".check-icon").exists()).toBe(false);
+  });
 });

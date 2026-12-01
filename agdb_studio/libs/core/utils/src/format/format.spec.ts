@@ -74,25 +74,25 @@ describe("formatBytes", () => {
   });
 
   it("formats kilobytes", () => {
-    expect(formatBytes(1024)).toBe("1.0 KB");
-    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(1024)).toBe("1.0 KiB");
+    expect(formatBytes(1536)).toBe("1.5 KiB");
   });
 
   it("formats megabytes", () => {
-    expect(formatBytes(1048576)).toBe("1.0 MB");
-    expect(formatBytes(268435456)).toBe("256.0 MB");
+    expect(formatBytes(1048576)).toBe("1.0 MiB");
+    expect(formatBytes(268435456)).toBe("256.0 MiB");
   });
 
   it("formats gigabytes", () => {
-    expect(formatBytes(1073741824)).toBe("1.0 GB");
+    expect(formatBytes(1073741824)).toBe("1.0 GiB");
   });
 
   it("formats terabytes", () => {
-    expect(formatBytes(1099511627776)).toBe("1.0 TB");
+    expect(formatBytes(1099511627776)).toBe("1.0 TiB");
   });
 
-  it("clamps to TB for petabyte-scale values", () => {
-    expect(formatBytes(1125899906842624)).toBe("1024.0 TB");
+  it("clamps to TiB for petabyte-scale values", () => {
+    expect(formatBytes(1125899906842624)).toBe("1024.0 TiB");
   });
 
   it("returns 0 B for negative input", () => {

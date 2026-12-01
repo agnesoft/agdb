@@ -7,6 +7,8 @@ import useModal from "@agdb-studio/common/src/composables/modal/modal";
 import type { Content } from "@agdb-studio/common/src/composables/content/types";
 import { EMPHASIZED_CLASSNAME } from "@agdb-studio/common/src/composables/content/utils";
 import { formatSteps } from "../utils/queryRowClipboard";
+import { errorMessage } from "@agdb-studio/api/src/apiError";
+import { addNotification } from "@agdb-studio/notification/src/composables/notificationStore";
 
 /** Queries in the confirmation are code: monospace, and long values wrap. */
 const CODE_STYLE = { "font-family": "monospace", "word-break": "break-all" };
@@ -21,9 +23,11 @@ export const useQueryExecution = (
   const route = useMinimalRoute();
   const { openModal } = useModal();
 
-  const runLabel = computed(() =>
-    isRunning.value ? "Stop query" : "Run query",
-  );
+  // Named by what it does, not only by the tab colour.
+  const runLabel = computed(() => {
+    if (isRunning.value) return "Stop query";
+    return tab?.value === "exec_mut" ? "Run mutation" : "Run query";
+  });
 
   // Empty rows are ignored so a freshly added row doesn't block running.
   const activeRows = computed(() =>
@@ -43,6 +47,15 @@ export const useQueryExecution = (
 
     if (isRunning.value) {
       queryStore.stopQuery(queryId.value);
+      if (runningTab === "exec_mut") {
+        // The request was already sent: the server applies it regardless.
+        addNotification({
+          type: "warning",
+          title: "Stopped waiting for the query",
+          message:
+            "The changes were already sent and may still be applied. Re-run a read query to check.",
+        });
+      }
       return;
     }
 
@@ -90,6 +103,8 @@ export const useQueryExecution = (
     }));
     openModal({
       header: "Run queries from a link?",
+      danger: true,
+      confirmText: "Run mutation",
       content: [
         {
           paragraph: [
@@ -109,20 +124,28 @@ export const useQueryExecution = (
     });
   };
 
+  /** The tab of the run in progress, so stopping it can tell what was sent. */
+  let runningTab: TAB | undefined;
+
   const execute = async (id: string, run: RunSnapshot): Promise<void> => {
     const { tab: runTab, rows, rowIds } = run;
-    try {
-      await queryStore.runQuery(id, async () => {
+    runningTab = runTab;
+    await queryStore.runQuery(id, async (isCurrent) => {
+      try {
         // All rows are sent in one request, so the server runs them as a single transaction.
         const queries = rows.map((steps) => buildQueryFromSteps(steps));
         const stepTypes = rows.flatMap((steps) =>
           steps.map((step) => step.type),
         );
+        // Quiet: the error is shown with the results, not as a toast too.
         const results = await executeDbQueries(
           queries,
           runTab === "exec_mut",
           route,
+          { quiet: true },
         );
+        // A stopped run's results arrive too late to be shown.
+        if (!isCurrent()) return;
         if (results && runTab) {
           queryStore.setQueryResults(id, runTab, results, {
             queries,
@@ -130,12 +153,10 @@ export const useQueryExecution = (
             rowIds,
           });
         }
-      });
-    } catch (error) {
-      // Auth errors (401) are handled by API interceptors.
-      // Log other failures so they are visible during development.
-      console.error("[query] execution failed:", error);
-    }
+      } catch (error) {
+        if (isCurrent()) queryStore.setQueryError(id, errorMessage(error));
+      }
+    });
   };
 
   return {

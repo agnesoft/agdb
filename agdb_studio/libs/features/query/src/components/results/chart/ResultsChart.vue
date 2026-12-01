@@ -529,7 +529,7 @@ defineExpose({ exportTable });
   border: 1px solid var(--color-border);
   border-radius: 0.375rem;
   background: var(--color-background);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 15%);
+  box-shadow: 0 4px 12px var(--shadow-color);
   > :deep(*) {
     flex-shrink: 0;
     min-width: 0;
@@ -566,14 +566,6 @@ defineExpose({ exportTable });
   margin: 0;
   color: var(--color-text-muted);
   font-size: 0.75rem;
-}
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 /* Printed from the browser (Ctrl+P), the chart keeps its screen size:
    it shrinks to fit the page instead of being cut off. */

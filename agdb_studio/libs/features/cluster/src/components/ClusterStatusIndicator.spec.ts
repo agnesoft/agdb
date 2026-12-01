@@ -76,6 +76,10 @@ describe("ClusterStatusIndicator", () => {
     const indicator = wrapper.find(".status-indicator");
     expect(indicator.exists()).toBe(true);
     expect(indicator.classes()).toContain("green");
+    // Healthy is read out, but only problems are shown as text.
+    const text = wrapper.find("[data-testid=cluster-status-text]");
+    expect(text.text()).toBe("Cluster healthy");
+    expect(text.classes()).toContain("visually-hidden");
   });
 
   it("should render status indicator with correct color for amber status", () => {
@@ -108,6 +112,9 @@ describe("ClusterStatusIndicator", () => {
 
     const indicator = wrapper.find(".status-indicator");
     expect(indicator.classes()).toContain("red");
+    const text = wrapper.find("[data-testid=cluster-status-text]");
+    expect(text.text()).toBe("Cluster unhealthy");
+    expect(text.classes()).not.toContain("visually-hidden");
   });
 
   it("should show details on mouse enter and fetch status", async () => {
@@ -166,13 +173,47 @@ describe("ClusterStatusIndicator", () => {
 
     expect(wrapper.find(".status-details").exists()).toBe(false);
 
-    await wrapper.trigger("click");
+    const toggle = wrapper.find(".cluster-toggle");
+    await toggle.trigger("click");
     await nextTick();
     expect(wrapper.find(".status-details").exists()).toBe(true);
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    expect(toggle.attributes("aria-controls")).toBe(
+      wrapper.find(".status-details-wrapper").attributes("id"),
+    );
 
-    await wrapper.trigger("click");
+    await toggle.trigger("click");
     await nextTick();
     expect(wrapper.find(".status-details").exists()).toBe(false);
+  });
+
+  it("keeps details opened by hovering open when clicked, and closes them with Escape", async () => {
+    mockServers.value = [clusterStatus("server1:8080", true, true)];
+    const wrapper = mount(ClusterStatusIndicator, {
+      attachTo: document.body,
+      global: {
+        stubs: {
+          CrownIcon: CrownIconStub,
+          FadeTransition: { template: "<div><slot /></div>" },
+        },
+      },
+    });
+    await wrapper.trigger("mouseenter");
+    await wrapper.trigger("mouseenter");
+    expect(mockFetchStatus).toHaveBeenCalledOnce();
+    await wrapper.find(".cluster-toggle").trigger("click");
+    await wrapper.trigger("mouseleave");
+    expect(wrapper.find(".status-details").exists()).toBe(true);
+
+    await wrapper.trigger("keydown", { key: "Escape" });
+    expect(wrapper.find(".status-details").exists()).toBe(false);
+    expect(document.activeElement).toBe(
+      wrapper.find(".cluster-toggle").element,
+    );
+    // Closed already: Escape does nothing more.
+    await wrapper.trigger("keydown", { key: "Escape" });
+    expect(wrapper.find(".status-details").exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("should display loading state", async () => {

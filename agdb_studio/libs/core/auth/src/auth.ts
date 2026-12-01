@@ -33,7 +33,8 @@ export const refreshToken = (): void => {
   }
 
   if (!isLoggedIn.value && prevLogin) {
-    notifyUnauthorized();
+    // Another tab logged out.
+    notifyUnauthorized("logout");
   }
 };
 refreshToken();
@@ -112,7 +113,7 @@ const logoutSession = async (
 
   if (endsCurrentSession) {
     accessToken.value = undefined;
-    notifyUnauthorized();
+    notifyUnauthorized("logout");
   }
 
   await logoutCall(cluster, session)?.catch((error) => {
@@ -133,7 +134,7 @@ const logout = async (
   }
   accessToken.value = undefined;
   if (serverLogout) {
-    notifyUnauthorized();
+    notifyUnauthorized("logout");
     await logoutCall(cluster)?.catch((error) => {
       console.error("Logout failed:", error);
     });

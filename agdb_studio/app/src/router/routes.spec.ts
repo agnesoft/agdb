@@ -3,7 +3,6 @@ import { createRoutes } from "@/router/routes";
 import type { RouteRecordRaw } from "vue-router";
 
 vi.mock("@/views/LoginView.vue", () => ({ default: vi.fn() }));
-vi.mock("@/views/HomeView.vue", () => ({ default: vi.fn() }));
 vi.mock("@/views/DbView.vue", () => ({ default: vi.fn() }));
 vi.mock("@/views/NotFoundView.vue", () => ({ default: vi.fn() }));
 vi.mock("@/views/admin/AdminView.vue", () => ({ default: vi.fn() }));

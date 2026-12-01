@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
+import { useNotificationStore } from "@agdb-studio/notification/src/composables/notificationStore";
 import useModal from "@agdb-studio/common/src/composables/modal/modal";
 import ProfileMenu from "./ProfileMenu.vue";
 import { user_change_password } from "@agdb-studio/testing/mocks/apiMock";
@@ -46,7 +47,7 @@ describe("ProfileDropdown", () => {
   it("renders the user actions", () => {
     const wrapper = mount(ProfileMenu);
     expect(wrapper.text()).toContain("Change password");
-    expect(wrapper.text()).toContain("Logout");
+    expect(wrapper.text()).toContain("Log out");
   });
 
   it("should logout on click", async () => {
@@ -84,8 +85,13 @@ describe("ProfileDropdown", () => {
     setInputValue(KEY_MODAL, "confirmNewPassword", "testtest");
 
     handleConfirm();
-    await wrapper.vm.$nextTick();
+    await flushPromises();
     expect(user_change_password).toHaveBeenCalled();
+    expect(
+      useNotificationStore().notifications.value.some(
+        (n) => n.title === "Password changed",
+      ),
+    ).toBe(true);
   });
 
   it("should check the length of the new password", async () => {

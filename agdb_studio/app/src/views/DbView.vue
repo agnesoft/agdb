@@ -1,35 +1,16 @@
 <script lang="ts" setup>
 import { useDbStore } from "@agdb-studio/db/src/composables/dbStore";
-import { onMounted, ref } from "vue";
+import { onMounted } from "vue";
 import DbAddForm from "@agdb-studio/db/src/components/DbAddForm.vue";
 import DbTable from "@agdb-studio/db/src/components/DbTable.vue";
-import SpinnerIcon from "@agdb-studio/design/src/components/icons/SpinnerIcon.vue";
+import LoadState from "@agdb-studio/common/src/components/load/LoadState.vue";
+import { useLoader } from "@agdb-studio/common/src/composables/loader/loader";
 import { MdRefresh } from "@kalimahapps/vue-icons";
 
 const { fetchDatabases } = useDbStore();
 
-const loading = ref(true);
-
-onMounted(async () => {
-  try {
-    await fetchDatabases();
-  } catch {
-    // API error interceptor handles notification
-  } finally {
-    loading.value = false;
-  }
-});
-
-const refresh = async () => {
-  loading.value = true;
-  try {
-    await fetchDatabases();
-  } catch {
-    // API error interceptor handles notification
-  } finally {
-    loading.value = false;
-  }
-};
+const { loading, loaded, failed, run: refresh } = useLoader(fetchDatabases);
+onMounted(refresh);
 </script>
 
 <template>
@@ -38,16 +19,24 @@ const refresh = async () => {
       <DbAddForm />
       <button
         class="button refresh"
-        title="refresh"
+        title="Refresh"
         aria-label="Refresh databases"
         data-testid="refresh-button"
+        :disabled="loading"
         @click="refresh"
       >
         <MdRefresh />
       </button>
     </div>
-    <SpinnerIcon v-if="loading" />
-    <DbTable v-else />
+    <LoadState
+      :loading="loading"
+      :loaded="loaded"
+      :failed="failed"
+      what="databases"
+      @retry="refresh"
+    >
+      <DbTable />
+    </LoadState>
   </div>
 </template>
 
@@ -59,7 +48,7 @@ const refresh = async () => {
   display: grid;
   justify-content: space-between;
   align-items: center;
-  grid-template-columns: 2rem 1fr 2rem;
+  grid-template-columns: 2rem minmax(0, 1fr) 2rem;
   grid-template-areas: ". form refresh";
   max-width: 1200px;
   margin: 0 auto;

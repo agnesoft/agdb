@@ -206,6 +206,69 @@ describe("queryStore", () => {
     expect(store.getQuery(queryRef.value.id)?.value?.isRunning).toBe(false);
   });
 
+  it("ignores a stopped simulated run when its timer fires", () => {
+    vi.useFakeTimers();
+    const queryRef = store.addQuery(makeQuery());
+
+    store.runQuery(queryRef.value.id);
+    store.stopQuery(queryRef.value.id);
+    vi.advanceTimersByTime(1000);
+
+    expect(queryRef.value.lastRun).toBeUndefined();
+  });
+
+  it("tells a runner when its run was stopped and leaves the state alone", async () => {
+    const queryRef = store.addQuery(makeQuery());
+    let release!: () => void;
+    let current: (() => boolean) | undefined;
+    const done = store.runQuery(queryRef.value.id, (isCurrent) => {
+      current = isCurrent;
+      return new Promise<void>((resolve) => (release = resolve));
+    });
+
+    expect(current?.()).toBe(true);
+    store.stopQuery(queryRef.value.id);
+    expect(current?.()).toBe(false);
+
+    // A new run started before the stopped one finishes keeps running.
+    void store.runQuery(queryRef.value.id, () => new Promise(() => {}));
+    release();
+    await done;
+    expect(queryRef.value.isRunning).toBe(true);
+    expect(queryRef.value.lastRun).toBeUndefined();
+  });
+
+  it("clears the previous error when a run starts", async () => {
+    const queryRef = store.addQuery(makeQuery());
+    store.setQueryError(queryRef.value.id, "boom");
+    expect(queryRef.value.error).toBe("boom");
+
+    await store.runQuery(queryRef.value.id, async () => {});
+    expect(queryRef.value.error).toBeUndefined();
+
+    // Unknown queries are ignored.
+    store.setQueryError("missing", "boom");
+  });
+
+  it("forgets runs of deleted and cleared queries", () => {
+    const queryRef = store.addQuery(makeQuery());
+    let current: (() => boolean) | undefined;
+    void store.runQuery(queryRef.value.id, (isCurrent) => {
+      current = isCurrent;
+      return new Promise(() => {});
+    });
+    store.deleteQuery(queryRef.value.id);
+    expect(current?.()).toBe(false);
+
+    const again = store.addQuery(makeQuery());
+    void store.runQuery(again.value.id, (isCurrent) => {
+      current = isCurrent;
+      return new Promise(() => {});
+    });
+    store.clearQueries();
+    expect(current?.()).toBe(false);
+  });
+
   it("clears all queries", () => {
     const q1 = makeQuery({ id: "q1" });
     const q2 = makeQuery({ id: "q2", name: "Query 2" });
@@ -806,6 +869,22 @@ describe("queryStore", () => {
       expect(() =>
         store.setQueryRows("nope", "exec", [[{ type: "select" }]]),
       ).not.toThrow();
+    });
+  });
+
+  describe("restoreQueryRows", () => {
+    it("puts rows back with their ids and validates them", () => {
+      store.addQuery(makeQuery());
+      store.restoreQueryRows("q1", "exec", [
+        { id: "r1", steps: [makeStep({ id: "a", type: "ids" })] },
+      ]);
+      const rows = store.getQuery("q1")?.value.rows.exec;
+      expect(rows?.map((row) => row.id)).toEqual(["r1"]);
+      expect(rows?.[0]?.steps[0]?.invalid).toBe(true);
+
+      store.restoreQueryRows("q1", "exec", []);
+      expect(store.getQuery("q1")?.value.rows.exec).toHaveLength(1);
+      expect(() => store.restoreQueryRows("nope", "exec", [])).not.toThrow();
     });
   });
 

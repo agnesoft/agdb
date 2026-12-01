@@ -68,6 +68,7 @@ const addQuery = (query: AddQueryParams): Ref<Query> => {
 };
 
 const deleteQuery = (queryId: string) => {
+  runTokens.delete(queryId);
   queries.value.delete(queryId);
 };
 
@@ -274,6 +275,14 @@ const setQueryRows = (queryId: string, tab: TAB, rows: CopiedStep[][]) => {
   validateQuerySteps(queryId, tab);
 };
 
+/** Puts back rows exactly as they were (same ids), e.g. on undo. */
+const restoreQueryRows = (queryId: string, tab: TAB, rows: QueryRow[]) => {
+  const query = getQuery(queryId);
+  if (!query?.value) return;
+  query.value.rows[tab] = rows.length ? rows : [createRow()];
+  validateQuerySteps(queryId, tab);
+};
+
 /** Marks the exec_mut rows as opened from a link (true) or confirmed (false). */
 const setUnconfirmedLinkedMutation = (queryId: string, value: boolean) => {
   const query = getQuery(queryId);
@@ -393,17 +402,31 @@ const setSizeRule = (
   query.value.sizes = sizes.nodes || sizes.edges ? sizes : undefined;
 };
 
+/**
+ * The current run of each query. Stopping or starting another run replaces
+ * it, so a request still in flight can tell its results are no longer wanted.
+ */
+const runTokens = new Map<string, symbol>();
+
+/** Tells a runner whether its run is still the current one (not stopped or replaced). */
+export type IsCurrentRun = () => boolean;
+
 const runQuery = async (
   queryId: string,
-  runner?: () => Promise<void>,
+  runner?: (isCurrent: IsCurrentRun) => Promise<void>,
 ): Promise<void> => {
   const query = getQuery(queryId);
   if (query?.value) {
+    const token = Symbol(queryId);
+    runTokens.set(queryId, token);
+    const isCurrent = () => runTokens.get(queryId) === token;
     query.value.isRunning = true;
+    query.value.error = undefined;
 
     if (!runner) {
       // Simulate query execution when no real runner is provided.
       setTimeout(() => {
+        if (!isCurrent()) return;
         query.value.isRunning = false;
         query.value.lastRun = new Date();
       }, 1000);
@@ -412,19 +435,33 @@ const runQuery = async (
 
     const before = query.value.lastRun;
     try {
-      await runner();
+      await runner(isCurrent);
     } finally {
-      query.value.isRunning = false;
-      // Runs that stored results already set it (see setQueryResults).
-      if (query.value.lastRun === before) query.value.lastRun = new Date();
+      // A stopped or replaced run leaves the state to the run that replaced it.
+      if (isCurrent()) {
+        runTokens.delete(queryId);
+        query.value.isRunning = false;
+        // Runs that stored results already set it (see setQueryResults).
+        if (query.value.lastRun === before) query.value.lastRun = new Date();
+      }
     }
   }
 };
 
+/** Stops waiting for the running query: whatever it returns later is ignored. */
 const stopQuery = (queryId: string) => {
+  runTokens.delete(queryId);
   const query = getQuery(queryId);
   if (query?.value) {
     query.value.isRunning = false;
+  }
+};
+
+/** The error of the last run, shown with the results; `undefined` clears it. */
+const setQueryError = (queryId: string, error: string | undefined) => {
+  const query = getQuery(queryId);
+  if (query?.value) {
+    query.value.error = error;
   }
 };
 
@@ -562,6 +599,7 @@ const clearQueryResults = (queryId: string, tab?: TAB) => {
 };
 
 const clearQueries = () => {
+  runTokens.clear();
   queries.value.clear();
 };
 
@@ -599,11 +637,13 @@ export const useQueryStore = () => {
     deleteQueryStep,
     runQuery,
     stopQuery,
+    setQueryError,
     clearQueries,
     getQuery,
     clearQuerySteps,
     pasteQuerySteps,
     setQueryRows,
+    restoreQueryRows,
     insertQueryRows,
     setUnconfirmedLinkedMutation,
     setView,

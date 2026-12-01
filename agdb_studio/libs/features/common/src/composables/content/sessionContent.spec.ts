@@ -37,7 +37,7 @@ describe("buildSessionContent", () => {
     const sessions = [{ agent: "browser", created: 1000, expires_at: 2000 }];
     const content = buildSessionContent(sessions, onLogout);
     expect(content[0]?.table?.rowActions).toHaveLength(1);
-    expect(content[0]?.table?.rowActions?.[0]?.label).toBe("Logout");
+    expect(content[0]?.table?.rowActions?.[0]?.label).toBe("Log out");
     content[0]?.table?.rowActions?.[0]?.onClick(0);
     expect(onLogout).toHaveBeenCalledWith(0);
   });

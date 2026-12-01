@@ -130,4 +130,38 @@ describe("TableRow", () => {
     await wrapper.find(".agdb-table-row").trigger("click");
     expect(onRowClick).toHaveBeenCalled();
   });
+
+  it("is a focusable row of cells that opens with Enter or Space", async () => {
+    onRowClick.mockClear();
+    const wrapper = mount(AgdbTableRow, {
+      props: {
+        columns: columnsMap,
+        row: { role: "admin", owner: "admin", db: "app3" },
+      },
+      global: {
+        provide: {
+          [INJECT_KEY_COLUMNS]: { value: columnsMap },
+          [INJECT_KEY_TABLE_NAME]: { value: TABLE_NAME },
+        },
+      },
+    });
+    const row = wrapper.find("[role=row]");
+    expect(row.attributes("tabindex")).toBe("0");
+    expect(wrapper.findAll("[role=cell]").length).toBe(columnsMap.size);
+
+    await row.trigger("keydown", { key: "Enter" });
+    await row.trigger("keydown", { key: " " });
+    await row.trigger("keydown", { key: "a" });
+    // Keys on controls inside the row are theirs.
+    await wrapper.find("[role=cell]").trigger("keydown", { key: "Enter" });
+    expect(onRowClick).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not focusable when the table has no row action", () => {
+    const wrapper = mount(AgdbTableRow, {
+      props: { columns: columnsMap, row: { db: "app3" } },
+      global: { provide: { [INJECT_KEY_COLUMNS]: { value: columnsMap } } },
+    });
+    expect(wrapper.find("[role=row]").attributes("tabindex")).toBeUndefined();
+  });
 });

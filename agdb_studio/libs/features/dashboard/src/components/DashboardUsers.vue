@@ -47,29 +47,39 @@ onMounted(async () => {
   }
 });
 
+// Editing an existing user changes the role only: the name stays fixed.
 const addUser = (username?: string, role?: DbUserRole) =>
   openModal({
-    header: "Share dashboard",
+    header: username ? "Change role" : "Share dashboard",
     content: [
       {
         paragraph: [
-          { text: "Add/change user role in the dashboard " },
+          ...(username
+            ? [
+                { text: "Change the role of " },
+                { text: username, className: EMPHASIZED_CLASSNAME },
+                { text: " in the dashboard " },
+              ]
+            : [{ text: "Share the dashboard " }]),
           { text: label.value, className: EMPHASIZED_CLASSNAME },
           {
             text: ". Widgets run their queries with each viewer's own database access.",
           },
         ],
       },
-      {
-        input: {
-          key: "username",
-          label: "Username",
-          type: "text",
-          autofocus: true,
-          required: true,
-          value: username,
-        },
-      },
+      ...(username
+        ? []
+        : [
+            {
+              input: {
+                key: "username",
+                label: "Username",
+                type: "text" as const,
+                autofocus: true,
+                required: true,
+              },
+            },
+          ]),
       {
         input: {
           key: "role",
@@ -86,22 +96,21 @@ const addUser = (username?: string, role?: DbUserRole) =>
       },
     ],
     onConfirm: async () => {
-      const username = String(
-        getInputValue(KEY_MODAL, "username") ?? "",
-      ).trim();
+      const name =
+        username ?? String(getInputValue(KEY_MODAL, "username") ?? "").trim();
       const db_role = String(getInputValue(KEY_MODAL, "role") ?? "");
-      if (!username || !isDbRoleType(db_role)) return false;
+      if (!name || !isDbRoleType(db_role)) return false;
       checkClient(client);
-      const params = { ...key(), username, db_role };
+      const params = { ...key(), username: name, db_role };
       if (adminMode()) await client.value.admin_dashboard_user_add(params);
       else await client.value.dashboard_user_add(params);
       addNotification({
         type: "success",
-        title: "User added/changed",
-        message: `User ${username} can now use the dashboard ${label.value} (${db_role}).`,
+        title: username ? "Role changed" : "Dashboard shared",
+        message: `User ${name} can now use the dashboard ${label.value} (${db_role}).`,
       });
       // A changed own role changes what the list and this panel allow.
-      if (!adminMode() && username === me.value) await store.fetchDashboards();
+      if (!adminMode() && name === me.value) await store.fetchDashboards();
       await fetchUsers();
       return true;
     },
@@ -110,6 +119,8 @@ const addUser = (username?: string, role?: DbUserRole) =>
 const removeUser = (username: string) =>
   openModal({
     header: "Remove user",
+    danger: true,
+    confirmText: "Remove user",
     content: [
       {
         paragraph: [

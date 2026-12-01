@@ -1,9 +1,22 @@
-<script lang="ts" setup></script>
+<script lang="ts" setup>
+import { computed } from "vue";
+import { RouterLink } from "vue-router";
+import { useAdmin } from "@agdb-studio/profile/src/composables/admin";
+
+const { isAdminView } = useAdmin();
+const home = computed(() => (isAdminView.value ? "/admin" : "/"));
+</script>
 
 <template>
   <div class="not-found">
     <h1>404</h1>
     <p>Page not found</p>
+    <p class="hint">
+      The address may be mistyped, or the page was moved.
+      <RouterLink :to="home" data-testid="not-found-home"
+        >Go to the start page</RouterLink
+      >
+    </p>
   </div>
 </template>
 
@@ -24,6 +37,11 @@
   p {
     font-size: 1.5rem;
     margin: 1rem;
+  }
+  .hint {
+    font-size: 1rem;
+    margin: 0;
+    text-align: center;
   }
 }
 </style>

@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, ref } from "vue";
+import { computed, ref, useId } from "vue";
 import { useClusterStatus } from "../composables/clusterStatus";
 import {
   PhFillArrowClockwise,
@@ -26,22 +26,40 @@ const {
   switchToServer,
 } = useClusterStatus();
 
+const detailsId = useId();
+const toggleElement = ref<HTMLButtonElement>();
 const showDetails = ref(false);
+// Opened by a click or key: stays open when the pointer leaves.
+const pinned = ref(false);
 
 const handleClick = async () => {
+  // Already open from hovering: the click keeps it open.
+  if (showDetails.value && !pinned.value) {
+    pinned.value = true;
+    return;
+  }
   showDetails.value = !showDetails.value;
+  pinned.value = showDetails.value;
   if (showDetails.value) {
     await fetchStatus();
   }
 };
 
 const handleMouseEnter = () => {
+  if (showDetails.value) return;
   showDetails.value = true;
   fetchStatus();
 };
 
 const handleMouseLeave = () => {
+  if (!pinned.value) showDetails.value = false;
+};
+
+const closeDetails = () => {
+  if (!showDetails.value) return;
   showDetails.value = false;
+  pinned.value = false;
+  toggleElement.value?.focus();
 };
 
 const handleServerClick = async (server: ClusterStatus) => {
@@ -110,40 +128,53 @@ const statusText = computed(() => {
 <template>
   <div
     class="cluster-status"
-    role="button"
-    tabindex="0"
-    aria-label="Toggle cluster status details"
-    @click="handleClick"
-    @keydown.enter="handleClick"
-    @keydown.space.prevent="handleClick"
     @mouseenter="handleMouseEnter"
     @mouseleave="handleMouseLeave"
+    @keydown.esc="closeDetails"
   >
-    <FadeTransition>
-      <div v-if="leaderPosition !== -1">
-        <div class="connected-to">
-          Connected to:
-          <strong>
-            {{ activeServer?.address ?? activeNodeLabel }}
-            <PhFillCrownSimple
-              v-if="activeServer?.leader"
-              class="crown-icon"
-              data-testid="active-server-crown-icon"
-              aria-label="Connected leader server"
-              title="Connected leader server"
-            />
-          </strong>
-        </div>
-      </div>
-    </FadeTransition>
-    <div
-      class="status-indicator"
-      :class="overallStatus"
+    <button
+      ref="toggleElement"
+      type="button"
+      class="cluster-toggle"
+      :aria-expanded="showDetails"
+      :aria-controls="showDetails ? detailsId : undefined"
       :title="`Cluster status: ${statusText} — connected to ${activeNodeLabel}`"
-    />
+      @click="handleClick"
+    >
+      <FadeTransition>
+        <div v-if="leaderPosition !== -1">
+          <div class="connected-to">
+            Connected to:
+            <strong>
+              {{ activeServer?.address ?? activeNodeLabel }}
+              <PhFillCrownSimple
+                v-if="activeServer?.leader"
+                class="crown-icon"
+                data-testid="active-server-crown-icon"
+                aria-label="Connected leader server"
+                title="Connected leader server"
+              />
+            </strong>
+          </div>
+        </div>
+      </FadeTransition>
+      <span
+        class="status-indicator"
+        :class="overallStatus"
+        aria-hidden="true"
+      />
+      <!-- The colour alone is not enough: problems are also spelled out. -->
+      <span
+        class="status-text"
+        :class="{ 'visually-hidden': overallStatus === 'green' }"
+        data-testid="cluster-status-text"
+      >
+        Cluster {{ statusText.toLowerCase() }}
+      </span>
+    </button>
 
     <FadeTransition>
-      <div v-if="showDetails" class="status-details-wrapper">
+      <div v-if="showDetails" :id="detailsId" class="status-details-wrapper">
         <div class="status-details">
           <div v-if="isLoading" class="loading">Loading...</div>
           <div v-else-if="servers.length === 0" class="no-servers">
@@ -202,7 +233,9 @@ const statusText = computed(() => {
                   aria-hidden="true"
                 />
                 <PhFillWifiHigh v-else class="status-icon" aria-hidden="true" />
-                <span class="sr-only">{{ serverStatusText(server) }}</span>
+                <span class="visually-hidden">{{
+                  serverStatusText(server)
+                }}</span>
               </span>
               <span
                 class="server-login"
@@ -230,12 +263,46 @@ const statusText = computed(() => {
 </template>
 
 <style lang="less" scoped>
+@import (reference) "@agdb-studio/design/src/styles/breakpoints.less";
+
 .cluster-status {
   position: relative;
   display: inline-flex;
-  cursor: pointer;
+  align-items: center;
+}
+
+.cluster-toggle {
+  display: inline-flex;
   align-items: center;
   gap: 0.6rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cluster-toggle:hover .status-indicator {
+  transform: scale(1.2);
+}
+
+.status-text {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+// Phones: the coloured dot only; the text stays for screen readers and in
+// the details.
+@media (max-width: @bp-sm-max) {
+  .status-text:not(.visually-hidden) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
 }
 
 .status-indicator {
@@ -243,17 +310,13 @@ const statusText = computed(() => {
   height: 1rem;
   border-radius: 50%;
   border: 2px solid var(--color-background);
-  transition: all 0.3s ease;
-
-  &:hover {
-    transform: scale(1.2);
-  }
+  transition: transform 0.3s ease;
 
   &.green {
-    background-color: var(--green);
+    background-color: var(--success-color);
   }
   &.amber {
-    background-color: var(--orange);
+    background-color: var(--warning-color);
   }
   &.red {
     background-color: var(--error-color);
@@ -267,7 +330,7 @@ const statusText = computed(() => {
   position: absolute;
   top: calc(100% - 0.5rem);
   right: 0;
-  z-index: 1000;
+  z-index: var(--z-index-popover);
 }
 
 .status-details {
@@ -276,7 +339,7 @@ const statusText = computed(() => {
   border-radius: 8px;
   padding: 0.75rem;
   min-width: 250px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 4px 12px var(--shadow-color);
   margin: 1rem 0 0 0;
 }
 
@@ -345,7 +408,7 @@ const statusText = computed(() => {
   }
 
   &.active {
-    outline: 1px solid var(--green);
+    outline: 1px solid var(--success-color);
   }
 
   &.connecting {
@@ -356,7 +419,7 @@ const statusText = computed(() => {
     cursor: not-allowed;
 
     .server-status {
-      color: var(--red-2);
+      color: var(--error-color);
     }
   }
 }
@@ -376,28 +439,16 @@ const statusText = computed(() => {
 
   .status-icon {
     font-size: 0.9rem;
-    color: var(--green);
+    color: var(--success-color);
   }
 
   &.offline .status-icon {
-    color: var(--red-2);
+    color: var(--error-color);
   }
 
   &.connecting .status-icon {
-    color: var(--orange);
+    color: var(--warning-color);
   }
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 .spinning {
@@ -427,18 +478,18 @@ const statusText = computed(() => {
   }
 
   &.loggedIn {
-    color: var(--green);
+    color: var(--success-color);
 
     .login-icon {
-      color: var(--green);
+      color: var(--success-color);
     }
   }
 
   &.loggedOut {
-    color: var(--red-2);
+    color: var(--error-color);
 
     .login-icon {
-      color: var(--red-2);
+      color: var(--error-color);
     }
   }
 

@@ -21,6 +21,9 @@ onMounted(() => {
 const getInputKey = (key: string) => {
   return `${props.contentKey.toString()}-${key}`;
 };
+
+/** Ties a field to its error, so screen readers read both together. */
+const errorId = (key: string) => `${getInputKey(key)}-error`;
 </script>
 
 <template>
@@ -59,12 +62,18 @@ const getInputKey = (key: string) => {
                 <button
                   v-for="action in part.table.rowActions"
                   :key="action.label"
+                  type="button"
                   class="button button-small"
                   :class="action.className"
                   :title="action.label"
+                  :aria-label="action.label"
                   @click="action.onClick(rowIndex)"
                 >
-                  <component :is="action.icon" v-if="action.icon" />
+                  <component
+                    :is="action.icon"
+                    v-if="action.icon"
+                    aria-hidden="true"
+                  />
                   <template v-else>{{ action.label }}</template>
                 </button>
               </td>
@@ -99,6 +108,11 @@ const getInputKey = (key: string) => {
               part.input.type === 'select'
             "
             :id="getInputKey(part.input.key)"
+            :aria-invalid="part.input.error ? true : undefined"
+            :aria-describedby="
+              part.input.error ? errorId(part.input.key) : undefined
+            "
+            :required="part.input.required"
             :value="getInputValue(props.contentKey, part.input.key)"
             @change="
               (event: Event) => {
@@ -126,7 +140,13 @@ const getInputKey = (key: string) => {
                 if (part.input?.autofocus) autofocusElement = el;
               }
             "
+            :aria-invalid="part.input.error ? true : undefined"
+            :aria-describedby="
+              part.input.error ? errorId(part.input.key) : undefined
+            "
+            :required="part.input.required"
             :type="part.input.type"
+            :autocomplete="part.input.autocomplete"
             :value="getInputValue(props.contentKey, part.input.key)"
             @input="
               (event: Event) => {
@@ -139,7 +159,12 @@ const getInputKey = (key: string) => {
             "
           />
           <FadeTransition>
-            <div v-if="part.input.error" class="error-message">
+            <div
+              v-if="part.input.error"
+              :id="errorId(part.input.key)"
+              class="error-message"
+              role="alert"
+            >
               {{ part.input.error }}
             </div>
           </FadeTransition>
@@ -150,6 +175,8 @@ const getInputKey = (key: string) => {
 </template>
 
 <style lang="less" scoped>
+@import (reference) "@agdb-studio/design/src/styles/breakpoints.less";
+
 .agdb-content {
   p {
     margin-bottom: 1rem;
@@ -207,7 +234,7 @@ const getInputKey = (key: string) => {
   select {
     width: 100%;
     padding: 0.2rem;
-    border: 1px solid #ccc;
+    border: 1px solid var(--color-border-hover);
     border-radius: 5px;
     transition: outline 0.3s ease;
   }
@@ -218,30 +245,20 @@ const getInputKey = (key: string) => {
     }
   }
 }
+// Under the field, in the flow: it never covers what the user is typing.
 .error-message {
   font-size: 0.8rem;
-  position: absolute;
-  bottom: -0.5rem;
-  right: 0;
-  background-color: var(--red-2);
-  color: var(--white);
-  border: 1px solid var(--error-color);
-  padding: 0.1rem 0.5rem;
-  border-radius: 5px;
-  z-index: 1;
-  max-width: 40%;
+  margin-top: 0.3rem;
+  color: var(--error-color);
 }
 
 .checkbox {
   margin-right: 0.5rem;
 }
 
-@media (max-width: 768px) {
+@media (max-width: @bp-sm-max) {
   .input-row {
     grid-template-columns: 1fr;
-  }
-  .error-message {
-    max-width: 60%;
   }
 }
 </style>

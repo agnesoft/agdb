@@ -470,7 +470,9 @@ const save = () => {
               :title="
                 canInlineEdit && !isNested(kv.key) ? 'Click to edit' : undefined
               "
+              :tabindex="canInlineEdit && !isNested(kv.key) ? 0 : undefined"
               @click="startInline(index, 'key')"
+              @keydown.enter.prevent="startInline(index, 'key')"
             >
               {{ dbValueToString(kv.key) }}
             </td>
@@ -498,7 +500,11 @@ const save = () => {
                       ? 'Click to edit'
                       : undefined
                   "
+                  :tabindex="
+                    canInlineEdit && !isNested(kv.value) ? 0 : undefined
+                  "
                   @click="startInline(index, 'value')"
+                  @keydown.enter.prevent="startInline(index, 'value')"
                 >
                   {{ dbValueToString(kv.value) }}
                 </td>
@@ -698,11 +704,12 @@ const save = () => {
   background-color: var(--color-background-mute);
   border: 1px solid var(--color-border);
   border-radius: 0.5rem;
-  box-shadow: 0 8px 16px 0 rgba(0, 0, 0, 0.2);
+  box-shadow: 0 8px 16px 0 var(--shadow-color);
   z-index: 2;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  container-type: inline-size;
 }
 .panel-header {
   display: flex;
@@ -806,6 +813,10 @@ const save = () => {
   input[readonly] {
     color: var(--color-text-muted);
     cursor: not-allowed;
+  }
+  // A narrow panel (a phone): the key above its value.
+  @container (max-width: 22rem) {
+    grid-template-columns: 5.5rem minmax(0, 1fr);
   }
 }
 .values-note {

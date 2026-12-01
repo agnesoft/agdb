@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import {
+  hideNotification,
   removeNotification,
   type AgdbNotification,
 } from "../composables/notificationStore";
@@ -10,6 +11,11 @@ defineProps({
   notification: {
     type: Object as PropType<AgdbNotification>,
     required: true,
+  },
+  /** Shown as a toast: closing it keeps it in the notifications list. */
+  toast: {
+    type: Boolean,
+    default: false,
   },
 });
 </script>
@@ -30,9 +36,15 @@ defineProps({
     <h4 class="notification-title">{{ notification.title }}</h4>
     <button
       class="button button-transparent button-close"
-      @click="removeNotification(notification.id)"
+      type="button"
+      :aria-label="`${toast ? 'Close' : 'Remove'} ${notification.title || 'notification'}`"
+      @click="
+        toast
+          ? hideNotification(notification.id)
+          : removeNotification(notification.id)
+      "
     >
-      <ClCloseMd />
+      <ClCloseMd aria-hidden="true" />
     </button>
     <div
       v-if="notification.title && notification.message"

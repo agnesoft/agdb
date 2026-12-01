@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, provide, ref } from "vue";
+import { computed, provide, ref, useId } from "vue";
 import QueryBuilder from "./QueryBuilder.vue";
 import { type TAB, TABS } from "../../composables/types";
 
@@ -33,36 +33,77 @@ const handleKeydown = (event: KeyboardEvent) => {
 };
 
 provide("activeTab", activeTab);
+
+/** Where the builder puts its undo and redo buttons: the tab row, so they need no row of their own. */
+const toolsElement = ref<HTMLElement>();
+provide("builderToolsElement", toolsElement);
+
+const baseId = useId();
+const tabId = (tab: TAB) => `${baseId}-tab-${tab}`;
+const panelId = `${baseId}-panel`;
+
+/** What each tab runs, for screen readers and the tooltip. */
+const TAB_DESCRIPTIONS: Record<TAB, string> = {
+  exec: "Queries that read the database",
+  exec_mut: "Queries that change the database",
+  context: "Queries that load extra elements around the results",
+};
 </script>
 
 <template>
-  <div class="query-builder-tabs" @keydown="handleKeydown">
-    <div class="tabs" role="tablist">
-      <button
-        v-for="tab in shownTabs"
-        :id="`query-tabpanel-${tab}`"
-        :key="tab"
-        ref="tabRefs"
-        class="button button-tab query-tab"
-        :class="{ active: activeTab === tab }"
-        type="button"
-        role="tab"
-        :aria-selected="activeTab === tab"
-        :tabindex="activeTab === tab ? 0 : -1"
-        @click="activeTab = tab"
-      >
-        {{ tab }}
-      </button>
+  <div class="query-builder-tabs">
+    <div class="tabs-row">
+      <!-- Arrow keys only on the tabs: in a field below they move the caret. -->
+      <div class="tabs" role="tablist" @keydown="handleKeydown">
+        <button
+          v-for="tab in shownTabs"
+          :id="tabId(tab)"
+          :key="tab"
+          ref="tabRefs"
+          class="button button-tab query-tab"
+          :class="{ active: activeTab === tab, mutation: tab === 'exec_mut' }"
+          type="button"
+          role="tab"
+          :title="TAB_DESCRIPTIONS[tab]"
+          :aria-description="TAB_DESCRIPTIONS[tab]"
+          :aria-controls="panelId"
+          :aria-selected="activeTab === tab"
+          :tabindex="activeTab === tab ? 0 : -1"
+          @click="activeTab = tab"
+        >
+          {{ tab }}
+        </button>
+      </div>
+      <div ref="toolsElement" class="tab-tools"></div>
     </div>
-    <QueryBuilder :aria-controls="`query-tabpanel-${activeTab}`" />
+    <QueryBuilder
+      :id="panelId"
+      role="tabpanel"
+      :aria-labelledby="tabId(activeTab)"
+    />
   </div>
 </template>
 
 <style lang="less" scoped>
+.tabs-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-inline: 1.5rem;
+}
 .tabs {
   display: flex;
-  margin-inline: 1.5rem;
+  flex: 1 1 auto;
+  min-width: 0;
   gap: 0.5rem;
+}
+.tab-tools {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  &:empty {
+    display: none;
+  }
 }
 .query-tab {
   &:last-of-type {

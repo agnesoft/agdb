@@ -11,9 +11,14 @@ const { getDbName } = useDbStore();
 
 const route = useRoute();
 
-const owner = typeof route.params.owner === "string" ? route.params.owner : "";
-const db = typeof route.params.db === "string" ? route.params.db : "";
-const dbName = getDbName({ owner, db });
+// Computed: the router reuses this view when only the database changes.
+const owner = computed(() =>
+  typeof route.params.owner === "string" ? route.params.owner : "",
+);
+const db = computed(() =>
+  typeof route.params.db === "string" ? route.params.db : "",
+);
+const dbName = computed(() => getDbName({ owner: owner.value, db: db.value }));
 
 // The pin button reads the builder's query store entry (rows, colours, view).
 const queryView = useTemplateRef("queryView");
@@ -34,7 +39,8 @@ const queryId = computed(() => queryView.value?.queryId);
         />
       </div>
     </div>
-    <QueryViewComponent ref="queryView" />
+    <!-- Keyed: another database starts its own builder. -->
+    <QueryViewComponent :key="`${owner}/${db}`" ref="queryView" />
   </div>
 </template>
 
@@ -51,9 +57,12 @@ const queryId = computed(() => queryView.value?.queryId);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
   h1 {
     margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 }
 .heading-actions {

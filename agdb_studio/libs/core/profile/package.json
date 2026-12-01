@@ -21,7 +21,8 @@
     "@agdb-studio/router": "workspace:*",
     "@agdb-studio/auth": "workspace:*",
     "@agdb-studio/common": "workspace:*",
-    "@agdb-studio/utils": "workspace:*"
+    "@agdb-studio/utils": "workspace:*",
+    "@agdb-studio/notification": "workspace:*"
   },
   "devDependencies": {
     "@agdb-studio/tsconfig": "workspace:*",

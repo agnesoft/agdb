@@ -7,6 +7,7 @@ import {
   beforeEach,
   afterAll,
 } from "vitest";
+import { EventDispatcher } from "three";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import QueryGraph from "./QueryGraph.vue";
 import type { ColorRef } from "../../utils/graphColorRules";
@@ -202,6 +203,38 @@ describe("QueryGraph", () => {
     wrapper.unmount();
   });
 
+  it("zooms in, out and to fit from its buttons", async () => {
+    const wrapper = mountWithQueryId();
+    await nextTick();
+    const instance = vi.mocked(ForceGraph3D).mock.results[0]?.value;
+    // The camera at (5, 6, 7) looks at (1, 2, 3).
+    await wrapper.find("[data-testid=graph-zoom-in]").trigger("click");
+    const [closer, lookAt, ms] = instance.cameraPosition.mock.calls.at(-1)!;
+    expect(lookAt).toEqual({ x: 1, y: 2, z: 3 });
+    expect(ms).toBe(250);
+    expect(closer.x).toBeCloseTo(1 + 4 / 1.5);
+    await wrapper.find("[data-testid=graph-zoom-out]").trigger("click");
+    expect(instance.cameraPosition.mock.calls.at(-1)![0]).toEqual({
+      x: 7,
+      y: 8,
+      z: 9,
+    });
+
+    // Without a target the camera zooms towards the origin.
+    instance.controls.mockReturnValueOnce({});
+    instance.cameraPosition.mockReturnValueOnce({ x: 3 });
+    await wrapper.find("[data-testid=graph-zoom-out]").trigger("click");
+    expect(instance.cameraPosition.mock.calls.at(-1)![0]).toEqual({
+      x: 4.5,
+      y: 0,
+      z: 0,
+    });
+
+    await wrapper.find("[data-testid=graph-zoom-fit]").trigger("click");
+    expect(instance.zoomToFit).toHaveBeenLastCalledWith(400, 40);
+    wrapper.unmount();
+  });
+
   it("resizes the graph with its container and stops observing on unmount", async () => {
     const wrapper = mountWithQueryId();
     await nextTick();
@@ -217,6 +250,78 @@ describe("QueryGraph", () => {
 
     wrapper.unmount();
     expect(resizeObserverDisconnect).toHaveBeenCalled();
+  });
+
+  it("fits a resized box, unless the user moved the view", async () => {
+    vi.useFakeTimers();
+    try {
+      const resize = (width: number) =>
+        resizeCallback?.(
+          [{ contentRect: { width, height: 200 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      const first = mountWithQueryId();
+      await nextTick();
+      const instance = vi.mocked(ForceGraph3D).mock.results[0]?.value;
+      first.unmount();
+      // The view the user drags, scrolls or pinches.
+      const controls = Object.assign(new EventDispatcher<{ start: object }>(), {
+        target: { x: 1, y: 2, z: 3 },
+      });
+      instance.controls.mockReturnValue(controls);
+      const wrapper = mountWithQueryId();
+      await nextTick();
+      instance.zoomToFit.mockClear();
+
+      // A shrinking widget: fitted once the resize settles.
+      resize(300);
+      resize(280);
+      vi.advanceTimersByTime(149);
+      expect(instance.zoomToFit).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(instance.zoomToFit).toHaveBeenCalledTimes(1);
+      expect(instance.zoomToFit).toHaveBeenLastCalledWith(0, 40);
+
+      // Zoomed with a button: kept.
+      await wrapper.find("[data-testid=graph-zoom-in]").trigger("click");
+      resize(320);
+      vi.advanceTimersByTime(200);
+      expect(instance.zoomToFit).toHaveBeenCalledTimes(1);
+
+      // Fitted again, then dragged: kept too.
+      await wrapper.find("[data-testid=graph-zoom-fit]").trigger("click");
+      resize(340);
+      vi.advanceTimersByTime(200);
+      expect(instance.zoomToFit).toHaveBeenCalledTimes(3);
+      controls.dispatchEvent({ type: "start" });
+      resize(360);
+      vi.advanceTimersByTime(200);
+      expect(instance.zoomToFit).toHaveBeenCalledTimes(3);
+
+      // An empty box (e.g. a hidden tab) is not laid out.
+      instance.width.mockClear();
+      resize(0);
+      expect(instance.width).not.toHaveBeenCalled();
+      wrapper.unmount();
+      instance.controls.mockImplementation(() => ({
+        target: { x: 1, y: 2, z: 3 },
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("has no minimum height in a small box", async () => {
+    const wrapper = mount(QueryGraph, {
+      props: { compact: true },
+      global: {
+        provide: {
+          [GRAPH_ACTIONS_KEY as symbol]: createGraphActions(ref("q1")),
+        },
+      },
+    });
+    expect(wrapper.classes()).toContain("compact");
+    expect(mountWithQueryId().classes()).not.toContain("compact");
   });
 
   it("updates graph when query results change", async () => {
@@ -894,29 +999,19 @@ describe("QueryGraph", () => {
       wrapper.unmount();
     });
 
-    it("re-reads the theme when the color scheme changes", () => {
-      const listeners: (() => void)[] = [];
-      const removeEventListener = vi.fn();
-      const matchMedia = vi.fn(() => ({
-        addEventListener: (_: string, cb: () => void) => listeners.push(cb),
-        removeEventListener,
-      }));
-      vi.stubGlobal("matchMedia", matchMedia);
-
+    it("re-reads the theme when the theme changes", async () => {
       const { wrapper, instance } = mountWithActions();
       const before = instance?.backgroundColor.mock.calls.length ?? 0;
-      listeners.forEach((cb) => cb());
+      document.documentElement.dataset.theme = "dark";
+      await Promise.resolve();
       expect(instance?.backgroundColor.mock.calls.length).toBe(before + 1);
 
       wrapper.unmount();
-      expect(removeEventListener).toHaveBeenCalledWith(
-        "change",
-        expect.any(Function),
-      );
-      // Applying the theme after unmount is a no-op.
-      listeners.forEach((cb) => cb());
+      // No longer followed after unmount.
+      document.documentElement.dataset.theme = "light";
+      await Promise.resolve();
       expect(instance?.backgroundColor.mock.calls.length).toBe(before + 1);
-      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.theme;
     });
   });
 

@@ -360,7 +360,6 @@ const reset = () => {
   }
   &:hover,
   &:focus {
-    outline: none;
     border-color: var(--color-border-hover);
   }
 }

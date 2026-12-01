@@ -52,8 +52,23 @@ const LAYOUT_FRAMES = 3;
 const nextFrame = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-const startPrintTheme = () => root().classList.add(PRINT_THEME_CLASS);
-const endPrintTheme = () => root().classList.remove(PRINT_THEME_CLASS);
+/** The page prints now, from a print button or the browser's own command. */
+const pagePrintingRef = ref(false);
+
+/**
+ * The page prints now (reactive): parts that show only some of their content
+ * on screen (pages, previews) show all of it.
+ */
+export const isPagePrinting = (): boolean => pagePrintingRef.value;
+
+const startPrintTheme = () => {
+  root().classList.add(PRINT_THEME_CLASS);
+  pagePrintingRef.value = true;
+};
+const endPrintTheme = () => {
+  root().classList.remove(PRINT_THEME_CLASS);
+  pagePrintingRef.value = false;
+};
 
 /**
  * Prints in the light colours, also from the browser's own print command

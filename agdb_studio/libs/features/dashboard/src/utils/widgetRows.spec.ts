@@ -10,6 +10,7 @@ import {
   displayDiffers,
   fromQueryRows,
   hasUnfinishedRow,
+  sameWidget,
   seedQuery,
   toQueryRows,
   widgetFromQuery,
@@ -244,5 +245,14 @@ describe("widgetRows", () => {
     expect(() => structuredClone(colors)).not.toThrow();
     colors.rules.pop();
     expect(query.value.colors.rules).toHaveLength(2);
+  });
+
+  it("compares widgets by what they save, not by key order", () => {
+    const widget = createWidget({ owner: "a", db: "one", title: "Users" });
+    const reordered = Object.fromEntries(
+      Object.entries(widget).reverse(),
+    ) as typeof widget;
+    expect(sameWidget(widget, reordered)).toBe(true);
+    expect(sameWidget(widget, { ...widget, title: "People" })).toBe(false);
   });
 });

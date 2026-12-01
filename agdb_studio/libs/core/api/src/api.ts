@@ -7,17 +7,27 @@ import {
 import { computed, shallowRef, type ComputedRef } from "vue";
 import { createLogger } from "@agdb-studio/utils/src/logger/logger";
 
-let _onUnauthorized: (() => void) | undefined;
+/**
+ * Why the user is no longer logged in: the server rejected the session
+ * (`expired`), or the user logged out (`logout`).
+ */
+export type UnauthorizedReason = "expired" | "logout";
+
+let _onUnauthorized: ((reason: UnauthorizedReason) => void) | undefined;
 let _isUnauthorized = false;
 
-export const setOnUnauthorized = (callback: () => void): void => {
+export const setOnUnauthorized = (
+  callback: (reason: UnauthorizedReason) => void,
+): void => {
   _onUnauthorized = callback;
 };
 
-export const notifyUnauthorized = (): void => {
+export const notifyUnauthorized = (
+  reason: UnauthorizedReason = "expired",
+): void => {
   if (_isUnauthorized) return;
   _isUnauthorized = true;
-  _onUnauthorized?.();
+  _onUnauthorized?.(reason);
 };
 
 export const resetUnauthorized = (): void => {
@@ -152,15 +162,18 @@ const connectToUrl = async (url: string): Promise<StudioApi | undefined> => {
     if (connectionAttempts < MAX_CONNECTION_ATTEMPTS) {
       connectionAttempts++;
       const timeout = BASE_CONNECTION_TIMEOUT * connectionAttempts;
-      let message = `Connection attempt ${connectionAttempts} failed. Retrying in ${timeout}ms.`;
-      if (connectionAttempts === MAX_CONNECTION_ATTEMPTS) {
-        message = `Connection attempt ${connectionAttempts} failed. Retrying in ${timeout}ms. This is the final attempt.`;
-        _lastConnectionError.value = message;
+      logger.warn(
+        `Connection attempt ${connectionAttempts} failed. Retrying in ${timeout}ms.`,
+      );
+      // Said on the first failure, not only when retrying ends.
+      if (connectionAttempts === 1) {
+        _lastConnectionError.value = `Can't reach the server at ${url}. Retrying…`;
       }
-      logger.warn(message);
       setTimeout(() => {
         void initClient();
       }, timeout);
+    } else {
+      _lastConnectionError.value = `Can't reach the server at ${url}. Check that it is running, then reload the page.`;
     }
     return undefined;
   }

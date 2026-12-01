@@ -20,6 +20,8 @@ export type Column<T extends TRow> = {
   iconClass?: string;
   iconClassResolver?: (row: T) => string | undefined;
   actions?: Action<T>[];
+  /** Accessible name of the row's actions menu, e.g. "Actions for alice". */
+  actionsLabel?: (row: T) => string;
   type?: "string" | "number" | "boolean";
   /** The value in exported files; by default the value itself. */
   exportFormatter?: (value: TCellType) => CsvCell;

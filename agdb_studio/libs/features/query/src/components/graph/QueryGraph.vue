@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import ForceGraph3D, { type ForceGraph3DInstance } from "3d-force-graph";
+import { EventDispatcher } from "three";
 import { onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { onPrepareForPrint } from "@agdb-studio/common/src/composables/print/print";
 import PinnedCard from "./PinnedCard.vue";
@@ -41,6 +42,11 @@ import {
 const asGraphNode = (node: object): GraphNode => node as GraphNode;
 const asGraphLink = (link: object): GraphLink => link as unknown as GraphLink;
 
+const { compact = false } = defineProps<{
+  /** In a small box (a dashboard widget): no minimum height. */
+  compact?: boolean;
+}>();
+
 const graphContainer = ref<HTMLElement | null>(null);
 
 const injectedActions = useGraphActions();
@@ -60,7 +66,7 @@ const isHovering = ref(false);
 
 let graphInstance: ForceGraph3DInstance | undefined;
 let zoomTimer: ReturnType<typeof setTimeout> | undefined;
-let colorSchemeQuery: MediaQueryList | undefined;
+let themeObserver: MutationObserver | undefined;
 let resizeObserver: ResizeObserver | undefined;
 
 const pulse = !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
@@ -213,6 +219,11 @@ const setData = (data: GraphData) => {
 /** Padding (px) kept around the graph when zooming to fit. */
 const FIT_PADDING = 40;
 let fitOnEngineStop = false;
+/** The user zoomed or moved the view: a resize then keeps it as it is. */
+let viewMoved = false;
+let resizeFitTimer: ReturnType<typeof setTimeout> | undefined;
+/** A resize settles (e.g. dragging a widget's size) before the graph fits it. */
+const RESIZE_FIT_MS = 150;
 
 /**
  * Zooms to fit shortly after new data arrives and once more when the layout
@@ -220,6 +231,7 @@ let fitOnEngineStop = false;
  */
 const scheduleZoomToFit = () => {
   clearTimeout(zoomTimer);
+  viewMoved = false;
   fitOnEngineStop = true;
   // New data lays out again: a print waits for it.
   settled = false;
@@ -300,6 +312,32 @@ const cameraTarget = (controls: object) => {
   return isPositioned(target)
     ? { x: target.x ?? 0, y: target.y ?? 0, z: target.z ?? 0 }
     : undefined;
+};
+
+/** How much one zoom button press moves the camera closer or away. */
+const ZOOM_STEP = 1.5;
+const ZOOM_MS = 250;
+
+/** Moves the camera towards (factor < 1) or away from what it looks at. */
+const zoomBy = (factor: number) => {
+  /* v8 ignore next -- @preserve: the graph is set up on mount */
+  if (!graphInstance) return;
+  viewMoved = true;
+  const position = graphInstance.cameraPosition();
+  const lookAt = cameraTarget(graphInstance.controls()) ?? { x: 0, y: 0, z: 0 };
+  const along = (axis: "x" | "y" | "z") =>
+    lookAt[axis] + ((position[axis] ?? 0) - lookAt[axis]) * factor;
+  graphInstance.cameraPosition(
+    { x: along("x"), y: along("y"), z: along("z") },
+    lookAt,
+    ZOOM_MS,
+  );
+};
+const zoomIn = () => zoomBy(1 / ZOOM_STEP);
+const zoomOut = () => zoomBy(ZOOM_STEP);
+const fitView = () => {
+  viewMoved = false;
+  graphInstance?.zoomToFit(FIT_MS, FIT_PADDING);
 };
 
 /**
@@ -597,20 +635,38 @@ onMounted(() => {
       .height(clientHeight)
       .width(clientWidth);
     graphInstance.scene().add(selectionHalo.object, sourceHalo.object);
+    // Dragging, scrolling or pinching the view.
+    const controls = graphInstance.controls();
+    if (controls instanceof EventDispatcher) {
+      controls.addEventListener("start", () => {
+        viewMoved = true;
+      });
+    }
 
     // Follow container size changes (window resize, layout changes).
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(([entry]) => {
         if (!entry || !graphInstance) return;
         const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) graphInstance.width(width).height(height);
+        if (width <= 0 || height <= 0) return;
+        graphInstance.width(width).height(height);
+        // The graph keeps fitting a box that grows or shrinks.
+        if (viewMoved) return;
+        clearTimeout(resizeFitTimer);
+        resizeFitTimer = setTimeout(
+          () => graphInstance?.zoomToFit(0, FIT_PADDING),
+          RESIZE_FIT_MS,
+        );
       });
       resizeObserver.observe(graphContainer.value);
     }
 
-    // The theme follows the OS color scheme; recolor the graph when it changes.
-    colorSchemeQuery = window.matchMedia?.("(prefers-color-scheme: dark)");
-    colorSchemeQuery?.addEventListener?.("change", applyTheme);
+    // Recolor the graph when the theme changes (see the theme composable).
+    themeObserver = new MutationObserver(applyTheme);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
 
     if (graphData.value.nodes.length > 0) scheduleZoomToFit();
     else settled = true;
@@ -663,8 +719,9 @@ watch(
 onUnmounted(() => {
   stopCardDrag?.();
   clearTimeout(zoomTimer);
+  clearTimeout(resizeFitTimer);
   if (frame !== undefined) cancelAnimationFrame(frame);
-  colorSchemeQuery?.removeEventListener?.("change", applyTheme);
+  themeObserver?.disconnect();
   stopPrintPreparing?.();
   window.removeEventListener("beforeprint", onBeforePrint);
   window.removeEventListener("afterprint", onAfterPrint);
@@ -683,6 +740,7 @@ onUnmounted(() => {
 <template>
   <div
     class="query-graph-wrapper"
+    :class="{ compact }"
     @pointermove="onPointerMove"
     @pointerleave="onPointerLeave"
   >
@@ -696,6 +754,44 @@ onUnmounted(() => {
       data-testid="query-graph"
       @contextmenu.prevent
     ></div>
+    <!-- The mouse wheel and touch zoom too; these work for every pointer. -->
+    <div
+      class="graph-zoom no-print"
+      role="group"
+      aria-label="Graph view"
+      data-testid="graph-zoom"
+    >
+      <button
+        type="button"
+        class="button"
+        title="Zoom in"
+        aria-label="Zoom in"
+        data-testid="graph-zoom-in"
+        @click="zoomIn"
+      >
+        +
+      </button>
+      <button
+        type="button"
+        class="button"
+        title="Zoom out"
+        aria-label="Zoom out"
+        data-testid="graph-zoom-out"
+        @click="zoomOut"
+      >
+        −
+      </button>
+      <button
+        type="button"
+        class="button"
+        title="Fit the graph in the view"
+        aria-label="Fit the graph in the view"
+        data-testid="graph-zoom-fit"
+        @click="fitView"
+      >
+        Fit
+      </button>
+    </div>
     <canvas
       ref="picture"
       class="print-only graph-print-image"
@@ -772,6 +868,10 @@ onUnmounted(() => {
   min-width: 0;
   height: 100%;
   min-height: 20rem;
+  &.compact,
+  &.compact .query-graph {
+    min-height: 0;
+  }
 }
 // A print button draws the graph about as high as it can print on one page.
 @media screen {
@@ -794,6 +894,20 @@ onUnmounted(() => {
     object-fit: contain;
     border: 1px solid var(--color-border);
     border-radius: 4px;
+  }
+}
+// Bottom right: the colour legend is at the bottom left.
+.graph-zoom {
+  position: absolute;
+  bottom: 0.5rem;
+  right: 0.5rem;
+  // Above the cards overlay.
+  z-index: 1;
+  display: flex;
+  gap: 0.25rem;
+  .button {
+    min-width: 2rem;
+    padding: 0.1rem 0.5rem;
   }
 }
 .graph-overlay {
@@ -877,7 +991,7 @@ onUnmounted(() => {
     color: var(--color-text);
     font-size: 0.8rem;
     line-height: 1.3;
-    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
+    box-shadow: 0 4px 10px var(--shadow-color);
   }
 
   :deep(.graph-tooltip-title) {

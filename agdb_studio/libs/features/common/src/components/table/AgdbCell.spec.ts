@@ -96,6 +96,7 @@ describe("AgdbCell", () => {
           action: () => {},
         },
       ],
+      actionsLabel: (row: { db: string }) => `Actions for ${row.db}`,
     });
     const wrapper = shallowMount(AgdbCell, {
       props: {
@@ -118,6 +119,9 @@ describe("AgdbCell", () => {
       },
     });
     expect(wrapper.html()).toContain("agdb-cell-menu-stub");
+    expect(wrapper.findComponent({ name: "AgdbCellMenu" }).props("label")).toBe(
+      "Actions for test",
+    );
   });
   it("should render boolean cell when it is true", () => {
     const columns = new Map();

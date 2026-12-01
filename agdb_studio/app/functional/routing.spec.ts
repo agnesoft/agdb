@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 import { test } from "./fixtures/agdb.fixtures";
 import { testIds } from "./test-ids";
 import {
+  mockAllApis,
   mockDatabaseListApi,
   mockLogin,
   mockAdminUserStatus,
@@ -20,11 +21,22 @@ test.describe("Routing & Navigation", () => {
     await expect(page.getByTestId("login_form")).toBeVisible();
   });
 
-  test("preserves redirect query param", async ({ page }) => {
-    await gotoAndWaitForLoad(page, "/studio/db");
+  test("returns to the requested page after login without showing it in the URL", async ({
+    ui,
+    page,
+  }) => {
+    await mockAllApis(page);
+    await mockDatabaseListApi(page);
+    await gotoAndWaitForLoad(page, "/studio/query/admin/users");
     await expect(page.getByTestId("login_form")).toBeVisible();
-    // Check URL contains redirect param (may be /studio/login?redirect=...)
-    await expect(page).toHaveURL(/.*\/studio\/login.*redirect/);
+    // The logged-out login page must not reveal where the user was going.
+    expect(page.url()).not.toContain("redirect");
+    expect(page.url()).not.toContain("query");
+
+    await ui.fill(testIds.INPUT_USERNAME, "testuser");
+    await ui.fill(testIds.INPUT_PASSWORD, "testpassword");
+    await ui.click(testIds.BUTTON_LOGIN);
+    await expect(page).toHaveURL(/.*\/studio\/query\/admin\/users/);
   });
 
   test("redirects logged-in user away from login to home", async ({
@@ -56,7 +68,10 @@ test.describe("Routing & Navigation", () => {
     await mockDatabaseListApi(page);
     await gotoAndWaitForLoad(page, "/studio/nonexistent");
     await expect(page.locator("h1")).toHaveText("404");
-    await expect(page.locator("p")).toContainText("Page not found");
+    await expect(page.getByText("Page not found")).toBeVisible();
+    await page.getByTestId("not-found-home").click();
+    await expect(page).toHaveURL(/\/studio\/db$/);
+    await expect(page).toHaveTitle("Databases – Agdb Studio");
   });
 
   test("blocks non-admin from /studio/admin/db", async ({ ui, page }) => {
@@ -64,8 +79,12 @@ test.describe("Routing & Navigation", () => {
     await mockDatabaseListApi(page);
     // Non-admin user navigates to admin route — should be redirected to /studio/db
     await gotoDbPage(page);
-    await gotoAndWaitForLoad(page, "/studio/admin/db");
-    // Should end up at the db page (redirected by admin guard)
+    await page.goto("/studio/admin/db");
+    // Should end up at the db page (redirected by admin guard), told why
+    await expect(page.getByTestId("notification-live")).toContainText(
+      "Admins only",
+    );
+    await expect(page).toHaveURL(/\/studio\/db$/);
     await ui.element(testIds.DB_TABLE).isVisible();
   });
 

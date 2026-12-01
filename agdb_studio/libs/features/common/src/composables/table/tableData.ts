@@ -1,6 +1,6 @@
 import type { TRow } from "./types";
 import { getTable } from "./tableConfig";
-import { getTableFilter } from "./tableFilter";
+import { findTableFilter } from "./tableFilter";
 
 const getRowKey = <T extends TRow>(
   row: T,
@@ -57,11 +57,9 @@ const getRows = <T extends TRow>(tableName: symbol | string): [string, T][] => {
   if (!table?.data) {
     return [];
   }
-  const filter = getTableFilter(tableName);
+  const filter = findTableFilter(tableName);
+  if (!filter) return Array.from(table.data);
   const filteredRows = Array.from(table.data).filter(([, row]) => {
-    if (filter.filters.size === 0) {
-      return true;
-    }
     for (const [filterKey, filterValue] of filter.filters) {
       if (row[filterKey] !== filterValue) {
         return false;

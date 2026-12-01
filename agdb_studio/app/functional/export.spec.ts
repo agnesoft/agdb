@@ -26,7 +26,7 @@ const addSteps = async (page: Page, steps: string[]) => {
   const input = page
     .getByTestId(testIds.QUERY_ROW as string)
     .first()
-    .getByRole("textbox", { name: "Query input" });
+    .getByRole("combobox", { name: "Next query step" });
   for (const step of steps) {
     await input.click();
     await page.keyboard.type(step);

@@ -50,6 +50,14 @@ const onRowClick = computed(() =>
   tableKey?.value ? getTableRowClickHandler<TRow>(tableKey.value) : undefined,
 );
 
+/** Enter or Space on a focused clickable row opens it, like a click. */
+const onRowKeydown = (event: KeyboardEvent): void => {
+  if (event.target !== event.currentTarget) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  handleRowClick();
+};
+
 const handleRowClick = (): void => {
   /* v8 ignore else -- @preserve */
   if (onRowClick.value) {
@@ -59,24 +67,29 @@ const handleRowClick = (): void => {
 </script>
 
 <template>
-  <div class="agdb-table-row-wrap print-avoid-break">
+  <div class="agdb-table-row-wrap print-avoid-break" role="none">
     <div
       :class="[
         'agdb-table-row columns',
         { expandable: slots.rowDetails, clickable: !!onRowClick },
       ]"
+      role="row"
+      :tabindex="onRowClick ? 0 : undefined"
       @click="handleRowClick"
+      @keydown="onRowKeydown"
     >
       <div
         v-for="cellKey in cellKeys"
         :key="cellKey"
+        role="cell"
         :data-testid="`table-cell-${cellKey}`"
         :class="{ 'no-print': columns.get(cellKey)?.actions }"
       >
         <AgdbCell :cell-key="cellKey" />
       </div>
-      <div v-if="slots.rowDetails" class="no-print">
+      <div v-if="slots.rowDetails" class="no-print" role="cell">
         <button
+          type="button"
           class="button button-transparent expand-row"
           :aria-expanded="rowExpanded"
           :title="rowExpanded ? 'Collapse row details' : 'Expand row details'"
@@ -88,8 +101,14 @@ const handleRowClick = (): void => {
       </div>
     </div>
     <SlideUpTransition>
-      <div v-if="rowExpanded && slots.rowDetails" class="expanded-row">
-        <slot name="rowDetails" :row="rowData"></slot>
+      <div
+        v-if="rowExpanded && slots.rowDetails"
+        class="expanded-row"
+        role="row"
+      >
+        <div role="cell" :aria-colspan="cellKeys.length + 1">
+          <slot name="rowDetails" :row="rowData"></slot>
+        </div>
       </div>
     </SlideUpTransition>
   </div>

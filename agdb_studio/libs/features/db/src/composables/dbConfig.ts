@@ -23,6 +23,7 @@ import {
   dbRestore,
 } from "./dbActions";
 import { useAdmin } from "@agdb-studio/router/src/admin";
+import { useAccount } from "@agdb-studio/auth/src/account";
 import type {
   Column,
   TCellType,
@@ -39,14 +40,39 @@ const { getInputValue } = useContentInputs();
 const { openModal } = useModal();
 const { getDbName } = useDbStore();
 const { isAdminView } = useAdmin();
+const { username } = useAccount();
 
 export type DbActionProps = ActionProps<ServerDatabase>;
+
+/*
+ * Who may run an action, as the server checks it. The server admin manages
+ * every database in the admin view.
+ */
+const dbAdminOnly = (db: ServerDatabase): boolean =>
+  isAdminView.value || db.role === "admin";
+const canWrite = (db: ServerDatabase): boolean =>
+  isAdminView.value || db.role !== "read";
+const ownerOnly = (db: ServerDatabase): boolean =>
+  isAdminView.value || db.owner === username.value;
+
+/** Who may run each action; any role may audit and copy. */
+const AVAILABLE: Partial<Record<string, (db: ServerDatabase) => boolean>> = {
+  backup: dbAdminOnly,
+  clear: dbAdminOnly,
+  convert: dbAdminOnly,
+  delete: ownerOnly,
+  optimize: canWrite,
+  remove: ownerOnly,
+  rename: ownerOnly,
+  restore: dbAdminOnly,
+  rollback: dbAdminOnly,
+};
 
 const getConfirmationHeaderFn: ActionFn<ServerDatabase, string> = ({
   params,
 }: DbActionProps) => `Confirm action for ${params.owner}/${params.db}`;
 
-const dbActions: Action<ServerDatabase>[] = [
+const allDbActions: Action<ServerDatabase>[] = [
   {
     key: "audit",
     label: "Audit",
@@ -96,6 +122,8 @@ const dbActions: Action<ServerDatabase>[] = [
       ]),
     ],
     confirmationHeader: getConfirmationHeaderFn,
+    danger: true,
+    confirmText: "Back up",
   },
   {
     key: "clear",
@@ -122,6 +150,8 @@ const dbActions: Action<ServerDatabase>[] = [
           { emphasizedWords: ["clear", "all"] },
         ),
         confirmationHeader: getConfirmationHeaderFn,
+        danger: true,
+        confirmText: "Clear all",
       },
       {
         key: "db",
@@ -144,6 +174,8 @@ const dbActions: Action<ServerDatabase>[] = [
           { emphasizedWords: ["clear", "database"] },
         ),
         confirmationHeader: getConfirmationHeaderFn,
+        danger: true,
+        confirmText: "Clear database",
       },
       {
         key: "audit",
@@ -163,6 +195,8 @@ const dbActions: Action<ServerDatabase>[] = [
           { emphasizedWords: ["clear", "audit"] },
         ),
         confirmationHeader: getConfirmationHeaderFn,
+        danger: true,
+        confirmText: "Clear audit",
       },
       {
         key: "backup",
@@ -182,6 +216,8 @@ const dbActions: Action<ServerDatabase>[] = [
           { emphasizedWords: ["clear", "backup"] },
         ),
         confirmationHeader: getConfirmationHeaderFn,
+        danger: true,
+        confirmText: "Clear backup",
       },
     ],
   },
@@ -205,6 +241,7 @@ const dbActions: Action<ServerDatabase>[] = [
           { emphasizedWords: ["convert", "memory"] },
         ),
         confirmationHeader: getConfirmationHeaderFn,
+        confirmText: "Convert",
       },
       {
         key: "file",
@@ -224,6 +261,7 @@ const dbActions: Action<ServerDatabase>[] = [
           { emphasizedWords: ["convert", "file"] },
         ),
         confirmationHeader: getConfirmationHeaderFn,
+        confirmText: "Convert",
       },
       {
         key: "mapped",
@@ -243,6 +281,7 @@ const dbActions: Action<ServerDatabase>[] = [
           { emphasizedWords: ["convert", "mapped"] },
         ),
         confirmationHeader: getConfirmationHeaderFn,
+        confirmText: "Convert",
       },
     ],
   },
@@ -301,6 +340,7 @@ const dbActions: Action<ServerDatabase>[] = [
       ];
     },
     confirmationHeader: getConfirmationHeaderFn,
+    confirmText: "Copy",
   },
   {
     key: "delete",
@@ -313,7 +353,8 @@ const dbActions: Action<ServerDatabase>[] = [
           message: `Database ${getDbName(params)} has been deleted successfully.`,
         });
       }),
-    confirmation: [
+    // Typing the name makes deleting the wrong database unlikely.
+    confirmation: ({ params }: DbActionProps) => [
       ...convertArrayOfStringsToContent(
         ["Are you sure you want to delete this database?"],
         { emphasizedWords: ["delete"] },
@@ -322,8 +363,24 @@ const dbActions: Action<ServerDatabase>[] = [
         ["This will permanently delete all data."],
         { emphasizedWords: ["all data"] },
       ),
+      {
+        input: {
+          key: "confirm_db",
+          label: `Type ${params.db} to confirm`,
+          type: "text",
+          autofocus: true,
+          required: true,
+          autocomplete: "off",
+          rules: [
+            (value: string) =>
+              value === params.db ? undefined : "The name does not match.",
+          ],
+        },
+      },
     ],
     confirmationHeader: getConfirmationHeaderFn,
+    danger: true,
+    confirmText: "Delete database",
   },
   {
     key: "optimize",
@@ -341,6 +398,7 @@ const dbActions: Action<ServerDatabase>[] = [
       { emphasizedWords: ["optimize"] },
     ),
     confirmationHeader: getConfirmationHeaderFn,
+    confirmText: "Optimize",
   },
 
   {
@@ -362,6 +420,8 @@ const dbActions: Action<ServerDatabase>[] = [
       { emphasizedWords: ["remove"] },
     ),
     confirmationHeader: getConfirmationHeaderFn,
+    danger: true,
+    confirmText: "Remove database",
   },
   {
     key: "rename",
@@ -420,6 +480,7 @@ const dbActions: Action<ServerDatabase>[] = [
       ];
     },
     confirmationHeader: getConfirmationHeaderFn,
+    confirmText: "Rename",
   },
   {
     key: "restore",
@@ -440,6 +501,8 @@ const dbActions: Action<ServerDatabase>[] = [
       { emphasizedWords: ["restore"] },
     ),
     confirmationHeader: getConfirmationHeaderFn,
+    danger: true,
+    confirmText: "Restore backup",
   },
   {
     key: "rollback",
@@ -460,8 +523,15 @@ const dbActions: Action<ServerDatabase>[] = [
       { emphasizedWords: ["rollback"] },
     ),
     confirmationHeader: getConfirmationHeaderFn,
+    danger: true,
+    confirmText: "Roll back",
   },
 ];
+
+const dbActions: Action<ServerDatabase>[] = allDbActions.map((action) => ({
+  ...action,
+  available: AVAILABLE[action.key],
+}));
 
 /** A time in seconds as ISO text in exported files; none for no time. */
 const timestampExport = (value: TCellType): string =>
@@ -470,14 +540,20 @@ const timestampExport = (value: TCellType): string =>
     : "";
 
 const dbColumns: Column<TRow>[] = [
-  { key: "role", title: "Role" },
-  { key: "owner", title: "Owner" },
-  { key: "db", title: "Name" },
-  { key: "db_type", title: "Type" },
-  { key: "size", title: "Size", valueFormatter: numberFormatter },
+  { key: "role", title: "Role", sortable: true },
+  { key: "owner", title: "Owner", sortable: true },
+  { key: "db", title: "Name", sortable: true },
+  { key: "db_type", title: "Type", sortable: true },
+  {
+    key: "size",
+    title: "Size",
+    valueFormatter: numberFormatter,
+    sortable: true,
+  },
   {
     key: "backup",
     title: "Backup",
+    sortable: true,
     valueFormatter: dateFormatter,
     exportFormatter: timestampExport,
   },
@@ -485,6 +561,7 @@ const dbColumns: Column<TRow>[] = [
     key: "actions",
     title: "Actions",
     actions: dbActions as unknown as Action<TRow>[],
+    actionsLabel: (row: TRow) => `Actions for ${row.owner}/${row.db}`,
   },
 ];
 

@@ -8,11 +8,13 @@ import {
   gotoDbPage,
 } from "./mocks/api-helpers";
 import { DB_BACKUP_API, DB_COPY_API, DB_DELETE_API } from "./api-paths";
+import { MOCK_OWN_DATABASE_LIST } from "./mocks/db.mock";
 
 test.describe("Modal System", () => {
   test.beforeEach(async ({ ui, page }) => {
     await mockLogin(page);
-    await mockDatabaseListApi(page);
+    // Own databases: deleting is offered.
+    await mockDatabaseListApi(page, MOCK_OWN_DATABASE_LIST);
     await gotoDbPage(page);
     await ui.element(testIds.DB_TABLE).isVisible();
   });
@@ -76,9 +78,35 @@ test.describe("Modal System", () => {
     const row = page.getByTestId("table-row").first();
     await row.locator('button[title="Display menu"]').click();
     await page.getByTestId("menu-item-delete").click();
+    const modal = page.locator(".modal");
+
+    // Deleting needs the database name typed first.
     await page.getByTestId("modal-button-confirm").click();
-    await expect(page.locator(".modal")).not.toBeVisible();
+    await expect(modal).toBeVisible();
+    expect(apiCalled).toBe(false);
+
+    const label = await modal.getByText(/^Type .+ to confirm$/).textContent();
+    const name = label!.replace(/^Type (.+) to confirm$/, "$1");
+    await modal.getByRole("textbox").fill(name);
+    await page.getByTestId("modal-button-confirm").click();
+    await expect(modal).not.toBeVisible();
     expect(apiCalled).toBe(true);
+  });
+
+  test("closes with Escape and starts destructive confirms on Cancel", async ({
+    page,
+  }) => {
+    const row = page.getByTestId("table-row").first();
+    await row.locator('button[title="Display menu"]').click();
+    await page.getByTestId("menu-item-backup").click();
+    const dialog = page.getByRole("dialog", { name: /Confirm action for/ });
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId("modal-button-close")).toBeFocused();
+    await expect(page.getByTestId("modal-button-confirm")).toHaveText(
+      "Back up",
+    );
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
   });
 
   test("modal with text input captures value", async ({ page }) => {

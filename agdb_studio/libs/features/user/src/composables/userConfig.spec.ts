@@ -36,6 +36,11 @@ vi.mock("./userStore", () => ({
   useUserStore: () => ({ users: mockUsers, fetchUsers }),
 }));
 
+vi.mock("@agdb-studio/auth/src/account", async () => {
+  const { ref } = await import("vue");
+  return { useAccount: () => ({ username: ref("admin") }) };
+});
+
 vi.mock("@agdb-studio/common/src/composables/modal/modal", () => ({
   default: () => ({ openModal }),
 }));
@@ -179,6 +184,14 @@ describe("userConfig.ts", () => {
       expect(userActions.some((action) => action.key === "delete")).toBe(true);
     });
 
+    it("does not offer the admin to delete their own account", () => {
+      const remove = userActions.find((action) => action.key === "delete")!;
+      const user = (username: string) =>
+        ({ username, admin: false, login: false }) as UserStatus;
+      expect(remove.available?.(user("admin"))).toBe(false);
+      expect(remove.available?.(user("bob"))).toBe(true);
+    });
+
     it("opens modal with session details for view_sessions action", async () => {
       const action = userActions.find(
         (action) => action.key === "view_sessions",
@@ -304,7 +317,7 @@ describe("userConfig.ts", () => {
 
       expect(openModal).toHaveBeenCalledWith(
         expect.objectContaining({
-          header: "Logout test_user",
+          header: "Log out test_user",
         }),
       );
 
@@ -434,7 +447,7 @@ describe("userConfig.ts", () => {
       logoutAllUsers();
       expect(openModal).toHaveBeenCalledWith(
         expect.objectContaining({
-          header: "Logout All Users",
+          header: "Log out all users",
         }),
       );
       const content = openModal.mock.calls[0]?.[0]?.content;

@@ -317,7 +317,6 @@ const selectValue = (event: Event) => (event.target as HTMLSelectElement).value;
     font-size: 0.85rem;
     &:hover,
     &:focus {
-      outline: none;
       border-color: var(--color-border-hover);
     }
   }

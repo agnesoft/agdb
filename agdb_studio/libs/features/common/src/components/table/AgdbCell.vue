@@ -70,7 +70,10 @@ const leadingIconClass = computed(() => {
 <template>
   <div class="agdb-cell">
     <div v-if="column?.actions">
-      <AgdbCellMenu :actions="column.actions" />
+      <AgdbCellMenu
+        :actions="column.actions"
+        :label="column.actionsLabel?.(rowValue)"
+      />
     </div>
     <div v-else-if="column?.type === 'boolean'">
       <BsCheckLg v-if="value" class="positive-icon" title="Yes" />

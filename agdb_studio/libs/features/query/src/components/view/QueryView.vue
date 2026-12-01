@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { onMounted, provide, ref } from "vue";
+import { onMounted, onUnmounted, provide, ref } from "vue";
 import QueryBuilderTabs from "../builder/QueryBuilderTabs.vue";
 import QueryResults from "../results/QueryResults.vue";
 import { useQueryStore } from "../../composables/queryStore";
@@ -24,6 +24,10 @@ onMounted(() => {
   queryId.value = `query-${baseId}`;
   queryStore.addQuery({ id: queryId.value });
   urlSync.start(queryId.value);
+});
+// Its own entry goes with the view; a given one belongs to the caller.
+onUnmounted(() => {
+  if (!props.queryId && queryId.value) queryStore.deleteQuery(queryId.value);
 });
 
 provide("queryId", queryId);

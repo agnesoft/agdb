@@ -57,6 +57,7 @@ vi.mock("../graph/QueryGraph.vue", async () => {
 import QueryResults from "./QueryResults.vue";
 import ColorsPanel from "../graph/ColorsPanel.vue";
 import { useQueryStore } from "../../composables/queryStore";
+import { MAX_GRAPH_NODES } from "../../composables/graphData";
 import type { GraphActions } from "../../composables/graphActions";
 import type { GraphNode, QueryStep } from "../../composables/types";
 
@@ -133,6 +134,39 @@ describe("QueryResults", () => {
     expect(wrapper.find(".mock-query-graph").exists()).toBe(true);
     expect(wrapper.text()).toContain("Run a query to see results.");
     expect(wrapper.find("[data-testid=view-scalar]").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("shows why the last run failed and dims results while running", async () => {
+    const wrapper = mountResults();
+    expect(wrapper.find("[data-testid=query-run-error]").exists()).toBe(false);
+
+    store.setQueryError("q1", "Database not found");
+    await nextTick();
+    const error = wrapper.find("[data-testid=query-run-error]");
+    expect(error.attributes("role")).toBe("alert");
+    expect(error.text()).toContain("Database not found");
+
+    store.getQuery("q1")!.value.isRunning = true;
+    await nextTick();
+    const body = wrapper.find(".results-body");
+    expect(body.classes()).toContain("stale");
+    expect(body.attributes("aria-busy")).toBe("true");
+    wrapper.unmount();
+  });
+
+  it("says when the graph leaves nodes out", async () => {
+    const wrapper = mountResults();
+    await run([{ result: 2, elements: [el(1), el(2)] }]);
+    expect(wrapper.find("[data-testid=graph-capped]").exists()).toBe(false);
+
+    const many = Array.from({ length: MAX_GRAPH_NODES + 5 }, (_, i) =>
+      el(i + 1),
+    );
+    await run([{ result: many.length, elements: many }]);
+    const note = wrapper.find("[data-testid=graph-capped]");
+    expect(note.text()).toContain(MAX_GRAPH_NODES.toLocaleString());
+    expect(note.text()).toContain((MAX_GRAPH_NODES + 5).toLocaleString());
     wrapper.unmount();
   });
 

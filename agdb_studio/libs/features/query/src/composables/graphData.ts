@@ -8,6 +8,9 @@ import {
   mergeGraphData,
 } from "../utils/graphDataUtils";
 
+/** Most nodes the graph draws; it gets too slow to use with more. */
+export const MAX_GRAPH_NODES = 2000;
+
 /**
  * Reactive graph data of a query: main results merged with context results
  * and on-demand expanded elements (both shown as "context").
@@ -49,9 +52,19 @@ export const useGraphData = (queryId: Ref<string | undefined> | undefined) => {
     );
   });
 
-  const graphData = computed<GraphData>(() =>
-    filterDanglingLinks(unfilteredGraphData.value),
+  /** Nodes left out of the graph because there are too many (query nodes are kept first). */
+  const hiddenNodeCount = computed(() =>
+    Math.max(0, unfilteredGraphData.value.nodes.length - MAX_GRAPH_NODES),
   );
+
+  const graphData = computed<GraphData>(() => {
+    const data = unfilteredGraphData.value;
+    return filterDanglingLinks(
+      hiddenNodeCount.value > 0
+        ? { ...data, nodes: data.nodes.slice(0, MAX_GRAPH_NODES) }
+        : data,
+    );
+  });
 
   /** Lookup of every known element by id (including dangling links). */
   const elementsById = computed(() => {
@@ -61,5 +74,5 @@ export const useGraphData = (queryId: Ref<string | undefined> | undefined) => {
     return map;
   });
 
-  return { query, graphData, elementsById };
+  return { query, graphData, elementsById, hiddenNodeCount };
 };

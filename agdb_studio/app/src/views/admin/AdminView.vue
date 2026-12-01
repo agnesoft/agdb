@@ -5,7 +5,7 @@ import {
   formatBytes,
   formatUptime,
 } from "@agdb-studio/utils/src/format/format";
-import SpinnerIcon from "@agdb-studio/design/src/components/icons/SpinnerIcon.vue";
+import LoadState from "@agdb-studio/common/src/components/load/LoadState.vue";
 import {
   MdRefresh,
   PhFillCrownSimple,
@@ -40,9 +40,12 @@ const handleLogLevelChange = (event: Event) => {
 const {
   servers,
   isLoading: clusterLoading,
+  failed: clusterFailed,
+  lastUpdated: clusterUpdated,
   fetchStatus: fetchClusterStatus,
 } = useClusterStatus();
 
+/** A refresh asked for (Refresh or Retry): polls refresh without dimming. */
 const refreshing = ref(false);
 
 const refresh = async () => {
@@ -72,138 +75,151 @@ const statusText = (server: ClusterStatus): string => {
       </button>
     </div>
 
-    <SpinnerIcon v-if="adminLoading" />
-    <section
-      v-else-if="adminStatus"
-      class="server-status"
-      data-testid="server-status"
+    <LoadState
+      :loading="adminLoading || refreshing"
+      :loaded="adminStatus !== null"
+      :failed="!adminLoading && !refreshing && adminStatus === null"
+      what="server status"
+      @retry="refresh"
     >
-      <div class="status-grid">
-        <div class="status-card">
-          <span class="label">Databases</span>
-          <span class="value" data-testid="stat-dbs">{{
-            adminStatus.dbs
-          }}</span>
+      <section
+        v-if="adminStatus"
+        class="server-status"
+        data-testid="server-status"
+      >
+        <div class="status-grid">
+          <div class="status-card">
+            <span class="label">Databases</span>
+            <span class="value" data-testid="stat-dbs">{{
+              adminStatus.dbs
+            }}</span>
+          </div>
+          <div class="status-card">
+            <span class="label">Users</span>
+            <span class="value" data-testid="stat-users">{{
+              adminStatus.users
+            }}</span>
+          </div>
+          <div class="status-card">
+            <span class="label">Logged In</span>
+            <span class="value" data-testid="stat-logged-in">{{
+              adminStatus.logged_in_users
+            }}</span>
+          </div>
+          <div class="status-card">
+            <span class="label">Log Level</span>
+            <span class="value" data-testid="stat-log-level">
+              <select
+                class="log-level-select"
+                aria-label="Log Level"
+                :value="adminStatus.log_level"
+                :disabled="isSettingLogLevel"
+                data-testid="log-level-select"
+                @change="handleLogLevelChange"
+              >
+                <option v-for="level in LOG_LEVELS" :key="level" :value="level">
+                  {{ level }}
+                </option>
+              </select>
+            </span>
+          </div>
+          <div class="status-card">
+            <span class="label">Memory</span>
+            <span class="value" data-testid="stat-memory">{{
+              formatBytes(adminStatus.memory)
+            }}</span>
+          </div>
+          <div class="status-card">
+            <span class="label">Data Size</span>
+            <span class="value" data-testid="stat-size">{{
+              formatBytes(adminStatus.size)
+            }}</span>
+          </div>
+          <div class="status-card">
+            <span class="label">Uptime</span>
+            <span class="value" data-testid="stat-uptime">{{
+              formatUptime(adminStatus.uptime)
+            }}</span>
+          </div>
         </div>
-        <div class="status-card">
-          <span class="label">Users</span>
-          <span class="value" data-testid="stat-users">{{
-            adminStatus.users
-          }}</span>
-        </div>
-        <div class="status-card">
-          <span class="label">Logged In</span>
-          <span class="value" data-testid="stat-logged-in">{{
-            adminStatus.logged_in_users
-          }}</span>
-        </div>
-        <div class="status-card">
-          <span class="label">Log Level</span>
-          <span class="value" data-testid="stat-log-level">
-            <select
-              class="log-level-select"
-              aria-label="Log Level"
-              :value="adminStatus.log_level"
-              :disabled="isSettingLogLevel"
-              data-testid="log-level-select"
-              @change="handleLogLevelChange"
-            >
-              <option v-for="level in LOG_LEVELS" :key="level" :value="level">
-                {{ level }}
-              </option>
-            </select>
-          </span>
-        </div>
-        <div class="status-card">
-          <span class="label">Memory</span>
-          <span class="value" data-testid="stat-memory">{{
-            formatBytes(adminStatus.memory)
-          }}</span>
-        </div>
-        <div class="status-card">
-          <span class="label">Data Size</span>
-          <span class="value" data-testid="stat-size">{{
-            formatBytes(adminStatus.size)
-          }}</span>
-        </div>
-        <div class="status-card">
-          <span class="label">Uptime</span>
-          <span class="value" data-testid="stat-uptime">{{
-            formatUptime(adminStatus.uptime)
-          }}</span>
-        </div>
-      </div>
-    </section>
-    <p v-else class="error-text" data-testid="admin-status-error">
-      Failed to load server status.
-    </p>
+      </section>
+    </LoadState>
 
     <div class="section-header">
       <h2>Cluster Nodes</h2>
     </div>
 
-    <SpinnerIcon v-if="clusterLoading" />
-    <section
-      v-else-if="servers.length > 0"
-      class="cluster-status"
-      data-testid="cluster-status"
+    <LoadState
+      :loading="clusterLoading || refreshing"
+      :loaded="clusterUpdated !== null && !clusterFailed"
+      :failed="clusterFailed"
+      what="cluster nodes"
+      @retry="refresh"
     >
-      <table class="cluster-table">
-        <thead>
-          <tr>
-            <th>Address</th>
-            <th>Status</th>
-            <th>Leader</th>
-            <th>Executed Index</th>
-            <th>Resync</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="server in servers"
-            :key="server.address"
-            :class="{ offline: !server.status }"
-          >
-            <td class="address-cell">{{ server.address }}</td>
-            <td>
-              <span
-                class="status-indicator"
-                :class="server.status ? 'online' : 'offline'"
-              >
-                <PhFillWifiHigh
-                  v-if="server.status"
-                  class="status-icon"
-                  aria-hidden="true"
+      <section
+        v-if="servers.length > 0"
+        class="cluster-status"
+        data-testid="cluster-status"
+      >
+        <table class="cluster-table">
+          <thead>
+            <tr>
+              <th>Address</th>
+              <th>Status</th>
+              <th>Leader</th>
+              <th>Executed Index</th>
+              <th>Resync</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="server in servers"
+              :key="server.address"
+              :class="{ offline: !server.status }"
+            >
+              <td class="address-cell">{{ server.address }}</td>
+              <td>
+                <span
+                  class="status-indicator"
+                  :class="server.status ? 'online' : 'offline'"
+                >
+                  <PhFillWifiHigh
+                    v-if="server.status"
+                    class="status-icon"
+                    aria-hidden="true"
+                  />
+                  <PhFillWifiSlash
+                    v-else
+                    class="status-icon"
+                    aria-hidden="true"
+                  />
+                  {{ statusText(server) }}
+                </span>
+              </td>
+              <td>
+                <PhFillCrownSimple
+                  v-if="server.leader"
+                  class="crown-icon"
+                  aria-label="Leader"
+                  title="Leader"
                 />
-                <PhFillWifiSlash
-                  v-else
-                  class="status-icon"
-                  aria-hidden="true"
-                />
-                {{ statusText(server) }}
-              </span>
-            </td>
-            <td>
-              <PhFillCrownSimple
-                v-if="server.leader"
-                class="crown-icon"
-                aria-label="Leader"
-                title="Leader"
-              />
-              <span v-else class="text-muted">—</span>
-            </td>
-            <td class="monospace">{{ server.executed_index }}</td>
-            <td>
-              <span v-if="server.resync" class="resync-active">Resyncing</span>
-              <span v-else class="text-muted">—</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
-    <p v-else class="empty-text" data-testid="no-cluster">
-      No cluster nodes found.
-    </p>
+                <span v-else class="text-muted">—</span>
+              </td>
+              <td class="monospace">{{ server.executed_index }}</td>
+              <td>
+                <span v-if="server.resync" class="resync-active"
+                  >Resyncing</span
+                >
+                <span v-else class="text-muted">—</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+      <p v-else class="empty-text" data-testid="no-cluster">
+        No cluster nodes found.
+      </p>
+    </LoadState>
   </div>
 </template>
 
@@ -366,7 +382,6 @@ const statusText = (server: ClusterStatus): string => {
   font-family: monospace;
 }
 
-.error-text,
 .empty-text {
   color: var(--color-text-muted);
   text-align: center;

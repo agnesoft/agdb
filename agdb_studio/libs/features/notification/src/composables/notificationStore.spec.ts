@@ -12,6 +12,10 @@ import {
   type AddNotificationProps,
   closeViewer,
   useNotificationStore,
+  hideNotification,
+  MAX_NOTIFICATIONS,
+  pauseHiding,
+  resumeHiding,
 } from "./notificationStore";
 import { nextTick } from "vue";
 
@@ -145,6 +149,22 @@ describe("notificationStore", () => {
     expect(newNotifications.value.length).toEqual(0);
   });
 
+  it("pauses hiding, then hides each after its full time", () => {
+    addNotification({ type: "info", title: "Read me", timeout: 100 });
+    // Resuming without a pause keeps the running timer.
+    resumeHiding();
+    vi.advanceTimersByTime(60);
+    pauseHiding();
+    vi.advanceTimersByTime(500);
+    expect(newNotifications.value.length).toEqual(1);
+    resumeHiding();
+    resumeHiding();
+    vi.advanceTimersByTime(99);
+    expect(newNotifications.value.length).toEqual(1);
+    vi.advanceTimersByTime(1);
+    expect(newNotifications.value.length).toEqual(0);
+  });
+
   it("does not hide the notification if cleared before timeout", () => {
     addNotification({
       type: "success",
@@ -157,6 +177,26 @@ describe("notificationStore", () => {
     vi.advanceTimersByTime(101);
     expect(notifications.value.length).toEqual(0);
     expect(newNotifications.value.length).toEqual(0);
+  });
+
+  it("keeps errors shown until dismissed, unless given a timeout", () => {
+    addNotification({ type: "error", title: "Failed" });
+    addNotification({ type: "error", title: "Brief", timeout: 100 });
+    vi.advanceTimersByTime(60000);
+    expect(newNotifications.value.map((n) => n.title)).toEqual(["Failed"]);
+    hideNotification(notifications.value[0]!.id);
+    expect(newNotifications.value).toEqual([]);
+    expect(notifications.value).toHaveLength(2);
+    hideNotification("missing");
+  });
+
+  it("keeps only the newest notifications", () => {
+    for (let i = 0; i < MAX_NOTIFICATIONS + 2; i++) {
+      addNotification({ type: "error", title: `N${i}` });
+    }
+    expect(notifications.value).toHaveLength(MAX_NOTIFICATIONS);
+    expect(notifications.value[0]!.title).toBe("N2");
+    expect(newNotifications.value).toHaveLength(MAX_NOTIFICATIONS);
   });
 
   it("exposes the same API via useNotificationStore composable", () => {

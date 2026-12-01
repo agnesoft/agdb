@@ -23,6 +23,11 @@ const routes = [
     component: { template: "<div>Databases</div>" },
   },
   {
+    path: "/query/:owner/:db",
+    name: "query",
+    component: { template: "<div>Query</div>" },
+  },
+  {
     path: "/admin",
     name: "admin",
     children: [
@@ -74,6 +79,17 @@ describe("MainLayout", () => {
     ).toContain("Dashboards");
 
     expect(wrapper.find(".admin-label").exists()).toBe(false);
+  });
+
+  it("marks the section of the current page, also of pages under it", async () => {
+    isAdminView.value = false;
+    const wrapper = mount(MainLayout, { global: { plugins: [router] } });
+    await router.push("/query/ann/shop");
+    const current = wrapper.findAll("nav a.current");
+    expect(current.map((link) => link.text())).toEqual(["Databases"]);
+    expect(current[0]!.attributes("aria-current")).toBe("page");
+    await router.push("/");
+    expect(wrapper.findAll("nav a.current")).toHaveLength(0);
   });
 
   it("renders the router view", async () => {
@@ -154,5 +170,39 @@ describe("MainLayout", () => {
 
     const nav = wrapper.find("nav");
     expect(nav.attributes("aria-label")).toBe("Main navigation");
+  });
+
+  it("opens the navigation from the menu button on narrow screens", async () => {
+    isAdminView.value = false;
+    await router.push("/");
+    const wrapper = mount(MainLayout, {
+      global: { plugins: [router] },
+      attachTo: document.body,
+    });
+    const toggle = wrapper.find("[data-testid=nav-toggle]");
+    const nav = wrapper.find("nav");
+    expect(toggle.attributes("aria-controls")).toBe(nav.attributes("id"));
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    expect(toggle.attributes("aria-label")).toBe("Open menu");
+
+    await toggle.trigger("click");
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    expect(toggle.attributes("aria-label")).toBe("Close menu");
+    expect(nav.classes()).toContain("open");
+
+    // Escape closes it and gives focus back to the button.
+    await nav.trigger("keydown", { key: "Escape" });
+    expect(nav.classes()).not.toContain("open");
+    expect(document.activeElement).toBe(toggle.element);
+    // Escape while closed changes nothing.
+    await nav.trigger("keydown", { key: "Escape" });
+    expect(nav.classes()).not.toContain("open");
+
+    // Going to another page closes it too.
+    await toggle.trigger("click");
+    await router.push("/db");
+    await wrapper.vm.$nextTick();
+    expect(nav.classes()).not.toContain("open");
+    wrapper.unmount();
   });
 });

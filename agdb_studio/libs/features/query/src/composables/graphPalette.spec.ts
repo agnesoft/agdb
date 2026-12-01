@@ -1,10 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 import { useGraphPalette, useGraphRamps } from "./graphPalette";
-
-const listeners: (() => void)[] = [];
-const removed = vi.fn();
 
 const mountPalette = <T>(use: () => { value: T }) => {
   let palette: { value: T } | undefined;
@@ -22,32 +19,22 @@ const mountPalette = <T>(use: () => { value: T }) => {
 describe("useGraphPalette", () => {
   afterEach(() => {
     document.documentElement.style.removeProperty("--graph-palette-1");
-    vi.unstubAllGlobals();
-    listeners.length = 0;
+    delete document.documentElement.dataset.theme;
   });
 
-  it("reads the palette and follows colour scheme changes", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn(() => ({
-        addEventListener: (_: string, fn: () => void) => listeners.push(fn),
-        removeEventListener: removed,
-      })),
-    );
+  it("reads the palette and follows theme changes", async () => {
     document.documentElement.style.setProperty("--graph-palette-1", "#010101");
     const { wrapper, palette } = mountPalette(useGraphPalette);
     expect(palette()[0]).toBe("#010101");
 
     document.documentElement.style.setProperty("--graph-palette-1", "#020202");
-    listeners.forEach((fn) => fn());
+    document.documentElement.dataset.theme = "dark";
+    await Promise.resolve();
     expect(palette()[0]).toBe("#020202");
-
     wrapper.unmount();
-    expect(removed).toHaveBeenCalled();
   });
 
   it("follows the print colours set on the document", async () => {
-    vi.stubGlobal("matchMedia", undefined);
     document.documentElement.style.setProperty("--graph-palette-1", "#010101");
     const { wrapper, palette } = mountPalette(useGraphPalette);
 
@@ -63,15 +50,7 @@ describe("useGraphPalette", () => {
     expect(palette()[0]).toBe("#040404");
   });
 
-  it("works without matchMedia", () => {
-    vi.stubGlobal("matchMedia", undefined);
-    const { wrapper, palette } = mountPalette(useGraphPalette);
-    expect(palette().length).toBeGreaterThan(0);
-    wrapper.unmount();
-  });
-
   it("reads the gradient scales the same way", () => {
-    vi.stubGlobal("matchMedia", undefined);
     document.documentElement.style.setProperty(
       "--graph-ramp-rose-1",
       "#030303",

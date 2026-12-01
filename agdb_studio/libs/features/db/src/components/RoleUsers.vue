@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { DbUser, DbUserRole } from "@agnesoft/agdb_api";
 import { computed, ref } from "vue";
-import { ClCloseMd, ChPlus } from "@kalimahapps/vue-icons";
+import { ChPlus, LuUserMinus } from "@kalimahapps/vue-icons";
 
 /** Users of a database or a dashboard grouped by their role. */
 const props = defineProps<{
@@ -128,22 +128,25 @@ const isCollapsible = (group: UserGroup) => {
           :key="user.username"
           class="user-item"
         >
-          <span
-            class="username"
-            :class="{
-              clickable: editable(user.username),
-            }"
+          <button
+            v-if="editable(user.username)"
+            type="button"
+            class="username clickable"
+            :title="`Change the role of ${user.username}`"
             @click="edit(user)"
-            >{{ user.username }}</span
           >
+            {{ user.username }}
+          </button>
+          <span v-else class="username">{{ user.username }}</span>
           <button
             v-if="editable(user.username)"
             class="button button-bordered button-danger remove-button button-circle"
             title="Remove user"
+            :aria-label="`Remove ${user.username}`"
             type="button"
             @click="emit('remove', user.username)"
           >
-            <ClCloseMd class="remove-icon" />
+            <LuUserMinus class="remove-icon" aria-hidden="true" />
           </button>
         </li>
         <li v-if="isCollapsible(group)" class="show-more-item">
@@ -193,7 +196,6 @@ const isCollapsible = (group: UserGroup) => {
   font-size: 0.9rem;
   width: 200px;
   &:focus {
-    outline: none;
     border-color: var(--color-border-hover);
   }
 }
@@ -247,6 +249,12 @@ const isCollapsible = (group: UserGroup) => {
 }
 .username {
   &.clickable {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
     cursor: pointer;
     transition: opacity 0.3s ease;
     &:hover {

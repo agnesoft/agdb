@@ -109,11 +109,24 @@ describe("dbDetails", () => {
     onConfirm.value?.();
     expect(db_user_add).not.toHaveBeenCalled();
   });
-  it("should prefill username if clicked", () => {
+  it("changes only the role of a clicked user, keeping the name fixed", async () => {
     const { handleUsernameClick } = useDbDetails(dbParams);
     handleUsernameClick("testUser", "read");
     expect(modalIsVisible.value).toBe(true);
-    expect(getInputValue(KEY_MODAL, "username")).toBe("testUser");
+    expect(useModal().modal.header).toBe("Change role");
+    expect(getInputValue(KEY_MODAL, "username")).toBeUndefined();
     expect(getInputValue(KEY_MODAL, "role")).toBe("read");
+
+    db_user_add.mockResolvedValue([201]);
+    setInputValue(KEY_MODAL, "role", "write");
+    await onConfirm.value?.();
+    expect(db_user_add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: "testOwner",
+        db: "testDb",
+        username: "testUser",
+        db_role: "write",
+      }),
+    );
   });
 });

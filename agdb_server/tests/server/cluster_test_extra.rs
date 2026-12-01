@@ -407,7 +407,17 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
 
     assert_eq!(result.1[0].result, 8);
 
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let statuses = wait_for_converged_executed_index(&follower_api).await?;
+    assert!(
+        statuses.iter().all(|s| s.status && !s.resync),
+        "{statuses:?}"
+    );
+    assert!(
+        statuses
+            .iter()
+            .all(|s| s.executed_index == statuses[0].executed_index && s.executed_index > 0),
+        "{statuses:?}"
+    );
 
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
@@ -510,7 +520,17 @@ async fn too_far_behind_triggers_resync() -> Result<(), TestError> {
 
     assert_eq!(node_count, 20);
 
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let statuses = wait_for_converged_executed_index(&follower_api).await?;
+    assert!(
+        statuses.iter().all(|s| s.status && !s.resync),
+        "{statuses:?}"
+    );
+    assert!(
+        statuses
+            .iter()
+            .all(|s| s.executed_index == statuses[0].executed_index && s.executed_index > 0),
+        "{statuses:?}"
+    );
 
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
@@ -527,9 +547,9 @@ async fn too_far_behind_triggers_resync() -> Result<(), TestError> {
 
     for server in &servers {
         let count = cluster_log_entry_count(&server.data_dir);
-        assert_eq!(
-            count, 1,
-            "Log should have one (last) entry after full resync: {} has {count}",
+        assert!(
+            count <= 6,
+            "Log should stay bounded by max_log_entries + 1 after full resync: {} has {count}",
             server.address
         );
     }

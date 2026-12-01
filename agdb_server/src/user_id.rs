@@ -12,6 +12,36 @@ use axum::http::request::Parts;
 use axum_extra::TypedHeader;
 use axum_extra::headers::Authorization;
 use axum_extra::headers::authorization::Bearer;
+use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
+
+/// WHY: the logger puts one in the request extensions and the auth extractors fill it, so the logger never repeats the token lookup.
+#[derive(Clone, Default)]
+pub(crate) struct UserSlot(Arc<AtomicI64>);
+
+impl UserSlot {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn fill(&self, id: DbId) {
+        self.0.store(id.0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> Option<DbId> {
+        match self.0.load(Ordering::Relaxed) {
+            0 => None,
+            id => Some(DbId(id)),
+        }
+    }
+}
+
+fn fill_slot(parts: &Parts, id: DbId) {
+    if let Some(slot) = parts.extensions.get::<UserSlot>() {
+        slot.fill(id);
+    }
+}
 
 pub(crate) struct UserId(pub(crate) DbId);
 
@@ -38,11 +68,12 @@ impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserToken {
         let bearer: TypedHeader<Authorization<Bearer>> =
             parts.extract().await.map_err(unauthorized)?;
         let token = utilities::unquote(bearer.token());
-        state
+        let id = state
             .server_db
             .user_id_from_token(token)
             .await
             .map_err(unauthorized)?;
+        fill_slot(parts, id);
         Ok(Self(token.to_string()))
     }
 }
@@ -59,6 +90,7 @@ impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserName {
             let id = server_db
                 .user_id_from_token(utilities::unquote(bearer.token()))
                 .await?;
+            fill_slot(parts, id);
             return Ok(UserName(server_db.user_name(id).await?));
         }
 
@@ -97,6 +129,7 @@ impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserId {
             .user_id_from_token(utilities::unquote(bearer.token()))
             .await
             .map_err(unauthorized)?;
+        fill_slot(parts, id);
         Ok(Self(id))
     }
 }
@@ -111,14 +144,13 @@ impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for AdminId {
         let bearer: TypedHeader<Authorization<Bearer>> =
             parts.extract().await.map_err(unauthorized)?;
 
-        if !state
+        let admin = state
             .server_db
-            .is_admin(utilities::unquote(bearer.token()))
+            .admin_id(utilities::unquote(bearer.token()))
             .await
             .map_err(unauthorized)?
-        {
-            return Err(unauthorized(()));
-        }
+            .ok_or_else(|| unauthorized(()))?;
+        fill_slot(parts, admin);
 
         Ok(Self())
     }
@@ -146,4 +178,184 @@ where
 
 fn unauthorized<E>(_: E) -> StatusCode {
     StatusCode::UNAUTHORIZED
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_db::ServerUser;
+    use agplatform::test_platform::TestPlatform;
+    use axum::http::Request;
+
+    async fn state_with_token() -> (ServerState<TestPlatform>, DbId) {
+        let state = crate::server_state::test_state().await;
+        let id = state
+            .server_db
+            .insert_user(ServerUser {
+                db_id: None,
+                username: "alice".to_string(),
+                password: vec![],
+                salt: vec![],
+            })
+            .await
+            .unwrap();
+        state
+            .server_db
+            .save_token(id, "token", "agent".to_string(), String::new())
+            .await
+            .unwrap();
+        (state, id)
+    }
+
+    fn parts_with_slot(token: &str) -> (Parts, UserSlot) {
+        let slot = UserSlot::new();
+        let (mut parts, ()) = Request::builder()
+            .header("authorization", format!("Bearer {token}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        parts.extensions.insert(slot.clone());
+        (parts, slot)
+    }
+
+    mod user_slot {
+        use super::*;
+
+        mod fill {
+            use super::*;
+
+            #[test]
+            fn fill_should_be_visible_through_clones() {
+                let slot = UserSlot::new();
+                let clone = slot.clone();
+
+                clone.fill(DbId(7));
+
+                assert_eq!(slot.get(), Some(DbId(7)));
+            }
+        }
+
+        mod get {
+            use super::*;
+
+            #[test]
+            fn get_unfilled_should_be_none() {
+                assert_eq!(UserSlot::new().get(), None);
+            }
+        }
+    }
+
+    mod user_id {
+        use super::*;
+
+        mod from_request_parts {
+            use super::*;
+
+            #[tokio::test]
+            async fn from_request_parts_should_fill_the_user_slot() {
+                let (state, id) = state_with_token().await;
+                let (mut parts, slot) = parts_with_slot("token");
+
+                let user = UserId::from_request_parts(&mut parts, &state)
+                    .await
+                    .unwrap();
+
+                assert_eq!(user.0, id);
+                assert_eq!(slot.get(), Some(id));
+            }
+
+            #[tokio::test]
+            async fn from_request_parts_invalid_token_should_leave_the_slot_empty() {
+                let (state, _) = state_with_token().await;
+                let (mut parts, slot) = parts_with_slot("bad");
+
+                UserId::from_request_parts(&mut parts, &state)
+                    .await
+                    .err()
+                    .unwrap();
+
+                assert_eq!(slot.get(), None);
+            }
+        }
+    }
+
+    mod user_token {
+        use super::*;
+
+        mod from_request_parts {
+            use super::*;
+
+            #[tokio::test]
+            async fn from_request_parts_should_fill_the_user_slot() {
+                let (state, id) = state_with_token().await;
+                let (mut parts, slot) = parts_with_slot("token");
+
+                UserToken::from_request_parts(&mut parts, &state)
+                    .await
+                    .unwrap();
+
+                assert_eq!(slot.get(), Some(id));
+            }
+        }
+    }
+
+    mod user_name {
+        use super::*;
+
+        mod from_request_parts {
+            use super::*;
+
+            #[tokio::test]
+            async fn from_request_parts_should_fill_the_user_slot() {
+                let (state, id) = state_with_token().await;
+                let (mut parts, slot) = parts_with_slot("token");
+
+                let name = UserName::from_request_parts(&mut parts, &state)
+                    .await
+                    .unwrap();
+
+                assert_eq!(name.0, "alice");
+                assert_eq!(slot.get(), Some(id));
+            }
+        }
+    }
+
+    mod admin_id {
+        use super::*;
+
+        mod from_request_parts {
+            use super::*;
+
+            #[tokio::test]
+            async fn from_request_parts_should_fill_the_user_slot_with_the_admin() {
+                let (state, _) = state_with_token().await;
+                let admin = state.server_db.user("admin").await.unwrap().db_id.unwrap();
+                state
+                    .server_db
+                    .save_token(admin, "admin-token", "agent".to_string(), String::new())
+                    .await
+                    .unwrap();
+                let (mut parts, slot) = parts_with_slot("admin-token");
+
+                AdminId::from_request_parts(&mut parts, &state)
+                    .await
+                    .unwrap();
+
+                assert_eq!(slot.get(), Some(admin));
+            }
+
+            #[tokio::test]
+            async fn from_request_parts_non_admin_should_leave_the_slot_empty() {
+                let (state, _) = state_with_token().await;
+                let (mut parts, slot) = parts_with_slot("token");
+
+                AdminId::from_request_parts(&mut parts, &state)
+                    .await
+                    .err()
+                    .unwrap();
+
+                assert_eq!(slot.get(), None);
+            }
+        }
+    }
 }

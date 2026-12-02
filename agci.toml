@@ -66,6 +66,11 @@ dependencies = [
     "agdb_server/tests/test_server",
 ]
 
+[projects.agcluster]
+os = ["linux", "windows"]
+coverage = true
+checks = ["format", "lint", "testcheck", "doc", "coverage"]
+
 [projects."agdb_api/php"]
 add_toolchains = ["php", "rust"]
 dependencies = ["agdb_server", "composer.json"]

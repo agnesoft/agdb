@@ -1,0 +1,423 @@
+//! The wire messages between the nodes of a cluster, serialized with agdb.
+//!
+//! Every message carries the cluster hash, the sender, the receiver and the sender's term. An entry
+//! is at a log position, its index (1-based, 0 is the empty log) and the term it was proposed in.
+//! The bodies:
+//! - `Append`: the entries after a previous entry the follower must hold, with the leader's commit.
+//!   Without entries it is the heartbeat.
+//! - `PreVote`: asks whether the sender could win an election in the next term without starting it,
+//!   so a node that comes back from a partition does not disturb the cluster.
+//! - `Vote`: asks for the vote. A leadership handover sets `transfer`, which a follower grants even
+//!   while it hears its leader.
+//! - `Snapshot` and `Resource`: one chunk of a full snapshot, or of the snapshot of one resource
+//!   with its stamp, resumed from the offset the receiver reports. A chunk carries the checksum of
+//!   its data.
+//! - `TimeoutNow`: the leader asks a follower to start an election at once.
+//!
+//! A reply carries the receiver's term, applied index, faulted resources and whether it needs a
+//! whole snapshot, so the leader learns of faults on its regular stream. Its outcome is `Appended` up to a durable match, `Conflict`
+//! with a hint to skip back by whole terms, `Installing`, `Granted`, `Uninformed` for a restarted
+//! node that has not heard a leader yet, `Refused`, `Received` with the next snapshot offset,
+//! `StaleTerm`, `ClusterMismatch` or `Failed`.
+//!
+//! The nodes of a cluster run the same version of the format. `decode` requires the bytes to hold
+//! exactly one value.
+
+use agdb::AgdbSerialize;
+use agdb::DbSerialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, DbSerialize)]
+pub struct LogId {
+    pub index: u64,
+    pub term: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub enum Payload<T> {
+    Noop,
+    Data(T),
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub struct Entry<T> {
+    pub index: u64,
+    pub term: u64,
+    pub payload: Payload<T>,
+}
+
+impl<T> Entry<T> {
+    pub fn id(&self) -> LogId {
+        LogId {
+            index: self.index,
+            term: self.term,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizedId {
+    pub id: LogId,
+    pub size: u64,
+}
+
+impl<T> Entry<T>
+where
+    Entry<T>: AgdbSerialize,
+{
+    pub fn sized_id(&self) -> SizedId {
+        SizedId {
+            id: self.id(),
+            size: self.serialized_size(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub struct SnapshotMeta {
+    pub id: u64,
+    pub last: LogId,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub struct ResourceMeta<R> {
+    pub id: u64,
+    pub resource: R,
+    pub stamp: u64,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub struct Chunk {
+    pub offset: u64,
+    pub data: Vec<u8>,
+    pub crc: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub enum Body<T, R> {
+    Append {
+        prev: LogId,
+        entries: Vec<Entry<T>>,
+        commit: u64,
+    },
+    PreVote {
+        last: LogId,
+    },
+    Vote {
+        last: LogId,
+        transfer: bool,
+    },
+    Snapshot {
+        meta: SnapshotMeta,
+        chunk: Chunk,
+    },
+    Resource {
+        meta: ResourceMeta<R>,
+        chunk: Chunk,
+    },
+    TimeoutNow,
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub struct Message<T, R> {
+    pub hash: u64,
+    pub from: u64,
+    pub to: u64,
+    pub term: u64,
+    pub body: Body<T, R>,
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub enum ReplyBody {
+    Appended { matched: u64 },
+    Conflict { term: u64, index: u64 },
+    Installing,
+    Granted,
+    Uninformed,
+    Refused,
+    Received { offset: u64 },
+    StaleTerm,
+    ClusterMismatch,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, DbSerialize)]
+pub struct Fault<R> {
+    pub resource: R,
+    pub since: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub struct Reply<R> {
+    pub hash: u64,
+    pub from: u64,
+    pub term: u64,
+    pub body: ReplyBody,
+    pub applied: u64,
+    pub faults: Vec<Fault<R>>,
+    pub needs_snapshot: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireError(pub String);
+
+pub fn encode<V: AgdbSerialize>(value: &V) -> Vec<u8> {
+    value.serialize()
+}
+
+pub fn decode<V: AgdbSerialize>(bytes: &[u8]) -> Result<V, WireError> {
+    let value = V::deserialize(bytes).map_err(|e| WireError(e.description))?;
+    let size = value.serialized_size();
+
+    if size != bytes.len() as u64 {
+        return Err(WireError(format!(
+            "message has {} bytes, expected {size}",
+            bytes.len()
+        )));
+    }
+
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(index: u64, term: u64, payload: Payload<u64>) -> Entry<u64> {
+        Entry {
+            index,
+            term,
+            payload,
+        }
+    }
+
+    fn bodies() -> Vec<Body<u64, String>> {
+        vec![
+            Body::Append {
+                prev: LogId { index: 1, term: 1 },
+                entries: vec![entry(2, 1, Payload::Noop), entry(3, 2, Payload::Data(7))],
+                commit: 1,
+            },
+            Body::PreVote {
+                last: LogId { index: 3, term: 2 },
+            },
+            Body::Vote {
+                last: LogId { index: 3, term: 2 },
+                transfer: true,
+            },
+            Body::Snapshot {
+                meta: SnapshotMeta {
+                    id: 4,
+                    last: LogId { index: 9, term: 3 },
+                    size: 100,
+                },
+                chunk: Chunk {
+                    offset: 10,
+                    data: vec![1, 2, 3],
+                    crc: 11,
+                },
+            },
+            Body::Resource {
+                meta: ResourceMeta {
+                    id: 5,
+                    resource: "db".to_string(),
+                    stamp: 8,
+                    size: 3,
+                },
+                chunk: Chunk {
+                    offset: 0,
+                    data: vec![4, 5, 6],
+                    crc: 12,
+                },
+            },
+            Body::TimeoutNow,
+        ]
+    }
+
+    fn replies() -> Vec<Reply<String>> {
+        [
+            ReplyBody::Appended { matched: 3 },
+            ReplyBody::Conflict { term: 2, index: 5 },
+            ReplyBody::Installing,
+            ReplyBody::Granted,
+            ReplyBody::Uninformed,
+            ReplyBody::Refused,
+            ReplyBody::Received { offset: 7 },
+            ReplyBody::StaleTerm,
+            ReplyBody::ClusterMismatch,
+            ReplyBody::Failed,
+        ]
+        .into_iter()
+        .map(|body| Reply {
+            hash: 1,
+            from: 2,
+            term: 3,
+            body,
+            applied: 4,
+            faults: vec![Fault {
+                resource: "db".to_string(),
+                since: 4,
+            }],
+            needs_snapshot: true,
+        })
+        .collect()
+    }
+
+    mod entry {
+        use super::*;
+
+        mod id {
+            use super::*;
+
+            #[test]
+            fn id_should_be_index_and_term() {
+                // GIVEN
+                let entry = entry(4, 2, Payload::Noop);
+
+                // WHEN
+                let id = entry.id();
+
+                // THEN
+                assert_eq!(id, LogId { index: 4, term: 2 });
+            }
+        }
+
+        mod sized_id {
+            use super::*;
+
+            #[test]
+            fn sized_id_should_hold_the_serialized_size() {
+                // GIVEN
+                let entry = entry(4, 2, Payload::Data(7));
+
+                // WHEN
+                let sized = entry.sized_id();
+
+                // THEN
+                assert_eq!(sized.id, entry.id());
+                assert_eq!(sized.size, entry.serialized_size());
+            }
+        }
+    }
+
+    mod encode {
+        use super::*;
+
+        #[test]
+        fn encode_should_round_trip_every_message() {
+            for body in bodies() {
+                // GIVEN
+                let message = Message {
+                    hash: 1,
+                    from: 0,
+                    to: 2,
+                    term: 3,
+                    body,
+                };
+
+                // WHEN
+                let bytes = encode(&message);
+
+                // THEN
+                assert_eq!(decode::<Message<u64, String>>(&bytes), Ok(message));
+            }
+        }
+
+        #[test]
+        fn encode_should_round_trip_every_reply() {
+            for reply in replies() {
+                // GIVEN
+                let bytes = encode(&reply);
+
+                // WHEN
+                let decoded = decode::<Reply<String>>(&bytes);
+
+                // THEN
+                assert_eq!(decoded, Ok(reply));
+            }
+        }
+    }
+
+    mod decode {
+        use super::*;
+
+        #[test]
+        fn decode_truncated_bytes_should_fail() {
+            for body in bodies() {
+                // GIVEN
+                let bytes = encode(&Message {
+                    hash: 1,
+                    from: 0,
+                    to: 2,
+                    term: 3,
+                    body,
+                });
+
+                for len in 0..bytes.len() {
+                    // WHEN
+                    let result = decode::<Message<u64, String>>(&bytes[..len]);
+
+                    // THEN
+                    assert!(result.is_err(), "decoded {len} of {} bytes", bytes.len());
+                }
+            }
+        }
+
+        #[test]
+        fn decode_truncated_replies_should_fail() {
+            for reply in replies() {
+                // GIVEN
+                let bytes = encode(&reply);
+                let numbered = encode(&Reply {
+                    hash: reply.hash,
+                    from: reply.from,
+                    term: reply.term,
+                    body: reply.body.clone(),
+                    applied: reply.applied,
+                    faults: vec![Fault {
+                        resource: 7_u64,
+                        since: 4,
+                    }],
+                    needs_snapshot: reply.needs_snapshot,
+                });
+
+                for len in 0..bytes.len() {
+                    // WHEN
+                    let result = decode::<Reply<String>>(&bytes[..len]);
+
+                    // THEN
+                    assert!(result.is_err(), "decoded {len} of {} bytes", bytes.len());
+                }
+
+                for len in 0..numbered.len() {
+                    // WHEN
+                    let result = decode::<Reply<u64>>(&numbered[..len]);
+
+                    // THEN
+                    assert!(result.is_err(), "decoded {len} of {} bytes", numbered.len());
+                }
+            }
+        }
+
+        #[test]
+        fn decode_trailing_bytes_should_fail() {
+            // GIVEN
+            let mut bytes = encode(&replies()[0]);
+            bytes.push(0);
+
+            // WHEN
+            let result = decode::<Reply<String>>(&bytes);
+
+            // THEN
+            assert_eq!(
+                result,
+                Err(WireError(format!(
+                    "message has {} bytes, expected {}",
+                    bytes.len(),
+                    bytes.len() - 1
+                )))
+            );
+        }
+    }
+}

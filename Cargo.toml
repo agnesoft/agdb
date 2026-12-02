@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "agbench",
     "agci",
+    "agcluster",
     "agdb_api",
     "agdb_benchmark",
     "agdb_derive",

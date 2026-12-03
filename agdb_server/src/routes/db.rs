@@ -820,7 +820,7 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn add_with_failing_storage_should_fail() {
+        async fn add_with_failing_storage_should_fail_at_once() {
             // GIVEN
             let state = test_state().await;
             let admin = state
@@ -829,29 +829,34 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let add_db = || {
-                add(
-                    UserId(admin),
-                    State(state.cluster.clone()),
-                    State(state.server_db.clone()),
-                    Path(("admin".to_string(), "db".to_string())),
-                    Query(DbTypeParam {
-                        db_type: DbKind::Mapped,
-                    }),
-                )
-            };
             state
                 .platform
                 .fs
                 .set_io_error(FsOp::CreateDir, "", std::io::ErrorKind::Other);
 
             // WHEN
-            let error = add_db().await.unwrap_err();
+            let added = add(
+                UserId(admin),
+                State(state.cluster.clone()),
+                State(state.server_db.clone()),
+                Path(("admin".to_string(), "db".to_string())),
+                Query(DbTypeParam {
+                    db_type: DbKind::Mapped,
+                }),
+            )
+            .await;
 
             // THEN
-            assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
             state.platform.fs.clear_faults();
-            assert_eq!(add_db().await.unwrap().0, StatusCode::CREATED);
+            assert_eq!(added.err().unwrap().status.as_u16(), 471);
+            crate::utilities::until(async || state.cluster.status().faults.is_empty()).await;
+            assert!(
+                state
+                    .server_db
+                    .user_db_id(admin, "admin", "db")
+                    .await
+                    .is_err()
+            );
         }
     }
 }

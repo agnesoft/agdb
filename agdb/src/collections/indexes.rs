@@ -782,7 +782,6 @@ mod tests {
                     slot[8..24]
                         .copy_from_slice(&value::store(view, alloc, &"c".into()).unwrap().data());
                     Ids::Single(DbId(2)).encode(&mut slot);
-                    // WHY: "c" stored under the hash of "b" stands for two values with the same hash
                     indexes.list[0]
                         .values
                         .insert(view, alloc, &VALUES, &slot)

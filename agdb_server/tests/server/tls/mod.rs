@@ -6,7 +6,7 @@ use crate::test_server::TestServerImpl;
 use crate::test_server::env_var;
 use crate::test_server::reqwest_client;
 use crate::test_server::test_cluster::create_cluster;
-use crate::test_server::test_cluster::wait_for_leader;
+use crate::test_server::test_cluster::wait_for_same_status;
 use crate::test_server::wait_for_ready;
 use agdb_api::AgdbApi;
 use agdb_api::LogLevelFilter;
@@ -46,6 +46,10 @@ async fn https() -> anyhow::Result<()> {
         cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
         cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
         cluster_max_parallel_logs: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
+        cluster_rpc_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_RPC_TIMEOUT_MS,
+        cluster_hold_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_HOLD_TIMEOUT_MS,
+        cluster_max_log_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_BYTES,
+        cluster_max_pending_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PENDING_BYTES,
         cluster_node_id: 0,
         start_time: 0,
         token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
@@ -68,38 +72,25 @@ async fn cluster() -> anyhow::Result<()> {
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
 
-    let mut statuses = Vec::with_capacity(servers.len() - 1);
+    let apis: Vec<AgdbApi<ReqwestClient>> = servers
+        .iter()
+        .map(|server| {
+            AgdbApi::new(
+                ReqwestClient::with_client(reqwest_client()),
+                &server.address,
+            )
+        })
+        .collect();
+    let others: Vec<&AgdbApi<ReqwestClient>> = apis[1..].iter().collect();
 
-    for server in &servers[1..] {
-        let status = wait_for_leader(&AgdbApi::new(
-            ReqwestClient::with_client(reqwest_client()),
-            &server.address,
-        ))
-        .await?;
-        statuses.push(status);
-    }
-
-    for status in &statuses {
-        assert_eq!(statuses[0], *status);
-    }
+    wait_for_same_status(&others).await?;
 
     servers[0].restart()?;
     wait_for_ready(&leader).await?;
 
-    statuses.clear();
+    let all: Vec<&AgdbApi<ReqwestClient>> = apis.iter().collect();
 
-    for server in &servers {
-        let status = wait_for_leader(&AgdbApi::new(
-            ReqwestClient::with_client(reqwest_client()),
-            &server.address,
-        ))
-        .await?;
-        statuses.push(status);
-    }
-
-    for status in &statuses {
-        assert_eq!(statuses[0], *status);
-    }
+    wait_for_same_status(&all).await?;
 
     Ok(())
 }

@@ -42,6 +42,33 @@ async fn name_too_short() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn name_outside_its_own_dir() -> Result<(), TestError> {
+    let mut server = TestServer::new().await?;
+    server.api.user_login(ADMIN, ADMIN).await?;
+    let status = server
+        .api
+        .admin_user_add("..%2Fx", "password123")
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 400);
+    let status = server
+        .api
+        .admin_user_add(".agcluster", "password123")
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 400);
+    let status = server
+        .api
+        .admin_user_add("agdb_server.agdb", "password123")
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 400);
+    Ok(())
+}
+
 async fn password_too_short() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     server.api.user_login(ADMIN, ADMIN).await?;
@@ -87,6 +114,7 @@ pub(super) const TESTS: &[Test] = tests![
     add,
     add_existing,
     name_too_short,
+    name_outside_its_own_dir,
     password_too_short,
     non_admin,
     no_token,

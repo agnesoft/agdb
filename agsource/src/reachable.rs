@@ -751,8 +751,6 @@ impl Builder for Unused { fn next(&self) -> Next { Next } }");
 
                 let reachable = reachable(&c, &["Root"], &[]);
 
-                // WHY: A is followed before the bound of Search reaches
-                // Builder, Next after.
                 assert_eq!(
                     reachable.items,
                     BTreeSet::from([

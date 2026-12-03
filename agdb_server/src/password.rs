@@ -1,6 +1,11 @@
+use crate::cluster::LEGACY_LOG_FILE;
 use crate::error_code::ErrorCode;
+use crate::server_db::SERVER_DB_FILE;
+use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::utilities::is_own_file_name;
 use agdb_api::config_impl::SALT_LEN;
+use axum::http::StatusCode;
 use ring::digest;
 use ring::pbkdf2;
 use ring::rand::SecureRandom;
@@ -61,6 +66,21 @@ impl Password {
         .is_ok()
     }
 
+    pub(crate) async fn create_async(user: String, pswd: String) -> ServerResult<Self> {
+        tokio::task::spawn_blocking(move || Self::create(&user, &pswd))
+            .await
+            .map_err(hash_failed)
+    }
+
+    pub(crate) async fn verify_password_async(
+        self,
+        attempted_password: String,
+    ) -> ServerResult<bool> {
+        tokio::task::spawn_blocking(move || self.verify_password(&attempted_password))
+            .await
+            .map_err(hash_failed)
+    }
+
     fn password(user: &str, user_salt: [u8; SALT_LEN], pswd: &str) -> [u8; PASSWORD_LEN] {
         let salt = Self::salt(user, user_salt);
         let mut out_pswd = [0u8; PASSWORD_LEN];
@@ -106,17 +126,49 @@ pub(crate) fn validate_password(password: &str) -> ServerResult {
     }
 }
 
+pub(crate) const RESERVED_USERNAMES: [&str; 2] = [SERVER_DB_FILE, LEGACY_LOG_FILE];
+
 pub(crate) fn validate_username(name: &str) -> ServerResult {
     if name.len() < 3 {
         Err(ErrorCode::NameTooShort.into())
+    } else if !is_own_file_name(name, &RESERVED_USERNAMES) {
+        Err(ServerError::new(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "invalid user name '{}': it must not start with '.', contain '/', '\\', ':' or NUL, or be a server file name",
+                name.escape_default()
+            ),
+        ))
     } else {
         Ok(())
     }
 }
 
+fn hash_failed(e: tokio::task::JoinError) -> ServerError {
+    ServerError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &format!("the password hash did not complete: {e}"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+
+    fn ticker() -> (Arc<AtomicU64>, tokio::task::JoinHandle<()>) {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let counter = ticks.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                counter.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        });
+        (ticks, handle)
+    }
 
     mod password {
         use super::*;
@@ -132,6 +184,64 @@ mod tests {
 
                 assert_ne!(password.password, [0_u8; PASSWORD_LEN]);
                 assert_ne!(password.user_salt, [0_u8; SALT_LEN]);
+            }
+        }
+
+        mod create_async {
+            use super::*;
+
+            #[tokio::test(flavor = "current_thread")]
+            async fn create_async_should_let_other_tasks_run_while_hashing() -> ServerResult {
+                // GIVEN a task ticking on the same runtime
+                init(None);
+                let (ticks, ticker) = ticker();
+                tokio::task::yield_now().await;
+                let before = ticks.load(Ordering::Relaxed);
+
+                // WHEN a password is created
+                let password =
+                    Password::create_async("alice".to_string(), "MyPassword123".to_string())
+                        .await?;
+
+                // THEN the other task ran during the hash
+                ticker.abort();
+                assert!(ticks.load(Ordering::Relaxed) > before);
+                // AND the password is hashed
+                assert!(password.verify_password("MyPassword123"));
+                Ok(())
+            }
+        }
+
+        mod verify_password_async {
+            use super::*;
+
+            #[tokio::test(flavor = "current_thread")]
+            async fn verify_password_async_should_let_other_tasks_run_while_hashing() -> ServerResult
+            {
+                // GIVEN a stored password and a task ticking on the same runtime
+                init(None);
+                let password = Password::create("alice", "MyPassword123");
+                let (ticks, ticker) = ticker();
+                tokio::task::yield_now().await;
+                let before = ticks.load(Ordering::Relaxed);
+
+                // WHEN the password is verified
+                let verified = password
+                    .clone()
+                    .verify_password_async("MyPassword123".to_string())
+                    .await?;
+
+                // THEN the other task ran during the hash
+                ticker.abort();
+                assert!(ticks.load(Ordering::Relaxed) > before);
+                // AND only the matching password is accepted
+                assert!(verified);
+                assert!(
+                    !password
+                        .verify_password_async("MyPassword".to_string())
+                        .await?
+                );
+                Ok(())
             }
         }
 
@@ -158,6 +268,46 @@ mod tests {
                 assert!(other.verify_password("MyPassword123"));
                 assert!(!other.verify_password("MyPassword"));
                 Ok(())
+            }
+        }
+    }
+
+    mod validate_username {
+        use super::*;
+
+        #[test]
+        fn validate_username_plain_names_should_be_accepted() {
+            for name in ["alice", "john.doe", "a-b_c", "user@example.com"] {
+                assert!(validate_username(name).is_ok(), "{name}");
+            }
+        }
+
+        #[test]
+        fn validate_username_short_name_should_be_too_short() {
+            let error = validate_username("ab").unwrap_err();
+
+            assert_eq!(error.status, StatusCode::from(ErrorCode::NameTooShort));
+        }
+
+        #[test]
+        fn validate_username_name_outside_its_own_dir_should_be_rejected() {
+            let names = [
+                "...",
+                "../x",
+                "/tmp/x",
+                "a/b",
+                "a\\b",
+                "C:x",
+                "a\0b",
+                ".agcluster",
+                "agdb_server.agdb",
+                "Agdb_Server.Log",
+            ];
+
+            for name in names {
+                let error = validate_username(name).unwrap_err();
+
+                assert_eq!(error.status, StatusCode::BAD_REQUEST, "{name}");
             }
         }
     }

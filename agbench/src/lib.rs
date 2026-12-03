@@ -85,8 +85,6 @@ mod tests {
 
         #[test]
         fn main_should_run_benchmarks_with_command_line_args() {
-            // WHY: with the default calibration a 10 ms iteration is
-            // measured once per sample, keeping the run short.
             fn sleeps(bench: &mut Bench) {
                 bench
                     .benchmark("sleeps", || ())

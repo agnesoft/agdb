@@ -112,7 +112,6 @@ mod insert_aliases_query {
                                     .ids([QueryId::from("alias"), 2.into()])
                                     .query(),
                             )?;
-                            // WHY: the alias was moved inside the transaction so this fails.
                             t.exec(QueryBuilder::select().ids("alias").query())?;
                             Ok(())
                         },

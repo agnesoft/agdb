@@ -22,6 +22,10 @@ impl Action for SaveUserToken {
         db: ServerDb<P>,
         _db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
+        if db.find_token_id(&self.new_token).await?.is_some() {
+            return Ok(ClusterActionResult::None);
+        }
+
         let user_id = db.user_id(&self.user).await?;
         db.save_token(user_id, &self.new_token, self.agent, self.session)
             .await?;

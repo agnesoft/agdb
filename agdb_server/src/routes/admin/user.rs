@@ -32,6 +32,7 @@ use axum::http::StatusCode;
     request_body = UserCredentials,
     responses(
          (status = 201, description = "user created"),
+         (status = 400, description = "invalid user name"),
          (status = 401, description = "unauthorized"),
          (status = 461, description = "password too short (<8)"),
          (status = 462, description = "name too short (<3)"),
@@ -52,7 +53,7 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(ErrorCode::UserExists.into());
     }
 
-    let pswd = Password::create(&username, &request.password);
+    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
 
     let (commit_index, _result) = cluster
         .exec(UserAdd {
@@ -91,7 +92,7 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     Json(request): Json<UserCredentials>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _user = server_db.user_id(&username).await?;
-    let pswd = Password::create(&username, &request.password);
+    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
 
     let (commit_index, _result) = cluster
         .exec(ChangePasswordAction {

@@ -72,10 +72,13 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// A part of the server state a committed log reads or writes.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, DbSerialize)]
 pub(crate) enum Resource {
     User(String),
+    /// The files of a database: the database, its backup and their audits.
     Db(DbName),
+    /// The server records of a database: its node and the roles on it.
+    DbMeta(DbName),
     Dashboard(String, String),
 }
 
@@ -89,11 +92,6 @@ pub(crate) enum Access {
         write: Vec<Resource>,
     },
     Barrier,
-}
-
-pub(crate) enum ResyncTarget<'a> {
-    UserDb(&'a str, &'a str),
-    ServerDb,
 }
 
 #[derive(Clone, DbSerialize)]
@@ -165,6 +163,12 @@ pub(crate) trait Action: Sized {
     ) -> ServerResult<ClusterActionResult>;
 }
 
+impl std::fmt::Debug for ClusterAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 impl ClusterAction {
     pub(crate) fn name(&self) -> &'static str {
         match self {
@@ -203,56 +207,14 @@ impl ClusterAction {
         }
     }
 
-    pub(crate) fn resync_targets(&self) -> Vec<ResyncTarget<'_>> {
-        match self {
-            Self::DbAdd(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbBackup(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbClear(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbConvert(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbCopy(a) => vec![
-                ResyncTarget::UserDb(&a.owner, &a.db),
-                ResyncTarget::UserDb(&a.new_owner, &a.new_db),
-            ],
-            Self::DbDelete(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbRemove(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbExec(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbOptimize(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbRollback(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbRestore(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbRename(a) => vec![
-                ResyncTarget::UserDb(&a.owner, &a.db),
-                ResyncTarget::UserDb(&a.new_owner, &a.new_db),
-            ],
-            Self::DbUserAdd(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbUserRemove(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::DbAuditTrim(a) => vec![ResyncTarget::UserDb(&a.owner, &a.db)],
-            Self::UserAdd(_)
-            | Self::SaveUserToken(_)
-            | Self::RemoveUserToken(_)
-            | Self::RemoveUserTokens(_)
-            | Self::RemoveUserTokensExcept(_)
-            | Self::RemoveUserSession(_)
-            | Self::RemoveAllTokens(_)
-            | Self::ChangePassword(_)
-            | Self::UserDelete(_)
-            | Self::DashboardSave(_)
-            | Self::DashboardRename(_)
-            | Self::DashboardRemove(_)
-            | Self::DashboardUserAdd(_)
-            | Self::DashboardUserRemove(_)
-            | Self::DashboardHomeSet(_)
-            | Self::DashboardPublicSet(_) => vec![ResyncTarget::ServerDb],
-            Self::Noop => vec![],
-        }
-    }
-
     pub(crate) fn access(&self) -> Access {
         let user = |name: &str| Resource::User(name.to_string());
         let db = |owner: &str, db: &str| Resource::Db(DbName::new(owner, db));
+        let meta = |owner: &str, db: &str| Resource::DbMeta(DbName::new(owner, db));
+        let both = |owner: &str, name: &str| vec![db(owner, name), meta(owner, name)];
         let dashboard =
             |owner: &str, name: &str| Resource::Dashboard(owner.to_string(), name.to_string());
         let access = |read: Vec<Resource>, write: Vec<Resource>| Access::Resources { read, write };
-        // WHY: the logouts stored before the user was recorded do not name it.
         let logout = |name: &str| {
             if name.is_empty() {
                 Access::Barrier
@@ -261,10 +223,6 @@ impl ClusterAction {
             }
         };
 
-        // WHY: logs that share no written resource run in any order, so every state a log reads or
-        // writes must belong to a listed resource, otherwise the nodes could end up different. A user
-        // is read only where it might not exist yet: a log on an existing database or dashboard runs
-        // after the log that created it and the user cannot be deleted in between (barrier).
         match self {
             Self::UserAdd(a) => access(vec![], vec![user(&a.user)]),
             Self::SaveUserToken(a) => access(vec![], vec![user(&a.user)]),
@@ -273,27 +231,27 @@ impl ClusterAction {
             Self::RemoveUserTokensExcept(a) => access(vec![], vec![user(&a.user)]),
             Self::RemoveUserSession(a) => logout(&a.user),
             Self::ChangePassword(a) => access(vec![], vec![user(&a.user)]),
-            Self::DbAdd(a) => access(vec![user(&a.owner)], vec![db(&a.owner, &a.db)]),
+            Self::DbAdd(a) => access(vec![user(&a.owner)], both(&a.owner, &a.db)),
             Self::DbAuditTrim(a) => access(vec![], vec![db(&a.owner, &a.db)]),
-            Self::DbBackup(a) => access(vec![], vec![db(&a.owner, &a.db)]),
-            Self::DbClear(a) => access(vec![], vec![db(&a.owner, &a.db)]),
-            Self::DbConvert(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbBackup(a) => access(vec![], both(&a.owner, &a.db)),
+            Self::DbClear(a) => access(vec![], both(&a.owner, &a.db)),
+            Self::DbConvert(a) => access(vec![], both(&a.owner, &a.db)),
             Self::DbCopy(a) => access(
-                vec![db(&a.owner, &a.db), user(&a.new_owner)],
-                vec![db(&a.new_owner, &a.new_db)],
+                [both(&a.owner, &a.db), vec![user(&a.new_owner)]].concat(),
+                both(&a.new_owner, &a.new_db),
             ),
-            Self::DbDelete(a) => access(vec![], vec![db(&a.owner, &a.db)]),
-            Self::DbRemove(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbDelete(a) => access(vec![], both(&a.owner, &a.db)),
+            Self::DbRemove(a) => access(vec![], both(&a.owner, &a.db)),
             Self::DbExec(a) => access(vec![], vec![db(&a.owner, &a.db)]),
             Self::DbOptimize(a) => access(vec![], vec![db(&a.owner, &a.db)]),
-            Self::DbRollback(a) => access(vec![], vec![db(&a.owner, &a.db)]),
-            Self::DbRestore(a) => access(vec![], vec![db(&a.owner, &a.db)]),
+            Self::DbRollback(a) => access(vec![], both(&a.owner, &a.db)),
+            Self::DbRestore(a) => access(vec![meta(&a.owner, &a.db)], vec![db(&a.owner, &a.db)]),
             Self::DbRename(a) => access(
                 vec![user(&a.new_owner)],
-                vec![db(&a.owner, &a.db), db(&a.new_owner, &a.new_db)],
+                [both(&a.owner, &a.db), both(&a.new_owner, &a.new_db)].concat(),
             ),
-            Self::DbUserAdd(a) => access(vec![user(&a.user)], vec![db(&a.owner, &a.db)]),
-            Self::DbUserRemove(a) => access(vec![user(&a.user)], vec![db(&a.owner, &a.db)]),
+            Self::DbUserAdd(a) => access(vec![user(&a.user)], vec![meta(&a.owner, &a.db)]),
+            Self::DbUserRemove(a) => access(vec![user(&a.user)], vec![meta(&a.owner, &a.db)]),
             Self::DashboardSave(a) => access(
                 if a.create {
                     vec![user(&a.owner)]
@@ -309,8 +267,6 @@ impl ClusterAction {
                     dashboard(&a.owner, &a.new_name),
                 ],
             ),
-            // WHY: removing a dashboard also removes the home edges of its users, removals of an
-            // edge commute and the only log adding one (DashboardHomeSet) reads the dashboard.
             Self::DashboardRemove(a) => access(vec![], vec![dashboard(&a.owner, &a.name)]),
             Self::DashboardUserAdd(a) => {
                 access(vec![user(&a.user)], vec![dashboard(&a.owner, &a.name)])
@@ -331,11 +287,14 @@ impl ClusterAction {
         }
     }
 
+    /// Executes the log at `index`, stamping what it writes with the index.
     pub(crate) async fn exec<P: ServerPlatform>(
         self,
+        index: u64,
         db: ServerDb<P>,
         db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
+        let (db, db_pool) = (db.at(index), db_pool.at(index));
         match self {
             ClusterAction::UserAdd(action) => action.exec(db, db_pool).await,
             ClusterAction::SaveUserToken(action) => action.exec(db, db_pool).await,
@@ -579,145 +538,32 @@ impl<'de> Deserialize<'de> for ClusterAction {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use agdb_api::DbUserRole;
 
-    mod cluster_action {
+    pub(crate) mod cluster_action {
         use super::*;
 
-        mod resync_targets {
+        mod std_fmt_debug {
             use super::*;
 
             #[test]
-            fn resync_targets_user_db_action_should_return_the_user_db() {
-                let action = ClusterAction::DbAdd(DbAdd {
-                    owner: "alice".into(),
-                    db: "mydb".into(),
-                    db_type: agdb_api::DbKind::Memory,
-                });
-                let targets = action.resync_targets();
-                assert_eq!(targets.len(), 1);
-                assert!(matches!(targets[0], ResyncTarget::UserDb("alice", "mydb")));
-            }
-
-            #[test]
-            fn resync_targets_server_db_action_should_return_the_server_db() {
-                let action = ClusterAction::UserAdd(UserAdd {
-                    user: "bob".into(),
-                    password: vec![1, 2, 3],
-                    salt: vec![4, 5, 6],
-                });
-                let targets = action.resync_targets();
-                assert_eq!(targets.len(), 1);
-                assert!(matches!(targets[0], ResyncTarget::ServerDb));
-            }
-
-            #[test]
-            fn resync_targets_rename_should_return_both_names() {
-                let action = ClusterAction::DbRename(DbRename {
-                    owner: "alice".into(),
-                    db: "old_name".into(),
-                    new_owner: "bob".into(),
-                    new_db: "new_name".into(),
-                });
-                let targets = action.resync_targets();
-                assert_eq!(targets.len(), 2);
-                assert!(matches!(
-                    targets[0],
-                    ResyncTarget::UserDb("alice", "old_name")
-                ));
-                assert!(matches!(
-                    targets[1],
-                    ResyncTarget::UserDb("bob", "new_name")
-                ));
-            }
-
-            #[test]
-            fn resync_targets_copy_should_return_both_names() {
-                let action = ClusterAction::DbCopy(DbCopy {
-                    owner: "alice".into(),
-                    db: "source".into(),
-                    new_owner: "bob".into(),
-                    new_db: "destination".into(),
-                    db_type: agdb_api::DbKind::Memory,
-                });
-                let targets = action.resync_targets();
-                assert_eq!(targets.len(), 2);
-                assert!(matches!(
-                    targets[0],
-                    ResyncTarget::UserDb("alice", "source")
-                ));
-                assert!(matches!(
-                    targets[1],
-                    ResyncTarget::UserDb("bob", "destination")
-                ));
-            }
-
-            #[test]
-            fn resync_targets_server_db_variants_should_return_the_server_db() {
-                let cases: Vec<ClusterAction> = vec![
-                    ClusterAction::ChangePassword(ChangePassword {
-                        user: "u".into(),
-                        new_password: vec![],
-                        new_salt: vec![],
-                    }),
-                    ClusterAction::RemoveUserToken(RemoveUserToken {
-                        token: "tok".into(),
-                        user: "u".into(),
-                    }),
-                    ClusterAction::RemoveUserSession(RemoveUserSession {
-                        session: "ses".into(),
-                        user: "u".into(),
-                    }),
-                    ClusterAction::RemoveAllTokens(RemoveAllTokens {}),
-                    ClusterAction::UserDelete(UserDelete { user: "u".into() }),
-                    ClusterAction::DashboardSave(DashboardSave {
-                        owner: "u".into(),
-                        name: "d".into(),
-                        config: "{}".into(),
-                        create: false,
-                        updated: 0,
-                    }),
-                    ClusterAction::DashboardRename(DashboardRename {
-                        owner: "u".into(),
-                        name: "d".into(),
-                        new_name: "e".into(),
-                        updated: 0,
-                    }),
-                    ClusterAction::DashboardRemove(DashboardRemove {
-                        owner: "u".into(),
-                        name: "d".into(),
-                    }),
-                    ClusterAction::DashboardUserAdd(DashboardUserAdd {
-                        owner: "u".into(),
-                        name: "d".into(),
-                        user: "v".into(),
-                        role: DbUserRole::Read,
-                    }),
-                    ClusterAction::DashboardUserRemove(DashboardUserRemove {
-                        owner: "u".into(),
-                        name: "d".into(),
-                        user: "v".into(),
-                    }),
-                    ClusterAction::DashboardHomeSet(DashboardHomeSet {
-                        user: "v".into(),
-                        dashboard: Some(("u".into(), "d".into())),
-                    }),
-                    ClusterAction::DashboardPublicSet(DashboardPublicSet {
-                        owner: "u".into(),
-                        name: "d".into(),
-                        public: true,
-                    }),
-                ];
-                for (i, action) in cases.into_iter().enumerate() {
-                    let targets = action.resync_targets();
-                    assert_eq!(targets.len(), 1, "case {i}: expected exactly one target");
-                    assert!(
-                        matches!(targets[0], ResyncTarget::ServerDb),
-                        "case {i}: expected ServerDb"
-                    );
+            fn fmt_should_be_the_name_without_the_secrets() {
+                // GIVEN
+                let action: ClusterAction = SaveUserToken {
+                    user: "alice".into(),
+                    new_token: "secret".into(),
+                    agent: String::new(),
+                    session: "session".into(),
                 }
+                .into();
+
+                // WHEN
+                let debug = format!("{action:?}");
+
+                // THEN
+                assert_eq!(debug, "SaveUserToken");
             }
         }
 
@@ -725,6 +571,447 @@ mod tests {
             Access::Resources {
                 read: read.to_vec(),
                 write: write.to_vec(),
+            }
+        }
+
+        pub(crate) mod exec {
+            use super::*;
+            use crate::error_code::ErrorCode;
+            use crate::stamp::Stamped;
+            use crate::stamp::stamped;
+            use agdb::QueryBuilder;
+            use axum::http::StatusCode;
+
+            const INDEX: u64 = 100;
+
+            async fn fingerprint(
+                state: &crate::server_state::ServerState<agplatform::test_platform::TestPlatform>,
+            ) -> String {
+                let server = state
+                    .server_db
+                    .db
+                    .exec(QueryBuilder::select().search().elements().query())
+                    .map(|r| format!("{:?}", r.elements))
+                    .unwrap_or_else(|e| format!("{e:?}"));
+                let mut dbs = String::new();
+
+                for db in state.server_db.dbs().await.unwrap() {
+                    let content = state
+                        .db_pool
+                        .exec(
+                            &db.owner,
+                            &db.db,
+                            agdb_api::Queries(vec![
+                                QueryBuilder::select().search().elements().query().into(),
+                            ]),
+                        )
+                        .await
+                        .map(|r| format!("{:?}", r[0].elements))
+                        .unwrap_or_else(|e| format!("{e:?}"));
+                    dbs.push_str(&format!("{}/{}: {content}\n", db.owner, db.db));
+                }
+
+                let server = server
+                    .split("DbKeyValue")
+                    .map(|part| {
+                        let secret = part.contains("String(\"password\")")
+                            || part.contains("String(\"salt\")");
+                        if secret && part.contains(", ") && part.contains("Bytes([") {
+                            " masked"
+                        } else {
+                            part
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("DbKeyValue");
+                format!("{server}\n{dbs}")
+            }
+
+            pub(crate) async fn prepared()
+            -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
+            {
+                let state = crate::server_state::test_state().await;
+                let (o, n) = ("alice".to_string(), "mydb".to_string());
+                let setup: Vec<ClusterAction> = vec![
+                    UserAdd {
+                        user: o.clone(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    UserAdd {
+                        user: "bob".into(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    UserAdd {
+                        user: "carol".into(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    DbAdd {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }
+                    .into(),
+                    DbExec {
+                        user: o.clone(),
+                        owner: o.clone(),
+                        db: n.clone(),
+                        queries: agdb_api::Queries(vec![
+                            QueryBuilder::insert().nodes().count(1).query().into(),
+                        ]),
+                    }
+                    .into(),
+                    DbUserAdd {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        user: "bob".into(),
+                        db_role: DbUserRole::Read,
+                    }
+                    .into(),
+                    DashboardSave {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        config: "{}".into(),
+                        create: true,
+                        updated: 0,
+                    }
+                    .into(),
+                    DashboardUserAdd {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        user: "bob".into(),
+                        role: DbUserRole::Read,
+                    }
+                    .into(),
+                    SaveUserToken {
+                        user: o.clone(),
+                        new_token: "t".into(),
+                        agent: String::new(),
+                        session: "s".into(),
+                    }
+                    .into(),
+                    DbBackup {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                ];
+
+                for (index, action) in (1..).zip(setup) {
+                    let name = action.name();
+                    action
+                        .exec(index, state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .unwrap_or_else(|e| panic!("setup {name}: {e:?}"));
+                }
+
+                state
+            }
+
+            pub(crate) fn cases() -> Vec<ClusterAction> {
+                let (o, n) = ("alice".to_string(), "mydb".to_string());
+                vec![
+                    UserAdd {
+                        user: "dave".into(),
+                        password: vec![1],
+                        salt: vec![2],
+                    }
+                    .into(),
+                    SaveUserToken {
+                        user: o.clone(),
+                        new_token: "t2".into(),
+                        agent: String::new(),
+                        session: "s2".into(),
+                    }
+                    .into(),
+                    RemoveUserToken {
+                        token: "t".into(),
+                        user: o.clone(),
+                    }
+                    .into(),
+                    RemoveUserTokens { user: o.clone() }.into(),
+                    RemoveUserTokensExcept {
+                        user: o.clone(),
+                        token: "t".into(),
+                    }
+                    .into(),
+                    RemoveUserSession {
+                        session: "s".into(),
+                        user: o.clone(),
+                    }
+                    .into(),
+                    ChangePassword {
+                        user: o.clone(),
+                        new_password: vec![3],
+                        new_salt: vec![4],
+                    }
+                    .into(),
+                    DbAdd {
+                        owner: o.clone(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }
+                    .into(),
+                    DbAuditTrim {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        first_day: 0,
+                    }
+                    .into(),
+                    DbBackup {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbClear {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        resource: agdb_api::DbResource::All,
+                    }
+                    .into(),
+                    DbConvert {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into(),
+                    DbCopy {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        new_owner: "bob".into(),
+                        new_db: "copy".into(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }
+                    .into(),
+                    DbDelete {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRemove {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbOptimize {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRollback {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRestore {
+                        owner: o.clone(),
+                        db: n.clone(),
+                    }
+                    .into(),
+                    DbRename {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        new_owner: "bob".into(),
+                        new_db: "other".into(),
+                    }
+                    .into(),
+                    DbUserAdd {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        user: "carol".into(),
+                        db_role: DbUserRole::Read,
+                    }
+                    .into(),
+                    DbUserRemove {
+                        owner: o.clone(),
+                        db: n.clone(),
+                        user: "bob".into(),
+                    }
+                    .into(),
+                    DashboardSave {
+                        owner: o.clone(),
+                        name: "dash2".into(),
+                        config: "{}".into(),
+                        create: true,
+                        updated: 0,
+                    }
+                    .into(),
+                    DashboardSave {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        config: "{\"a\":1}".into(),
+                        create: false,
+                        updated: 5,
+                    }
+                    .into(),
+                    DashboardRename {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        new_name: "new".into(),
+                        updated: 0,
+                    }
+                    .into(),
+                    DashboardRemove {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                    }
+                    .into(),
+                    DashboardUserAdd {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        user: "carol".into(),
+                        role: DbUserRole::Read,
+                    }
+                    .into(),
+                    DashboardUserRemove {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        user: "bob".into(),
+                    }
+                    .into(),
+                    DashboardHomeSet {
+                        user: "bob".into(),
+                        dashboard: Some((o.clone(), "dash".into())),
+                    }
+                    .into(),
+                    DashboardHomeSet {
+                        user: "bob".into(),
+                        dashboard: None,
+                    }
+                    .into(),
+                    DashboardPublicSet {
+                        owner: o.clone(),
+                        name: "dash".into(),
+                        public: true,
+                    }
+                    .into(),
+                    RemoveAllTokens {}.into(),
+                    UserDelete { user: "bob".into() }.into(),
+                ]
+            }
+
+            #[tokio::test]
+            async fn exec_every_action_run_twice_should_leave_the_state_of_one_run() {
+                // GIVEN
+                let cases = cases();
+
+                for action in cases {
+                    let name = action.name();
+                    let once = prepared().await;
+                    let twice = prepared().await;
+
+                    // WHEN
+                    let first = action
+                        .clone()
+                        .exec(INDEX, once.server_db.clone(), once.db_pool.clone())
+                        .await;
+                    let _ = action
+                        .clone()
+                        .exec(INDEX, twice.server_db.clone(), twice.db_pool.clone())
+                        .await;
+                    let _ = action
+                        .exec(INDEX, twice.server_db.clone(), twice.db_pool.clone())
+                        .await;
+
+                    // THEN
+                    assert!(first.as_ref().err().is_none(), "{name}: {:?}", first.err());
+                    assert_eq!(
+                        fingerprint(&once).await,
+                        fingerprint(&twice).await,
+                        "{name}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_every_action_should_stamp_what_it_writes_with_the_index() {
+                for action in cases() {
+                    // GIVEN
+                    let name = action.name();
+                    let state = prepared().await;
+                    let expected = match action.access() {
+                        Access::Resources { write, .. } if write.is_empty() => Stamped::None,
+                        _ => Stamped::All,
+                    };
+
+                    // WHEN
+                    action
+                        .clone()
+                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+
+                    // THEN
+                    let stamped = stamped(&state.server_db, &state.db_pool, INDEX, &action)
+                        .await
+                        .unwrap();
+                    assert_eq!(stamped, expected, "{name}");
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_user_add_of_a_user_with_another_password_should_fail_with_user_exists() {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = UserAdd {
+                    user: "bob".into(),
+                    password: vec![9],
+                    salt: vec![2],
+                }
+                .into();
+
+                let action_copy = action.clone();
+
+                // WHEN
+                let error = action
+                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::UserExists));
+                assert_eq!(
+                    stamped(&state.server_db, &state.db_pool, INDEX, &action_copy)
+                        .await
+                        .unwrap(),
+                    Stamped::None
+                );
+            }
+
+            #[tokio::test]
+            async fn exec_db_add_of_a_db_of_another_type_should_fail_with_db_exists() {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = DbAdd {
+                    owner: "alice".into(),
+                    db: "mydb".into(),
+                    db_type: agdb_api::DbKind::Mapped,
+                }
+                .into();
+
+                let action_copy = action.clone();
+
+                // WHEN
+                let error = action
+                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
+                assert_eq!(
+                    stamped(&state.server_db, &state.db_pool, INDEX, &action_copy)
+                        .await
+                        .unwrap(),
+                    Stamped::None
+                );
             }
         }
 
@@ -736,6 +1023,7 @@ mod tests {
                 // GIVEN
                 let user = |name: &str| Resource::User(name.into());
                 let db = |owner: &str, db: &str| Resource::Db(DbName::new(owner, db));
+                let meta = |owner: &str, db: &str| Resource::DbMeta(DbName::new(owner, db));
                 let dash = |owner: &str, name: &str| Resource::Dashboard(owner.into(), name.into());
                 let (o, n) = ("alice".to_string(), "mydb".to_string());
                 let cases: Vec<(ClusterAction, Access)> = vec![
@@ -802,7 +1090,10 @@ mod tests {
                             db_type: agdb_api::DbKind::Memory,
                         }
                         .into(),
-                        resources(&[user("alice")], &[db("alice", "mydb")]),
+                        resources(
+                            &[user("alice")],
+                            &[db("alice", "mydb"), meta("alice", "mydb")],
+                        ),
                     ),
                     (
                         DbAuditTrim {
@@ -819,7 +1110,7 @@ mod tests {
                             db: n.clone(),
                         }
                         .into(),
-                        resources(&[], &[db("alice", "mydb")]),
+                        resources(&[], &[db("alice", "mydb"), meta("alice", "mydb")]),
                     ),
                     (
                         DbClear {
@@ -828,7 +1119,7 @@ mod tests {
                             resource: agdb_api::DbResource::All,
                         }
                         .into(),
-                        resources(&[], &[db("alice", "mydb")]),
+                        resources(&[], &[db("alice", "mydb"), meta("alice", "mydb")]),
                     ),
                     (
                         DbConvert {
@@ -837,7 +1128,7 @@ mod tests {
                             db_type: agdb_api::DbKind::Memory,
                         }
                         .into(),
-                        resources(&[], &[db("alice", "mydb")]),
+                        resources(&[], &[db("alice", "mydb"), meta("alice", "mydb")]),
                     ),
                     (
                         DbCopy {
@@ -848,7 +1139,10 @@ mod tests {
                             db_type: agdb_api::DbKind::Memory,
                         }
                         .into(),
-                        resources(&[db("alice", "mydb"), user("bob")], &[db("bob", "copy")]),
+                        resources(
+                            &[db("alice", "mydb"), meta("alice", "mydb"), user("bob")],
+                            &[db("bob", "copy"), meta("bob", "copy")],
+                        ),
                     ),
                     (
                         DbDelete {
@@ -856,7 +1150,7 @@ mod tests {
                             db: n.clone(),
                         }
                         .into(),
-                        resources(&[], &[db("alice", "mydb")]),
+                        resources(&[], &[db("alice", "mydb"), meta("alice", "mydb")]),
                     ),
                     (
                         DbRemove {
@@ -864,7 +1158,7 @@ mod tests {
                             db: n.clone(),
                         }
                         .into(),
-                        resources(&[], &[db("alice", "mydb")]),
+                        resources(&[], &[db("alice", "mydb"), meta("alice", "mydb")]),
                     ),
                     (
                         DbExec {
@@ -890,7 +1184,7 @@ mod tests {
                             db: n.clone(),
                         }
                         .into(),
-                        resources(&[], &[db("alice", "mydb")]),
+                        resources(&[], &[db("alice", "mydb"), meta("alice", "mydb")]),
                     ),
                     (
                         DbRestore {
@@ -898,7 +1192,7 @@ mod tests {
                             db: n.clone(),
                         }
                         .into(),
-                        resources(&[], &[db("alice", "mydb")]),
+                        resources(&[meta("alice", "mydb")], &[db("alice", "mydb")]),
                     ),
                     (
                         DbRename {
@@ -908,7 +1202,15 @@ mod tests {
                             new_db: "other".into(),
                         }
                         .into(),
-                        resources(&[user("bob")], &[db("alice", "mydb"), db("bob", "other")]),
+                        resources(
+                            &[user("bob")],
+                            &[
+                                db("alice", "mydb"),
+                                meta("alice", "mydb"),
+                                db("bob", "other"),
+                                meta("bob", "other"),
+                            ],
+                        ),
                     ),
                     (
                         DbUserAdd {
@@ -918,7 +1220,7 @@ mod tests {
                             db_role: DbUserRole::Read,
                         }
                         .into(),
-                        resources(&[user("bob")], &[db("alice", "mydb")]),
+                        resources(&[user("bob")], &[meta("alice", "mydb")]),
                     ),
                     (
                         DbUserRemove {
@@ -927,7 +1229,7 @@ mod tests {
                             user: "bob".into(),
                         }
                         .into(),
-                        resources(&[user("bob")], &[db("alice", "mydb")]),
+                        resources(&[user("bob")], &[meta("alice", "mydb")]),
                     ),
                     (
                         DashboardSave {
@@ -1056,14 +1358,12 @@ mod tests {
             assert_eq!(bytes, vec![31]);
             assert!(matches!(decoded, ClusterAction::Noop));
             assert_eq!(decoded.name(), "Noop");
-            assert!(decoded.resync_targets().is_empty());
             assert_eq!(decoded.access(), resources(&[], &[]));
         }
 
         mod serialize {
             use super::*;
 
-            // WHY: a logout stored before the user was recorded is its variant index and its only string.
             fn stored_logout(variant: u8, value: &str) -> Vec<u8> {
                 let mut bytes = vec![variant];
                 bytes.extend(agdb::AgdbSerialize::serialize(&value.to_string()));

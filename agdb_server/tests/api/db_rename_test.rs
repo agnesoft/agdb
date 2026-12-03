@@ -50,6 +50,25 @@ async fn invalid() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn name_outside_its_own_file() -> Result<(), TestError> {
+    let mut server = TestServer::new().await?;
+    let owner = &next_user_name();
+    let db = &next_db_name();
+    server.api.user_login(ADMIN, ADMIN).await?;
+    server.api.admin_user_add(owner, owner).await?;
+    server.api.user_login(owner, owner).await?;
+    server.api.db_add(owner, db, DbKind::Mapped).await?;
+    let status = server
+        .api
+        .db_rename(owner, db, "../../x")
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 467);
+    assert_eq!(server.api.db_list().await?.1[0].db, *db);
+    Ok(())
+}
+
 async fn db_not_found() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     let owner = &next_user_name();
@@ -114,6 +133,7 @@ async fn no_token() -> Result<(), TestError> {
 pub(super) const TESTS: &[Test] = tests![
     non_owner,
     invalid,
+    name_outside_its_own_file,
     db_not_found,
     target_self,
     target_exists,

@@ -260,8 +260,6 @@ pub trait Env: Send + Sync {
             return Ok(false);
         };
 
-        // WHY: a value that is not valid UTF-8 gets a replacement character,
-        // which no boolean matches.
         match crate::utils::unquote(&value.to_string_lossy().to_lowercase()) {
             "true" | "on" | "1" => Ok(true),
             "" | "false" | "off" | "0" => Ok(false),
@@ -444,10 +442,6 @@ impl EnvImpl {
     /// Sets the current directory to `path` resolved against the current
     /// one if `check` accepts it, see [`Env::set_current_dir`], and returns
     /// the previous one.
-    ///
-    /// WHY: checked without the lock so that a slow check (e.g. on a network
-    /// drive) does not block the users of the current directory, and done
-    /// again if the current directory changed meanwhile.
     pub(crate) fn set_current_dir_checked(
         &self,
         path: &Path,

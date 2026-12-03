@@ -57,6 +57,13 @@ pub async fn wait_for_leader(
 async fn wait_for_agreement(
     apis: &[&AgdbApi<ReqwestClient>],
 ) -> Result<Vec<ClusterStatus>, TestError> {
+    wait_for_statuses(apis, |status| status.iter().all(|node| node.status)).await
+}
+
+pub async fn wait_for_statuses(
+    apis: &[&AgdbApi<ReqwestClient>],
+    settled: impl Fn(&[ClusterStatus]) -> bool,
+) -> Result<Vec<ClusterStatus>, TestError> {
     let start = platform().clock().instant();
 
     while elapsed_millis(start) < TEST_TIMEOUT {
@@ -68,7 +75,7 @@ async fn wait_for_agreement(
 
         if statuses
             .iter()
-            .all(|status| *status == statuses[0] && status.iter().all(|node| node.status))
+            .all(|status| *status == statuses[0] && settled(status))
         {
             return Ok(statuses.swap_remove(0));
         }
@@ -133,6 +140,10 @@ pub async fn start_cluster(
             cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
             cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
             cluster_max_parallel_logs: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
+            cluster_rpc_timeout_ms: 500,
+            cluster_hold_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_HOLD_TIMEOUT_MS,
+            cluster_max_log_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_BYTES,
+            cluster_max_pending_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PENDING_BYTES,
             cluster_node_id: 0,
             start_time: 0,
             token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,

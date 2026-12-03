@@ -135,10 +135,6 @@ impl<B, C: Clone> DefaultClient<B, C> {
     /// first call, or from the `default` builder of `env` when not built
     /// with `env` yet. Fails when the builder set was lost by a build that
     /// panicked rather than building the default one.
-    ///
-    /// WHY: compared with `env` on each call, rather than reset when it
-    /// changes, so that a client built with an env taken before a change
-    /// is not kept after it.
     pub(crate) fn get(
         &self,
         env: &ReqwestEnv,
@@ -671,7 +667,6 @@ mod tests {
         fn not_utf8() -> OsString {
             #[cfg(unix)]
             let invalid = std::os::unix::ffi::OsStringExt::from_vec(vec![0xff]);
-            // WHY: an unpaired surrogate.
             #[cfg(windows)]
             let invalid = std::os::windows::ffi::OsStringExt::from_wide(&[0xd800]);
 

@@ -4,6 +4,7 @@ use super::cluster::start_cluster;
 use super::shared;
 use super::test_error::TestError;
 use agdb_api::AgdbApi;
+use agdb_api::ClusterStatus;
 use agdb_api::ReqwestClient;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 
@@ -63,4 +64,13 @@ pub async fn create_cluster_with_max_log_entries(
     max_log_entries: u64,
 ) -> Result<Vec<TestServerImpl>, TestError> {
     start_cluster(nodes, false, max_log_entries).await
+}
+
+/// The nodes report the same leader and the same status of every node. A status
+/// read from each node at a different time can differ while the cluster settles,
+/// e.g. by the new leader executing its no-op log.
+pub async fn wait_for_same_status(
+    apis: &[&AgdbApi<ReqwestClient>],
+) -> Result<Vec<ClusterStatus>, TestError> {
+    super::cluster::wait_for_statuses(apis, |_| true).await
 }

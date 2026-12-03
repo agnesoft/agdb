@@ -1,8 +1,10 @@
 pub(crate) mod audit;
+pub(crate) mod snapshot;
 pub(crate) mod user_db;
 
 use crate::config::Config;
 use crate::error_code::ErrorCode;
+use crate::password::RESERVED_USERNAMES;
 use crate::server_db::Database;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerError;
@@ -10,6 +12,7 @@ use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use crate::utilities::copy_durable;
 use crate::utilities::finish_swap_entries;
+use crate::utilities::is_own_file_name;
 use crate::utilities::now_secs;
 use crate::utilities::remove_file_durable;
 use crate::utilities::remove_file_if_exists;
@@ -32,7 +35,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use user_db::UserDb;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, agdb::DbSerialize)]
 pub(crate) struct DbName {
     pub(crate) owner: String,
     pub(crate) db: String,
@@ -49,8 +52,9 @@ impl DbName {
 
 pub(crate) struct DbPool<P: ServerPlatform = PlatformImpl> {
     pub(crate) pool: Arc<RwLock<HashMap<DbName, UserDb<P>>>>,
-    config: Config,
+    pub(crate) config: Config,
     pub(crate) platform: Arc<P>,
+    index: u64,
 }
 
 impl<P: ServerPlatform> Clone for DbPool<P> {
@@ -59,6 +63,7 @@ impl<P: ServerPlatform> Clone for DbPool<P> {
             pool: self.pool.clone(),
             config: self.config.clone(),
             platform: self.platform.clone(),
+            index: self.index,
         }
     }
 }
@@ -74,6 +79,7 @@ pub(crate) async fn new<P: ServerPlatform>(
         pool: Arc::new(RwLock::new(HashMap::new())),
         config,
         platform,
+        index: 0,
     };
 
     db_pool.reload(server_db).await?;
@@ -86,6 +92,28 @@ impl<P: ServerPlatform> DbPool<P> {
         self.platform.fs()
     }
 
+    /// The handle that stamps its writes with the log `index`.
+    pub(crate) fn at(&self, index: u64) -> Self {
+        Self {
+            index,
+            ..self.clone()
+        }
+    }
+
+    /// The stamp of the database, `None` if the pool does not hold it.
+    pub(crate) async fn db_stamp(&self, name: &DbName) -> ServerResult<Option<u64>> {
+        let user_db = self.pool.read().await.get(name).cloned();
+        user_db.map(|user_db| user_db.stamp()).transpose()
+    }
+
+    pub(super) async fn stamp(&self, owner: &str, db: &str) -> ServerResult {
+        if self.index != 0 {
+            self.db(owner, db).await?.set_stamp(self.index)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) async fn clear(&self) {
         self.pool.write().await.clear();
     }
@@ -134,6 +162,7 @@ impl<P: ServerPlatform> DbPool<P> {
     }
 
     pub(crate) async fn add_db(&self, owner: &str, db: &str, db_type: DbKind) -> ServerResult<u64> {
+        validate_db_name(owner, db)?;
         let db_path = Path::new(&self.config.data_dir).join(owner).join(db);
         let path = db_path.to_string_lossy().to_string();
 
@@ -158,6 +187,7 @@ impl<P: ServerPlatform> DbPool<P> {
             .write()
             .await
             .insert(DbName::new(owner, db), user_db);
+        self.stamp(owner, db).await?;
 
         Ok(backup)
     }
@@ -177,7 +207,8 @@ impl<P: ServerPlatform> DbPool<P> {
             self.fs(),
             &db_backup_audit_dir(owner, db, &self.config),
             first_day,
-        )
+        )?;
+        self.stamp(owner, db).await
     }
 
     fn migrate_audit(&self, owner: &str, db: &str) -> ServerResult {
@@ -210,6 +241,7 @@ impl<P: ServerPlatform> DbPool<P> {
             &db_audit_dir(owner, db, &self.config),
             &db_backup_audit_dir(owner, db, &self.config),
         )?;
+        self.stamp(owner, db).await?;
 
         unix_secs(self.platform.clock())
     }
@@ -238,7 +270,7 @@ impl<P: ServerPlatform> DbPool<P> {
             }
         }
 
-        Ok(())
+        self.stamp(owner, db).await
     }
 
     pub(crate) async fn db_size(&self, owner: &str, db: &str) -> ServerResult<u64> {
@@ -271,7 +303,6 @@ impl<P: ServerPlatform> DbPool<P> {
             .to_string_lossy()
             .to_string();
         let empty = UserDb::empty(&self.platform, &db_path, self.config.storage)?;
-        // WHY: the pool lock is held only for the swaps, the file I/O would stall the logs of other databases.
         let cleared = std::mem::replace(
             self.pool
                 .write()
@@ -321,7 +352,6 @@ impl<P: ServerPlatform> DbPool<P> {
             return Err(e.into());
         }
 
-        // WHY: two storages of one file would both apply and truncate its write-ahead log.
         drop(user_db);
 
         let (user_db, result) =
@@ -336,7 +366,8 @@ impl<P: ServerPlatform> DbPool<P> {
                 ),
             };
         self.pool.write().await.insert(db_name, user_db);
-        result
+        result?;
+        self.stamp(owner, db).await
     }
 
     pub(crate) async fn copy_db(
@@ -346,6 +377,7 @@ impl<P: ServerPlatform> DbPool<P> {
         new_owner: &str,
         new_db: &str,
     ) -> ServerResult {
+        validate_db_name(new_owner, new_db)?;
         let target_file = db_file(new_owner, new_db, &self.config);
 
         if self
@@ -372,9 +404,9 @@ impl<P: ServerPlatform> DbPool<P> {
         self.pool
             .write()
             .await
-            .insert(target_db, UserDb(Arc::new(cloned_db)));
+            .insert(target_db, UserDb(Arc::new(cloned_db), user_db.1));
 
-        Ok(())
+        self.stamp(new_owner, new_db).await
     }
 
     pub(crate) async fn delete_db(&self, owner: &str, db: &str) -> ServerResult {
@@ -411,9 +443,9 @@ impl<P: ServerPlatform> DbPool<P> {
             queries,
             username,
             now_secs(self.platform.clock()),
+            self.index,
         )?;
 
-        // WHY: the queries are committed, a failed audit must not turn that into an error the client would retry.
         if !audit.is_empty()
             && let Err(e) = audit::append(self.fs(), &db_audit_dir(owner, db, &self.config), &audit)
         {
@@ -430,7 +462,7 @@ impl<P: ServerPlatform> DbPool<P> {
     pub(crate) async fn optimize_db(&self, owner: &str, db: &str) -> ServerResult {
         let user_db = self.db(owner, db).await?;
         user_db.optimize_storage()?;
-        Ok(())
+        self.stamp(owner, db).await
     }
 
     pub(crate) async fn remove_db(&self, owner: &str, db: &str) -> ServerResult<UserDb<P>> {
@@ -438,10 +470,10 @@ impl<P: ServerPlatform> DbPool<P> {
             .write()
             .await
             .remove(&DbName::new(owner, db))
-            .ok_or(ServerError {
-                description: format!("db not found - cannot remove '{owner}/{db}'"),
-                status: StatusCode::NOT_FOUND,
-            })
+            .ok_or(ServerError::new(
+                StatusCode::NOT_FOUND,
+                &format!("db not found - cannot remove '{owner}/{db}'"),
+            ))
     }
 
     pub(crate) async fn remove_user_dbs(&self, username: &str, dbs: &[DbName]) -> ServerResult {
@@ -464,6 +496,7 @@ impl<P: ServerPlatform> DbPool<P> {
         new_owner: &str,
         new_db: &str,
     ) -> ServerResult {
+        validate_db_name(new_owner, new_db)?;
         let target_name = db_file(new_owner, new_db, &self.config);
 
         if self
@@ -490,7 +523,7 @@ impl<P: ServerPlatform> DbPool<P> {
         {
             Ok(_) => {
                 self.pool.write().await.insert(target_db, user_db);
-                Ok(())
+                self.stamp(new_owner, new_db).await
             }
             Err(e) => {
                 self.pool.write().await.insert(source_db, user_db);
@@ -538,10 +571,7 @@ impl<P: ServerPlatform> DbPool<P> {
         let backup_path = db_backup_file(owner, db, &self.config);
 
         if !self.fs().exists(&backup_path)? {
-            return Err(ServerError {
-                description: "backup not found".to_string(),
-                status: StatusCode::NOT_FOUND,
-            });
+            return Err(ServerError::new(StatusCode::NOT_FOUND, "backup not found"));
         }
 
         self.migrate_audit(owner, db)?;
@@ -560,7 +590,8 @@ impl<P: ServerPlatform> DbPool<P> {
             remove_file_if_exists(self.fs(), &current_path)?;
         }
         self.pool.write().await.insert(db_name, user_db);
-        self.restore_audit_from_backup(owner, db)
+        self.restore_audit_from_backup(owner, db)?;
+        self.stamp(owner, db).await
     }
 
     pub(crate) async fn resync_db(
@@ -589,7 +620,6 @@ impl<P: ServerPlatform> DbPool<P> {
         let temp = db_swap_dir(owner, config).join(format!("{db}.resync"));
         fs.create_dir_all(db_swap_dir(owner, config))?;
 
-        // WHY: every file is replaced durably on its own, the leader repeats the resync until one succeeds.
         let backup = db_backup_file(owner, db, config);
         let backup_src = installed(&backup);
         if fs
@@ -624,7 +654,6 @@ impl<P: ServerPlatform> DbPool<P> {
             audit::sync(fs, &installed(&dst_path), &dst_path)?;
         }
 
-        // WHY: the write ahead log of the old file would be rolled back into the new one.
         remove_file_durable(fs, &db_file(owner, &format!(".{db}"), config))?;
         if has_main {
             copy_durable(fs, &db_src, &db_dst, &temp)?;
@@ -658,10 +687,7 @@ impl<P: ServerPlatform> DbPool<P> {
         let backup_path = db_backup_file(owner, db, &self.config);
 
         if !self.fs().exists(&backup_path)? {
-            return Err(ServerError {
-                description: "backup not found".to_string(),
-                status: StatusCode::NOT_FOUND,
-            });
+            return Err(ServerError::new(StatusCode::NOT_FOUND, "backup not found"));
         }
 
         self.migrate_audit(owner, db)?;
@@ -697,7 +723,6 @@ impl<P: ServerPlatform> DbPool<P> {
                 }
             }
 
-            // WHY: a missing file is an unfinished swap, opening it would create an empty database that finishing the swap keeps over the backup.
             if self.fs().exists(&current_path)? {
                 let user_db = UserDb::new(
                     &self.platform,
@@ -711,6 +736,7 @@ impl<P: ServerPlatform> DbPool<P> {
             self.swap_audit_with_backup(owner, db)?;
         }
 
+        self.stamp(owner, db).await?;
         Ok(Some(unix_secs(self.platform.clock())?))
     }
 
@@ -768,12 +794,15 @@ fn db_not_found(owner: &str, db: &str) -> ServerError {
     )
 }
 
+const AUDIT_DIR: &str = "audit";
+const BACKUP_DIR: &str = "backups";
+
 pub(crate) fn db_backup_file(owner: &str, db: &str, config: &Config) -> PathBuf {
     db_backup_dir(owner, config).join(format!("{db}.bak"))
 }
 
 fn db_backup_dir(owner: &str, config: &Config) -> PathBuf {
-    Path::new(&config.data_dir).join(owner).join("backups")
+    Path::new(&config.data_dir).join(owner).join(BACKUP_DIR)
 }
 
 /// Holds the files of a rollback in progress, never a name derived from a db name.
@@ -800,15 +829,33 @@ fn db_backup_audit_legacy_file(owner: &str, db: &str, config: &Config) -> PathBu
 pub(crate) fn db_audit_dir(owner: &str, db: &str, config: &Config) -> PathBuf {
     Path::new(&config.data_dir)
         .join(owner)
-        .join("audit")
+        .join(AUDIT_DIR)
         .join(db)
 }
 
 fn db_audit_legacy_file(owner: &str, db: &str, config: &Config) -> PathBuf {
     Path::new(&config.data_dir)
         .join(owner)
-        .join("audit")
+        .join(AUDIT_DIR)
         .join(format!("{db}.log"))
+}
+
+fn validate_db_name(owner: &str, db: &str) -> ServerResult {
+    if is_own_file_name(owner, &RESERVED_USERNAMES)
+        && is_own_file_name(db, &[AUDIT_DIR, BACKUP_DIR])
+    {
+        Ok(())
+    } else {
+        Err(ServerError::new(
+            ErrorCode::DbInvalid.into(),
+            &format!(
+                "{}: '{}/{}' must not start with '.', contain '/', '\\', ':' or NUL, or be a server file name",
+                ErrorCode::DbInvalid.as_str(),
+                owner.escape_default(),
+                db.escape_default()
+            ),
+        ))
+    }
 }
 
 pub(crate) fn db_file(owner: &str, db: &str, config: &Config) -> PathBuf {
@@ -846,6 +893,7 @@ mod tests {
             pool: Arc::new(RwLock::new(HashMap::new())),
             config: config(data_dir()),
             platform: Arc::new(test_platform()),
+            index: 0,
         }
     }
 
@@ -924,6 +972,7 @@ mod tests {
             pool: Arc::new(RwLock::new(HashMap::new())),
             config: config(data_dir()),
             platform: Arc::new(test_platform()),
+            index: 0,
         }
     }
 
@@ -1125,20 +1174,6 @@ mod tests {
 
     mod db_pool {
         use super::*;
-
-        mod clear {
-            use super::*;
-
-            #[tokio::test]
-            async fn clear_should_drop_every_db() {
-                let pool = fake();
-                pool.add_db("alice", "db", DbKind::Memory).await.unwrap();
-
-                pool.clear().await;
-
-                assert!(pool.pool.read().await.is_empty());
-            }
-        }
 
         mod reload {
             use super::*;
@@ -1425,6 +1460,78 @@ mod tests {
 
                 assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
                 assert!(pool.db("alice", "db").await.is_err());
+            }
+
+            #[tokio::test]
+            async fn add_db_with_a_nul_in_the_name_should_fail_as_invalid_on_every_node() {
+                // GIVEN
+                let pool = test_pool();
+
+                // WHEN
+                let db = pool
+                    .add_db("alice", "a\0a", DbKind::File)
+                    .await
+                    .unwrap_err();
+                let owner = pool.add_db("a\0a", "db", DbKind::File).await.unwrap_err();
+
+                // THEN
+                for error in [db, owner] {
+                    assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
+                    assert!(error.is_deterministic());
+                }
+                assert!(pool.db("alice", "a\0a").await.is_err());
+            }
+
+            #[tokio::test]
+            async fn add_db_with_a_name_outside_its_own_file_should_fail_as_invalid() {
+                // GIVEN
+                let pool = test_pool();
+                let names = [
+                    "",
+                    ".",
+                    "..",
+                    "../x",
+                    "../../agdb_server.agdb",
+                    "/tmp/x",
+                    "a/b",
+                    "a\\b",
+                    "C:x",
+                    ".agcluster",
+                ];
+
+                for name in names {
+                    // WHEN
+                    let db = pool.add_db("alice", name, DbKind::File).await.unwrap_err();
+                    let owner = pool.add_db(name, "db", DbKind::File).await.unwrap_err();
+
+                    // THEN
+                    for error in [db, owner] {
+                        assert_eq!(
+                            error.status,
+                            StatusCode::from(ErrorCode::DbInvalid),
+                            "{name}"
+                        );
+                        assert!(error.is_deterministic(), "{name}");
+                    }
+                }
+                for (owner, db) in [
+                    ("alice", "backups"),
+                    ("alice", "Audit"),
+                    ("agdb_server.agdb", "db"),
+                    ("AGDB_SERVER.LOG", "db"),
+                ] {
+                    let error = pool.add_db(owner, db, DbKind::File).await.unwrap_err();
+                    assert_eq!(
+                        error.status,
+                        StatusCode::from(ErrorCode::DbInvalid),
+                        "{owner}/{db}"
+                    );
+                }
+                assert!(
+                    pool.add_db("alice", "a.b-c_d e", DbKind::File)
+                        .await
+                        .is_ok()
+                );
             }
 
             #[tokio::test]
@@ -2039,6 +2146,153 @@ mod tests {
             }
         }
 
+        mod db_stamp {
+            use super::*;
+
+            fn database(owner: &str, db: &str, db_type: DbKind) -> Database {
+                Database {
+                    db_id: None,
+                    db: db.to_string(),
+                    owner: owner.to_string(),
+                    db_type,
+                    backup: 1,
+                    created: 0,
+                }
+            }
+
+            async fn stamp(pool: &DbPool<TestPlatform>, owner: &str, db: &str) -> u64 {
+                pool.db_stamp(&DbName::new(owner, db))
+                    .await
+                    .unwrap()
+                    .unwrap_or_default()
+            }
+
+            #[tokio::test]
+            async fn db_stamp_of_a_missing_db_should_be_zero() {
+                // GIVEN
+                let pool = fake();
+
+                // WHEN
+                let stamp = stamp(&pool, "alice", "db").await;
+
+                // THEN
+                assert_eq!(stamp, 0);
+            }
+
+            #[tokio::test]
+            async fn db_stamp_of_a_local_write_should_be_kept() {
+                // GIVEN
+                let (pool, ()) = seeded_file().await;
+                pool.at(3).backup_db("alice", "db").await.unwrap();
+
+                // WHEN
+                pool.exec_mut("alice", "db", "alice", insert_node())
+                    .await
+                    .unwrap();
+                pool.optimize_db("alice", "db").await.unwrap();
+
+                // THEN
+                assert_eq!(stamp(&pool, "alice", "db").await, 3);
+            }
+
+            #[tokio::test]
+            async fn db_stamp_of_a_failed_exec_should_be_kept() {
+                // GIVEN
+                let (pool, ()) = seeded_file().await;
+                pool.at(3).backup_db("alice", "db").await.unwrap();
+                let failing = Queries(vec![
+                    QueryBuilder::insert().nodes().count(1).query().into(),
+                    QueryBuilder::insert().aliases("a").ids(1000).query().into(),
+                ]);
+
+                // WHEN
+                let result = pool.at(4).exec_mut("alice", "db", "alice", failing).await;
+
+                // THEN
+                assert!(result.is_err());
+                assert_eq!(stamp(&pool, "alice", "db").await, 3);
+            }
+
+            #[tokio::test]
+            async fn db_stamp_after_every_operation_should_be_its_index() {
+                for kind in [DbKind::File, DbKind::Mapped, DbKind::Memory] {
+                    // GIVEN
+                    let (pool, ()) = seeded(kind).await;
+                    let other = if kind == DbKind::File {
+                        DbKind::Mapped
+                    } else {
+                        DbKind::File
+                    };
+                    let mut alice = database("alice", "db", kind);
+
+                    // WHEN
+                    pool.at(1)
+                        .exec_mut("alice", "db", "alice", insert_node())
+                        .await
+                        .unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 1, "{kind:?} exec_mut");
+                    pool.at(2).audit_trim("alice", "db", 0).await.unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 2, "{kind:?} audit_trim");
+                    pool.at(3).backup_db("alice", "db").await.unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 3, "{kind:?} backup_db");
+                    pool.at(4)
+                        .clear_db("alice", "db", &mut alice, DbResource::Audit)
+                        .await
+                        .unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 4, "{kind:?} clear_db");
+                    pool.at(5)
+                        .convert_db("alice", "db", kind, other)
+                        .await
+                        .unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 5, "{kind:?} convert_db");
+                    pool.at(6).optimize_db("alice", "db").await.unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 6, "{kind:?} optimize_db");
+                    pool.at(7).restore_db("alice", "db", other).await.unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 7, "{kind:?} restore_db");
+                    pool.at(8).rollback_db("alice", "db", other).await.unwrap();
+                    assert_eq!(stamp(&pool, "alice", "db").await, 8, "{kind:?} rollback_db");
+                    pool.at(9)
+                        .copy_db("alice", "db", "bob", "copy")
+                        .await
+                        .unwrap();
+                    assert_eq!(stamp(&pool, "bob", "copy").await, 9, "{kind:?} copy_db");
+                    assert_eq!(
+                        stamp(&pool, "alice", "db").await,
+                        8,
+                        "{kind:?} copy_db source"
+                    );
+                    pool.at(10)
+                        .rename_db("alice", "db", "bob", "renamed")
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        stamp(&pool, "bob", "renamed").await,
+                        10,
+                        "{kind:?} rename_db"
+                    );
+                    assert_eq!(
+                        stamp(&pool, "alice", "db").await,
+                        0,
+                        "{kind:?} rename_db source"
+                    );
+                    pool.at(11).add_db("alice", "new", kind).await.unwrap();
+                    assert_eq!(stamp(&pool, "alice", "new").await, 11, "{kind:?} add_db");
+                    let mut renamed = database("bob", "renamed", other);
+                    pool.at(12)
+                        .clear_db("bob", "renamed", &mut renamed, DbResource::All)
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(
+                        stamp(&pool, "bob", "renamed").await,
+                        12,
+                        "{kind:?} clear_db all"
+                    );
+                }
+            }
+        }
+
         mod db_size {
             use super::*;
 
@@ -2199,6 +2453,40 @@ mod tests {
                     .unwrap_err();
 
                 assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
+            }
+
+            #[tokio::test]
+            async fn copy_db_to_a_name_with_nul_should_fail_as_invalid_on_every_node() {
+                // GIVEN
+                let pool = test_pool();
+                pool.add_db("alice", "db", DbKind::File).await.unwrap();
+
+                // WHEN
+                let error = pool
+                    .copy_db("alice", "db", "alice", "a\0a")
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
+                assert!(error.is_deterministic());
+            }
+
+            #[tokio::test]
+            async fn copy_db_to_a_name_outside_its_own_file_should_fail_as_invalid() {
+                // GIVEN
+                let pool = test_pool();
+                pool.add_db("alice", "db", DbKind::File).await.unwrap();
+
+                // WHEN
+                let error = pool
+                    .copy_db("alice", "db", "alice", "../../x")
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
+                assert!(error.is_deterministic());
             }
 
             #[tokio::test]
@@ -2502,6 +2790,23 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn exec_mut_failing_storage_should_be_a_storage_error() {
+                // GIVEN
+                let (pool, _) = seeded_file().await;
+                let file = db_file("alice", "db", &pool.config);
+                fs(&pool).set_io_error(FsOp::Write, &file, Kind::Other);
+
+                // WHEN
+                let error = pool
+                    .exec_mut("alice", "db", "alice", insert_node())
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+            }
+
+            #[tokio::test]
             async fn exec_mut_failing_query_should_fail() {
                 let (pool, _) = seeded_file().await;
                 let queries = Queries(vec![QueryBuilder::select().ids(123456).query().into()]);
@@ -2694,6 +2999,25 @@ mod tests {
                     .unwrap_err();
 
                 assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
+                assert!(error.is_deterministic());
+                assert!(pool.db("alice", "db").await.is_ok());
+            }
+
+            #[tokio::test]
+            async fn rename_db_to_a_name_outside_its_own_file_should_fail_and_keep_the_db() {
+                // GIVEN
+                let pool = test_pool();
+                pool.add_db("alice", "db", DbKind::File).await.unwrap();
+
+                // WHEN
+                let error = pool
+                    .rename_db("alice", "db", "alice", "/tmp/x")
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
+                assert!(error.is_deterministic());
                 assert!(pool.db("alice", "db").await.is_ok());
             }
 

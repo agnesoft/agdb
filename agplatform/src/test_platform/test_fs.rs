@@ -50,6 +50,8 @@ use crate::fs::resolve_path;
 use crate::fs::windows_symlink_target;
 use crate::fs::with_current_dir;
 pub use crate::test_platform::ROOT;
+use crate::test_platform::gate::Gate;
+use crate::test_platform::gate::HeldGate;
 
 /// An operation of [`TestFs`] whose failure can be injected, see
 /// [`TestFs::set_io_error`].
@@ -131,6 +133,16 @@ enum Fault {
     Errors(VecDeque<Option<std::io::ErrorKind>>),
     /// Reads or writes of at most the given number of bytes.
     Short(usize),
+    /// Calls held until the gate is released, then succeeding.
+    Held(Gate<std::convert::Infallible>),
+}
+
+/// What a [`Fault`] makes of a call.
+enum Injected {
+    /// Reads or writes limited to the given number of bytes, if any.
+    Limit(Option<usize>),
+    /// Held until the gate is released.
+    Held(Gate<std::convert::Infallible>),
 }
 
 /// A fault set for an operation on the paths starting with `path`.
@@ -147,20 +159,21 @@ struct Faults {
 }
 
 impl Faults {
-    /// Returns the bytes a read or write `op` on `path` is limited to, if
-    /// any, or the error it fails with, advancing the matching sequence.
-    fn take(&mut self, op: FsOp, path: &Path) -> std::io::Result<Option<usize>> {
+    /// Returns what the `op` on `path` is subject to, or the error it fails
+    /// with, advancing the matching sequence.
+    fn take(&mut self, op: FsOp, path: &Path) -> std::io::Result<Injected> {
         let Some(rule) = self
             .rules
             .iter_mut()
             .rev()
             .find(|rule| rule.op == op && path.starts_with(&rule.path))
         else {
-            return Ok(None);
+            return Ok(Injected::Limit(None));
         };
 
         match &mut rule.fault {
-            Fault::Short(max) => Ok(Some(*max)),
+            Fault::Short(max) => Ok(Injected::Limit(Some(*max))),
+            Fault::Held(gate) => Ok(Injected::Held(gate.clone())),
             Fault::Errors(results) => {
                 let result = if results.len() > 1 {
                     results.pop_front().flatten()
@@ -173,7 +186,7 @@ impl Faults {
                         kind,
                         format!("simulated {op:?} failure"),
                     )),
-                    None => Ok(None),
+                    None => Ok(Injected::Limit(None)),
                 }
             }
         }
@@ -506,8 +519,6 @@ impl Durable {
             let child_path = path.join(name);
 
             match child {
-                // WHY: a directory synced under two parents, each before it
-                // moved, is kept only at its first path so the tree stays finite.
                 TestFsEntry::Dir(child_dir) if placed.contains(&child_dir.id) => continue,
                 TestFsEntry::Dir(child_dir) => {
                     placed.insert(child_dir.id);
@@ -610,7 +621,13 @@ impl Shared {
             return Ok(None);
         }
 
-        lock(&self.faults).take(op, path)
+        let held = match lock(&self.faults).take(op, path)? {
+            Injected::Limit(max) => return Ok(max),
+            Injected::Held(gate) => gate,
+        };
+        held.wait_blocking();
+
+        Ok(None)
     }
 
     fn capacity(&self) -> Option<u64> {
@@ -665,6 +682,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.clear_poison();
         error.into_inner()
     })
+}
+
+/// Enabled by the `testing` and `fs` feature flags.
+///
+/// Holds the operations matched by [`TestFs::set_pending`] until it is
+/// released. Clones share the gate, so it can be released from another
+/// thread or task. Dropping all clones releases it, so that a test failing
+/// before it releases the gate does not hang on the held operations.
+#[derive(Clone)]
+pub struct TestFsGate(HeldGate<std::convert::Infallible>);
+
+impl TestFsGate {
+    /// Lets the held operations and the later ones through. Does nothing if
+    /// the gate was released already.
+    pub fn release(&self) {
+        self.0.gate().open(None);
+    }
 }
 
 /// A purely in-memory filesystem for testing.
@@ -853,6 +887,36 @@ impl TestFs {
     /// ```
     pub fn set_short_io<P: AsRef<Path>>(&self, op: FsOp, path: P, max: usize) {
         self.add_rule(op, path.as_ref(), Fault::Short(max));
+    }
+
+    /// Holds the `op` on the paths starting with `path` until the returned
+    /// gate is released, then lets them and the later ones succeed, e.g. to
+    /// check what else keeps working while a write takes long. A held call
+    /// blocks its thread. Paths match as in
+    /// [`set_io_error`](Self::set_io_error).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::Fs;
+    /// use agplatform::test_platform::test_fs::{FsOp, TestFs};
+    ///
+    /// let fs = TestFs::new();
+    /// fs.create_dir("/slow").unwrap();
+    ///
+    /// std::thread::scope(|scope| {
+    ///     let gate = fs.set_pending(FsOp::Write, "/slow");
+    ///     let writing = scope.spawn(|| fs.write("/slow/a.txt", "hello"));
+    ///     assert!(fs.write("/fast.txt", "hello").is_ok());
+    ///     assert!(!writing.is_finished());
+    ///     gate.release();
+    ///     assert!(writing.join().unwrap().is_ok());
+    /// });
+    /// ```
+    pub fn set_pending<P: AsRef<Path>>(&self, op: FsOp, path: P) -> TestFsGate {
+        let gate = TestFsGate(HeldGate::new());
+        self.add_rule(op, path.as_ref(), Fault::Held(gate.0.gate().clone()));
+        gate
     }
 
     /// Limits the total length of the files to `capacity` bytes, `None` for
@@ -1174,7 +1238,6 @@ impl TestFs {
     }
 
     fn add_rule(&self, op: FsOp, path: &Path, fault: Fault) {
-        // WHY: lexically, the rule may be set before the path exists.
         let path = if path.as_os_str().is_empty() {
             PathBuf::new()
         } else {
@@ -1401,9 +1464,6 @@ const MAX_SYMLINKS: usize = 40;
 /// Returns `path` joined onto `current_dir`, see [`resolve_path`], on
 /// Windows with `.` and `..` removed. Fails if it contains a NUL byte,
 /// which the OS rejects.
-///
-/// WHY: the two paths of an operation are normalized against the same
-/// current directory, even when it is changed in between.
 fn normalize_at(current_dir: &Path, path: &Path) -> Result<PathBuf> {
     if path.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(fs_error!(
@@ -1621,8 +1681,6 @@ impl TestFileHandle {
         Ok(read)
     }
 
-    // WHY: read at once rather than in growing chunks, each zeroed first,
-    // unless short reads are injected.
     fn read_to_end(&self, buf: &mut Vec<u8>) -> std::io::Result<usize> {
         self.check_readable()?;
         let mut total = 0;
@@ -1748,9 +1806,6 @@ impl TestFileHandle {
         Ok(new_pos)
     }
 
-    // WHY: within one `TestFs` the borrow rules exclude handles with
-    // conflicting locks, a write handle is the only one of its file, so
-    // every lock is acquired right away.
     fn lock(&self) -> Result<bool> {
         self.check(FsOp::Lock).map(|()| true)
     }
@@ -1760,7 +1815,6 @@ impl Drop for TestFileHandle {
     fn drop(&mut self) {
         let mut file = lock_file_write(&self.file);
 
-        // WHY: a crash released the borrows of the handles opened before.
         if self.shared.epoch.load(Ordering::SeqCst) != self.epoch {
             return;
         }
@@ -2472,8 +2526,6 @@ impl Fs for TestFs {
 
     fn create_dir_all<P: AsRef<Path>>(&self, path: P) -> Result {
         let (mut tree, normalized_path) = self.lock_normalize(path.as_ref())?;
-        // WHY: a `..` after a missing parent resolves only once it is
-        // created, until then faults match the path as given.
         let resolved = self
             .resolve(&tree, &normalized_path, false)
             .unwrap_or_else(|_| normalized_path.components().collect());
@@ -2747,8 +2799,6 @@ impl Fs for TestFs {
             }
             Some(TestFsEntry::File(target)) => {
                 let target_file = lock_file_read(target);
-                // WHY: the source is open for reading while it is copied, so
-                // as the target it is borrowed once more.
                 let state = match target_file.state {
                     BorrowState::Read(count) if Arc::ptr_eq(target, &source) => {
                         BorrowState::Read(count + 1)
@@ -2956,8 +3006,6 @@ impl Fs for TestFs {
             }
         }
 
-        // WHY: a symlink has no descendants, so only the symlink itself is
-        // removed.
         let removed: Vec<PathBuf> = tree
             .range::<Path, _>((Bound::Included(link_path.as_path()), Bound::Unbounded))
             .take_while(|(path, _)| path.starts_with(&link_path))
@@ -3416,7 +3464,10 @@ mod tests {
                     fault: Fault::Errors(VecDeque::from([Some(ErrorKind::Other)])),
                 });
 
-                let error = faults.take(FsOp::SyncData, Path::new("/a")).unwrap_err();
+                let error = faults
+                    .take(FsOp::SyncData, Path::new("/a"))
+                    .map(|_| ())
+                    .unwrap_err();
 
                 assert_eq!(error.to_string(), "simulated SyncData failure");
             }
@@ -3821,6 +3872,60 @@ mod tests {
                     fs.metadata("/a.txt").unwrap().modified,
                     SystemTime::UNIX_EPOCH
                 );
+            }
+        }
+
+        mod set_pending {
+            use super::*;
+
+            #[test]
+            fn set_pending_should_hold_matching_ops_until_released() {
+                let fs = TestFs::new();
+                fs.create_dir("/data").unwrap();
+
+                std::thread::scope(|scope| {
+                    let gate = fs.set_pending(FsOp::Write, "/data");
+                    let writing = scope.spawn(|| fs.write("/data/a.txt", "a"));
+                    std::iter::repeat_with(|| {
+                        std::thread::yield_now();
+                        fs.metadata("/data/a.txt")
+                    })
+                    .find(Result::is_ok);
+
+                    assert!(fs.write("/b.txt", "b").is_ok());
+                    assert!(fs.metadata("/data/a.txt").is_ok());
+                    assert!(!writing.is_finished());
+                    gate.release();
+                    assert!(writing.join().unwrap().is_ok());
+                });
+                assert_eq!(fs.read_to_string("/data/a.txt").unwrap(), "a");
+            }
+
+            #[test]
+            fn set_pending_released_should_not_hold_later_ops() {
+                let fs = TestFs::new();
+                let gate = fs.set_pending(FsOp::Write, "");
+
+                gate.release();
+
+                assert!(fs.write("/a.txt", "a").is_ok());
+            }
+
+            #[test]
+            fn set_pending_dropped_gate_should_release_held_ops() {
+                let fs = TestFs::new();
+                drop(fs.set_pending(FsOp::Write, ""));
+
+                assert!(fs.write("/a.txt", "a").is_ok());
+            }
+
+            #[test]
+            fn set_pending_should_be_overridden_by_later_faults() {
+                let fs = TestFs::new();
+                let _gate = fs.set_pending(FsOp::Write, "");
+                fs.set_io_error(FsOp::Write, "", ErrorKind::Other);
+
+                assert_eq!(kind(fs.write("/a.txt", "a")), ErrorKind::Other);
             }
         }
 

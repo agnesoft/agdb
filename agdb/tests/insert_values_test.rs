@@ -468,7 +468,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: Should saturate at u64::MAX, not overflow
                     db.exec_mut(
                         QueryBuilder::insert()
                             .amend([[("counter", 10_u64).into()]])
@@ -913,7 +912,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: Subtracting more than the value should saturate at 0
                     db.exec_mut(
                         QueryBuilder::remove()
                             .amend([[("counter", 10_u64).into()]])
@@ -972,7 +970,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: Removes ALL occurrences
                     db.exec_mut(
                         QueryBuilder::remove()
                             .amend([[("text", "hello").into()]])
@@ -1002,7 +999,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: Remove first occurrence of 2
                     db.exec_mut(
                         QueryBuilder::remove()
                             .amend([[("list", vec![2_i64]).into()]])
@@ -1079,7 +1075,6 @@ mod insert_values_query {
             fn process_amend_remove_missing_key_noop_should_do_nothing() {
                 each_db!(|db| {
                     db.exec_mut(QueryBuilder::insert().nodes().count(1).query(), 1);
-                    // WHY: Remove from nonexistent key: should be a no-op (result 0)
                     db.exec_mut(
                         QueryBuilder::remove()
                             .amend([[("nonexistent", 5_i64).into()]])
@@ -1234,7 +1229,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: Remove first occurrence of 2
                     db.exec_mut(
                         QueryBuilder::remove()
                             .amend([[("list", 2_i64).into()]])
@@ -1853,7 +1847,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: shorter operand zero-padded: AND with 0 zeroes the tail
                     db.exec_mut(
                         QueryBuilder::insert()
                             .amend_and([[("mask", vec![0x0F_u8]).into()]])
@@ -1883,7 +1876,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: shorter operand zero-padded: XOR with 0 passes through
                     db.exec_mut(
                         QueryBuilder::insert()
                             .amend_xor([[("mask", vec![0x0F_u8]).into()]])
@@ -2001,7 +1993,6 @@ mod insert_values_query {
                             .query(),
                         0,
                     );
-                    // WHY: Node has no values — the key was not inserted
                     db.exec_elements(
                         QueryBuilder::select().ids(1).query(),
                         &[DbElement {
@@ -2024,7 +2015,6 @@ mod insert_values_query {
                             .query(),
                         1,
                     );
-                    // WHY: Non-integer falls back to amend_remove: removes occurrences of substring
                     db.exec_mut(
                         QueryBuilder::remove()
                             .amend_or([[("name", " world").into()]])

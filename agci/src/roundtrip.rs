@@ -94,7 +94,6 @@ fn check(platform: &impl Platform, package: &Package, cfg: &CfgSet) -> Vec<Strin
         let c = SourceCrate::load(platform, target, &Cfg::Eval(cfg.clone()));
         let name = format!("{} {}", package.name, target.root.display());
 
-        // WHY: these do not fail the check, e.g. imports of names a derive generates.
         for e in c.errors() {
             println!("[roundtrip] {name}: {e}");
         }

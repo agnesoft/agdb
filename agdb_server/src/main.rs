@@ -11,28 +11,26 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 mod action;
 mod api;
 mod app;
+mod archive;
 mod cluster;
-mod cluster_log;
 mod config;
 mod db_pool;
 mod error_code;
 mod forward;
 mod logger;
 mod password;
-mod raft;
-mod resync;
 mod routes;
 mod server_db;
 mod server_error;
+mod server_machine;
 mod server_state;
+mod stamp;
 mod user_id;
 mod utilities;
 mod wire;
 
-use agplatform::Clock;
 use agplatform::Env;
 use agplatform::Platform;
-use server_error::ServerError;
 use server_error::ServerResult;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -53,26 +51,11 @@ async fn run() -> ServerResult {
     logger::init(config.log_level);
 
     password::init(config.pepper);
-    resync::recover_snapshot_install(platform.fs(), std::path::Path::new(&config.data_dir))
-        .map_err(|e| ServerError::from(e.description))?;
-    resync::remove_resync_temp_dirs(platform.fs(), std::path::Path::new(&config.data_dir))
-        .map_err(|e| ServerError::from(e.description))?;
-    routes::resync::remove_snapshot_stagings(
-        platform.fs(),
-        std::path::Path::new(&config.data_dir),
-        None,
-        0,
-        platform.clock().now(),
-    );
 
-    let (shutdown_sender, shutdown_receiver) = broadcast::channel::<()>(1);
+    let (shutdown_sender, mut shutdown_receiver) = broadcast::channel::<()>(1);
     let server_db = server_db::new(platform.clone(), &config, shutdown_sender.subscribe()).await?;
-    let cluster_log = cluster_log::new(platform.clone(), &config).await?;
-
-    cluster_log::migrate_from_server_db(&server_db, &cluster_log).await?;
-
     let db_pool = db_pool::new(platform.clone(), config.clone(), &server_db).await?;
-    let cluster = cluster::new(&config, &server_db, &cluster_log, &db_pool).await?;
+    let cluster = cluster::new(&config, &server_db, &db_pool).await?;
     let app = app::app(
         cluster.clone(),
         config.clone(),
@@ -81,7 +64,13 @@ async fn run() -> ServerResult {
         shutdown_sender.clone(),
         platform.clone(),
     )?;
-    let cluster_handle = cluster::start_with_shutdown(cluster, config.clone(), shutdown_receiver);
+    let cluster_handle = async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = shutdown_receiver.recv() => {},
+        }
+        cluster.shutdown().await;
+    };
 
     crate::info!("Process id: {}", platform.env().process_id());
     crate::info!("Log level: {}", config.log_level);

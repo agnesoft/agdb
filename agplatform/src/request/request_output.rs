@@ -333,9 +333,10 @@ mod tests {
 
             fn asking(retry_after: &str) -> RequestOutput {
                 let mut output = output(503, b"");
+                let value = reqwest::header::HeaderValue::from_bytes(retry_after.as_bytes());
                 output
                     .headers
-                    .insert(reqwest::header::RETRY_AFTER, retry_after.parse().unwrap());
+                    .insert(reqwest::header::RETRY_AFTER, value.unwrap());
                 output
             }
 

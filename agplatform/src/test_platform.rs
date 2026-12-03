@@ -1,4 +1,4 @@
-#[cfg(any(feature = "process", feature = "request"))]
+#[cfg(any(feature = "fs", feature = "process", feature = "request"))]
 mod gate;
 pub mod test_clock;
 pub mod test_env;

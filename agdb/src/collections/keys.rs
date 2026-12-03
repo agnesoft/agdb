@@ -73,8 +73,6 @@ fn record_bytes(key: &DbValueIndex, refs: u64, hash: u64) -> [u8; RECORD] {
 #[derive(Debug, Default)]
 struct Memo {
     ids: Arc<Mutex<Ids>>,
-    // WHY: read-only ids of a snapshot, frozen by the root when it was published;
-    // only the snapshots have one and they never remove a key.
     base: Option<Arc<KeyIds>>,
 }
 
@@ -83,7 +81,6 @@ type KeyIds = HashMap<[u8; 16], KeyId>;
 #[derive(Debug, Default)]
 struct Ids {
     ids: Option<KeyIds>,
-    // WHY: the last freeze, kept while the ids only grow, so that freezing is amortized.
     frozen: Option<Frozen>,
 }
 
@@ -143,7 +140,6 @@ impl Memo {
             let own = own.get_or_insert_with(HashMap::new);
             let len = own.len();
 
-            // WHY: the frozen ids may miss new ids (a cache) but not hold a changed one
             match own.entry(key) {
                 Entry::Occupied(mut entry) if *entry.get() != id => {
                     entry.insert(id);
@@ -185,8 +181,6 @@ impl Memo {
 
         let own = own.as_ref().filter(|own| !own.is_empty())?;
 
-        // WHY: refreeze only after a change or growth by a quarter, so that a
-        // filling memo is not copied on every commit
         if let Some(frozen) = frozen
             && (own.len() == frozen.own
                 || (own.len() < frozen.own + frozen.own / 4 && own.len() < MEMO_LIMIT))
@@ -875,10 +869,8 @@ pub(crate) mod tests {
                     let id = keys.insert(view, alloc, &"a".into()).unwrap();
                     let stored = value::store(view, alloc, &"b".into()).unwrap();
                     let hash = keys.record(view, id).unwrap().hash;
-                    // WHY: the record of "a" now holds "b", as if the two keys had the same hash
                     view.write(keys.pos(id), &record_bytes(&stored, 1, hash))
                         .unwrap();
-                    // WHY: as reopened, without the memo of "a"
                     let mut keys = Keys::decode(&keys.encode(), DEFAULT_PAGE_SHIFT);
                     assert_eq!(keys.id(view, &"a".into()).unwrap(), None);
                     let other = keys.insert(view, alloc, &"a".into()).unwrap();
@@ -893,7 +885,6 @@ pub(crate) mod tests {
                 with_view(|view, alloc| {
                     let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
                     let id = keys.insert(view, alloc, &"a".into()).unwrap();
-                    // WHY: as reopened, without the memo of "a"
                     let keys = Keys::decode(&keys.encode(), DEFAULT_PAGE_SHIFT);
                     assert_eq!(keys.id(view, &"a".into()).unwrap(), Some(id));
                     let calls = view.calls.get();
@@ -956,7 +947,6 @@ pub(crate) mod tests {
                     let id = keys.insert(view, alloc, &"a".into()).unwrap();
                     let calls = view.calls.get();
                     assert_eq!(keys.insert(view, alloc, &"a".into()).unwrap(), id);
-                    // WHY: the read and write of the references of the record
                     assert_eq!(view.calls.get(), calls + 2);
                     assert_eq!(refs(&keys, view, id), 2);
                 });
@@ -1010,7 +1000,6 @@ pub(crate) mod tests {
                     let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
                     let id = keys.insert(view, alloc, &"a".into()).unwrap();
                     let stored = keys.record(view, id).unwrap().key;
-                    // WHY: a record whose hash has no slot of its id stands for a corrupt table
                     view.write(keys.pos(id), &record_bytes(&stored, 1, 0))
                         .unwrap();
                     keys.remove(view, alloc, id).unwrap();

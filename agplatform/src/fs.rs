@@ -6714,7 +6714,6 @@ pub(crate) mod tests {
         fn check_remove_dir_all_path_resolving_to_root_should_fail() {
             let test_dir = TestDir::new();
             let depth = test_dir.path().components().count();
-            // WHY: only checked, never removed, should the check be broken.
             let root = (1..depth).fold(test_dir.path().to_path_buf(), |path, _| path.join(".."));
 
             let error = check_remove_dir_all(&root).unwrap_err();

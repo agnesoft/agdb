@@ -2,6 +2,7 @@ use super::DbPool;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
+use crate::error_code::ErrorCode;
 use crate::server_db::ServerUser;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
@@ -22,6 +23,16 @@ impl Action for UserAdd {
         db: ServerDb<P>,
         _db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
+        if let Some(id) = db.find_user_id(&self.user).await? {
+            let user = db.user_by_id(id).await?;
+
+            return if user.password == self.password && user.salt == self.salt {
+                Ok(ClusterActionResult::None)
+            } else {
+                Err(ErrorCode::UserExists.into())
+            };
+        }
+
         db.insert_user(ServerUser {
             db_id: None,
             username: self.user,

@@ -1,6 +1,8 @@
 use crate::db_pool::ErrorCode;
 use crate::db_pool::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_error::is_storage;
+use crate::server_error::storage_error;
 use crate::server_state::ServerPlatform;
 use crate::utilities::log_migration;
 use agdb::AnyStorageImpl;
@@ -27,12 +29,14 @@ use std::sync::Arc;
 
 pub(crate) type UserStorage<P> = AnyStorageImpl<P>;
 
-pub(crate) struct UserDb<P: ServerPlatform = PlatformImpl>(pub(crate) Arc<DbImpl<UserStorage<P>>>);
+pub(crate) struct UserDb<P: ServerPlatform = PlatformImpl>(
+    pub(crate) Arc<DbImpl<UserStorage<P>>>,
+    pub(crate) DbKind,
+);
 
-// WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
 impl<P: ServerPlatform> Clone for UserDb<P> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(self.0.clone(), self.1)
     }
 }
 
@@ -52,7 +56,7 @@ impl<P: ServerPlatform> UserDb<P> {
         })?;
         db.set_storage_config(config);
         log_migration(name, &db);
-        Ok(Self(Arc::new(db)))
+        Ok(Self(Arc::new(db), db_type))
     }
 
     pub(crate) fn empty(
@@ -64,7 +68,7 @@ impl<P: ServerPlatform> UserDb<P> {
             MemoryStorageImpl::from_buffer_with_platform(platform.clone(), name, Vec::new()),
         ))?;
         db.set_storage_config(config);
-        Ok(Self(Arc::new(db)))
+        Ok(Self(Arc::new(db), DbKind::Memory))
     }
 
     pub(crate) fn exec(&self, mut queries: Queries) -> ServerResult<Vec<QueryResult>> {
@@ -85,8 +89,12 @@ impl<P: ServerPlatform> UserDb<P> {
         mut queries: Queries,
         username: &str,
         timestamp: u64,
+        stamp: u64,
     ) -> ServerResult<(Vec<QueryResult>, Vec<QueryAudit>)> {
         self.0.transaction_mut(|t| {
+            if stamp != 0 {
+                t.set_stamp(stamp);
+            }
             let mut audit = vec![];
             let mut results = vec![];
             let mut qs = vec![];
@@ -98,6 +106,17 @@ impl<P: ServerPlatform> UserDb<P> {
             }
 
             Ok((results, audit))
+        })
+    }
+
+    pub(crate) fn stamp(&self) -> ServerResult<u64> {
+        Ok(self.0.transaction(|t| t.stamp())?)
+    }
+
+    pub(crate) fn set_stamp(&self, stamp: u64) -> ServerResult<()> {
+        self.0.transaction_mut(|t| -> ServerResult<()> {
+            t.set_stamp(stamp);
+            Ok(())
         })
     }
 
@@ -167,7 +186,7 @@ fn t_exec<P: ServerPlatform>(
             "mutable query not allowed",
         )),
     }
-    .map_err(|e| ServerError::new(ErrorCode::DbError.into(), &e.description))
+    .map_err(query_error)
 }
 
 fn audit_query(user: &str, audit: &mut Vec<QueryAudit>, query: QueryType, timestamp: u64) {
@@ -265,7 +284,15 @@ fn t_exec_mut<P: ServerPlatform>(
         audit_query(username, audit, q, timestamp);
     }
 
-    r.map_err(|e| ServerError::new(ErrorCode::DbError.into(), &e.description))
+    r.map_err(query_error)
+}
+
+fn query_error(error: DbError) -> ServerError {
+    if is_storage(&error) {
+        storage_error(&error.description)
+    } else {
+        ServerError::new(ErrorCode::DbError.into(), &error.description)
+    }
 }
 
 fn id_or_result(id: QueryId, results: &[QueryResult]) -> ServerResult<QueryId> {

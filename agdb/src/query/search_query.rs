@@ -122,7 +122,6 @@ impl SearchQuery {
                 let value = kvc.value.value();
                 let mut ids = db.search_index(&kvc.key, value)?;
 
-                // WHY: an element has one value per key, so the variants never repeat an id.
                 for variant in equal_variants(value) {
                     ids.extend(db.search_index(&kvc.key, &variant)?);
                 }

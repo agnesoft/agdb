@@ -930,7 +930,6 @@ impl<T: Into<DbValue> + DbTypeMarker> From<Vec<T>> for DbValue {
             .map(|v| v.into())
             .collect::<Vec<DbValue>>();
 
-        // WHY: a value type may convert to different variants, then the vector stays heterogeneous.
         let uniform = match db_values.first() {
             Some(DbValue::I64(_)) => db_values
                 .iter()

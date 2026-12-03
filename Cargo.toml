@@ -31,7 +31,6 @@ agsource = { version = "0.17.0", path = "agsource" }
 
 # external
 anyhow = "1"
-async-stream = "0.3"
 axum = "0.8"
 axum-extra = "0.12"
 axum-server = "0.9"

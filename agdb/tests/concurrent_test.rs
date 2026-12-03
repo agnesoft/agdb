@@ -167,9 +167,6 @@ mod db_impl {
         )
         .unwrap();
         pre_grow(&db);
-        // WHY: Warmup: one value update absorbs the one-time page allocation
-        // for value operations, then reset. After this, further value
-        // updates on "target" won't trigger storage resize.
         db.exec_mut(
             QueryBuilder::insert()
                 .values(vec![vec![("key", "warmup").into()]])
@@ -288,7 +285,6 @@ mod db_impl {
         )
         .unwrap();
         pre_grow(&db);
-        // WHY: Warmup: absorb one-time page allocation for value updates
         db.exec_mut(
             QueryBuilder::insert()
                 .values(vec![vec![("v", -1).into()]])
@@ -375,7 +371,6 @@ mod db_impl {
         )
         .unwrap();
         pre_grow(&db);
-        // WHY: Warmup: absorb one-time page allocation for value updates
         db.exec_mut(
             QueryBuilder::insert()
                 .values(vec![vec![("v", "warmup").into()]])
@@ -601,7 +596,6 @@ mod db_impl {
         )
         .unwrap();
         pre_grow(&db);
-        // WHY: Warmup: absorb one-time page allocation for value updates
         db.exec_mut(
             QueryBuilder::insert()
                 .values(vec![vec![("v", "warmup").into()]])

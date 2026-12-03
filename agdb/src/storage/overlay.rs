@@ -309,7 +309,6 @@ mod tests {
 
             #[test]
             fn write_touching_range_start_should_keep_it() {
-                // WHY: prepending would copy the range on every write before it
                 let overlay = overlay(&[(4, &[2, 2]), (2, &[1, 1]), (1, &[3, 3])]);
 
                 assert_eq!(

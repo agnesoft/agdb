@@ -428,7 +428,6 @@ impl TestProcess {
         let mut data = self.data();
         data.calls.push(TestCall {
             command_line: command_line.clone(),
-            // WHY: only commands resolved against the env are run.
             current_dir: command.current_dir().unwrap_or(Path::new("")).to_path_buf(),
             vars,
             options: options.clone(),

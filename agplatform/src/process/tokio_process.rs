@@ -245,8 +245,6 @@ async fn communicate(
             // WHY: what is ready is read even once the grace ended, as a
             // busy runtime may see the output ready only as it sees the
             // grace end, long after the child exited.
-            // WHY: they take turns to be read first, so that a busy pipe
-            // does not starve the other.
             for index in [first, 1 - first]
                 .into_iter()
                 .filter(|_| !ended || drained < DRAIN_LIMIT)

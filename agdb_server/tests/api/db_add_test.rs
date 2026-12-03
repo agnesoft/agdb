@@ -168,6 +168,37 @@ async fn db_type_invalid() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn name_outside_its_own_file() -> Result<(), TestError> {
+    let mut server = TestServer::new().await?;
+    let owner = &next_user_name();
+    server.api.user_login(ADMIN, ADMIN).await?;
+    server.api.admin_user_add(owner, owner).await?;
+    server.api.user_login(owner, owner).await?;
+    let status = server
+        .api
+        .db_add(owner, "..%2F..%2Fagdb_server.agdb", DbKind::Mapped)
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 467);
+    let status = server
+        .api
+        .db_add(owner, "%2Ftmp%2Fx", DbKind::Mapped)
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 467);
+    let status = server
+        .api
+        .db_add(owner, "backups", DbKind::Mapped)
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 467);
+    assert!(server.api.db_list().await?.1.is_empty());
+    Ok(())
+}
+
 async fn no_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server
@@ -189,5 +220,6 @@ pub(super) const TESTS: &[Test] = tests![
     db_user_mismatch,
     add_db_other_user,
     db_type_invalid,
+    name_outside_its_own_file,
     no_token,
 ];

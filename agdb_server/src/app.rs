@@ -32,6 +32,24 @@ pub(crate) fn app<P: ServerPlatform>(
     #[cfg(feature = "studio")]
     routes::studio::init(&config)?;
 
+    router(
+        cluster,
+        config,
+        db_pool,
+        server_db,
+        shutdown_sender,
+        platform,
+    )
+}
+
+pub(crate) fn router<P: ServerPlatform>(
+    cluster: Cluster<P>,
+    config: Config,
+    db_pool: DbPool<P>,
+    server_db: ServerDb<P>,
+    shutdown_sender: Sender<()>,
+    platform: Arc<P>,
+) -> ServerResult<Router> {
     let server_url = config.server_url();
     let basepath = config.basepath.clone();
     let static_roots = config.static_roots.clone();
@@ -310,19 +328,6 @@ pub(crate) fn app<P: ServerPlatform>(
         .route(
             "/cluster/admin/user/logout_all",
             routing::post(routes::cluster::admin_logout_all::<P>),
-        )
-        .route("/cluster/logs", routing::get(routes::resync::logs::<P>))
-        .route(
-            "/cluster/snapshot",
-            routing::get(routes::resync::snapshot::<P>),
-        )
-        .route(
-            "/cluster/snapshot/{owner}/{db}",
-            routing::get(routes::resync::snapshot_db::<P>),
-        )
-        .route(
-            "/cluster/snapshot/server_db",
-            routing::get(routes::resync::snapshot_server_db::<P>),
         )
         .route(
             "/cluster/status",

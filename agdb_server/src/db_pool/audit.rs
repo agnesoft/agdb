@@ -179,7 +179,6 @@ pub(crate) fn sync(fs: &impl Fs, src: &Path, dst: &Path) -> ServerResult {
         fs.create_dir_all(dst)?;
     }
 
-    // WHY: the stale days go last so that a failed copy leaves the target with more, not fewer, days.
     for (name, path) in &files {
         let source = fs.metadata(path)?;
         let target = dst.join(name);
@@ -249,7 +248,6 @@ pub(crate) fn migrate(fs: &impl Fs, legacy: &Path, dir: &Path) -> ServerResult {
         .into_iter()
         .find(|path| is_file(fs, path));
 
-    // WHY: a crash may keep the old name of the moved legacy file, converting it again would duplicate its entries.
     if converted.is_some() && is_file(fs, legacy) {
         fs.remove_file(legacy)?;
     }
@@ -277,7 +275,6 @@ pub(crate) fn migrate(fs: &impl Fs, legacy: &Path, dir: &Path) -> ServerResult {
         fs.rename(&path, dir.join(name))?;
     }
 
-    // WHY: the staging directory is removed next, the moved days must be durable by then or a crash loses them.
     fs.sync_dir(dir)?;
     fs.sync_dir(&staging)?;
 
@@ -327,7 +324,6 @@ fn stage_legacy(fs: &impl Fs, legacy: &Path, dir: &Path, staging: &Path) -> Serv
         fs.write(path, merge(&staged, &existing))?;
     }
 
-    // WHY: the legacy file is moved out of the way next, so the staged days must be durable by then or a crash loses the entries.
     for (_, path) in &staged_files {
         fs.open_write_options(path, OpenWriteOptions::new())?
             .sync_all()?;

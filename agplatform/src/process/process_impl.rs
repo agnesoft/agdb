@@ -158,7 +158,6 @@ impl ProcessImpl {
     /// [`program`].
     fn child_command(&self, command: &ProcessCommand) -> std::io::Result<Command> {
         let options = command.options();
-        // WHY: only commands resolved against the env are run.
         let dir = command.current_dir().unwrap_or(Path::new(""));
 
         // WHY: `map` rather than `?`, whose error branch is unreachable on

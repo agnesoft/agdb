@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 
-/// WHY: the logger puts one in the request extensions and the auth extractors fill it, so the logger never repeats the token lookup.
 #[derive(Clone, Default)]
 pub(crate) struct UserSlot(Arc<AtomicI64>);
 

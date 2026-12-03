@@ -7,6 +7,7 @@ use crate::test_server::send;
 use crate::test_server::test_cluster::create_cluster;
 use crate::test_server::test_cluster::create_cluster_with_max_log_entries;
 use crate::test_server::test_cluster::wait_for_leader;
+use crate::test_server::test_cluster::wait_for_same_status;
 use crate::test_server::test_error::TestError;
 use crate::test_server::wait_for_ready;
 use agdb::QueryBuilder;
@@ -140,38 +141,25 @@ async fn rebalance() -> Result<(), TestError> {
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
 
-    let mut statuses = Vec::with_capacity(servers.len() - 1);
+    let apis: Vec<AgdbApi<ReqwestClient>> = servers
+        .iter()
+        .map(|server| {
+            AgdbApi::new(
+                ReqwestClient::with_client(reqwest_client()),
+                &server.address,
+            )
+        })
+        .collect();
+    let others: Vec<&AgdbApi<ReqwestClient>> = apis[1..].iter().collect();
 
-    for server in &servers[1..] {
-        let status = wait_for_leader(&AgdbApi::new(
-            ReqwestClient::with_client(reqwest_client()),
-            &server.address,
-        ))
-        .await?;
-        statuses.push(status);
-    }
-
-    for status in &statuses {
-        assert_eq!(statuses[0], *status);
-    }
+    wait_for_same_status(&others).await?;
 
     servers[0].restart()?;
     wait_for_ready(&leader).await?;
 
-    statuses.clear();
+    let all: Vec<&AgdbApi<ReqwestClient>> = apis.iter().collect();
 
-    for server in &servers {
-        let status = wait_for_leader(&AgdbApi::new(
-            ReqwestClient::with_client(reqwest_client()),
-            &server.address,
-        ))
-        .await?;
-        statuses.push(status);
-    }
-
-    for status in &statuses {
-        assert_eq!(statuses[0], *status);
-    }
+    wait_for_same_status(&all).await?;
 
     Ok(())
 }
@@ -266,20 +254,13 @@ async fn log_catchup_after_append_failures() -> Result<(), TestError> {
 }
 
 fn cluster_log_entry_count(data_dir: &str) -> u64 {
-    let log_path = format!("{data_dir}/agdb_server.log");
+    let log_path = format!("{data_dir}/.agcluster/log.agdb");
     let db = agdb::Db::new(&log_path).expect("failed to open cluster log");
-    db.exec(
-        QueryBuilder::select()
-            .edge_count_from()
-            .ids("cluster_log")
-            .query(),
-    )
-    .expect("failed to query cluster log")
-    .elements[0]
-        .values[0]
-        .value
-        .to_u64()
-        .expect("failed to read edge count")
+    let nodes = db
+        .exec(QueryBuilder::select().node_count().query())
+        .expect("failed to query cluster log")
+        .result;
+    nodes - 1
 }
 
 async fn log_compaction_bounds_log_size() -> Result<(), TestError> {
@@ -311,22 +292,17 @@ async fn log_compaction_bounds_log_size() -> Result<(), TestError> {
 
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
+    for server in servers.iter_mut().skip(1) {
+        let mut api = AgdbApi::new(
+            ReqwestClient::with_client(reqwest_client()),
+            &server.address,
+        );
+        api.user_login(ADMIN, ADMIN).await?;
+        api.admin_shutdown().await?;
+        server.wait().await?;
+    }
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
-    let mut api1 = AgdbApi::new(
-        ReqwestClient::with_client(reqwest_client()),
-        &servers[1].address,
-    );
-    api1.user_login(ADMIN, ADMIN).await?;
-    api1.admin_shutdown().await?;
-    servers[1].wait().await?;
-    let mut api2 = AgdbApi::new(
-        ReqwestClient::with_client(reqwest_client()),
-        &servers[2].address,
-    );
-    api2.user_login(ADMIN, ADMIN).await?;
-    api2.admin_shutdown().await?;
-    servers[2].wait().await?;
 
     for server in &servers {
         let count = cluster_log_entry_count(&server.data_dir);
@@ -419,8 +395,8 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
         "{statuses:?}"
     );
 
-    leader.admin_shutdown().await?;
-    servers[0].wait().await?;
+    follower_api.admin_shutdown().await?;
+    servers[2].wait().await?;
     let mut api1 = AgdbApi::new(
         ReqwestClient::with_client(reqwest_client()),
         &servers[1].address,
@@ -428,14 +404,14 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
     api1.user_login(ADMIN, ADMIN).await?;
     api1.admin_shutdown().await?;
     servers[1].wait().await?;
-    follower_api.admin_shutdown().await?;
-    servers[2].wait().await?;
+    leader.admin_shutdown().await?;
+    servers[0].wait().await?;
 
     for server in &servers {
         let count = cluster_log_entry_count(&server.data_dir);
-        assert_eq!(
-            count, 1,
-            "Log should have one (last) entry after catching up: {}",
+        assert!(
+            count <= 50 + 50 / 4,
+            "Log should stay bounded by max_log_entries and its slack after catching up: {} has {count}",
             server.address
         );
     }
@@ -531,6 +507,19 @@ async fn too_far_behind_triggers_resync() -> Result<(), TestError> {
             .all(|s| s.executed_index == statuses[0].executed_index && s.executed_index > 0),
         "{statuses:?}"
     );
+
+    leader
+        .db_exec_mut(
+            ADMIN,
+            "resync_test",
+            &[QueryBuilder::insert()
+                .nodes()
+                .values(vec![vec![("key", 20).into()]])
+                .query()
+                .into()],
+        )
+        .await?;
+    wait_for_converged_executed_index(&follower_api).await?;
 
     leader.admin_shutdown().await?;
     servers[0].wait().await?;
@@ -974,63 +963,23 @@ async fn cluster_status_reports_stopped_follower_as_down() -> Result<(), TestErr
     Ok(())
 }
 
-async fn cluster_endpoint_negotiates_encoding() -> Result<(), TestError> {
-    const WIRE: &str = "application/vnd.agdb.cluster.v1";
+async fn cluster_endpoint_rejects_undecodable_messages() -> Result<(), TestError> {
     let server = crate::test_server::TestServer::new().await?;
     let url = format!("{}/api/v1/cluster", server.api.address());
     let client = reqwest_client();
 
-    // Older leaders send JSON and must get JSON back. The hash does not
-    // match, so the node answers without changing any state.
-    let json = send(
+    let garbage = send(
         client
             .post(&url)
             .bearer_auth("test")
-            .json(&serde_json::json!({
-                "hash": 0, "index": 0, "target": 0, "term": 0, "log_index": 0,
-                "log_term": 0, "log_commit": 0, "prune_index": 0,
-                "exec_reconciled": 0, "data": "Heartbeat"
-            })),
+            .header("content-type", "application/octet-stream")
+            .body(vec![0xff_u8; 10]),
     )
     .await?;
-    assert_eq!(json.status, 200);
-    assert!(
-        json.headers["content-type"]
-            .to_str()
-            .unwrap_or_default()
-            .starts_with("application/json")
-    );
-    let body: serde_json::Value = serde_json::from_slice(&json.body)?;
-    assert!(body["result"].is_object() || body["result"].is_string());
+    assert_eq!(garbage.status, 400);
 
-    // agdb serialization of a Request: nine u64 header fields, then the
-    // RequestType::Heartbeat variant index.
-    let mut binary_request = vec![0u8; 9 * 8];
-    binary_request.push(1);
-    let binary = send(
-        client
-            .post(&url)
-            .bearer_auth("test")
-            .header("content-type", WIRE)
-            .body(binary_request.clone()),
-    )
-    .await?;
-    assert_eq!(binary.status, 200);
-    assert_eq!(binary.headers["content-type"], WIRE);
-    assert!(!binary.body.is_empty());
-
-    let truncated = send(
-        client
-            .post(&url)
-            .bearer_auth("test")
-            .header("content-type", WIRE)
-            .body(binary_request[..10].to_vec()),
-    )
-    .await?;
-    assert_eq!(truncated.status, 400);
-
-    let unknown = send(client.post(&url).bearer_auth("test").body(binary_request)).await?;
-    assert_eq!(unknown.status, 415);
+    let unauthorized = send(client.post(&url).body(vec![0xff_u8; 10])).await?;
+    assert_eq!(unauthorized.status, 401);
 
     Ok(())
 }
@@ -1155,6 +1104,6 @@ pub(super) const TESTS: &[Test] = tests![
     cluster_status_reports_replication_state,
     executed_index_advances_after_snapshot_resync,
     cluster_status_reports_stopped_follower_as_down,
-    cluster_endpoint_negotiates_encoding,
+    cluster_endpoint_rejects_undecodable_messages,
     concurrent_writes_to_many_dbs_converge,
 ];

@@ -38,11 +38,9 @@ use std::time::SystemTime;
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
-// WHY: the lines wait here for the writer thread, when it is full (slow stdout) the lines are dropped and counted instead of blocking the server.
 #[cfg_attr(test, allow(dead_code))]
 const QUEUE_CAPACITY: usize = 8192;
 const WRITE_BATCH: usize = 1024;
-// WHY: a writer that sleeps between batches is never parked on the channel, so the request path never pays a wake-up syscall per line.
 const WRITE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
 const WRITE_BUFFER: usize = 64 * 1024;
 const KEPT_LINE_CAPACITY: usize = 64 * 1024;
@@ -352,7 +350,6 @@ macro_rules! error {
 fn write_header(line: &mut String, level: Level, colors: &Colors) {
     let (color, label) = level.label(colors);
     line.push_str(colors.dim);
-    // WHY: the log lines go to the process's stdout, not through the platform, and so does their time.
     utilities::write_timestamp(line, SystemTime::now());
     let _ = write!(line, "{} {color}{label}{} ", colors.reset, colors.reset);
 }
@@ -418,6 +415,20 @@ fn print_log_args(level: Level, message: Arguments<'_>) {
     emit(level, |line, _| {
         let _ = write!(line, "{message}");
     });
+}
+
+/// The text cut to at most `limit` bytes at a char boundary, marked by `...`.
+pub(crate) fn truncate(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        let end = (0..=limit)
+            .rev()
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(0);
+        text.truncate(end);
+        text.push_str("...");
+    }
+
+    text
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -638,7 +649,7 @@ fn should_log_status(log_level: Level, status: u16) -> Option<Level> {
 
 fn is_binary(headers: &HeaderMap) -> bool {
     headers.get(CONTENT_TYPE).is_some_and(|value| {
-        value == crate::wire::CONTENT_TYPE || value == agdb_api::BINARY_CONTENT_TYPE
+        value == crate::routes::cluster::CONTENT_TYPE || value == agdb_api::BINARY_CONTENT_TYPE
     })
 }
 
@@ -742,7 +753,6 @@ async fn inspect_response(
     let exact = body.size_hint().exact();
     let (body, text) = capture_body(&parts.headers, body, limit, false).await?;
 
-    // WHY: a body rebuilt as a stream has no exact size, keep the length the client was going to be sent.
     if let Some(size) = exact
         && size > limit
         && !parts.headers.contains_key(CONTENT_LENGTH)
@@ -1011,6 +1021,17 @@ mod tests {
             let response = map_error(error);
 
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    mod truncate {
+        use super::*;
+
+        #[test]
+        fn truncate_should_cut_at_a_char_boundary_past_the_limit_only() {
+            assert_eq!(truncate("abc".to_string(), 3), "abc");
+            assert_eq!(truncate("abcd".to_string(), 3), "abc...");
+            assert_eq!(truncate("aé".to_string(), 2), "a...");
         }
     }
 

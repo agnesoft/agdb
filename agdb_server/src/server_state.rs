@@ -8,7 +8,6 @@ use axum::extract::FromRef;
 use std::sync::Arc;
 use tokio::sync::broadcast::Sender;
 
-// WHY: the agdb storages require `Default` to construct a platform in `StorageData::new`.
 pub(crate) trait ServerPlatform: Platform + Default + 'static {}
 
 impl<P: Platform + Default + 'static> ServerPlatform for P {}
@@ -22,7 +21,6 @@ pub(crate) struct ServerState<P: ServerPlatform = PlatformImpl> {
     pub(crate) platform: Arc<P>,
 }
 
-// WHY: a derive would require `P: Clone`, the platform is shared through the `Arc`.
 impl<P: ServerPlatform> Clone for ServerState<P> {
     fn clone(&self) -> Self {
         Self {
@@ -79,20 +77,27 @@ pub(crate) async fn test_state() -> ServerState<agplatform::test_platform::TestP
 pub(crate) async fn test_state_with(
     config: agdb_api::config_impl::ConfigImpl,
 ) -> ServerState<agplatform::test_platform::TestPlatform> {
+    test_state_on(
+        Arc::new(agplatform::test_platform::test_platform()),
+        Arc::new(config),
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn test_state_on(
+    platform: Arc<agplatform::test_platform::TestPlatform>,
+    config: Config,
+) -> ServerState<agplatform::test_platform::TestPlatform> {
     crate::password::init(None);
-    let platform = Arc::new(agplatform::test_platform::test_platform());
-    let config: Config = Arc::new(config);
     let (shutdown_sender, shutdown_receiver) = tokio::sync::broadcast::channel(1);
     let server_db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
-        .await
-        .unwrap();
-    let cluster_log = crate::cluster_log::new(platform.clone(), &config)
         .await
         .unwrap();
     let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
         .await
         .unwrap();
-    let cluster = crate::cluster::new(&config, &server_db, &cluster_log, &db_pool)
+    let cluster = crate::cluster::new(&config, &server_db, &db_pool)
         .await
         .unwrap();
 

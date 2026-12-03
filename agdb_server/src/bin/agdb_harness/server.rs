@@ -104,7 +104,6 @@ impl ServerProcess {
     pub fn spawn(dir: &str) -> Result<Self, TestError> {
         let mut command = Command::new(server_bin()?);
         command.current_dir(dir);
-        // WHY: a timeout makes the server lead its own process group, killed when the harness dies.
         let run = command.timeout(Duration::MAX);
 
         Ok(Self {
@@ -265,6 +264,10 @@ pub fn default_config() -> ConfigImpl {
         cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
         cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
         cluster_max_parallel_logs: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
+        cluster_rpc_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_RPC_TIMEOUT_MS,
+        cluster_hold_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_HOLD_TIMEOUT_MS,
+        cluster_max_log_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_BYTES,
+        cluster_max_pending_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PENDING_BYTES,
         cluster_node_id: 0,
         start_time: 0,
         token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
@@ -371,10 +374,11 @@ impl TestServerImpl {
         loop {
             let port = std::net::TcpListener::bind((HOST, 0))?.local_addr()?.port();
 
-            if PORTS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(port)
+            if free_on_loopback(port)
+                && PORTS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(port)
             {
                 return Ok(port);
             }
@@ -453,6 +457,63 @@ impl Drop for TestServerImpl {
             }
 
             let _ = Self::remove_dir_if_exists(&dir).inspect_err(|e| println!("{e:?}"));
+        }
+    }
+}
+
+// WHY: `localhost` resolves to both families, another process may hold the port on the one not probed.
+fn free_on_loopback(port: u16) -> bool {
+    [
+        std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST),
+        std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+    ]
+    .into_iter()
+    .all(|ip| match std::net::TcpListener::bind((ip, port)) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::AddrNotAvailable,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    mod free_on_loopback {
+
+        #[test]
+        fn free_on_loopback_with_the_port_held_on_ipv4_should_be_false() {
+            // GIVEN
+            let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = held.local_addr().unwrap().port();
+            // WHEN
+            let free = super::super::free_on_loopback(port);
+            // THEN
+            assert!(!free);
+        }
+
+        #[test]
+        fn free_on_loopback_with_the_port_held_on_ipv6_should_be_false() {
+            // GIVEN
+            let Ok(held) = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) else {
+                return;
+            };
+            let port = held.local_addr().unwrap().port();
+            // WHEN
+            let free = super::super::free_on_loopback(port);
+            // THEN
+            assert!(!free);
+        }
+
+        #[test]
+        fn free_on_loopback_with_the_port_released_should_be_true() {
+            // GIVEN
+            let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            // WHEN
+            let free = super::super::free_on_loopback(port);
+            // THEN
+            assert!(free);
         }
     }
 }

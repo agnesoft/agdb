@@ -1,12 +1,14 @@
-use crate::action::ClusterAction;
+use crate::action::Resource;
 use crate::config::Config;
 use crate::db_pool::DbName;
 use crate::password::Password;
-use crate::raft::Log;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
+use crate::utilities::copy_durable;
 use crate::utilities::now_secs;
+use crate::utilities::remove_file_if_exists;
+use crate::utilities::rename_durable;
 use agdb::AgdbSerialize;
 use agdb::DbElement;
 use agdb::DbId;
@@ -18,6 +20,7 @@ use agdb::QueryId;
 use agdb::QueryResult;
 use agdb::SearchQuery;
 use agdb::SelectValuesQuery;
+use agdb::TransactionMut;
 use agdb_api::DashboardName;
 use agdb_api::DashboardSummary;
 use agdb_api::DbKind;
@@ -32,9 +35,13 @@ use agplatform::PlatformImpl;
 use axum::http::StatusCode;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
+
+mod records;
 
 #[derive(DbType)]
 pub(crate) struct ServerUser {
@@ -115,15 +122,16 @@ pub(crate) struct ServerDb<P: ServerPlatform = PlatformImpl> {
     pub(crate) db: Arc<DbImpl<ServerStorage<P>>>,
     pub(crate) token_expiry_seconds: u64,
     platform: Arc<P>,
+    index: u64,
 }
 
-// WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
 impl<P: ServerPlatform> Clone for ServerDb<P> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
             token_expiry_seconds: self.token_expiry_seconds,
             platform: self.platform.clone(),
+            index: self.index,
         }
     }
 }
@@ -145,6 +153,11 @@ const USERS: &str = "users";
 const USERNAME: &str = "username";
 pub(crate) const SERVER_DB_FILE: &str = "agdb_server.agdb";
 const SESSION: &str = "session";
+const STAMP: &str = "stamp";
+const TOMBSTONE: &str = "tombstone";
+const LEGACY_CLUSTER_LOG: &str = "cluster_log";
+const LEGACY_COMMITTED: &str = "committed";
+const LEGACY_EXECUTED: &str = "executed";
 
 pub(crate) async fn new<P: ServerPlatform>(
     platform: Arc<P>,
@@ -232,6 +245,27 @@ impl<P: ServerPlatform> ServerDb<P> {
 
             if !indexes.iter().any(|i| i == SESSION) {
                 t.exec_mut(QueryBuilder::insert().index(SESSION).query())?;
+            }
+
+            if !indexes.iter().any(|i| i == TOMBSTONE) {
+                t.exec_mut(QueryBuilder::insert().index(TOMBSTONE).query())?;
+            }
+
+            if t.exec(QueryBuilder::select().ids(LEGACY_CLUSTER_LOG).query())
+                .is_ok()
+            {
+                t.exec_mut(
+                    QueryBuilder::remove()
+                        .search()
+                        .from(LEGACY_CLUSTER_LOG)
+                        .query(),
+                )?;
+            }
+
+            for index in [LEGACY_COMMITTED, LEGACY_EXECUTED] {
+                if indexes.iter().any(|i| i == index) {
+                    t.exec_mut(QueryBuilder::remove().index(index).query())?;
+                }
             }
 
             if t.exec(QueryBuilder::select().ids(USERS).query()).is_err() {
@@ -346,11 +380,148 @@ impl<P: ServerPlatform> ServerDb<P> {
             db: Arc::new(db),
             token_expiry_seconds,
             platform,
+            index: 0,
         })
+    }
+
+    /// The handle that stamps its writes with the log `index`.
+    pub(crate) fn at(&self, index: u64) -> Self {
+        Self {
+            index,
+            ..self.clone()
+        }
     }
 
     fn now(&self) -> u64 {
         now_secs(self.platform.clock())
+    }
+
+    fn stamp(
+        &self,
+        t: &mut TransactionMut<ServerStorage<P>>,
+        id: impl Into<QueryId>,
+    ) -> ServerResult<()> {
+        if self.index != 0 {
+            t.exec_mut(
+                QueryBuilder::insert()
+                    .values([[(STAMP, self.index).into()]])
+                    .ids(id.into())
+                    .query(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn stamp_barrier(&self, t: &mut TransactionMut<ServerStorage<P>>) {
+        if self.index != 0 {
+            t.set_stamp(self.index);
+        }
+    }
+
+    fn bury(
+        &self,
+        t: &mut TransactionMut<ServerStorage<P>>,
+        resources: &[Resource],
+    ) -> ServerResult<()> {
+        if self.index != 0 {
+            for resource in resources {
+                set_tombstone(t, resource, self.index)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn node_stamp(&self, query: SearchQuery, resource: &Resource) -> ServerResult<u64> {
+        let node = self.db.exec(QueryBuilder::select().ids(query).query())?;
+        match node.elements.first() {
+            Some(node) => Ok(stamp_of(node)),
+            None => self.tombstone_stamp(resource),
+        }
+    }
+
+    fn tombstone_stamp(&self, resource: &Resource) -> ServerResult<u64> {
+        let tombstone = self.db.exec(
+            QueryBuilder::select()
+                .ids(tombstone_query(resource))
+                .query(),
+        )?;
+        Ok(tombstone.elements.first().map(stamp_of).unwrap_or_default())
+    }
+
+    /// The stamp of the removal of the resource, 0 if none was removed with a stamp.
+    pub(crate) async fn tombstone(&self, resource: Resource) -> ServerResult<u64> {
+        self.tombstone_stamp(&resource)
+    }
+
+    /// Replaces the content with the server db at `source`, the db stays in its `file`.
+    pub(crate) async fn replace(&self, source: &Path, file: &Path) -> ServerResult<()> {
+        let fs = self.platform.fs();
+        let temp = file.with_extension("replacing");
+        let live = file.with_extension("replaced");
+        copy_durable(fs, source, &temp, &live)?;
+        let valid = ServerStorage::with_platform(self.platform.clone(), &temp.to_string_lossy())
+            .and_then(DbImpl::with_data)
+            .map(|_| ());
+        if let Err(e) = valid {
+            remove_file_if_exists(fs, &temp)?;
+            remove_file_if_exists(fs, &wal_file(&temp))?;
+            return Err(e.into());
+        }
+
+        // WHY: an open file cannot be replaced on every platform, the db moves to a copy meanwhile.
+        let replaced = fs
+            .copy(&temp, &live)
+            .map_err(ServerError::from)
+            .and_then(|_| Ok(self.db.restore(&live.to_string_lossy())?))
+            .and_then(|()| rename_durable(fs, &temp, file));
+        let restored = self.db.restore(&file.to_string_lossy());
+        for path in [&temp, &live, &wal_file(&temp), &wal_file(&live)] {
+            remove_file_if_exists(fs, path)?;
+        }
+        replaced?;
+        Ok(restored?)
+    }
+
+    /// Records the removal of the resource at `stamp`.
+    pub(crate) async fn set_tombstone(&self, resource: &Resource, stamp: u64) -> ServerResult<()> {
+        self.db
+            .transaction_mut(|t| set_tombstone(t, resource, stamp))
+    }
+
+    pub(crate) async fn barrier_stamp(&self) -> ServerResult<u64> {
+        Ok(self.db.transaction(|t| t.stamp())?)
+    }
+
+    pub(crate) async fn user_stamp(&self, username: &str) -> ServerResult<u64> {
+        let resource = Resource::User(username.to_string());
+        self.node_stamp(resource_query(&resource), &resource)
+    }
+
+    pub(crate) async fn db_meta_stamp(&self, name: &DbName) -> ServerResult<u64> {
+        let resource = Resource::DbMeta(name.clone());
+        self.node_stamp(resource_query(&resource), &resource)
+    }
+
+    pub(crate) async fn dashboard_stamp(&self, owner: &str, name: &str) -> ServerResult<u64> {
+        let resource = Resource::Dashboard(owner.to_string(), name.to_string());
+        self.node_stamp(resource_query(&resource), &resource)
+    }
+
+    /// Stamps the record of the resource at `stamp`, a missing one with its tombstone.
+    pub(crate) async fn set_stamp(&self, resource: &Resource, stamp: u64) -> ServerResult<()> {
+        self.db.transaction_mut(|t| {
+            let record = t.exec(resource_query(resource))?;
+            if record.result == 0 {
+                return set_tombstone(t, resource, stamp);
+            }
+            t.exec_mut(
+                QueryBuilder::insert()
+                    .values([[(STAMP, stamp).into()]])
+                    .ids(record)
+                    .query(),
+            )?;
+            Ok(())
+        })
     }
 
     pub(crate) async fn db_count(&self) -> ServerResult<u64> {
@@ -557,35 +728,11 @@ impl<P: ServerPlatform> ServerDb<P> {
                 }
                 (false, false) => {
                     t.exec_mut(QueryBuilder::remove().ids(edges).query())?;
-                    let incoming = t
-                        .exec(
-                            QueryBuilder::select()
-                                .search()
-                                .to(dashboard)
-                                .where_()
-                                .distance(1)
-                                .query(),
-                        )?
-                        .elements;
-                    let members: Vec<DbId> = incoming
-                        .iter()
-                        .filter(|edge| has_key(edge, ROLE))
-                        .map(|edge| edge.from)
-                        .collect();
-                    let homes: Vec<DbId> = incoming
-                        .iter()
-                        .filter(|edge| {
-                            has_key(edge, HOME_DASHBOARD) && !members.contains(&edge.from)
-                        })
-                        .map(|edge| edge.id)
-                        .collect();
-                    if !homes.is_empty() {
-                        t.exec_mut(QueryBuilder::remove().ids(homes).query())?;
-                    }
+                    remove_guest_homes(t, dashboard)?;
                 }
                 _ => {}
             }
-            Ok(())
+            self.stamp(t, dashboard)
         })
     }
 
@@ -659,7 +806,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                         .query(),
                 )?;
             }
-            Ok(())
+            self.stamp(t, dashboard)
         })
     }
 
@@ -684,7 +831,7 @@ impl<P: ServerPlatform> ServerDb<P> {
             if !edges.is_empty() {
                 t.exec_mut(QueryBuilder::remove().ids(edges).query())?;
             }
-            Ok(())
+            self.stamp(t, dashboard)
         })
     }
 
@@ -738,41 +885,31 @@ impl<P: ServerPlatform> ServerDb<P> {
                         .query(),
                 )?;
             }
-            Ok(())
+            self.stamp(t, user)
         })
     }
 
     pub(crate) async fn remove_dashboard(&self, owner: &str, name: &str) -> ServerResult<()> {
-        self.db.exec_mut(
-            QueryBuilder::remove()
-                .search()
-                .from(DASHBOARDS)
-                .where_()
-                .neighbor()
-                .and()
-                .key(OWNER)
-                .value(owner)
-                .and()
-                .key(NAME)
-                .value(name)
-                .query(),
-        )?;
-        Ok(())
-    }
-
-    pub(crate) async fn remove_dashboards(&self, owner: &str) -> ServerResult<()> {
-        self.db.exec_mut(
-            QueryBuilder::remove()
-                .search()
-                .from(DASHBOARDS)
-                .where_()
-                .neighbor()
-                .and()
-                .key(OWNER)
-                .value(owner)
-                .query(),
-        )?;
-        Ok(())
+        self.db.transaction_mut(|t| {
+            t.exec_mut(
+                QueryBuilder::remove()
+                    .search()
+                    .from(DASHBOARDS)
+                    .where_()
+                    .neighbor()
+                    .and()
+                    .key(OWNER)
+                    .value(owner)
+                    .and()
+                    .key(NAME)
+                    .value(name)
+                    .query(),
+            )?;
+            self.bury(
+                t,
+                &[Resource::Dashboard(owner.to_string(), name.to_string())],
+            )
+        })
     }
 
     pub(crate) async fn rename_dashboard(
@@ -793,8 +930,12 @@ impl<P: ServerPlatform> ServerDb<P> {
             }
             dashboard.name = new_name.to_string();
             dashboard.updated = updated;
-            t.exec_mut(QueryBuilder::insert().element(&dashboard).query())?;
-            Ok(())
+            let id = save(t, &dashboard)?;
+            self.bury(
+                t,
+                &[Resource::Dashboard(owner.to_string(), name.to_string())],
+            )?;
+            self.stamp(t, id)
         })
     }
 
@@ -844,10 +985,11 @@ impl<P: ServerPlatform> ServerDb<P> {
                         .values([vec![(ROLE, DbUserRole::Admin).into()], vec![]])
                         .query(),
                 )?;
+                self.stamp(t, id)
             } else {
-                t.exec_mut(QueryBuilder::insert().element(&dashboard).query())?;
+                let id = save(t, &dashboard)?;
+                self.stamp(t, id)
             }
-            Ok(())
         })
     }
 
@@ -865,7 +1007,6 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .query(),
             )?
             .try_into()?;
-        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
         dbs.sort_by(|a, b| (&a.owner, &a.db).cmp(&(&b.owner, &b.db)));
         Ok(dbs)
     }
@@ -879,6 +1020,15 @@ impl<P: ServerPlatform> ServerDb<P> {
         Ok(self
             .db
             .exec(find_user_db_query(user, owner, db))?
+            .elements
+            .first()
+            .map(|e| e.id))
+    }
+
+    pub(crate) async fn find_token_id(&self, token: &str) -> ServerResult<Option<DbId>> {
+        Ok(self
+            .db
+            .exec(QueryBuilder::search().index(TOKEN).value(token).query())?
             .elements
             .first()
             .map(|e| e.id))
@@ -912,6 +1062,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .values([vec![(ROLE, DbUserRole::Admin).into()], vec![]])
                     .query(),
             )?;
+            self.stamp(t, id)?;
             Ok(id)
         })
     }
@@ -923,34 +1074,28 @@ impl<P: ServerPlatform> ServerDb<P> {
         role: DbUserRole,
     ) -> ServerResult<()> {
         self.db.transaction_mut(|t| {
-            let existing_role = t.exec(
-                QueryBuilder::search()
-                    .from(user)
-                    .to(db)
-                    .limit(1)
-                    .where_()
-                    .keys(ROLE)
-                    .query(),
-            )?;
+            insert_db_user(t, db.into(), user, role)?;
+            self.stamp(t, db)
+        })
+    }
 
-            if existing_role.result == 1 {
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .values([[(ROLE, role).into()]])
-                        .ids(existing_role)
-                        .query(),
-                )?;
-            } else {
-                t.exec_mut(
-                    QueryBuilder::insert()
-                        .edges()
-                        .from(user)
-                        .to(db)
-                        .values_uniform([(ROLE, role).into()])
-                        .query(),
-                )?;
+    /// Saves the `db` renamed from `old` and gives its `new_owner`, if another, the admin role.
+    pub(crate) async fn rename_db(
+        &self,
+        old: &DbName,
+        db: &Database,
+        new_owner: Option<DbId>,
+    ) -> ServerResult<()> {
+        self.db.transaction_mut(|t| {
+            let id = save(t, db)?;
+            self.bury(
+                t,
+                &[Resource::Db(old.clone()), Resource::DbMeta(old.clone())],
+            )?;
+            if let Some(owner) = new_owner {
+                insert_db_user(t, id.clone(), owner, DbUserRole::Admin)?;
             }
-            Ok(())
+            self.stamp(t, id)
         })
     }
 
@@ -961,6 +1106,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                 .elements[0]
                 .id;
             t.exec_mut(QueryBuilder::insert().edges().from(USERS).to(id).query())?;
+            self.stamp(t, id)?;
             Ok(id)
         })
     }
@@ -985,7 +1131,6 @@ impl<P: ServerPlatform> ServerDb<P> {
                 return Ok(None);
             }
 
-            // WHY: the path is token, edge, user, edge, admin; the first node after the token is the user.
             Ok(t.exec(QueryBuilder::search().from(id).to(ADMIN).query())?
                 .elements
                 .iter()
@@ -1024,49 +1169,72 @@ impl<P: ServerPlatform> ServerDb<P> {
                 .id;
 
             t.exec_mut(QueryBuilder::remove().ids(db_id).query())?;
-
-            Ok(())
+            let name = DbName::new(owner, db);
+            self.bury(t, &[Resource::Db(name.clone()), Resource::DbMeta(name)])
         })
     }
 
     pub(crate) async fn remove_db_user(&self, db: DbId, user: DbId) -> ServerResult<()> {
-        self.db.exec_mut(
-            QueryBuilder::remove()
-                .search()
-                .from(user)
-                .to(db)
-                .limit(1)
-                .where_()
-                .keys("role")
-                .query(),
-        )?;
-        Ok(())
+        self.db.transaction_mut(|t| {
+            t.exec_mut(
+                QueryBuilder::remove()
+                    .search()
+                    .from(user)
+                    .to(db)
+                    .limit(1)
+                    .where_()
+                    .keys(ROLE)
+                    .query(),
+            )?;
+            self.stamp(t, db)
+        })
     }
 
-    pub(crate) async fn remove_user(&self, username: &str) -> ServerResult<Vec<DbName>> {
+    /// The databases owned by the user.
+    pub(crate) async fn owned_dbs(&self, username: &str) -> ServerResult<Vec<DbName>> {
         let user = self.user_id(username).await?;
-        let mut ids = vec![user];
-        let mut dbs = vec![];
-
-        self.remove_tokens(user).await?;
-        self.remove_dashboards(username).await?;
-
-        self.user_dbs(user)
+        Ok(self
+            .user_dbs(user)
             .await?
             .into_iter()
-            .for_each(|(_role, db)| {
-                if db.owner == username {
-                    ids.push(db.db_id.unwrap());
-                    dbs.push(DbName {
-                        owner: db.owner,
-                        db: db.db,
-                    });
-                }
-            });
+            .filter(|(_role, db)| db.owner == username)
+            .map(|(_role, db)| db.name())
+            .collect())
+    }
 
-        self.db.exec_mut(QueryBuilder::remove().ids(ids).query())?;
-
-        Ok(dbs)
+    /// Removes the user with its tokens, dashboards and the records of the databases it owns.
+    pub(crate) async fn remove_user(&self, username: &str) -> ServerResult<()> {
+        let user = self.user_id(username).await?;
+        self.db.transaction_mut(|t| {
+            t.exec_mut(remove_tokens_query(user))?;
+            t.exec_mut(
+                QueryBuilder::remove()
+                    .search()
+                    .from(DASHBOARDS)
+                    .where_()
+                    .neighbor()
+                    .and()
+                    .key(OWNER)
+                    .value(username)
+                    .query(),
+            )?;
+            t.exec_mut(
+                QueryBuilder::remove()
+                    .search()
+                    .from(user)
+                    .where_()
+                    .neighbor()
+                    .and()
+                    .key(OWNER)
+                    .value(username)
+                    .and()
+                    .keys(DB)
+                    .query(),
+            )?;
+            t.exec_mut(QueryBuilder::remove().ids(user).query())?;
+            self.stamp_barrier(t);
+            Ok(())
+        })
     }
 
     pub(crate) async fn remove_all_tokens(&self) -> ServerResult<()> {
@@ -1098,29 +1266,23 @@ impl<P: ServerPlatform> ServerDb<P> {
                 )?;
             }
 
+            self.stamp_barrier(t);
             Ok(())
         })
     }
 
     pub(crate) async fn remove_tokens(&self, user: DbId) -> ServerResult<()> {
-        self.db.exec_mut(
-            QueryBuilder::remove()
-                .search()
-                .to(user)
-                .where_()
-                .neighbor()
-                .and()
-                .not()
-                .ids(USERS)
-                .query(),
-        )?;
-        Ok(())
+        self.db.transaction_mut(|t| {
+            t.exec_mut(remove_tokens_query(user))?;
+            self.stamp(t, user)
+        })
     }
 
     pub(crate) async fn save_db(&self, db: &Database) -> ServerResult<()> {
-        self.db
-            .exec_mut(QueryBuilder::insert().element(db).query())?;
-        Ok(())
+        self.db.transaction_mut(|t| {
+            let id = save(t, db)?;
+            self.stamp(t, id)
+        })
     }
 
     pub(crate) async fn save_token(
@@ -1156,15 +1318,17 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .to(user)
                     .query(),
             )?;
+            self.stamp(t, user)?;
 
             Ok(token_id)
         })
     }
 
     pub(crate) async fn save_user(&self, user: ServerUser) -> ServerResult<()> {
-        self.db
-            .exec_mut(QueryBuilder::insert().element(&user).query())?;
-        Ok(())
+        self.db.transaction_mut(|t| {
+            let id = save(t, &user)?;
+            self.stamp(t, id)
+        })
     }
 
     pub(crate) async fn user(&self, username: &str) -> ServerResult<ServerUser> {
@@ -1296,7 +1460,6 @@ impl<P: ServerPlatform> ServerDb<P> {
             }
         }
 
-        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
         dbs.sort_by(|(_, a), (_, b)| (&a.owner, &a.db).cmp(&(&b.owner, &b.db)));
         Ok(dbs)
     }
@@ -1407,7 +1570,6 @@ impl<P: ServerPlatform> ServerDb<P> {
             })
             .collect::<ServerResult<Vec<UserStatus>>>()
         })?;
-        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
         users.sort_by(|a, b| a.username.cmp(&b.username));
         Ok(users)
     }
@@ -1447,27 +1609,33 @@ impl<P: ServerPlatform> ServerDb<P> {
 
     /// Removes the token, only if it belongs to `user` when given.
     pub(crate) async fn remove_token(&self, user: Option<DbId>, token: &str) -> ServerResult<()> {
-        match user {
-            Some(user) => self.db.exec_mut(
-                QueryBuilder::remove()
-                    .search()
-                    .to(user)
-                    .where_()
-                    .neighbor()
-                    .and()
-                    .key(TOKEN)
-                    .value(token)
-                    .query(),
-            )?,
-            None => self.db.exec_mut(
-                QueryBuilder::remove()
-                    .search()
-                    .index(TOKEN)
-                    .value(token)
-                    .query(),
-            )?,
-        };
-        Ok(())
+        self.db.transaction_mut(|t| match user {
+            Some(user) => {
+                t.exec_mut(
+                    QueryBuilder::remove()
+                        .search()
+                        .to(user)
+                        .where_()
+                        .neighbor()
+                        .and()
+                        .key(TOKEN)
+                        .value(token)
+                        .query(),
+                )?;
+                self.stamp(t, user)
+            }
+            None => {
+                t.exec_mut(
+                    QueryBuilder::remove()
+                        .search()
+                        .index(TOKEN)
+                        .value(token)
+                        .query(),
+                )?;
+                self.stamp_barrier(t);
+                Ok(())
+            }
+        })
     }
 
     pub(crate) async fn remove_tokens_except(&self, user: DbId, token: &str) -> ServerResult<()> {
@@ -1488,7 +1656,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .query(),
             )?;
 
-            Ok(())
+            self.stamp(t, user)
         })
     }
 
@@ -1524,9 +1692,183 @@ impl<P: ServerPlatform> ServerDb<P> {
                 return Err(session_not_found(&session));
             }
 
-            Ok(())
+            match user {
+                Some(user) => self.stamp(t, user),
+                None => {
+                    self.stamp_barrier(t);
+                    Ok(())
+                }
+            }
         })
     }
+}
+
+/// Removes the home edges to a private dashboard of the users without a role on it.
+fn remove_guest_homes<S: agdb::StorageData>(
+    t: &mut TransactionMut<S>,
+    dashboard: DbId,
+) -> ServerResult<()> {
+    let incoming = t
+        .exec(
+            QueryBuilder::select()
+                .search()
+                .to(dashboard)
+                .where_()
+                .distance(1)
+                .query(),
+        )?
+        .elements;
+    let members: Vec<DbId> = incoming
+        .iter()
+        .filter(|edge| has_key(edge, ROLE))
+        .map(|edge| edge.from)
+        .collect();
+    let homes: Vec<DbId> = incoming
+        .iter()
+        .filter(|edge| has_key(edge, HOME_DASHBOARD) && !members.contains(&edge.from))
+        .map(|edge| edge.id)
+        .collect();
+    if !homes.is_empty() {
+        t.exec_mut(QueryBuilder::remove().ids(homes).query())?;
+    }
+    Ok(())
+}
+
+fn wal_file(file: &Path) -> PathBuf {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    file.with_file_name(format!(".{name}"))
+}
+
+fn stamp_of(element: &DbElement) -> u64 {
+    element
+        .values
+        .iter()
+        .find(|kv| kv.key == STAMP.into())
+        .and_then(|kv| kv.value.to_u64().ok())
+        .unwrap_or_default()
+}
+
+fn resource_query(resource: &Resource) -> SearchQuery {
+    match resource {
+        Resource::User(name) => QueryBuilder::search().index(USERNAME).value(name).query(),
+        Resource::Db(_) => tombstone_query(resource),
+        Resource::DbMeta(name) => QueryBuilder::search()
+            .from(DBS)
+            .where_()
+            .neighbor()
+            .and()
+            .key(OWNER)
+            .value(&name.owner)
+            .and()
+            .key(DB)
+            .value(&name.db)
+            .query(),
+        Resource::Dashboard(owner, name) => QueryBuilder::search()
+            .from(DASHBOARDS)
+            .where_()
+            .neighbor()
+            .and()
+            .key(OWNER)
+            .value(owner)
+            .and()
+            .key(NAME)
+            .value(name)
+            .query(),
+    }
+}
+
+fn tombstone_query(resource: &Resource) -> SearchQuery {
+    QueryBuilder::search()
+        .index(TOMBSTONE)
+        .value(AgdbSerialize::serialize(resource))
+        .query()
+}
+
+fn set_tombstone<S: agdb::StorageData>(
+    t: &mut TransactionMut<S>,
+    resource: &Resource,
+    stamp: u64,
+) -> ServerResult<()> {
+    let existing = t.exec(tombstone_query(resource))?;
+    if existing.result != 0 {
+        t.exec_mut(
+            QueryBuilder::insert()
+                .values([[(STAMP, stamp).into()]])
+                .ids(existing)
+                .query(),
+        )?;
+    } else {
+        t.exec_mut(
+            QueryBuilder::insert()
+                .nodes()
+                .values([[
+                    (TOMBSTONE, AgdbSerialize::serialize(resource)).into(),
+                    (STAMP, stamp).into(),
+                ]])
+                .query(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Inserts the element, or updates it when it has an id, returning its id.
+fn save<S: agdb::StorageData>(
+    t: &mut TransactionMut<S>,
+    element: &impl DbType,
+) -> ServerResult<QueryId> {
+    let inserted = t.exec_mut(QueryBuilder::insert().element(element).query())?;
+    Ok(element
+        .db_id()
+        .unwrap_or_else(|| inserted.elements[0].id.into()))
+}
+
+fn insert_db_user<S: agdb::StorageData>(
+    t: &mut TransactionMut<S>,
+    db: QueryId,
+    user: DbId,
+    role: DbUserRole,
+) -> ServerResult<()> {
+    let existing_role = t.exec(
+        QueryBuilder::search()
+            .from(user)
+            .to(db.clone())
+            .limit(1)
+            .where_()
+            .keys(ROLE)
+            .query(),
+    )?;
+
+    if existing_role.result == 1 {
+        t.exec_mut(
+            QueryBuilder::insert()
+                .values([[(ROLE, role).into()]])
+                .ids(existing_role)
+                .query(),
+        )?;
+    } else {
+        t.exec_mut(
+            QueryBuilder::insert()
+                .edges()
+                .from(user)
+                .to(db)
+                .values_uniform([(ROLE, role).into()])
+                .query(),
+        )?;
+    }
+    Ok(())
+}
+
+/// The tokens of the user.
+fn remove_tokens_query(user: DbId) -> agdb::RemoveQuery {
+    QueryBuilder::remove()
+        .search()
+        .to(user)
+        .where_()
+        .neighbor()
+        .and()
+        .not()
+        .ids(USERS)
+        .query()
 }
 
 fn user_sessions_query(user_id: DbId, now: u64) -> SelectValuesQuery {
@@ -1707,39 +2049,6 @@ fn user_not_found(name: &str) -> ServerError {
     ServerError::new(StatusCode::NOT_FOUND, &format!("user not found: {name}"))
 }
 
-impl DbType for Log<ClusterAction> {
-    type ValueType = Log<ClusterAction>;
-
-    fn db_id(&self) -> Option<QueryId> {
-        self.db_id.map(|id| id.into())
-    }
-
-    fn db_keys() -> Vec<agdb::DbValue> {
-        vec!["index".into(), "term".into(), "data".into()]
-    }
-
-    fn from_db_element(element: &agdb::DbElement) -> Result<Self::ValueType, agdb::DbError> {
-        let index = element.values[0].value.to_u64()?;
-        let term = element.values[1].value.to_u64()?;
-        let data = element.values[2].value.bytes()?;
-
-        Ok(Log {
-            db_id: Some(element.id),
-            index,
-            term,
-            data: <ClusterAction as AgdbSerialize>::deserialize(data)?,
-        })
-    }
-
-    fn to_db_values(&self) -> Vec<agdb::DbKeyValue> {
-        vec![
-            ("index", self.index).into(),
-            ("term", self.term).into(),
-            ("data", self.data.serialize()).into(),
-        ]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1766,14 +2075,17 @@ mod tests {
         }
     }
 
-    async fn test_user(db: &ServerDb<TestPlatform>, username: &str) -> ServerResult<DbId> {
-        db.insert_user(ServerUser {
+    fn user(username: &str) -> ServerUser {
+        ServerUser {
             db_id: None,
             username: username.to_string(),
             password: vec![],
             salt: vec![],
-        })
-        .await
+        }
+    }
+
+    async fn test_user(db: &ServerDb<TestPlatform>, username: &str) -> ServerResult<DbId> {
+        db.insert_user(user(username)).await
     }
 
     async fn dashboard_id(
@@ -1796,6 +2108,69 @@ mod tests {
 
         mod new {
             use super::*;
+
+            #[test]
+            fn new_legacy_cluster_log_should_be_removed() -> ServerResult<()> {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                {
+                    let db = raw_db(&platform)?;
+                    db.transaction_mut(|t| -> ServerResult {
+                        t.exec_mut(QueryBuilder::insert().index(LEGACY_COMMITTED).query())?;
+                        t.exec_mut(QueryBuilder::insert().index(LEGACY_EXECUTED).query())?;
+                        let logs = t.exec_mut(
+                            QueryBuilder::insert()
+                                .nodes()
+                                .values([[("index", 1).into()], [("index", 2).into()]])
+                                .query(),
+                        )?;
+                        t.exec_mut(
+                            QueryBuilder::insert()
+                                .nodes()
+                                .aliases(LEGACY_CLUSTER_LOG)
+                                .query(),
+                        )?;
+                        t.exec_mut(
+                            QueryBuilder::insert()
+                                .edges()
+                                .from(LEGACY_CLUSTER_LOG)
+                                .to(logs)
+                                .query(),
+                        )?;
+                        Ok(())
+                    })?;
+                }
+
+                // WHEN
+                ServerDb::new(platform.clone(), FILE, 3600)?;
+
+                // THEN
+                let db = raw_db(&platform)?;
+                let indexes: Vec<String> =
+                    db.exec(QueryBuilder::select().indexes().query())?.elements[0]
+                        .values
+                        .iter()
+                        .map(|kv| kv.key.to_string())
+                        .collect();
+                assert!(
+                    db.exec(QueryBuilder::select().ids(LEGACY_CLUSTER_LOG).query())
+                        .is_err()
+                );
+                assert!(
+                    !indexes
+                        .iter()
+                        .any(|i| i == LEGACY_COMMITTED || i == LEGACY_EXECUTED)
+                );
+                let logs = db.exec(
+                    QueryBuilder::search()
+                        .elements()
+                        .where_()
+                        .keys("index")
+                        .query(),
+                )?;
+                assert!(logs.elements.is_empty());
+                Ok(())
+            }
 
             #[test]
             fn new_old_token_format_should_be_migrated() -> ServerResult<()> {
@@ -1840,7 +2215,8 @@ mod tests {
                 let indexes = db.exec(QueryBuilder::select().indexes().query())?;
                 assert_eq!(indexes.elements[0].values[0], (USERNAME, 3_u64).into());
                 assert_eq!(indexes.elements[0].values[1], (SESSION, 0_u64).into());
-                assert_eq!(indexes.elements[0].values[2], (TOKEN, 0_u64).into());
+                assert_eq!(indexes.elements[0].values[2], (TOMBSTONE, 0_u64).into());
+                assert_eq!(indexes.elements[0].values[3], (TOKEN, 0_u64).into());
                 let result = db.exec(
                     QueryBuilder::search()
                         .elements()
@@ -2298,6 +2674,56 @@ mod tests {
             }
         }
 
+        mod replace {
+            use super::*;
+
+            #[tokio::test]
+            async fn replace_with_an_invalid_db_should_fail_and_keep_the_content()
+            -> ServerResult<()> {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
+                db.insert_user(user("alice")).await?;
+                platform.fs.write("/invalid", b"invalid").unwrap();
+
+                // WHEN
+                let replaced = db.replace(Path::new("/invalid"), Path::new(FILE)).await;
+
+                // THEN
+                assert!(replaced.is_err());
+                assert!(db.user_id("alice").await.is_ok());
+                assert!(
+                    !platform
+                        .fs
+                        .exists(Path::new(FILE).with_extension("replacing"))?
+                );
+                Ok(())
+            }
+        }
+
+        mod remove_session {
+            use super::*;
+
+            #[tokio::test]
+            async fn remove_session_without_a_user_should_remove_it_and_stamp_the_barrier()
+            -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                let alice = db.at(1).insert_user(user("alice")).await?;
+                db.at(2)
+                    .save_token(alice, "t", String::new(), "s".to_string())
+                    .await?;
+
+                // WHEN
+                db.at(3).remove_session(None, "s".to_string()).await?;
+
+                // THEN
+                assert_eq!(db.user_sessions(alice).await?.len(), 0);
+                assert_eq!(db.barrier_stamp().await?, 3);
+                Ok(())
+            }
+        }
+
         mod remove_token {
             use super::*;
 
@@ -2334,6 +2760,186 @@ mod tests {
                     .await?;
                 assert_eq!(db.user_sessions(alice).await?.len(), 0);
 
+                Ok(())
+            }
+        }
+
+        mod stamp {
+            use super::*;
+
+            fn database(owner: &str, db: &str) -> Database {
+                Database {
+                    db_id: None,
+                    db: db.to_string(),
+                    owner: owner.to_string(),
+                    db_type: DbKind::Memory,
+                    backup: 0,
+                    created: 0,
+                }
+            }
+
+            #[tokio::test]
+            async fn stamp_of_missing_resources_should_be_zero() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+
+                // WHEN
+                let stamps = (
+                    db.user_stamp("alice").await?,
+                    db.db_meta_stamp(&DbName::new("alice", "db")).await?,
+                    db.dashboard_stamp("alice", "dash").await?,
+                    db.barrier_stamp().await?,
+                );
+
+                // THEN
+                assert_eq!(stamps, (0, 0, 0, 0));
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn stamp_should_be_written_with_the_effect() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                let name = DbName::new("alice", "db");
+
+                // WHEN
+                let alice = db.at(1).insert_user(user("alice")).await?;
+                let bob = db.at(2).insert_user(user("bob")).await?;
+                let database = db.at(3).insert_db(alice, database("alice", "db")).await?;
+                db.at(4)
+                    .save_dashboard(test_dashboard("alice", "dash"), true)
+                    .await?;
+                db.at(5)
+                    .save_token(alice, "t", String::new(), "s".to_string())
+                    .await?;
+                db.at(6)
+                    .insert_db_user(database, bob, DbUserRole::Read)
+                    .await?;
+                let dashboard = dashboard_id(&db, "alice", "dash").await?;
+                db.at(7)
+                    .insert_dashboard_user(dashboard, bob, DbUserRole::Read)
+                    .await?;
+                db.at(8).set_home_dashboard(bob, Some(dashboard)).await?;
+
+                // THEN
+                assert_eq!(db.user_stamp("alice").await?, 5);
+                assert_eq!(db.user_stamp("bob").await?, 8);
+                assert_eq!(db.db_meta_stamp(&name).await?, 6);
+                assert_eq!(db.dashboard_stamp("alice", "dash").await?, 7);
+                assert_eq!(db.barrier_stamp().await?, 0);
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn stamp_of_a_failed_write_should_be_kept() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                db.at(1).insert_user(user("alice")).await?;
+                db.at(2)
+                    .save_dashboard(test_dashboard("alice", "dash"), true)
+                    .await?;
+
+                // WHEN
+                let error = db
+                    .at(3)
+                    .save_dashboard(test_dashboard("alice", "dash"), true)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::CONFLICT);
+                assert_eq!(db.dashboard_stamp("alice", "dash").await?, 2);
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn stamp_of_a_local_write_should_be_kept() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                let alice = db.at(1).insert_user(user("alice")).await?;
+
+                // WHEN
+                db.save_token(alice, "t", String::new(), "s".to_string())
+                    .await?;
+                db.remove_all_tokens().await?;
+
+                // THEN
+                assert_eq!(db.user_stamp("alice").await?, 1);
+                assert_eq!(db.barrier_stamp().await?, 0);
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn stamp_of_a_removed_resource_should_be_its_tombstone() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                let alice = db.at(1).insert_user(user("alice")).await?;
+                db.at(2).insert_db(alice, database("alice", "a")).await?;
+                db.at(3).insert_db(alice, database("alice", "b")).await?;
+                for name in ["a", "b"] {
+                    db.at(4)
+                        .save_dashboard(test_dashboard("alice", name), true)
+                        .await?;
+                }
+                let mut renamed = db.user_db(alice, "alice", "b").await?;
+                renamed.db = "c".to_string();
+
+                // WHEN
+                db.at(5).remove_db(alice, "alice", "a").await?;
+                db.at(6)
+                    .rename_db(&DbName::new("alice", "b"), &renamed, None)
+                    .await?;
+                db.at(7).remove_dashboard("alice", "a").await?;
+                db.at(8).rename_dashboard("alice", "b", "c", 0).await?;
+                db.at(2).insert_db(alice, database("alice", "a")).await?;
+
+                // THEN
+                let tombstone = |r: Resource| db.tombstone(r);
+                let meta = |name: &str| DbName::new("alice", name);
+                assert_eq!(db.db_meta_stamp(&meta("a")).await?, 2);
+                assert_eq!(tombstone(Resource::Db(meta("a"))).await?, 5);
+                assert_eq!(db.db_meta_stamp(&meta("b")).await?, 6);
+                assert_eq!(tombstone(Resource::Db(meta("b"))).await?, 6);
+                assert_eq!(db.db_meta_stamp(&meta("c")).await?, 6);
+                assert_eq!(db.dashboard_stamp("alice", "a").await?, 7);
+                assert_eq!(db.dashboard_stamp("alice", "b").await?, 8);
+                assert_eq!(db.dashboard_stamp("alice", "c").await?, 8);
+                assert_eq!(tombstone(Resource::User("alice".to_string())).await?, 0);
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn stamp_of_a_local_removal_should_leave_no_tombstone() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                let alice = db.at(1).insert_user(user("alice")).await?;
+                db.at(2).insert_db(alice, database("alice", "a")).await?;
+
+                // WHEN
+                db.remove_db(alice, "alice", "a").await?;
+
+                // THEN
+                assert_eq!(db.db_meta_stamp(&DbName::new("alice", "a")).await?, 0);
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn stamp_of_a_barrier_should_be_the_server_db_stamp() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                let alice = db.at(1).insert_user(user("alice")).await?;
+                db.at(2)
+                    .save_token(alice, "t", String::new(), "s".to_string())
+                    .await?;
+
+                // WHEN
+                db.at(3).remove_all_tokens().await?;
+                db.at(4).remove_token(None, "t").await?;
+                db.at(5).remove_user("alice").await?;
+
+                // THEN
+                assert_eq!(db.barrier_stamp().await?, 5);
+                assert_eq!(db.user_stamp("alice").await?, 0);
                 Ok(())
             }
         }
@@ -2392,7 +2998,7 @@ mod tests {
 
     mod new {
         use super::*;
-        use crate::resync::test_cluster::until;
+        use crate::utilities::until;
 
         async fn started(
             platform: &Arc<TestPlatform>,

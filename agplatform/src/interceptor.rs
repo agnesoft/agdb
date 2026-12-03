@@ -954,8 +954,6 @@ impl<S: Subject> Captured<S> {
         self.0.retain_mut(|(of, chunk)| {
             let other = *of != stream;
             if !other && data.is_empty() {
-                // WHY: moved rather than copied, as there is usually one
-                // chunk per stream, e.g. all the output of a process.
                 data = std::mem::take(chunk);
             } else if !other {
                 data.append(chunk);

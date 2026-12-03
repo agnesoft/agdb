@@ -1,0 +1,277 @@
+//! Delivery of messages to the other nodes of a cluster.
+//!
+//! A transport sends one message to a peer and returns its reply, or fails as unreachable. It
+//! neither retries nor times out: the node bounds every send by the rpc timeout and abandons it by
+//! dropping the future, and the leader keeps at most one request in flight per follower stream.
+//!
+//! `HttpTransport` posts the serialized message as `application/octet-stream` to the full URL of
+//! the cluster route of the peer, with a bearer token if one is set. The route of the host decodes
+//! the body, passes it to `Node::handle` and returns the serialized reply. A failed request, a
+//! non-success status or a reply that does not decode is unreachable.
+
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::Key;
+use crate::cluster::message::Message;
+use crate::cluster::message::Reply;
+use crate::cluster::message::decode;
+use crate::cluster::message::encode;
+use crate::cluster::raft::StreamError;
+use agplatform::Platform;
+use agplatform::Request;
+use std::future::Future;
+
+pub trait Transport<T: Data, R: Key>: Send + Sync + 'static {
+    fn send(
+        &self,
+        peer: u64,
+        message: Message<T, R>,
+    ) -> impl Future<Output = Result<Reply<R>, StreamError>> + Send;
+}
+
+pub struct HttpTransport<P: Platform> {
+    platform: P,
+    addresses: Vec<String>,
+    token: Option<String>,
+}
+
+impl<P: Platform> HttpTransport<P> {
+    pub fn new(platform: P, addresses: Vec<String>, token: Option<String>) -> Self {
+        Self {
+            platform,
+            addresses,
+            token,
+        }
+    }
+}
+
+fn unreachable(error: impl std::fmt::Display) -> StreamError {
+    StreamError::Unreachable(error.to_string())
+}
+
+impl<T: Data, R: Key, P: Platform + 'static> Transport<T, R> for HttpTransport<P> {
+    fn send(
+        &self,
+        peer: u64,
+        message: Message<T, R>,
+    ) -> impl Future<Output = Result<Reply<R>, StreamError>> + Send {
+        let request = self.platform.request();
+        let address = self.addresses.get(peer as usize).cloned();
+        let client = request.client();
+        let token = self.token.clone();
+
+        async move {
+            let address = address.ok_or_else(|| unreachable(format!("no address of {peer}")))?;
+            let mut builder = client
+                .map_err(unreachable)?
+                .post(address)
+                .header("content-type", "application/octet-stream")
+                .body(encode(&message));
+
+            if let Some(token) = token {
+                builder = builder.bearer_auth(token);
+            }
+
+            let output = request.send_async(builder).await.map_err(unreachable)?;
+            decode(&output.body).map_err(|e| unreachable(e.0))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cluster::message::Body;
+    use crate::cluster::message::LogId;
+    use crate::cluster::message::ReplyBody;
+    use agplatform::RequestOutput;
+    use agplatform::test_platform::TestPlatform;
+    use std::sync::Arc;
+
+    fn message() -> Message<u64, u64> {
+        Message {
+            hash: 7,
+            from: 0,
+            to: 1,
+            term: 2,
+            body: Body::PreVote {
+                last: LogId { index: 3, term: 1 },
+            },
+        }
+    }
+
+    fn reply() -> Reply<u64> {
+        Reply {
+            hash: 7,
+            from: 1,
+            term: 2,
+            body: ReplyBody::Granted,
+            applied: 3,
+            faults: vec![],
+            needs_snapshot: false,
+            reconciled: 0,
+        }
+    }
+
+    fn transport(platform: &Arc<TestPlatform>) -> HttpTransport<Arc<TestPlatform>> {
+        HttpTransport::new(
+            platform.clone(),
+            vec![
+                "http://n0/cluster".to_string(),
+                "http://n1/cluster".to_string(),
+            ],
+            Some("secret".to_string()),
+        )
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    mod http_transport {
+        use super::*;
+
+        mod transport {
+            use super::*;
+
+            mod send {
+                use super::*;
+
+                #[test]
+                fn send_should_post_the_message_and_decode_the_reply() {
+                    // GIVEN
+                    let platform = Arc::new(TestPlatform::default());
+                    platform.request().set_response(
+                        "n1",
+                        RequestOutput {
+                            success: true,
+                            status: 200,
+                            body: encode(&reply()),
+                            ..Default::default()
+                        },
+                    );
+
+                    // WHEN
+                    let result = block_on(transport(&platform).send(1, message()));
+
+                    // THEN
+                    assert_eq!(result, Ok(reply()));
+                    let calls = platform.request().call_details();
+                    assert_eq!(calls.len(), 1);
+                    assert_eq!(calls[0].method, "POST");
+                    assert_eq!(calls[0].url, "http://n1/cluster");
+                    assert_eq!(calls[0].body, encode(&message()));
+                    assert_eq!(
+                        calls[0].headers.get("authorization").unwrap(),
+                        "Bearer secret"
+                    );
+                }
+
+                #[test]
+                fn send_of_a_failed_status_should_be_unreachable() {
+                    // GIVEN
+                    let platform = Arc::new(TestPlatform::default());
+                    platform.request().set_response(
+                        "n1",
+                        RequestOutput {
+                            success: false,
+                            status: 503,
+                            ..Default::default()
+                        },
+                    );
+
+                    // WHEN
+                    let result = block_on(transport(&platform).send(1, message()));
+
+                    // THEN
+                    assert!(
+                        matches!(result, Err(StreamError::Unreachable(e)) if e.contains("503"))
+                    );
+                }
+
+                #[test]
+                fn send_of_a_malformed_reply_should_be_unreachable() {
+                    // GIVEN
+                    let platform = Arc::new(TestPlatform::default());
+                    platform.request().set_response(
+                        "n1",
+                        RequestOutput {
+                            success: true,
+                            status: 200,
+                            body: vec![1, 2, 3],
+                            ..Default::default()
+                        },
+                    );
+
+                    // WHEN
+                    let result = block_on(transport(&platform).send(1, message()));
+
+                    // THEN
+                    assert!(matches!(result, Err(StreamError::Unreachable(_))));
+                }
+
+                #[test]
+                fn send_without_a_token_should_not_authorize() {
+                    // GIVEN
+                    let platform = Arc::new(TestPlatform::default());
+                    platform.request().set_response(
+                        "n1",
+                        RequestOutput {
+                            success: true,
+                            status: 200,
+                            body: encode(&reply()),
+                            ..Default::default()
+                        },
+                    );
+                    let transport = HttpTransport::new(
+                        platform.clone(),
+                        vec![
+                            "http://n0/cluster".to_string(),
+                            "http://n1/cluster".to_string(),
+                        ],
+                        None,
+                    );
+
+                    // WHEN
+                    let result = block_on(transport.send(1, message()));
+
+                    // THEN
+                    assert_eq!(result, Ok(reply()));
+                    let calls = platform.request().call_details();
+                    assert!(!calls[0].headers.contains_key("authorization"));
+                }
+
+                #[test]
+                fn send_of_a_failing_client_should_be_unreachable() {
+                    // GIVEN
+                    let platform = Arc::new(TestPlatform::default());
+                    platform.request().set_client_failure(true);
+
+                    // WHEN
+                    let result = block_on(transport(&platform).send(1, message()));
+
+                    // THEN
+                    assert!(matches!(result, Err(StreamError::Unreachable(_))));
+                }
+
+                #[test]
+                fn send_to_an_unknown_peer_should_be_unreachable() {
+                    // GIVEN
+                    let platform = Arc::new(TestPlatform::default());
+
+                    // WHEN
+                    let result = block_on(transport(&platform).send(5, message()));
+
+                    // THEN
+                    assert_eq!(
+                        result,
+                        Err(StreamError::Unreachable("no address of 5".to_string()))
+                    );
+                }
+            }
+        }
+    }
+}

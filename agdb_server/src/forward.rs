@@ -297,7 +297,6 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
                     && let Ok(index) = index.parse::<u64>()
                     && !cluster.applied(index, APPLIED_WAIT_TIMEOUT).await
                 {
-                    // WHY: the write is committed either way, only reading it on this node right away is lost.
                     crate::warn!(
                         "[{}] Timed out waiting for the local apply of {index} (applied: {})",
                         cluster.index,

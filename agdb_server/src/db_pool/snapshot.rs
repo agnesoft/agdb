@@ -132,7 +132,6 @@ impl<P: ServerPlatform> DbPool<P> {
     }
 }
 
-// WHY: the file paths depend on the data directory only.
 fn root_config(root: &Path) -> Config {
     Arc::new(ConfigImpl {
         data_dir: root.to_string_lossy().to_string(),
@@ -174,7 +173,6 @@ pub(crate) fn unpack_db<R: Read>(
             _ => return Err(storage_error(&format!("unknown snapshot file role {role}"))),
         };
 
-        // WHY: every path is joined under the root.
         fs.create_dir_all(path.parent().unwrap_or(Path::new(&root.data_dir)))?;
 
         let mut out = fs.open_write_options(
@@ -239,7 +237,6 @@ fn dir_files(fs: &impl Fs, dir: &Path) -> ServerResult<Vec<(String, PathBuf)>> {
     Ok(files)
 }
 
-// WHY: the name joins a directory of this node, a separator or `..` would escape it.
 fn file_name(file: &str) -> ServerResult<&str> {
     if file.is_empty() || file == "." || file == ".." || file.contains(['/', '\\']) {
         return Err(storage_error(&format!(

@@ -58,7 +58,6 @@ pub struct AgdbLog<T, R, S: StorageData> {
     data: PhantomData<fn() -> (T, R)>,
 }
 
-// WHY: a derive would require `T: Clone`, `R: Clone` and `S: Clone`, the `Arc` shares the database.
 impl<T, R, S: StorageData> Clone for AgdbLog<T, R, S> {
     fn clone(&self) -> Self {
         Self {
@@ -214,7 +213,6 @@ fn remove_range<S: StorageData>(
     from: u64,
     to: u64,
 ) -> Result<(), StoreError> {
-    // WHY: a reset removes the whole log, its aliases are built one batch at a time.
     (from..=to)
         .step_by(READ_BATCH as usize)
         .try_for_each(|start| {

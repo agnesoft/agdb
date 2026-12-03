@@ -34,7 +34,6 @@ pub fn db_serialize(item: TokenStream) -> TokenStream {
     }
 }
 
-// WHY: every type parameter must itself be serializable, like serde's derive.
 fn with_serialize_bounds(mut generics: Generics) -> Generics {
     let params = generics
         .type_params()

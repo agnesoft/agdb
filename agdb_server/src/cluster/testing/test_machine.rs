@@ -61,7 +61,6 @@ fn put(out: &mut Vec<u8>, value: u64) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-// WHY: the chunk checksums and the transfer size reject truncated data before it is decoded.
 fn take(data: &[u8], at: &mut usize) -> u64 {
     let mut bytes = [0; 8];
     bytes.copy_from_slice(&data[*at..*at + 8]);

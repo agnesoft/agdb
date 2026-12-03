@@ -507,10 +507,8 @@ pub(crate) struct RaftSimulator {
     cut: BTreeSet<(u64, u64)>,
     leaders: BTreeMap<u64, u64>,
     committed: BTreeMap<u64, (u64, u64)>,
-    // WHY: leader completeness binds only the leaders of terms after the commit was known.
     commit_terms: BTreeMap<u64, u64>,
     applied: BTreeMap<u64, u64>,
-    // WHY: a poisoned entry faults on every node, no node has a copy to resync.
     poisoned: BTreeMap<u64, bool>,
     proposals: BTreeMap<u64, Proposal>,
     next_data: u64,
@@ -780,7 +778,6 @@ impl RaftSimulator {
 
                 for op in &ops {
                     match op {
-                        // WHY: the raft never writes a reset, the install of a snapshot does.
                         LogOp::Hard(_) | LogOp::Reset { .. } => {}
                         LogOp::Truncate { after } => {
                             node.accepted.split_off(&(after + 1));
@@ -797,7 +794,6 @@ impl RaftSimulator {
                     }
                 }
 
-                // WHY: the queued jobs of an epoch are written in one batch, like the writer does.
                 match node.disk.back_mut() {
                     Some(DiskItem::Job {
                         job: last,
@@ -1333,7 +1329,6 @@ impl RaftSimulator {
         self.admit(index);
     }
 
-    // WHY: like the node, admits only while the applier holds less than the pending bytes.
     fn admit(&mut self, index: u64) {
         let term = self.raft(index).status().term;
         let node = &mut self.nodes[index as usize];
@@ -1393,8 +1388,6 @@ impl RaftSimulator {
             let applier = &mut self.nodes[index as usize].applier;
             tasks.extend(applier.admit(entry.index, size, admitted));
 
-            // WHY: like the node, the leader that gave up is the authority over the others and
-            // over itself after a restart, a resource stamped past the abandon is in sync.
             let taken = self.nodes[index as usize].taken.remove(&entry.index);
 
             for a in entry.abandons.iter().filter(|_| !taken) {
@@ -1532,8 +1525,6 @@ impl RaftSimulator {
         }
     }
 
-    // WHY: like the node, the outcomes of the leader's applied entries resync the resources of
-    // the entries that ended otherwise here.
     fn reconcile(&mut self, index: u64, outcomes: &Outcomes) {
         let node = &mut self.nodes[index as usize];
         let applied = node.applier.watermark();
@@ -1566,8 +1557,6 @@ impl RaftSimulator {
             return None;
         }
 
-        // WHY: a random fault leaves another node a copy to resync from, a poisoned entry is the
-        // fault on every node.
         let recoverable = self.profile.nodes == 1
             || (0..self.profile.nodes)
                 .any(|i| i != index && !self.nodes[i as usize].applier.is_faulted(&resource));
@@ -2378,8 +2367,6 @@ mod raft {
             let metrics = run(Profile::SLOW_INSTALL);
 
             // THEN
-            // WHY: an abandon resyncs the other nodes too, once for each and once more after a
-            // change of the leader.
             let abandons = total(&metrics, |m| m.given_up) * Profile::SLOW_INSTALL.nodes;
             assert!(total(&metrics, |m| m.faults) > 0, "{metrics:?}");
             assert!(

@@ -104,7 +104,6 @@ impl ServerProcess {
     pub fn spawn(dir: &str) -> Result<Self, TestError> {
         let mut command = Command::new(server_bin()?);
         command.current_dir(dir);
-        // WHY: a timeout makes the server lead its own process group, killed when the harness dies.
         let run = command.timeout(Duration::MAX);
 
         Ok(Self {

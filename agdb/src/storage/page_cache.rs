@@ -22,7 +22,6 @@ struct PageHasher(u64);
 
 impl Hasher for PageHasher {
     fn finish(&self) -> u64 {
-        // WHY: the map takes the low bits, zero for pages stepping by a power of two.
         self.0 ^ (self.0 >> 32)
     }
 
@@ -76,8 +75,6 @@ impl PageCache {
         let slot = *self.map.get(&page)?;
         let referenced = &self.referenced[slot as usize];
 
-        // WHY: a store only if needed, so that readers of a hot page do not keep
-        // writing its cache line.
         if !referenced.load(Ordering::Relaxed) {
             referenced.store(true, Ordering::Relaxed);
         }
@@ -157,11 +154,7 @@ impl PageCache {
 /// shards each behind its own lock.
 pub(crate) struct PageCaches {
     shards: Box<[RwLock<Option<PageCache>>]>,
-    // WHY: 0 without a cache. Read after `seq` (and stored before it) so that a reader
-    // seeing the current `seq` also uses the current shards.
     active: AtomicUsize,
-    // WHY: odd while the writer writes the file and changes with every write, so a reader
-    // does not cache a page that a write overlapped.
     seq: AtomicU64,
 }
 
@@ -202,7 +195,6 @@ impl PageCaches {
     /// Runs the write `f` of the file bytes `pos..end`, removing the pages
     /// it overlaps from the cache.
     pub(crate) fn write<T>(&self, pos: u64, end: u64, f: impl FnOnce() -> T) -> T {
-        // WHY: only the writer sets the cache, so it cannot appear meanwhile.
         let active = self.active.load(Ordering::Relaxed);
 
         if active == 0 {
@@ -282,8 +274,6 @@ impl PageCaches {
             if seq.is_multiple_of(2) {
                 let mut cache = write(cache);
 
-                // WHY: checked under the shard lock that the writer takes to remove the
-                // pages it wrote, so a page read before that write is never cached after it.
                 if self.seq.load(Ordering::Acquire) == seq
                     && let Some(cache) = cache.as_mut()
                 {

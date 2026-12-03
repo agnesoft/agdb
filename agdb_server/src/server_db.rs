@@ -122,11 +122,9 @@ pub(crate) struct ServerDb<P: ServerPlatform = PlatformImpl> {
     pub(crate) db: Arc<DbImpl<ServerStorage<P>>>,
     pub(crate) token_expiry_seconds: u64,
     platform: Arc<P>,
-    // WHY: raft indexes start at 1, so 0 marks the local writes that stamp nothing.
     index: u64,
 }
 
-// WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
 impl<P: ServerPlatform> Clone for ServerDb<P> {
     fn clone(&self) -> Self {
         Self {
@@ -253,7 +251,6 @@ impl<P: ServerPlatform> ServerDb<P> {
                 t.exec_mut(QueryBuilder::insert().index(TOMBSTONE).query())?;
             }
 
-            // WHY: the log of the cluster before its own log file, it cannot be replayed by the current cluster.
             if t.exec(QueryBuilder::select().ids(LEGACY_CLUSTER_LOG).query())
                 .is_ok()
             {
@@ -421,7 +418,6 @@ impl<P: ServerPlatform> ServerDb<P> {
         }
     }
 
-    // WHY: a removed resource keeps the stamp of its removal, a resync covers the logs up to it.
     fn bury(
         &self,
         t: &mut TransactionMut<ServerStorage<P>>,
@@ -463,7 +459,6 @@ impl<P: ServerPlatform> ServerDb<P> {
         let temp = file.with_extension("replacing");
         let live = file.with_extension("replaced");
         copy_durable(fs, source, &temp, &live)?;
-        // WHY: the handle is dropped before the rename so no two live dbs share the file.
         let valid = ServerStorage::with_platform(self.platform.clone(), &temp.to_string_lossy())
             .and_then(DbImpl::with_data)
             .map(|_| ());
@@ -1012,7 +1007,6 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .query(),
             )?
             .try_into()?;
-        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
         dbs.sort_by(|a, b| (&a.owner, &a.db).cmp(&(&b.owner, &b.db)));
         Ok(dbs)
     }
@@ -1137,7 +1131,6 @@ impl<P: ServerPlatform> ServerDb<P> {
                 return Ok(None);
             }
 
-            // WHY: the path is token, edge, user, edge, admin; the first node after the token is the user.
             Ok(t.exec(QueryBuilder::search().from(id).to(ADMIN).query())?
                 .elements
                 .iter()
@@ -1467,7 +1460,6 @@ impl<P: ServerPlatform> ServerDb<P> {
             }
         }
 
-        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
         dbs.sort_by(|(_, a), (_, b)| (&a.owner, &a.db).cmp(&(&b.owner, &b.db)));
         Ok(dbs)
     }
@@ -1578,7 +1570,6 @@ impl<P: ServerPlatform> ServerDb<P> {
             })
             .collect::<ServerResult<Vec<UserStatus>>>()
         })?;
-        // WHY: the order of the edges depends on the order the nodes executed independent logs in.
         users.sort_by(|a, b| a.username.cmp(&b.username));
         Ok(users)
     }
@@ -1757,7 +1748,6 @@ fn stamp_of(element: &DbElement) -> u64 {
         .unwrap_or_default()
 }
 
-// WHY: a user db has no record in the server db, its stamp lives in it and its tombstone here.
 fn resource_query(resource: &Resource) -> SearchQuery {
     match resource {
         Resource::User(name) => QueryBuilder::search().index(USERNAME).value(name).query(),

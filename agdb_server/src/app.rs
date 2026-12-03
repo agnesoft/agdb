@@ -42,7 +42,6 @@ pub(crate) fn app<P: ServerPlatform>(
     )
 }
 
-// WHY: the studio files are process-global, a test builds a router per node in one process.
 pub(crate) fn router<P: ServerPlatform>(
     cluster: Cluster<P>,
     config: Config,

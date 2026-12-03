@@ -163,7 +163,6 @@ pub(crate) trait Action: Sized {
     ) -> ServerResult<ClusterActionResult>;
 }
 
-// WHY: the actions carry password hashes and tokens, the name is enough to tell them apart.
 impl std::fmt::Debug for ClusterAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.name())
@@ -216,7 +215,6 @@ impl ClusterAction {
         let dashboard =
             |owner: &str, name: &str| Resource::Dashboard(owner.to_string(), name.to_string());
         let access = |read: Vec<Resource>, write: Vec<Resource>| Access::Resources { read, write };
-        // WHY: the logouts stored before the user was recorded do not name it.
         let logout = |name: &str| {
             if name.is_empty() {
                 Access::Barrier
@@ -225,10 +223,6 @@ impl ClusterAction {
             }
         };
 
-        // WHY: logs that share no written resource run in any order, so every state a log reads or
-        // writes must belong to a listed resource, otherwise the nodes could end up different. A user
-        // is read only where it might not exist yet: a log on an existing database or dashboard runs
-        // after the log that created it and the user cannot be deleted in between (barrier).
         match self {
             Self::UserAdd(a) => access(vec![], vec![user(&a.user)]),
             Self::SaveUserToken(a) => access(vec![], vec![user(&a.user)]),
@@ -273,8 +267,6 @@ impl ClusterAction {
                     dashboard(&a.owner, &a.new_name),
                 ],
             ),
-            // WHY: removing a dashboard also removes the home edges of its users, removals of an
-            // edge commute and the only log adding one (DashboardHomeSet) reads the dashboard.
             Self::DashboardRemove(a) => access(vec![], vec![dashboard(&a.owner, &a.name)]),
             Self::DashboardUserAdd(a) => {
                 access(vec![user(&a.user)], vec![dashboard(&a.owner, &a.name)])
@@ -590,7 +582,6 @@ pub(crate) mod tests {
             use agdb::QueryBuilder;
             use axum::http::StatusCode;
 
-            // WHY: above the indexes of the prepared state.
             const INDEX: u64 = 100;
 
             async fn fingerprint(
@@ -722,7 +713,6 @@ pub(crate) mod tests {
                 state
             }
 
-            // WHY: a crash between an effect and its stamp runs the log again on restart. DbExec is not in the list, its queries and stamp are one transaction.
             pub(crate) fn cases() -> Vec<ClusterAction> {
                 let (o, n) = ("alice".to_string(), "mydb".to_string());
                 vec![
@@ -1374,7 +1364,6 @@ pub(crate) mod tests {
         mod serialize {
             use super::*;
 
-            // WHY: a logout stored before the user was recorded is its variant index and its only string.
             fn stored_logout(variant: u8, value: &str) -> Vec<u8> {
                 let mut bytes = vec![variant];
                 bytes.extend(agdb::AgdbSerialize::serialize(&value.to_string()));

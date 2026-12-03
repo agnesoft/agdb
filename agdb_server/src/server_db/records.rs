@@ -332,7 +332,6 @@ fn roles<P: ServerPlatform>(
     Ok(roles)
 }
 
-// WHY: a role of a user this node does not hold is dropped, the resync of the user does not restore it.
 fn set_roles<P: ServerPlatform>(
     t: &mut Write<P>,
     resource: DbId,

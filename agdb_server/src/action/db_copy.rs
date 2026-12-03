@@ -31,7 +31,6 @@ impl Action for DbCopy {
     ) -> ServerResult<ClusterActionResult> {
         let new_owner_id = db.user_id(&self.new_owner).await?;
 
-        // WHY: a restart runs a log again when it crashed before the executed flag, copying again would undo later writes.
         if db
             .find_user_db_id(new_owner_id, &self.new_owner, &self.new_db)
             .await?

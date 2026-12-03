@@ -71,7 +71,6 @@ impl<T: Data, R: Key, P: Platform + 'static> Transport<T, R> for HttpTransport<P
                 builder = builder.bearer_auth(token);
             }
 
-            // WHY: the platform fails a request of a non-success status.
             let output = request.send_async(builder).await.map_err(unreachable)?;
             decode(&output.body).map_err(|e| unreachable(e.0))
         }

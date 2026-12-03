@@ -213,8 +213,6 @@ impl<P: Platform> FileStorageImpl<P> {
     }
 
     fn spill_held(&mut self) -> Result<(), DbError> {
-        // WHY: only held changes are written, so no bytes are needed and none are allocated
-        // on every write.
         if self.over_overlay_limit() {
             self.write_held(&Segments::default())?;
         }
@@ -555,8 +553,6 @@ impl<P: Platform + Default + 'static> StorageData for FileStorageImpl<P> {
         self.wal.discard_staged();
         let wal = &mut self.wal;
 
-        // WHY: each write drops the cached pages it overwrites, only the rollback of a
-        // non-empty log changes the file behind the cache.
         if !wal.is_empty() {
             self.shared
                 .write(0, u64::MAX, |file| Self::apply_wal(file, wal))?;

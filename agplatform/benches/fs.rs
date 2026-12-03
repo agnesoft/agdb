@@ -170,7 +170,6 @@ fn create_dir(bench: &mut Bench) {
         .iteration_setup(|(_, count)| {
             *count += 1;
 
-            // WHY: see `copy`.
             if let Some(old) = count.checked_sub(256) {
                 let _ = std::fs::remove_dir(old.to_string());
             }
@@ -250,7 +249,6 @@ fn rename(bench: &mut Bench) {
         .iteration_setup(|(fx, count)| {
             *count += 1;
 
-            // WHY: see `copy`.
             if let Some(old) = count.checked_sub(256) {
                 let _ = std::fs::remove_file(format!("{old}.renamed"));
             }
@@ -278,8 +276,6 @@ fn copy(bench: &mut Bench) {
             .iteration_setup(|(_, count)| {
                 *count += 1;
 
-                // WHY: inputs are set up in batches ahead of their
-                // iterations, only copies of earlier batches can be removed.
                 if let Some(old) = count.checked_sub(256) {
                     let _ = std::fs::remove_file(old.to_string());
                 }
@@ -336,7 +332,6 @@ fn copy_dir_all(bench: &mut Bench) {
         .iteration_setup(|(_, count)| {
             *count += 1;
 
-            // WHY: see `copy`.
             if let Some(old) = count.checked_sub(256) {
                 let _ = std::fs::remove_dir_all(old.to_string());
             }

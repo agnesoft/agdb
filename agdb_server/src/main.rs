@@ -64,7 +64,6 @@ async fn run() -> ServerResult {
         shutdown_sender.clone(),
         platform.clone(),
     )?;
-    // WHY: the node stops before the server, so no write is applied after the databases close.
     let cluster_handle = async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {},

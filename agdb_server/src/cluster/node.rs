@@ -89,7 +89,6 @@ use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-// WHY: a saturated inbox must not starve the timer and the published status.
 const MAX_BATCH: usize = 256;
 
 pub type Proposal<O> = Result<(u64, O), ClusterError>;
@@ -219,7 +218,6 @@ impl<T: Data, R: crate::cluster::log_store::Key, O: Send + 'static> Node<T, R, O
     }
 }
 
-// WHY: the raft waits for the answer of every task, a task that panics must answer too.
 struct Report<T, R, O> {
     inbox: mpsc::UnboundedSender<Event<T, R, O>>,
     failed: Option<Event<T, R, O>>,
@@ -386,7 +384,6 @@ where
     ) {
         let store = self.log.clone();
         let reports = self.inbox.clone();
-        // WHY: blocking log writes on the async workers would stall the timers.
         let writer = tokio::task::spawn_blocking(move || {
             writer::run(store, jobs, |written| {
                 let _ = reports.send(Event::Written(written));
@@ -394,7 +391,6 @@ where
         });
         let applies = Arc::new(std::sync::Mutex::new(applies));
 
-        // WHY: long lived workers, a blocking task per apply costs more than most applies.
         let mut workers = vec![];
 
         for _ in 0..self.parallelism {
@@ -403,7 +399,6 @@ where
             let inbox = self.inbox.clone();
             workers.push(tokio::task::spawn_blocking(move || {
                 while let Some((index, data, run)) = next_apply(&applies) {
-                    // WHY: a panic is a local fault, the worker lives on.
                     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| match run {
                         Run::Apply => machine.apply(index, &data),
                         Run::Abandon => machine.abandon(index, &data),
@@ -428,7 +423,6 @@ where
                 }
             };
 
-            // WHY: the inbox never closes, the runner holds a sender of it.
             let next = tokio::select! {
                 Some(event) = events.recv() => Some(event),
                 () = timer => {
@@ -447,7 +441,6 @@ where
             self.publish();
         }
 
-        // WHY: the host may reopen the log and the machine once the run finished.
         let mut tasks = std::mem::take(&mut self.tasks);
         drop(self);
         while tasks.join_next().await.is_some() {}
@@ -507,7 +500,6 @@ where
         self.next_id
     }
 
-    // WHY: only one leader stages in a term, the term makes the ids unique across leaders.
     fn stage_id(&mut self) -> u64 {
         self.next_stage += 1;
         (self.raft.term() << 32) | (self.next_stage & 0xFFFF_FFFF)
@@ -635,7 +627,6 @@ where
                     self.commit();
                 }
 
-                // WHY: a copy from before a later hold leaves the fault for a later copy.
                 let ok = ok && !self.applier.is_faulted(&meta.resource);
                 self.step(Input::ResourceInstalled {
                     resource: meta.resource,
@@ -911,7 +902,6 @@ where
                         let message = message(entries);
                         self.spawn_stream(peer, async move { Ok(message) });
                     }
-                    // WHY: the entries of a lagging follower may be durable and only in the store.
                     Read::Store { to } => {
                         let log = self.log.clone();
                         let entries = self.blocking(move || log.entries(from, to, max));
@@ -957,7 +947,6 @@ where
             _ => self.read_chunk(id, offset),
         };
 
-        // WHY: reading the next chunk while this one is sent keeps one request in flight.
         if offset + len < size {
             let chunk = self.read_chunk(id, offset + len);
             self.prefetched.insert(
@@ -1006,7 +995,6 @@ where
         })
     }
 
-    // WHY: a read of a network future is a task of the node, so the shutdown waits for it.
     fn blocking<V: Send + 'static>(
         &mut self,
         read: impl FnOnce() -> V + Send + 'static,
@@ -1046,8 +1034,6 @@ where
         });
     }
 
-    // WHY: the committed entries past the pending bytes wait in the store, so a lagging applier
-    // holds no more than that in memory.
     fn commit(&mut self) {
         let room = self
             .config
@@ -1073,7 +1059,6 @@ where
         let mut tasks = vec![];
 
         for (index, size, payload, abandons) in entries {
-            // WHY: a batch fetched before a snapshot install repeats the entries it covered.
             if index <= self.applier.admitted() {
                 continue;
             }
@@ -1086,8 +1071,6 @@ where
                 }
             }
 
-            // WHY: a node that did not take its own abandon, e.g. after a restart, may have
-            // applied the entry since, so it takes the copy of the current leader like the others.
             if !self.taken.remove(&index) {
                 for abandon in abandons {
                     self.abandoned(abandon);
@@ -1098,8 +1081,6 @@ where
         self.schedule(tasks);
     }
 
-    // WHY: the leader that gave up on its faults is the authority, the other nodes take its copy
-    // of the resources, whether they applied the entries or faulted too. It took it on the commit.
     fn abandoned(&mut self, abandon: Abandon<M::Resource>) {
         if abandon.snapshot {
             self.applier.diverge(vec![]);
@@ -1110,7 +1091,6 @@ where
         }
     }
 
-    // WHY: the committed entries below the floor are only in the store, e.g. after a restart.
     fn fetch(&mut self, from: u64, to: u64, room: u64) {
         self.fetching = true;
         let log = self.log.clone();
@@ -1127,9 +1107,6 @@ where
         });
     }
 
-    // WHY: a resource stamped past an abandon was written since, which waits for its resync, e.g.
-    // before a restart, so it is in sync already. The stamps are read before the entries are
-    // admitted, no later entry can stamp it meanwhile. A snapshot holds no entry, it is taken again.
     fn unsynced(
         machine: &M,
         mut entries: Vec<Entry<T, M::Resource>>,
@@ -1147,7 +1124,6 @@ where
         entries
     }
 
-    // WHY: nothing else wakes a node that cannot read its committed log, it reads it again later.
     fn refetch(&mut self) {
         self.refetching = true;
         let sleep = self.clock.sleep(self.config.heartbeat_interval);
@@ -1650,7 +1626,6 @@ mod tests {
             }
         }
 
-        // WHY: the leader keeps the log for a follower it heard within the term timeout.
         async fn lag(&self, index: u64) {
             self.isolate(index);
             self.advance(self.config(index).term_timeout + 100 * MS)

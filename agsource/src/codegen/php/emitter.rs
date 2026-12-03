@@ -613,7 +613,6 @@ impl<'a> Emitter<'a> {
                 recv,
                 ..
             } => {
-                // WHY: PHP is synchronous, the call throws its error.
                 self.helpers.insert(UNWRAP_ERR);
                 let inner = recv
                     .as_deref()
@@ -912,8 +911,6 @@ impl<'a> Emitter<'a> {
         text: bool,
     ) -> String {
         match i {
-            // WHY: a guarded receiver is no place to write, the builders
-            // always have the element.
             Intrinsic::Push => match r.strip_prefix('(').and_then(|s| s.rsplit_once(" ?? throw")) {
                 Some((place, _)) => format!("{place}[] = {a}"),
                 None => format!("{r}[] = {a}"),
@@ -933,8 +930,6 @@ impl<'a> Emitter<'a> {
             ),
             Intrinsic::IsSome => format!("({r} !== null)"),
             Intrinsic::IsNone => format!("({r} === null)"),
-            // WHY: one evaluation, the impure calls of the client are not
-            // narrowed by a second.
             Intrinsic::MapSome => {
                 let o = fresh(args, "some");
                 format!("(fn(${o}) => ${o} === null ? null : ({a})(${o}))({r})")
@@ -1571,7 +1566,6 @@ impl<'a> Emitter<'a> {
     }
 
     pub(crate) fn class(&mut self, c: &Class) {
-        // WHY: a Rust error type is a PHP exception to be thrown.
         let is_error = c.name.ends_with("Error");
         let extends = if is_error { " extends \\Exception" } else { "" };
         self.current = c.name.clone();
@@ -1596,8 +1590,6 @@ impl<'a> Emitter<'a> {
             } else {
                 "public static "
             };
-            // WHY: a call of a bounding trait is a request, its results are
-            // not to be remembered.
             self.impure = self.bounded
                 && f.recv.is_some()
                 && f.body.iter().any(|s| {

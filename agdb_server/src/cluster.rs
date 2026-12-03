@@ -85,7 +85,6 @@ const LOG_FILE: &str = "log.agdb";
 const STAGING_DIR: &str = "staging";
 pub(crate) const LEGACY_LOG_FILE: &str = "agdb_server.log";
 const SINGLE_NODE_ELECTION: Duration = Duration::from_secs(10);
-// WHY: below the timeout of a forward, so a follower passes the answer on.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(50);
 
 pub(crate) type Cluster<P = PlatformImpl> = Arc<ClusterImpl<P>>;
@@ -147,7 +146,6 @@ impl<P: ServerPlatform> ClusterImpl<P> {
     }
 }
 
-// WHY: the node does not stop when its handles drop, a cluster dropped without `shutdown` (e.g. of a test) must not leak it.
 impl<P: ServerPlatform> Drop for ClusterImpl<P> {
     fn drop(&mut self) {
         self.node.shutdown();
@@ -214,7 +212,6 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    // WHY: a starved server runtime must not delay the heartbeats and elections.
     let run = std::thread::Builder::new()
         .name("agcluster".to_string())
         .spawn(move || runtime.block_on(run))?;
@@ -227,8 +224,6 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         run: Mutex::new(Some(run)),
     });
 
-    // WHY: a single node elects itself on its first step and settles once its first entry is
-    // durable and applied, it then serves the first request as the leader on a quiet log.
     if config.cluster.is_empty() {
         let mut status = cluster.node.status();
         let _ = cluster
@@ -350,8 +345,6 @@ pub(crate) mod tests {
         }
     }
 
-    // WHY: delivers the messages to the nodes of this process, holding them until all started, so
-    // node 0 is elected at once and the test clock never needs to move.
     #[derive(Clone)]
     struct LocalTransport(Arc<tokio::sync::watch::Sender<Option<Vec<ClusterNode>>>>);
 
@@ -515,7 +508,6 @@ pub(crate) mod tests {
                     .result
             }
 
-            // WHY: the retries and resyncs wait for the timers, the clock moves well within a heartbeat.
             async fn settle(nodes: &[ServerState<TestPlatform>], index: u64) {
                 until(async || {
                     nodes[0].platform.clock.advance(Duration::from_millis(10));

@@ -564,7 +564,6 @@ impl Load<'_> {
             return None;
         }
 
-        // WHY: a parameter is a binding, never a constant of the same name.
         let pat = match &*param.pat {
             syn::Pat::Ident(p) if p.attrs.is_empty() && p.subpat.is_none() => {
                 self.scope.push(Scoped::Binding(p.ident.to_string()));
@@ -857,7 +856,6 @@ impl Load<'_> {
                 self.unsupported(item, "item");
                 return None;
             }
-            // WHY: the names a glob imports into a block are not in its scope.
             syn::Stmt::Item(syn::Item::Use(u)) if has_glob(&u.tree) => {
                 self.unsupported(u, "use");
                 return None;
@@ -880,7 +878,6 @@ impl Load<'_> {
     }
 
     fn expr(&mut self, expr: &syn::Expr) -> Expr {
-        // WHY: the attributes of an expression are its first tokens.
         if self.text(expr).starts_with('#') {
             let (attrs, expr) = outer_attrs(expr);
             return Expr::Attributed {
@@ -1034,7 +1031,6 @@ impl Load<'_> {
     fn op<T: Copy>(&mut self, ops: &[T], token: fn(T) -> &'static str, node: &impl Spanned) -> T {
         let text = self.text(node);
         let op = ops.iter().copied().find(|&op| token(op) == text);
-        // WHY: an operator syn has and the IR has not.
         let error = self.error(node, "operator");
         self.errors.extend(op.is_none().then_some(error));
         op.unwrap_or(ops[0])
@@ -1170,7 +1166,6 @@ impl Load<'_> {
 
     /// Brings the bindings into scope.
     fn pat(&mut self, pat: &syn::Pat) -> Pat {
-        // WHY: the attributes of a pattern are its first tokens.
         if self.text(pat).starts_with('#') {
             self.unsupported(pat, "attribute");
         }
@@ -1336,7 +1331,6 @@ fn outer_attrs(expr: &syn::Expr) -> (Vec<syn::Attribute>, syn::Expr) {
     struct Outer(Option<Vec<syn::Attribute>>);
 
     impl VisitMut for Outer {
-        // WHY: an expression's own attributes are visited first.
         fn visit_attributes_mut(&mut self, attrs: &mut Vec<syn::Attribute>) {
             if self.0.is_none() {
                 self.0 = Some(std::mem::take(attrs));

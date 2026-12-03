@@ -34,7 +34,6 @@ pub(crate) struct UserDb<P: ServerPlatform = PlatformImpl>(
     pub(crate) DbKind,
 );
 
-// WHY: a derive would require `P: Clone`, the database is shared through the `Arc`.
 impl<P: ServerPlatform> Clone for UserDb<P> {
     fn clone(&self) -> Self {
         Self(self.0.clone(), self.1)

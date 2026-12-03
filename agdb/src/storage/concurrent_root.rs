@@ -287,15 +287,11 @@ impl<S: StorageData> ConcurrentRoot<S> {
         let snapshots = self.snapshots.as_ref()?;
         let mut current = snapshots.current();
 
-        // WHY: with no reader (the slot and the storage hold the bytes) a commit writes
-        // in place. The slot stays locked until `publish_in_place`, so readers wait
-        // rather than see the placeholder or unflushed bytes, hence only small unsynced commits.
         if Arc::strong_count(&current) == 1
             && let Some((written, SyncMode::None)) = transaction.written()
             && written <= IN_PLACE
             && match &current.bytes {
                 StorageSnapshot::Segments(bytes) => bytes.holders() == 2,
-                // WHY: last, as it stops recording the old bytes that no reader can need.
                 StorageSnapshot::File(file) => file.stop_recording_if_sole(),
             }
         {
@@ -406,8 +402,6 @@ impl<S: StorageData> ConcurrentRoot<S> {
         let start = std::time::Instant::now();
         let mut waited = 0_u32;
 
-        // WHY: a reader nested in the caller's own read would never end; after the wait
-        // replacing the file fails cleanly instead of deadlocking.
         while (Arc::strong_count(&current) > 1 || !snapshots.retired().is_empty())
             && start.elapsed() < READERS_WAIT
         {
@@ -420,7 +414,6 @@ impl<S: StorageData> ConcurrentRoot<S> {
             }
         }
 
-        // WHY: drop the old snapshot now (unless readers hold it) so `f` can replace its file.
         let old = std::mem::replace(&mut *current, Arc::clone(&snapshots.writing));
         snapshots.retire(old);
         Some(current)

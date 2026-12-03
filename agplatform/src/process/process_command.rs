@@ -429,9 +429,6 @@ impl ProcessCommand {
     ///
     /// Resolves the directory of the command against the current directory
     /// of `env` and takes its variables, as the run starts.
-    ///
-    /// WHY: taken once so that all attempts of the run get the same env,
-    /// even when it is changed in between.
     pub(crate) fn resolve(&mut self, env: &EnvImpl) {
         let current_dir = env.current_dir_arc();
         self.current_dir = Some(

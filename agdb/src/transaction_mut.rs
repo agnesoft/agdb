@@ -110,7 +110,6 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
     }
 
     pub(crate) fn written(&self) -> Option<(u64, SyncMode)> {
-        // WHY: `None` for a failed query, the transaction will not commit.
         self.failed.is_none().then(|| self.root.view.written())
     }
 

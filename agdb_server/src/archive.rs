@@ -9,7 +9,6 @@ use std::io::Write;
 
 const MAGIC: &[u8; 8] = b"agdbsnp1";
 const CHUNK: usize = 1 << 20;
-// WHY: a corrupt length must fail instead of allocating it, the in-memory fields are records and names.
 const MAX_BYTES: u64 = 1 << 30;
 
 pub(crate) struct Writer<W: Write> {

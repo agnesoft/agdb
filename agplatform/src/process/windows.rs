@@ -423,8 +423,6 @@ fn communicate(
             break false;
         }
 
-        // WHY: once the grace ended what is ready is read without waiting,
-        // the thread may not have run since the child exited.
         let limit = if exited { end_of_grace } else { deadline };
         let timeout = match limit.map(millis_until) {
             Some(0) if !exited => break true,
@@ -432,8 +430,6 @@ fn communicate(
             None => INFINITE,
         };
 
-        // WHY: a timeout matches no source, so the loop checks the deadline
-        // again.
         // SAFETY: `handles` are open handles alive for the duration of the
         // call.
         let signalled =

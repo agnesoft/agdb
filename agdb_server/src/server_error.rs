@@ -27,7 +27,6 @@ impl IntoResponse for ServerError {
     }
 }
 
-// WHY: a blanket impl over `ToString` cannot single out storage errors, every source type maps explicitly.
 macro_rules! internal_error {
     ($($error:ty),* $(,)?) => {
         $(impl From<$error> for ServerError {
@@ -85,7 +84,6 @@ impl ServerError {
         Self {
             description: description.to_string(),
             status,
-            // WHY: an internal error is never a property of the request itself.
             fault: status == StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

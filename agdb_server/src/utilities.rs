@@ -107,7 +107,6 @@ pub(crate) fn remove_file_durable(fs: &impl Fs, file: &Path) -> ServerResult {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
 
-    // WHY: a removal that an earlier failed attempt left unsynced must be made durable too.
     if fs.exists(dir)? {
         fs.sync_dir(dir)?;
     }
@@ -127,8 +126,6 @@ pub(crate) fn remove_any(fs: &impl Fs, path: &Path) -> ServerResult {
     Ok(())
 }
 
-// WHY: a name becomes one path segment under the data dir, so it must not leave it, name a
-// drive, hide as a dot file or alias one of the `reserved` server entries next to it.
 pub(crate) fn is_own_file_name(name: &str, reserved: &[&str]) -> bool {
     !name.is_empty()
         && !name.starts_with('.')

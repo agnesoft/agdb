@@ -1969,6 +1969,30 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(462, $status);
     }
 
+    public function testAdminUserAddTestNameOutsideItsOwnDir(): void
+    {
+        $server = TestServer::new();
+        $server->api->user_login("admin", "admin");
+        $status = unwrap_err(
+            fn() => $server->api->admin_user_add("..%2Fx", "password123"),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(400, $status);
+        $status_2 = unwrap_err(
+            fn() => $server->api->admin_user_add(".agcluster", "password123"),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(400, $status_2);
+        $status_3 = unwrap_err(
+            fn() => $server->api->admin_user_add(
+                "agdb_server.agdb",
+                "password123"
+            ),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(400, $status_3);
+    }
+
     public function testAdminUserAddTestPasswordTooShort(): void
     {
         $server = TestServer::new();
@@ -4064,6 +4088,35 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(467, $status);
     }
 
+    public function testDbAddTestNameOutsideItsOwnFile(): void
+    {
+        $server = TestServer::new();
+        $owner = next_user_name();
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($owner, $owner);
+        $server->api->user_login($owner, $owner);
+        $status = unwrap_err(
+            fn() => $server->api->db_add(
+                $owner,
+                "..%2F..%2Fagdb_server.agdb",
+                DbKind::Mapped
+            ),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(467, $status);
+        $status_2 = unwrap_err(
+            fn() => $server->api->db_add($owner, "%2Ftmp%2Fx", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(467, $status_2);
+        $status_3 = unwrap_err(
+            fn() => $server->api->db_add($owner, "backups", DbKind::Mapped),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(467, $status_3);
+        $this->assertTrue(count($server->api->db_list()[1]) === 0);
+    }
+
     public function testDbAddTestNoToken(): void
     {
         $server = TestServer::new();
@@ -5722,6 +5775,23 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
             AgdbApiError::class
         )->status;
         $this->assertEquals(467, $status);
+    }
+
+    public function testDbRenameTestNameOutsideItsOwnFile(): void
+    {
+        $server = TestServer::new();
+        $owner = next_user_name();
+        $db = next_db_name();
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($owner, $owner);
+        $server->api->user_login($owner, $owner);
+        $server->api->db_add($owner, $db, DbKind::Mapped);
+        $status = unwrap_err(
+            fn() => $server->api->db_rename($owner, $db, "../../x"),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(467, $status);
+        $this->assertEquals($db, $server->api->db_list()[1][0]->db);
     }
 
     public function testDbRenameTestDbNotFound(): void

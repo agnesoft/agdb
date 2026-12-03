@@ -21,8 +21,6 @@ type FileHandle<P> = <<P as Platform>::Fs as Fs>::WriteHandle;
 
 pub(crate) struct FileShared<P: Platform> {
     pub(crate) file: FileHandle<P>,
-    // WHY: set by the first snapshot, before the first write transaction, so that no
-    // write goes unrecorded.
     recording: AtomicBool,
     cache: PageCaches,
     newest: AtomicU64,
@@ -32,8 +30,6 @@ pub(crate) struct FileShared<P: Platform> {
 struct FileState {
     versions: VecDeque<(u64, Records)>,
     spare: Option<Records>,
-    // WHY: sorted by version; a deque keeps its capacity, unlike a map that allocates
-    // with every snapshot after the previous one was dropped.
     pins: VecDeque<(u64, usize)>,
     committed: u64,
 }
@@ -268,8 +264,6 @@ impl<P: Platform> FileShared<P> {
             self.read_file(pos, buffer)?;
         }
 
-        // WHY: the records are published before the file is written, so a read that sees
-        // the new bytes also sees the records to put the old ones back.
         if let Some(version) = version
             && version < self.newest.load(Ordering::Acquire)
         {
@@ -354,13 +348,10 @@ impl FileSnapshot {
         version: u64,
         len: u64,
     ) -> Self {
-        // WHY: only the first snapshot stores, so the others do not write a cache line
-        // shared by all the readers.
         if !shared.recording() {
             shared.recording.store(true, Ordering::Relaxed);
         }
 
-        // WHY: a pin only keeps more records, nothing to prune.
         shared.lock().pin(version);
 
         Self {

@@ -992,7 +992,6 @@ pub(crate) mod tests {
             for layout in layouts() {
                 assert_failures(
                     |view, alloc| {
-                        // WHY: the first allocation of the graph then reads the header of the free run
                         let pos = alloc.alloc(view, 3 * 1024).unwrap();
                         alloc.alloc(view, 1024).unwrap();
                         alloc.free(view, pos, 3 * 1024).unwrap();

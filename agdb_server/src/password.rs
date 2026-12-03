@@ -66,7 +66,6 @@ impl Password {
         .is_ok()
     }
 
-    // WHY: a hash holds the CPU for long, on an async worker it stalls the tasks queued behind it, e.g. the raft heartbeats.
     pub(crate) async fn create_async(user: String, pswd: String) -> ServerResult<Self> {
         tokio::task::spawn_blocking(move || Self::create(&user, &pswd))
             .await

@@ -180,8 +180,6 @@ impl std::fmt::Display for Tail<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const LINE_BYTES: usize = 1024;
 
-        // WHY: found from the end so that only the shown part is scanned
-        // for lines, the omitted ones are only counted.
         let text = self.text;
         let lines_start = match self.lines.checked_sub(1) {
             Some(last) => text
@@ -592,8 +590,6 @@ mod tests {
             .to_string();
 
             // THEN the last KiB is shown lossily rather than dropped
-            // WHY: a UTF-8 sequence has at most 3 continuation bytes, so no more
-            // can belong to a sequence cut at the start.
             let (omitted, shown) = tail.split_once('\n').unwrap();
             assert!(
                 omitted == "(1024 bytes omitted)" || omitted == "(1027 bytes omitted)",

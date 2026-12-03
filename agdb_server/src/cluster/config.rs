@@ -26,7 +26,6 @@
 
 use std::time::Duration;
 
-// WHY: the fields of a message besides its entries or chunk, a resource key included.
 const MESSAGE_ENVELOPE: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]

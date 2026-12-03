@@ -82,7 +82,6 @@ use std::collections::VecDeque;
 use std::time::Duration;
 use std::time::Instant;
 
-// WHY: lifting a hold can drop the whole byte budget, one write removing it would stall the writer.
 const MAX_PRUNE: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -470,7 +469,6 @@ impl<R: Key> Peer<R> {
             .is_some_and(|heard| now < heard + config.term_timeout)
     }
 
-    // WHY: a follower not heard since the election (e.g. a restarting old leader) is held too.
     fn held(&self, now: Instant, config: &Config, elected: Option<Instant>) -> bool {
         self.heard
             .max(elected)
@@ -489,7 +487,6 @@ impl<R: Key> Peer<R> {
         }
     }
 
-    // WHY: a follower needing a snapshot again right after one was sent failed to install it.
     fn start_snapshot(&mut self, now: Instant, config: &Config) {
         self.mode = StreamMode::Snapshot { offset: 0 };
 
@@ -749,7 +746,6 @@ impl<M> PartialReceive<M> {
         }
     }
 
-    // WHY: a file still being written is removed once its chunk is stored.
     fn discard<T, R>(&self, id: u64, out: &mut Vec<Effect<T, R>>) {
         if self.storing.is_none() {
             out.push(Effect::RemoveStaged { id });
@@ -776,7 +772,6 @@ pub struct Raft<T, R> {
     applied: u64,
     durability: Durability,
     timers: Timers,
-    // WHY: a stream outlives a leadership, an rpc of an earlier term still holds its slot.
     peers: Vec<Peer<R>>,
     stages: Stages<R>,
     installs: Installs<R>,
@@ -869,7 +864,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.timers.last_step = now;
     }
 
-    // WHY: a transfer abandoned by its sender or a stage no stream uses would keep its file.
     fn expire(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
         let partial = self.config.hold_timeout;
         let unused = self.config.term_timeout;
@@ -1029,7 +1023,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         if let Some(due) = self.next_deadline() {
             let late = now.saturating_duration_since(due);
 
-            // WHY: a stalled process must not mistake its own pause for a silent leader.
             if late > self.config.heartbeat_interval && self.is_follower() {
                 self.timers.election_at = now + self.config.heartbeat_interval * 2;
             }
@@ -1167,8 +1160,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             term: self.hard.term,
             body,
             applied: self.applied,
-            // WHY: a resource being installed is resynced already, a node needing a snapshot gets
-            // every resource with it.
             faults: if self.needs_snapshot {
                 vec![]
             } else {
@@ -1179,7 +1170,6 @@ impl<T: Data, R: Key> Raft<T, R> {
                     .collect()
             },
             needs_snapshot: self.needs_snapshot && !self.installs.installing,
-            // WHY: the outcomes are reconciled by the node, which sets it on the way out.
             reconciled: 0,
         }
     }
@@ -1288,7 +1278,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             peer.resync.reset();
         }
 
-        // WHY: the first entry of a faulted leader carries the outcome of its faulted entries.
         if self.unhealthy() {
             self.settle_faults(now, out);
         } else {
@@ -1425,7 +1414,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             let mut ops = vec![];
 
             if start <= self.log.last.index {
-                // WHY: a committed entry never conflicts, refusing keeps a broken leader harmless.
                 if start <= self.commit {
                     return ReplyBody::Failed;
                 }
@@ -1473,7 +1461,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             ReplyBody::Granted
         };
 
-        // WHY: a pre-vote promises nothing, it does not wait for the pending writes.
         out.push(Effect::Reply {
             id,
             reply: self.reply(body),
@@ -1612,8 +1599,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        // WHY: a copy from before the fault would lose what the fault is about, the leader sends
-        // a later one once it hears the fault.
         if !self
             .faults
             .iter()
@@ -1863,8 +1848,6 @@ impl<T: Data, R: Key> Raft<T, R> {
                     peer.start_snapshot(now, &self.config);
                 }
             }
-            // WHY: a snapshot is only sent in the snapshot mode and nothing else changes the mode
-            // while it is in flight.
             (Rpc::Snapshot { .. }, ReplyBody::Received { offset }) => {
                 peer.mode = StreamMode::Snapshot { offset };
             }
@@ -1953,8 +1936,6 @@ impl<T: Data, R: Key> Raft<T, R> {
 
         peer.retry_at = None;
         let due = peer.last_sent.is_none_or(|at| now >= at + heartbeat);
-        // WHY: a follower that does not answer gets no snapshot, staging one for it would only
-        // take a copy of the state and hold the log.
         let heard = peer.heard(now, &self.config);
         let behind = peer.next - 1 < self.log.first.index;
 
@@ -2011,7 +1992,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             StreamMode::Log => {
                 let next = peer.next;
                 let replicating = peer.replicating();
-                // WHY: a peer that failed to answer gets entries again only once it answers.
                 let has_log = next <= self.log.last.index && !peer.failing;
                 let turn = peer.resync.turn;
                 let commit_due = peer.commit_sent < self.commit;
@@ -2254,15 +2234,12 @@ impl<T: Data, R: Key> Raft<T, R> {
             out.push(Effect::Abandon { after: self.commit });
         }
 
-        // WHY: the commit was learned against the failed entries, the recovered ones may be stale.
         self.commit = self.durability.emitted;
         self.role = RoleState::Follower;
         self.leader = None;
         self.prune(now, out);
     }
 
-    // WHY: a leader that cannot read its committed log cannot apply it, so its state is no
-    // authority to abandon with, another leader sends it a snapshot.
     fn snapshot_needed(&mut self, out: &mut Vec<Effect<T, R>>) {
         self.needs_snapshot = true;
 
@@ -2281,7 +2258,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             None => self.faults.push(fault),
         }
 
-        // WHY: resyncing many resources one by one takes longer than one snapshot.
         if self.faults.len() as u64 > self.config.max_faults {
             self.needs_snapshot = true;
         }
@@ -2293,8 +2269,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.needs_snapshot || !self.faults.is_empty()
     }
 
-    // WHY: the leader is the authority, its failure too: no node can resync it, so it records the
-    // outcome of its faulted entries at once and the others take its copy.
     fn settle_faults(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
         if !self.unhealthy() || !matches!(self.role, RoleState::Leader { abandoning: None }) {
             return;
@@ -2310,8 +2284,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.pump_all(now, out);
     }
 
-    // WHY: an outcome is recorded on the index of the faulted entry, a node needing a snapshot
-    // faulted on no entry, its state lacks every one past the applied.
     fn abandons(&self) -> Vec<Abandon<R>> {
         let origin = self.config.index;
 
@@ -2347,7 +2319,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         abandons
     }
 
-    // WHY: the leader takes its abandon once committed, its log may not be read or admitted by then.
     fn abandon_committed(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
         let emitted = self.durability.emitted;
         let abandons = match &mut self.role {
@@ -2373,8 +2344,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             self.faults.retain(|f| !resources.contains(&f.resource));
         }
 
-        // WHY: the origin takes the abandon before it admits the carrier with the commit, so it
-        // knows not to take its own copy from the leader.
         let at = out
             .iter()
             .rposition(|e| matches!(e, Effect::Commit { .. }))
@@ -2482,8 +2451,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         since.map_or(base, |since| since.min(base))
     }
 
-    // WHY: a snapshot holds only entries whose outcome is in the log, it is cut below the earliest
-    // fault not yet abandoned, but never below the log, or it could not be sent.
     fn snapshot_cut(&self) -> u64 {
         let since = self.faults.iter().map(|f| f.since.saturating_sub(1)).min();
         since
@@ -2491,15 +2458,12 @@ impl<T: Data, R: Key> Raft<T, R> {
             .max(self.log.first.index)
     }
 
-    // WHY: the replay after a restart starts at the first entry, the log is not pruned past
-    // what is applied, so a stuck follower needs a snapshot instead, which stops its entries.
     fn bound_log(&mut self) {
         if self.log.bytes(self.applying(), self.log.last.index) > self.config.max_log_bytes {
             self.needs_snapshot = true;
         }
     }
 
-    // WHY: one prune at a time, the writer would join queued prunes into one transaction.
     fn prune(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
         if self.durability.pruning.is_some() {
             return;
@@ -2528,7 +2492,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             }
         }
 
-        // WHY: the entries of a faulted resource are replayed after its resync or a restart.
         to = to.min(applying);
         let first = self.log.first.index;
         to = to.min(first + MAX_PRUNE);

@@ -250,7 +250,6 @@ pub(crate) async fn status<P: ServerPlatform>(
 
     let mut statuses = match status.leader {
         Some(leader) if leader as usize == cluster.index => leader_view(&config, &status),
-        // WHY: a forwarded request is answered here even if the leadership moved, to avoid a ping-pong.
         Some(leader) if !headers.contains_key("forwarded-by") => {
             match leader_status(&cluster, leader as usize).await {
                 Some(statuses) => statuses,
@@ -265,7 +264,6 @@ pub(crate) async fn status<P: ServerPlatform>(
     Ok((StatusCode::OK, Json(statuses)))
 }
 
-// WHY: the leader streams to a follower it hears, an unreachable one falls back to probing.
 fn leader_view(config: &Config, status: &Status<Resource>) -> Vec<ClusterStatus> {
     config
         .cluster

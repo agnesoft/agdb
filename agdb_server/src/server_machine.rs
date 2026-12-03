@@ -147,7 +147,6 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
         for resource in &write {
             if let Err(e) = accept(&self.server_db, &self.db_pool, resource, index).await {
-                // WHY: a failure is final, a fault here would abandon it again and again.
                 crate::error!(
                     "[{}] {} at {index} abandoned unstamped, its stamps failed: {}",
                     self.db_pool.config.cluster_node_id,
@@ -349,7 +348,6 @@ impl<P: ServerPlatform> StateMachine<ClusterAction> for ServerMachine<P> {
         }
     }
 
-    // WHY: agcluster calls the machine on its own threads, not on the runtime, so blocking on it is allowed.
     fn apply(&self, index: u64, action: &ClusterAction) -> Outcome<Resource, Output> {
         let clock = self.db_pool.platform.clock();
         let start = clock.instant();
@@ -407,7 +405,6 @@ fn log_outcome(
 ) {
     let limit = config.log_body_limit as usize;
     let success = matches!(outcome, Outcome::Done(Ok(_)) | Outcome::Skipped);
-    // WHY: a result is summarized only to be logged, e.g. the elements of a query are not formatted otherwise.
     let shown = limit > 0
         && (crate::logger::debug_enabled() || (!success && crate::logger::warn_enabled()));
     let detail = |text: String| shown.then(|| truncate(text, limit));
@@ -464,7 +461,6 @@ fn create<F: Fs>(fs: &F, path: &Path) -> ServerResult<F::WriteHandle> {
 }
 
 fn finish<W: WriteFile>(out: Writer<BufWriter<W>>) -> ServerResult {
-    // WHY: finish flushed the buffer, nothing is left in it.
     let (file, _) = out.finish()?.into_parts();
     file.sync_all()?;
     Ok(())

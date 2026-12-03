@@ -253,7 +253,6 @@ async fn log_catchup_after_append_failures() -> Result<(), TestError> {
     Ok(())
 }
 
-// WHY: the log holds one meta node and a node per retained entry.
 fn cluster_log_entry_count(data_dir: &str) -> u64 {
     let log_path = format!("{data_dir}/.agcluster/log.agdb");
     let db = agdb::Db::new(&log_path).expect("failed to open cluster log");
@@ -293,7 +292,6 @@ async fn log_compaction_bounds_log_size() -> Result<(), TestError> {
 
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
-    // WHY: with the leader down first the others elect a new one, whose no-op entry the stopped leader never acks.
     for server in servers.iter_mut().skip(1) {
         let mut api = AgdbApi::new(
             ReqwestClient::with_client(reqwest_client()),
@@ -397,7 +395,6 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
         "{statuses:?}"
     );
 
-    // WHY: with the leader down first the others elect a new one, whose no-op entry the stopped leader never acks.
     follower_api.admin_shutdown().await?;
     servers[2].wait().await?;
     let mut api1 = AgdbApi::new(
@@ -511,8 +508,6 @@ async fn too_far_behind_triggers_resync() -> Result<(), TestError> {
         "{statuses:?}"
     );
 
-    // WHY: the log is pruned when an entry is applied, the entries held for the stopped follower
-    // go with the next write once it caught up.
     leader
         .db_exec_mut(
             ADMIN,

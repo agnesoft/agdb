@@ -45,15 +45,27 @@ async fn name_too_short() -> Result<(), TestError> {
 async fn name_outside_its_own_dir() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     server.api.user_login(ADMIN, ADMIN).await?;
-    for name in ["..%2Fx", ".agcluster", "agdb_server.agdb"] {
-        let status = server
-            .api
-            .admin_user_add(name, "password123")
-            .await
-            .unwrap_err()
-            .status;
-        assert_eq!(status, 400, "{name}");
-    }
+    let status = server
+        .api
+        .admin_user_add("..%2Fx", "password123")
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 400);
+    let status = server
+        .api
+        .admin_user_add(".agcluster", "password123")
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 400);
+    let status = server
+        .api
+        .admin_user_add("agdb_server.agdb", "password123")
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 400);
     Ok(())
 }
 

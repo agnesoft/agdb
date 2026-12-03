@@ -875,7 +875,6 @@ pub(crate) mod tests {
             let slots = (0..1024)
                 .map(|key| fmix64(key * 8) & 1023)
                 .collect::<BTreeSet<_>>();
-            // WHY: the keys alone would take only 128 of the 1024 slots, random ones about 647
             assert!(600 < slots.len());
         }
     }
@@ -950,7 +949,6 @@ pub(crate) mod tests {
 
         #[test]
         fn table_header_failure_should_fail() {
-            // WHY: the multiples of 3 have one hash, so their bucket overflows
             let keys = |range: std::ops::RangeInclusive<u64>| range.map(|key| key * 3);
             assert_failures(
                 |view, alloc| {

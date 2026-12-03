@@ -528,8 +528,6 @@ impl Durable {
             let child_path = path.join(name);
 
             match child {
-                // WHY: a directory synced under two parents, each before it
-                // moved, is kept only at its first path so the tree stays finite.
                 TestFsEntry::Dir(child_dir) if placed.contains(&child_dir.id) => continue,
                 TestFsEntry::Dir(child_dir) => {
                     placed.insert(child_dir.id);
@@ -632,7 +630,6 @@ impl Shared {
             return Ok(None);
         }
 
-        // WHY: waiting with the faults locked would hold every other operation of the fs too.
         let held = {
             let mut faults = lock(&self.faults);
 
@@ -1254,7 +1251,6 @@ impl TestFs {
     }
 
     fn add_rule(&self, op: FsOp, path: &Path, fault: Fault) {
-        // WHY: lexically, the rule may be set before the path exists.
         let path = if path.as_os_str().is_empty() {
             PathBuf::new()
         } else {
@@ -1481,9 +1477,6 @@ const MAX_SYMLINKS: usize = 40;
 /// Returns `path` joined onto `current_dir`, see [`resolve_path`], on
 /// Windows with `.` and `..` removed. Fails if it contains a NUL byte,
 /// which the OS rejects.
-///
-/// WHY: the two paths of an operation are normalized against the same
-/// current directory, even when it is changed in between.
 fn normalize_at(current_dir: &Path, path: &Path) -> Result<PathBuf> {
     if path.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(fs_error!(
@@ -1701,8 +1694,6 @@ impl TestFileHandle {
         Ok(read)
     }
 
-    // WHY: read at once rather than in growing chunks, each zeroed first,
-    // unless short reads are injected.
     fn read_to_end(&self, buf: &mut Vec<u8>) -> std::io::Result<usize> {
         self.check_readable()?;
         let mut total = 0;
@@ -1828,9 +1819,6 @@ impl TestFileHandle {
         Ok(new_pos)
     }
 
-    // WHY: within one `TestFs` the borrow rules exclude handles with
-    // conflicting locks, a write handle is the only one of its file, so
-    // every lock is acquired right away.
     fn lock(&self) -> Result<bool> {
         self.check(FsOp::Lock).map(|()| true)
     }
@@ -1840,7 +1828,6 @@ impl Drop for TestFileHandle {
     fn drop(&mut self) {
         let mut file = lock_file_write(&self.file);
 
-        // WHY: a crash released the borrows of the handles opened before.
         if self.shared.epoch.load(Ordering::SeqCst) != self.epoch {
             return;
         }
@@ -2552,8 +2539,6 @@ impl Fs for TestFs {
 
     fn create_dir_all<P: AsRef<Path>>(&self, path: P) -> Result {
         let (mut tree, normalized_path) = self.lock_normalize(path.as_ref())?;
-        // WHY: a `..` after a missing parent resolves only once it is
-        // created, until then faults match the path as given.
         let resolved = self
             .resolve(&tree, &normalized_path, false)
             .unwrap_or_else(|_| normalized_path.components().collect());
@@ -2827,8 +2812,6 @@ impl Fs for TestFs {
             }
             Some(TestFsEntry::File(target)) => {
                 let target_file = lock_file_read(target);
-                // WHY: the source is open for reading while it is copied, so
-                // as the target it is borrowed once more.
                 let state = match target_file.state {
                     BorrowState::Read(count) if Arc::ptr_eq(target, &source) => {
                         BorrowState::Read(count + 1)
@@ -3036,8 +3019,6 @@ impl Fs for TestFs {
             }
         }
 
-        // WHY: a symlink has no descendants, so only the symlink itself is
-        // removed.
         let removed: Vec<PathBuf> = tree
             .range::<Path, _>((Bound::Included(link_path.as_path()), Bound::Unbounded))
             .take_while(|(path, _)| path.starts_with(&link_path))

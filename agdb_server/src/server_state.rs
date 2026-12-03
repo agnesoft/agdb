@@ -8,7 +8,6 @@ use axum::extract::FromRef;
 use std::sync::Arc;
 use tokio::sync::broadcast::Sender;
 
-// WHY: the agdb storages require `Default` to construct a platform in `StorageData::new`.
 pub(crate) trait ServerPlatform: Platform + Default + 'static {}
 
 impl<P: Platform + Default + 'static> ServerPlatform for P {}
@@ -22,7 +21,6 @@ pub(crate) struct ServerState<P: ServerPlatform = PlatformImpl> {
     pub(crate) platform: Arc<P>,
 }
 
-// WHY: a derive would require `P: Clone`, the platform is shared through the `Arc`.
 impl<P: ServerPlatform> Clone for ServerState<P> {
     fn clone(&self) -> Self {
         Self {

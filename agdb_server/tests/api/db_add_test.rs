@@ -174,15 +174,27 @@ async fn name_outside_its_own_file() -> Result<(), TestError> {
     server.api.user_login(ADMIN, ADMIN).await?;
     server.api.admin_user_add(owner, owner).await?;
     server.api.user_login(owner, owner).await?;
-    for db in ["..%2F..%2Fagdb_server.agdb", "%2Ftmp%2Fx", "backups"] {
-        let status = server
-            .api
-            .db_add(owner, db, DbKind::Mapped)
-            .await
-            .unwrap_err()
-            .status;
-        assert_eq!(status, 467, "{db}");
-    }
+    let status = server
+        .api
+        .db_add(owner, "..%2F..%2Fagdb_server.agdb", DbKind::Mapped)
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 467);
+    let status = server
+        .api
+        .db_add(owner, "%2Ftmp%2Fx", DbKind::Mapped)
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 467);
+    let status = server
+        .api
+        .db_add(owner, "backups", DbKind::Mapped)
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, 467);
     assert!(server.api.db_list().await?.1.is_empty());
     Ok(())
 }

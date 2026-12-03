@@ -13,8 +13,6 @@ thread_local! {
     static OVERLAY_LIMIT: Cell<u64> = const { Cell::new(DEFAULT_OVERLAY_LIMIT) };
 }
 
-/// WHY: reads of the storage are the only way a query can hit an I/O error
-/// in memory so the Nth read of the thread is made to fail.
 pub(crate) struct FaultyStorage {
     memory: MemoryStorage,
 }

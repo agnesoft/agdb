@@ -373,8 +373,6 @@ impl Segments {
     }
 
     fn grow(&mut self, end: u64) {
-        // WHY: the bytes past the length are always zero (new ones are, `shrink()` zeroes
-        // those it cuts off), so growing needs no fill.
         self.reserve(end as usize);
         self.len = end;
     }

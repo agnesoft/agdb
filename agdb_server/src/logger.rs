@@ -38,11 +38,9 @@ use std::time::SystemTime;
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
-// WHY: the lines wait here for the writer thread, when it is full (slow stdout) the lines are dropped and counted instead of blocking the server.
 #[cfg_attr(test, allow(dead_code))]
 const QUEUE_CAPACITY: usize = 8192;
 const WRITE_BATCH: usize = 1024;
-// WHY: a writer that sleeps between batches is never parked on the channel, so the request path never pays a wake-up syscall per line.
 const WRITE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
 const WRITE_BUFFER: usize = 64 * 1024;
 const KEPT_LINE_CAPACITY: usize = 64 * 1024;
@@ -352,7 +350,6 @@ macro_rules! error {
 fn write_header(line: &mut String, level: Level, colors: &Colors) {
     let (color, label) = level.label(colors);
     line.push_str(colors.dim);
-    // WHY: the log lines go to the process's stdout, not through the platform, and so does their time.
     utilities::write_timestamp(line, SystemTime::now());
     let _ = write!(line, "{} {color}{label}{} ", colors.reset, colors.reset);
 }
@@ -756,7 +753,6 @@ async fn inspect_response(
     let exact = body.size_hint().exact();
     let (body, text) = capture_body(&parts.headers, body, limit, false).await?;
 
-    // WHY: a body rebuilt as a stream has no exact size, keep the length the client was going to be sent.
     if let Some(size) = exact
         && size > limit
         && !parts.headers.contains_key(CONTENT_LENGTH)

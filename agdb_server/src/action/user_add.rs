@@ -23,7 +23,6 @@ impl Action for UserAdd {
         db: ServerDb<P>,
         _db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
-        // WHY: a restart runs a log again when it crashed before the executed flag.
         if let Some(id) = db.find_user_id(&self.user).await? {
             let user = db.user_by_id(id).await?;
 

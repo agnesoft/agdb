@@ -12,8 +12,6 @@ use crate::cluster::message::Outcomes;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-// WHY: a report lists only failed and unknown indices, a limit keeps an append small however
-// many failed.
 const MAX_REPORTED: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +56,6 @@ impl<R: Clone> Reconciler<R> {
 
         self.records.insert(index, Record { kind, writes });
 
-        // WHY: one record is added at a time, so at most one is evicted.
         if self.records.len() > self.capacity
             && let Some((index, _)) = self.records.pop_first()
         {

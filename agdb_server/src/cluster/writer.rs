@@ -93,7 +93,6 @@ pub(crate) fn run<T: Data, R: Data, L: LogStore<T, R>, F: FnMut(Written)>(
                 }
 
                 if let Some((job, epoch)) = batch.last {
-                    // WHY: a panicking store fails the write instead of stopping the writer.
                     let written = catch_unwind(AssertUnwindSafe(|| store.write(&batch.ops)))
                         .unwrap_or_else(|_| Err(StoreError::Storage(PANICKED.to_string())));
 
@@ -144,7 +143,6 @@ impl<T, R> Batch<T, R> {
         }
     }
 
-    // WHY: a store write is atomic, a newer epoch must not share it with an older one.
     fn accepts(&self, epoch: u64) -> bool {
         self.last.is_none_or(|(_, last)| last == epoch)
     }

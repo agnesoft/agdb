@@ -264,9 +264,6 @@ pub(crate) mod test_helpers {
         }
     }
 
-    /// WHY: with no overlay the writes reach the storage so that the reads of
-    /// the element just written can fail too. Nothing is restored after that
-    /// so every failure gets a new database.
     fn assert_spilling_fails_on_every_read<Q: crate::QueryMut + Clone>(query: Q) {
         let mut reads = 0;
 

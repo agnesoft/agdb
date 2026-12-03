@@ -54,7 +54,6 @@ pub(crate) struct DbPool<P: ServerPlatform = PlatformImpl> {
     pub(crate) pool: Arc<RwLock<HashMap<DbName, UserDb<P>>>>,
     pub(crate) config: Config,
     pub(crate) platform: Arc<P>,
-    // WHY: raft indexes start at 1, so 0 marks the local writes that stamp nothing.
     index: u64,
 }
 
@@ -304,7 +303,6 @@ impl<P: ServerPlatform> DbPool<P> {
             .to_string_lossy()
             .to_string();
         let empty = UserDb::empty(&self.platform, &db_path, self.config.storage)?;
-        // WHY: the pool lock is held only for the swaps, the file I/O would stall the logs of other databases.
         let cleared = std::mem::replace(
             self.pool
                 .write()
@@ -354,7 +352,6 @@ impl<P: ServerPlatform> DbPool<P> {
             return Err(e.into());
         }
 
-        // WHY: two storages of one file would both apply and truncate its write-ahead log.
         drop(user_db);
 
         let (user_db, result) =
@@ -449,7 +446,6 @@ impl<P: ServerPlatform> DbPool<P> {
             self.index,
         )?;
 
-        // WHY: the queries are committed, a failed audit must not turn that into an error the client would retry.
         if !audit.is_empty()
             && let Err(e) = audit::append(self.fs(), &db_audit_dir(owner, db, &self.config), &audit)
         {
@@ -624,7 +620,6 @@ impl<P: ServerPlatform> DbPool<P> {
         let temp = db_swap_dir(owner, config).join(format!("{db}.resync"));
         fs.create_dir_all(db_swap_dir(owner, config))?;
 
-        // WHY: every file is replaced durably on its own, the leader repeats the resync until one succeeds.
         let backup = db_backup_file(owner, db, config);
         let backup_src = installed(&backup);
         if fs
@@ -659,7 +654,6 @@ impl<P: ServerPlatform> DbPool<P> {
             audit::sync(fs, &installed(&dst_path), &dst_path)?;
         }
 
-        // WHY: the write ahead log of the old file would be rolled back into the new one.
         remove_file_durable(fs, &db_file(owner, &format!(".{db}"), config))?;
         if has_main {
             copy_durable(fs, &db_src, &db_dst, &temp)?;
@@ -729,7 +723,6 @@ impl<P: ServerPlatform> DbPool<P> {
                 }
             }
 
-            // WHY: a missing file is an unfinished swap, opening it would create an empty database that finishing the swap keeps over the backup.
             if self.fs().exists(&current_path)? {
                 let user_db = UserDb::new(
                     &self.platform,
@@ -847,8 +840,6 @@ fn db_audit_legacy_file(owner: &str, db: &str, config: &Config) -> PathBuf {
         .join(format!("{db}.log"))
 }
 
-// WHY: a name that is not a file of its own is an error of the request, so it fails the same on
-// every node instead of faulting each of them in turn, or writing outside the owner's dir.
 fn validate_db_name(owner: &str, db: &str) -> ServerResult {
     if is_own_file_name(owner, &RESERVED_USERNAMES)
         && is_own_file_name(db, &[AUDIT_DIR, BACKUP_DIR])

@@ -109,7 +109,6 @@ pub(super) fn configure(command: &mut Command, group: bool) {
 /// failing if the [`PARENT`] that did is gone already.
 #[cfg(target_os = "linux")]
 fn die_with_parent() -> std::io::Result<()> {
-    // WHY: setting a valid signal cannot fail.
     // SAFETY: PR_SET_PDEATHSIG takes the signal as its only argument.
     unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL as std::ffi::c_ulong) };
 
@@ -196,15 +195,11 @@ pub(super) fn wait_with_output(
             stdin = None;
         }
 
-        // WHY: with a deadline the exit is awaited by polling, as waiting
-        // for it would not end at the deadline.
         if stdin.is_none() && stdout.is_none() && stderr.is_none() && (deadline.is_none() || exited)
         {
             break false;
         }
 
-        // WHY: once the grace ended what is ready is read without waiting,
-        // the thread may not have run since the child exited.
         let limit = if exited { end_of_grace } else { deadline };
         let timeout = match limit.map(millis_until) {
             Some(0) if !exited => break true,
@@ -218,8 +213,6 @@ pub(super) fn wait_with_output(
             poll_fd(&exit, POLLIN),
         ];
 
-        // WHY: without an exit descriptor the exit is checked at least every
-        // WAIT_INTERVAL_MS.
         let polled = poll_pipes(
             &mut fds,
             [&mut stdin, &mut stdout, &mut stderr],
@@ -419,7 +412,6 @@ mod tests {
 
             // WHEN setting the parent death signal of the current process
             let result = die_with_parent();
-            // WHY: the signal set by `die_with_parent` is reset for the test thread.
             unsafe { prctl(PR_SET_PDEATHSIG, 0 as std::ffi::c_ulong) };
 
             // THEN the parent is found to be gone

@@ -153,8 +153,6 @@ fn write_large(bench: &mut Bench) {
 }
 
 fn append_commit<S: StorageData>(storage: &mut S, bytes: &[u8]) {
-    // WHY: the fastest target runs the most iterations, so unbounded it
-    // would also measure growing a far larger buffer than the others.
     if storage.len() >= 2 * LEN {
         storage.resize(LEN).unwrap();
     }

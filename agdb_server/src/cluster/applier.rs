@@ -29,7 +29,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
-// WHY: the keys of holds in the schedule must not collide with entry indices.
 const HOLD_KEYS: u64 = 1 << 63;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,7 +219,6 @@ impl<T, R: Key> Applier<T, R> {
         }
     }
 
-    // WHY: the entries admitted here already ran or run before the hold, the resync must carry them.
     pub(crate) fn diverge(&mut self, resources: Vec<R>) {
         if resources.is_empty() {
             self.needs_snapshot = true;
@@ -237,8 +235,6 @@ impl<T, R: Key> Applier<T, R> {
         };
         self.schedule.admit(key, access, Job::Hold);
 
-        // WHY: a resync already under way may carry a copy from before this hold, the resource
-        // is reported again so that the leader sends a copy past it.
         for resource in &resources {
             if self.faults.get(resource).is_none_or(|at| *at < since) {
                 self.faults.insert(resource.clone(), since);
@@ -273,7 +269,6 @@ impl<T, R: Key> Applier<T, R> {
         }
     }
 
-    // WHY: the faults end as they are, the entries faulted on them are not run again.
     pub(crate) fn abandon(&mut self, resources: &[R], snapshot: bool) -> Vec<Task<T, R>> {
         let ends = |held: &mut BTreeSet<R>| {
             held.retain(|r| !resources.contains(r));
@@ -314,7 +309,6 @@ impl<T, R: Key> Applier<T, R> {
         self.release(jobs)
     }
 
-    // WHY: a hold made past the copy stays and keeps the resource faulted for a later copy.
     pub(crate) fn installed(&mut self, resource: &R, admitted: u64, stamp: u64) -> Vec<Task<T, R>> {
         if !self.faults.contains_key(resource) {
             return vec![];
@@ -360,7 +354,6 @@ impl<T, R: Key> Applier<T, R> {
         self.release(jobs)
     }
 
-    // WHY: a hold still waiting for an earlier writer ends after it, the later entries keep the order.
     fn end_hold(&mut self, key: u64) -> Vec<Job<T, R>> {
         match self.schedule.unfinished.get_mut(&key) {
             Some(unfinished) if unfinished.task.is_some() => {
@@ -534,7 +527,6 @@ impl<R: Key, T> Schedule<R, T> {
         let resources = match access {
             Access::Barrier => {
                 earlier.extend(self.unfinished.keys().copied());
-                // WHY: every later entry waits for the barrier that waits for every earlier one.
                 self.resources.clear();
                 self.barrier = Some(index);
                 Vec::new()

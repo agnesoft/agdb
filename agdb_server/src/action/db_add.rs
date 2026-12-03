@@ -29,7 +29,6 @@ impl Action for DbAdd {
     ) -> ServerResult<ClusterActionResult> {
         let owner = db.user_id(&self.owner).await?;
 
-        // WHY: a restart runs a log again when it crashed before the executed flag, adding again would reset the db.
         if db
             .find_user_db_id(owner, &self.owner, &self.db)
             .await?

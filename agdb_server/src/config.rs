@@ -99,7 +99,6 @@ pub(crate) fn cluster_config(config: &ConfigImpl) -> crate::cluster::config::Con
     let mut hashed: Vec<String> = config.cluster.clone();
     hashed.sort();
     hashed.push(config.cluster_max_log_entries.to_string());
-    // WHY: nodes on different database formats must not replicate to each other.
     hashed.push(agdb::DB_VERSION.to_string());
 
     crate::cluster::config::Config {
@@ -127,7 +126,6 @@ fn validate_cluster(config: &ConfigImpl) -> Result<(), String> {
         .validate()
         .map_err(|e| format!("Invalid cluster config: {}", e.0))?;
 
-    // WHY: a follower refuses a body over its limit, a smaller limit stalls replication.
     if !config.cluster.is_empty() && config.request_body_limit < cluster.max_message_size() {
         return Err(format!(
             "request_body_limit ({}) must be at least the cluster message size ({})",
@@ -143,7 +141,6 @@ fn create_default(fs: &impl Fs, config_file: &str, start_time: u64) -> Result<Co
     let mut config = default_config();
     config.start_time = start_time;
 
-    // WHY: a crash while writing must not leave a truncated or empty file that the next start would load with defaults for the missing keys.
     let temp = format!("{config_file}.tmp");
     write_synced(
         fs,
@@ -168,7 +165,6 @@ fn is_not_found(error: &agplatform::Error) -> bool {
 }
 
 pub(crate) fn server_storage(config: &ConfigImpl) -> StorageConfig {
-    // WHY: the memory_limit applies to the user databases only, the server must not fail on it.
     StorageConfig {
         memory_limit: None,
         ..config.storage

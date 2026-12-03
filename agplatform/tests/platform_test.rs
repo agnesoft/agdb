@@ -75,9 +75,6 @@ mod platform {
                 .join()
                 .unwrap();
 
-            // WHY: holding the interfaces across an await in a generic
-            // function requires them to be Send + Sync, as `tokio::spawn`
-            // does.
             let task = std::pin::pin!(assert_send(async move {
                 let (env, fs, process, request) = (
                     platform.env(),

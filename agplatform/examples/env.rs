@@ -31,8 +31,6 @@ fn config(platform: &impl Platform) -> agplatform::Result<Config> {
             .ok_or_else(|| agplatform::Error::env("Neither XDG_CONFIG_HOME nor HOME is set"))?
             .join(".config"),
     };
-    // WHY: the arguments are not converted to strings, so that file names
-    // that are not valid UTF-8 are kept as they are.
     let (flags, files): (Vec<_>, Vec<_>) = env
         .args()
         .skip(1)

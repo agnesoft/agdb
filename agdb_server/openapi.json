@@ -1712,6 +1712,9 @@
           "201": {
             "description": "user created"
           },
+          "400": {
+            "description": "invalid user name"
+          },
           "401": {
             "description": "unauthorized"
           },

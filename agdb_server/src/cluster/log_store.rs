@@ -20,9 +20,9 @@
 //! so a node learns its log without holding it in memory. The tests hold the cases every store must
 //! pass.
 
-use crate::Entry;
-use crate::LogId;
-use crate::SizedId;
+use crate::cluster::message::Entry;
+use crate::cluster::message::LogId;
+use crate::cluster::message::SizedId;
 use agdb::AgdbSerialize;
 use std::fmt::Debug;
 
@@ -48,10 +48,10 @@ pub struct LogState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum LogOp<T> {
+pub enum LogOp<T, R> {
     Hard(HardState),
     Truncate { after: u64 },
-    Append(Vec<Entry<T>>),
+    Append(Vec<Entry<T, R>>),
     Prune { to: LogId },
     Reset { to: LogId },
 }
@@ -69,19 +69,19 @@ impl From<agdb::DbError> for StoreError {
     }
 }
 
-pub trait LogStore<T: Data>: Clone + Send + Sync + 'static {
+pub trait LogStore<T: Data, R: Data>: Clone + Send + Sync + 'static {
     fn state(&self) -> Result<LogState, StoreError>;
 
-    fn entries(&self, from: u64, to: u64, max_size: u64) -> Result<Vec<Entry<T>>, StoreError>;
+    fn entries(&self, from: u64, to: u64, max_size: u64) -> Result<Vec<Entry<T, R>>, StoreError>;
 
     fn ids(&self, from: u64, to: u64) -> Result<Vec<SizedId>, StoreError>;
 
-    fn write(&self, ops: &[LogOp<T>]) -> Result<(), StoreError>;
+    fn write(&self, ops: &[LogOp<T, R>]) -> Result<(), StoreError>;
 }
 
-pub(crate) fn apply_ops<T>(
+pub(crate) fn apply_ops<T, R>(
     mut state: LogState,
-    ops: &[LogOp<T>],
+    ops: &[LogOp<T, R>],
     term_at: impl Fn(u64) -> Result<u64, StoreError>,
 ) -> Result<LogState, StoreError> {
     let invalid = |message: String| Err(StoreError::Invalid(message));
@@ -171,8 +171,8 @@ pub(crate) fn apply_ops<T>(
     Ok(state)
 }
 
-pub(crate) fn sized_ids<T: Data>(
-    store: &impl LogStore<T>,
+pub(crate) fn sized_ids<T: Data, R: Data>(
+    store: &impl LogStore<T, R>,
     state: &LogState,
 ) -> Result<Vec<SizedId>, StoreError> {
     let from = state.first.index + 1;
@@ -196,17 +196,18 @@ pub(crate) fn sized_ids<T: Data>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::Payload;
+    use crate::cluster::message::Payload;
 
-    pub(crate) fn entry(index: u64, term: u64) -> Entry<u64> {
+    pub(crate) fn entry(index: u64, term: u64) -> Entry<u64, u64> {
         Entry {
             index,
             term,
             payload: Payload::Data(index * 10),
+            abandons: vec![],
         }
     }
 
-    pub(crate) fn entries(from: u64, to: u64, term: u64) -> Vec<Entry<u64>> {
+    pub(crate) fn entries(from: u64, to: u64, term: u64) -> Vec<Entry<u64, u64>> {
         (from..=to).map(|i| entry(i, term)).collect()
     }
 
@@ -220,7 +221,7 @@ pub(crate) mod tests {
         pub(crate) mod state {
             use super::*;
 
-            pub(crate) fn state_of_an_empty_log_should_be_default(store: impl LogStore<u64>) {
+            pub(crate) fn state_of_an_empty_log_should_be_default(store: impl LogStore<u64, u64>) {
                 // WHEN
                 let state = store.state();
 
@@ -232,7 +233,7 @@ pub(crate) mod tests {
         pub(crate) mod entries {
             use super::*;
 
-            pub(crate) fn entries_should_return_the_range(store: impl LogStore<u64>) {
+            pub(crate) fn entries_should_return_the_range(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 5, 1))]).unwrap();
 
@@ -243,7 +244,7 @@ pub(crate) mod tests {
                 assert_eq!(result, Ok(entries(2, 4, 1)));
             }
 
-            pub(crate) fn entries_should_stop_at_the_last_entry(store: impl LogStore<u64>) {
+            pub(crate) fn entries_should_stop_at_the_last_entry(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 1))]).unwrap();
 
@@ -255,7 +256,7 @@ pub(crate) mod tests {
             }
 
             pub(crate) fn entries_should_fit_the_max_size_but_return_at_least_one(
-                store: impl LogStore<u64>,
+                store: impl LogStore<u64, u64>,
             ) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 5, 1))]).unwrap();
@@ -270,7 +271,7 @@ pub(crate) mod tests {
                 assert_eq!(two, Ok(entries(1, 2, 1)));
             }
 
-            pub(crate) fn entries_after_the_last_should_be_empty(store: impl LogStore<u64>) {
+            pub(crate) fn entries_after_the_last_should_be_empty(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 1))]).unwrap();
 
@@ -281,7 +282,9 @@ pub(crate) mod tests {
                 assert_eq!(result, Ok(vec![]));
             }
 
-            pub(crate) fn entries_of_an_empty_range_should_be_empty(store: impl LogStore<u64>) {
+            pub(crate) fn entries_of_an_empty_range_should_be_empty(
+                store: impl LogStore<u64, u64>,
+            ) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 1))]).unwrap();
 
@@ -292,7 +295,7 @@ pub(crate) mod tests {
                 assert_eq!(result, Ok(vec![]));
             }
 
-            pub(crate) fn entries_pruned_should_be_compacted(store: impl LogStore<u64>) {
+            pub(crate) fn entries_pruned_should_be_compacted(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store
                     .write(&[
@@ -317,7 +320,9 @@ pub(crate) mod tests {
                 entries(from, to, 1).iter().map(Entry::sized_id).collect()
             }
 
-            pub(crate) fn ids_should_return_the_sized_ids_of_the_range(store: impl LogStore<u64>) {
+            pub(crate) fn ids_should_return_the_sized_ids_of_the_range(
+                store: impl LogStore<u64, u64>,
+            ) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 5, 1))]).unwrap();
 
@@ -328,7 +333,7 @@ pub(crate) mod tests {
                 assert_eq!(result, Ok(sized(2, 4)));
             }
 
-            pub(crate) fn ids_should_stop_at_the_last_entry(store: impl LogStore<u64>) {
+            pub(crate) fn ids_should_stop_at_the_last_entry(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 1))]).unwrap();
 
@@ -339,7 +344,7 @@ pub(crate) mod tests {
                 assert_eq!(result, Ok(sized(2, 3)));
             }
 
-            pub(crate) fn ids_of_an_empty_range_should_be_empty(store: impl LogStore<u64>) {
+            pub(crate) fn ids_of_an_empty_range_should_be_empty(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 1))]).unwrap();
 
@@ -350,7 +355,7 @@ pub(crate) mod tests {
                 assert_eq!(result, Ok(vec![]));
             }
 
-            pub(crate) fn ids_pruned_should_be_compacted(store: impl LogStore<u64>) {
+            pub(crate) fn ids_pruned_should_be_compacted(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store
                     .write(&[
@@ -371,7 +376,7 @@ pub(crate) mod tests {
         pub(crate) mod write {
             use super::*;
 
-            pub(crate) fn write_should_store_the_hard_state(store: impl LogStore<u64>) {
+            pub(crate) fn write_should_store_the_hard_state(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 let hard = HardState {
                     term: 3,
@@ -398,7 +403,7 @@ pub(crate) mod tests {
                 );
             }
 
-            pub(crate) fn write_should_append_after_the_last_entry(store: impl LogStore<u64>) {
+            pub(crate) fn write_should_append_after_the_last_entry(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 2, 1))]).unwrap();
 
@@ -413,7 +418,9 @@ pub(crate) mod tests {
                 );
             }
 
-            pub(crate) fn write_should_truncate_and_append_in_one_write(store: impl LogStore<u64>) {
+            pub(crate) fn write_should_truncate_and_append_in_one_write(
+                store: impl LogStore<u64, u64>,
+            ) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 5, 1))]).unwrap();
 
@@ -434,7 +441,7 @@ pub(crate) mod tests {
             }
 
             pub(crate) fn write_truncate_after_the_last_should_keep_the_log(
-                store: impl LogStore<u64>,
+                store: impl LogStore<u64, u64>,
             ) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 2, 1))]).unwrap();
@@ -447,7 +454,9 @@ pub(crate) mod tests {
                 assert_eq!(store.entries(1, 2, u64::MAX), Ok(entries(1, 2, 1)));
             }
 
-            pub(crate) fn write_of_an_empty_append_should_keep_the_log(store: impl LogStore<u64>) {
+            pub(crate) fn write_of_an_empty_append_should_keep_the_log(
+                store: impl LogStore<u64, u64>,
+            ) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 2, 1))]).unwrap();
 
@@ -459,7 +468,7 @@ pub(crate) mod tests {
                 assert_eq!(store.entries(1, 2, u64::MAX), Ok(entries(1, 2, 1)));
             }
 
-            pub(crate) fn write_should_prune_up_to_the_boundary(store: impl LogStore<u64>) {
+            pub(crate) fn write_should_prune_up_to_the_boundary(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 5, 1))]).unwrap();
 
@@ -474,7 +483,7 @@ pub(crate) mod tests {
             }
 
             pub(crate) fn write_prune_of_everything_should_keep_the_last_as_first(
-                store: impl LogStore<u64>,
+                store: impl LogStore<u64, u64>,
             ) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 2))]).unwrap();
@@ -489,7 +498,7 @@ pub(crate) mod tests {
                 assert_eq!(store.entries(4, 4, u64::MAX), Ok(entries(4, 4, 2)));
             }
 
-            pub(crate) fn write_should_reset_to_a_snapshot(store: impl LogStore<u64>) {
+            pub(crate) fn write_should_reset_to_a_snapshot(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 1))]).unwrap();
 
@@ -504,11 +513,11 @@ pub(crate) mod tests {
                 assert_eq!(store.entries(11, 11, u64::MAX), Ok(entries(11, 11, 4)));
             }
 
-            pub(crate) fn write_invalid_op_should_write_nothing(store: impl LogStore<u64>) {
+            pub(crate) fn write_invalid_op_should_write_nothing(store: impl LogStore<u64, u64>) {
                 // GIVEN
                 store.write(&[LogOp::Append(entries(1, 3, 2))]).unwrap();
                 let before = store.state().unwrap();
-                let invalid: Vec<Vec<LogOp<u64>>> = vec![
+                let invalid: Vec<Vec<LogOp<u64, u64>>> = vec![
                     vec![
                         LogOp::Hard(HardState {
                             term: 9,
@@ -563,7 +572,7 @@ pub(crate) mod tests {
 
         fn apply(
             state: LogState,
-            ops: &[LogOp<u64>],
+            ops: &[LogOp<u64, u64>],
             term_at: Lookup,
         ) -> Result<LogState, StoreError> {
             apply_ops(state, ops, term_at)
@@ -602,7 +611,7 @@ pub(crate) mod tests {
         #[test]
         fn apply_ops_of_invalid_ops_should_fail() {
             // GIVEN
-            let invalid: Vec<Vec<LogOp<u64>>> = vec![
+            let invalid: Vec<Vec<LogOp<u64, u64>>> = vec![
                 vec![LogOp::Truncate { after: 0 }],
                 vec![LogOp::Append(entries(7, 7, 2))],
                 vec![LogOp::Append(entries(6, 6, 1))],
@@ -710,13 +719,14 @@ pub(crate) mod tests {
 
     mod sized_ids {
         use super::*;
-        use crate::testing::TestLog;
+        use crate::cluster::testing::TestLog;
 
-        fn data(index: u64, len: usize) -> Entry<Vec<u8>> {
+        fn data(index: u64, len: usize) -> Entry<Vec<u8>, u64> {
             Entry {
                 index,
                 term: 1,
                 payload: Payload::Data(vec![0_u8; len]),
+                abandons: vec![],
             }
         }
 

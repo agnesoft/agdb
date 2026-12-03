@@ -420,6 +420,20 @@ fn print_log_args(level: Level, message: Arguments<'_>) {
     });
 }
 
+/// The text cut to at most `limit` bytes at a char boundary, marked by `...`.
+pub(crate) fn truncate(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        let end = (0..=limit)
+            .rev()
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(0);
+        text.truncate(end);
+        text.push_str("...");
+    }
+
+    text
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn log_exec(
     node: usize,
@@ -638,7 +652,7 @@ fn should_log_status(log_level: Level, status: u16) -> Option<Level> {
 
 fn is_binary(headers: &HeaderMap) -> bool {
     headers.get(CONTENT_TYPE).is_some_and(|value| {
-        value == crate::wire::CONTENT_TYPE || value == agdb_api::BINARY_CONTENT_TYPE
+        value == crate::routes::cluster::CONTENT_TYPE || value == agdb_api::BINARY_CONTENT_TYPE
     })
 }
 
@@ -1011,6 +1025,17 @@ mod tests {
             let response = map_error(error);
 
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    mod truncate {
+        use super::*;
+
+        #[test]
+        fn truncate_should_cut_at_a_char_boundary_past_the_limit_only() {
+            assert_eq!(truncate("abc".to_string(), 3), "abc");
+            assert_eq!(truncate("abcd".to_string(), 3), "abc...");
+            assert_eq!(truncate("aé".to_string(), 2), "a...");
         }
     }
 

@@ -1,5 +1,9 @@
-use crate::action::ClusterAction;
-use crate::action::ResyncTarget;
+//! The cluster routes. `/cluster` is the route of the agcluster transport: a message of a peer in
+//! and the reply of this node out, in the binary format of agcluster. `/cluster/status` reports
+//! every node as seen by the leader, or probed by this node without one. The user routes run their
+//! action through the cluster and answer with its index for the forwarding node to apply it first.
+
+use crate::action::Resource;
 use crate::action::remove_all_tokens::RemoveAllTokens;
 use crate::action::remove_user_session::RemoveUserSession;
 use crate::action::remove_user_token::RemoveUserToken;
@@ -7,12 +11,10 @@ use crate::action::remove_user_tokens::RemoveUserTokens;
 use crate::action::remove_user_tokens_except::RemoveUserTokensExcept;
 use crate::action::save_user_token::SaveUserToken;
 use crate::cluster::Cluster;
+use crate::cluster::raft::PeerMode;
+use crate::cluster::raft::Status;
+use crate::cluster::repairing;
 use crate::config::Config;
-use crate::raft::Request;
-use crate::raft::Response;
-use crate::raft::ResponseType;
-use crate::resync::RESYNC_SERVER_DB_NAME;
-use crate::resync::RESYNC_SERVER_DB_OWNER;
 use crate::routes::user::LOGOUT_ALL_SESSIONS;
 use crate::routes::user::LOGOUT_OTHER_SESSIONS;
 use crate::routes::user::LogoutQuery;
@@ -28,10 +30,8 @@ use crate::user_id::ClusterId;
 use crate::user_id::UserAgent;
 use crate::user_id::UserName;
 use crate::user_id::UserToken;
-use crate::wire;
 use agdb_api::ClusterStatus;
 use agdb_api::UserLogin;
-use agplatform::Clock;
 use agplatform::Platform;
 use agplatform::Request as _;
 use axum::Json;
@@ -43,90 +43,30 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::IntoResponse;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-// Accepts the binary protocol and JSON (older leaders) and answers in kind.
+pub(crate) const CONTENT_TYPE: &str = "application/octet-stream";
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(crate) async fn cluster<P: ServerPlatform>(
     _cluster_id: ClusterId,
     State(cluster): State<Cluster<P>>,
-    State(config): State<Config>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> ServerResult<axum::response::Response> {
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let binary = content_type == wire::CONTENT_TYPE;
+    let message = crate::cluster::message::decode(&body)
+        .map_err(|e| ServerError::new(StatusCode::BAD_REQUEST, &e.0))?;
+    let reply = cluster.node.handle(message).await.ok_or_else(|| {
+        ServerError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the cluster node is shutting down",
+        )
+    })?;
 
-    let request: Request<ClusterAction> = if binary {
-        wire::decode(&body)
-            .map_err(|e| ServerError::new(StatusCode::BAD_REQUEST, &e.description))?
-    } else if content_type.starts_with("application/json") {
-        serde_json::from_slice(&body)
-            .map_err(|e| ServerError::new(StatusCode::BAD_REQUEST, &e.to_string()))?
-    } else {
-        return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
-    };
-
-    if cluster.resync.load(Ordering::Relaxed) {
-        let response = Response::new(request.index, ResponseType::Resyncing);
-        return Ok(reply(with_node_state(response, &cluster), binary));
-    }
-
-    // WHY: a failure is recorded before the prefix passes it, so a prefix read first is covered by the reported failures.
-    let executed_index = cluster.executed.borrow().prefix();
-    let response = Response {
-        executed_index,
-        ..cluster.request(&request).await
-    };
-
-    if let Some(dbs) = request.resync_dbs()
-        && response.result == ResponseType::Ok
-    {
-        // Drain matching failed indices from memory synchronously so
-        // the very next OkReport won't re-trigger ResyncDbs.
-        {
-            let storage = &cluster.storage;
-            let all: Vec<u64> = storage
-                .failed_indices
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let mut matched = Vec::new();
-            for &idx in &all {
-                if let Ok(Some(action)) = storage.cluster_log.action_at_index(idx)
-                    && action.resync_targets().iter().any(|t| match t {
-                        ResyncTarget::UserDb(o, d) => {
-                            dbs.iter().any(|(ow, db)| *o == *ow && *d == *db)
-                        }
-                        ResyncTarget::ServerDb => dbs.iter().any(|(ow, db)| {
-                            ow == RESYNC_SERVER_DB_OWNER && db == RESYNC_SERVER_DB_NAME
-                        }),
-                    })
-                {
-                    matched.push(idx);
-                }
-            }
-            if !matched.is_empty() {
-                storage
-                    .failed_indices
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain(|idx| !matched.contains(idx));
-            }
-        }
-
-        crate::resync::spawn_db_resyncs(
-            cluster.clone(),
-            config.clone(),
-            dbs.clone(),
-            request.index as usize,
-        );
-    }
-
-    Ok(reply(response, binary))
+    Ok((
+        [(header::CONTENT_TYPE, CONTENT_TYPE)],
+        crate::cluster::message::encode(&reply),
+    )
+        .into_response())
 }
 
 #[utoipa::path(post,
@@ -282,23 +222,6 @@ pub(crate) async fn logout<P: ServerPlatform>(
     ))
 }
 
-fn reply(response: Response, binary: bool) -> axum::response::Response {
-    if binary {
-        (
-            [(header::CONTENT_TYPE, wire::CONTENT_TYPE)],
-            wire::encode(&response),
-        )
-            .into_response()
-    } else {
-        Json(response).into_response()
-    }
-}
-
-fn with_node_state<P: ServerPlatform>(mut response: Response, cluster: &Cluster<P>) -> Response {
-    response.executed_index = cluster.executed.borrow().prefix();
-    response
-}
-
 #[utoipa::path(get,
     path = "/api/v1/cluster/status",
     operation_id = "cluster_status",
@@ -312,29 +235,29 @@ pub(crate) async fn status<P: ServerPlatform>(
     State(cluster): State<Cluster<P>>,
     headers: HeaderMap,
 ) -> ServerResult<(StatusCode, Json<Vec<ClusterStatus>>)> {
+    let status = cluster.status();
+
     if config.cluster.is_empty() {
         let status = ClusterStatus {
             address: config.server_url(),
             status: true,
             leader: true,
-            executed_index: cluster.executed.borrow().prefix(),
+            executed_index: status.applied,
             resync: false,
         };
         return Ok((StatusCode::OK, Json(vec![status])));
     }
 
-    let leader = cluster.raft().leader();
-
-    let mut statuses = match leader {
-        Some(leader) if leader as usize == cluster.index => leader_view(&config, &cluster),
-        // A forwarded request is answered locally even if leadership moved, to avoid ping-pong.
+    let mut statuses = match status.leader {
+        Some(leader) if leader as usize == cluster.index => leader_view(&config, &status),
+        // WHY: a forwarded request is answered here even if the leadership moved, to avoid a ping-pong.
         Some(leader) if !headers.contains_key("forwarded-by") => {
             match leader_status(&cluster, leader as usize).await {
                 Some(statuses) => statuses,
-                None => probe_view(&config, &cluster, Some(leader)).await?,
+                None => probe_view(&config, &cluster, &status).await,
             }
         }
-        _ => probe_view(&config, &cluster, leader).await?,
+        _ => probe_view(&config, &cluster, &status).await,
     };
 
     statuses.sort_by(|a, b| a.address.cmp(&b.address));
@@ -342,37 +265,21 @@ pub(crate) async fn status<P: ServerPlatform>(
     Ok((StatusCode::OK, Json(statuses)))
 }
 
-fn leader_view<P: ServerPlatform>(config: &Config, cluster: &Cluster<P>) -> Vec<ClusterStatus> {
-    // Wider than the term timeout so a peer busy with a slow append is not reported down.
-    let alive = Duration::from_millis(config.cluster_term_timeout_ms * 2);
-    let now = cluster.platform.clock().instant();
-
+// WHY: the leader streams to a follower it hears, an unreachable one falls back to probing.
+fn leader_view(config: &Config, status: &Status<Resource>) -> Vec<ClusterStatus> {
     config
         .cluster
         .iter()
-        .zip(&cluster.nodes)
+        .zip(&status.peers)
         .enumerate()
-        .map(|(index, (address, node))| {
-            if index == cluster.index {
-                ClusterStatus {
-                    address: address.as_str().to_string(),
-                    status: true,
-                    leader: true,
-                    executed_index: cluster.executed.borrow().prefix(),
-                    resync: false,
-                }
-            } else {
-                let peer = node.peer_state();
-                ClusterStatus {
-                    address: address.as_str().to_string(),
-                    status: peer
-                        .last_response
-                        .is_some_and(|t| now.duration_since(t) < alive),
-                    leader: false,
-                    executed_index: peer.executed_index,
-                    resync: peer.resync,
-                }
-            }
+        .map(|(index, (address, peer))| ClusterStatus {
+            address: address.clone(),
+            status: peer.mode != PeerMode::Probe,
+            leader: index as u64 == status.index,
+            executed_index: peer.applied,
+            resync: peer.mode == PeerMode::Snapshot
+                || peer.resync.is_some()
+                || !peer.faults.is_empty(),
         })
         .collect()
 }
@@ -381,13 +288,17 @@ async fn leader_status<P: ServerPlatform>(
     cluster: &Cluster<P>,
     leader: usize,
 ) -> Option<Vec<ClusterStatus>> {
-    let node = &cluster.nodes[leader];
-    let request = node
-        .http_client()
-        .get(format!("{}/api/v1/cluster/status", node.base_url()))
+    let request = cluster.platform.request();
+    let builder = request
+        .client()
+        .ok()?
+        .get(format!(
+            "{}/api/v1/cluster/status",
+            cluster.forward.base_url(leader)
+        ))
         .header("forwarded-by", cluster.index)
-        .timeout(Duration::from_secs(5));
-    let response = cluster.platform.request().send_async(request).await.ok()?;
+        .timeout(STATUS_TIMEOUT);
+    let response = request.send_async(builder).await.ok()?;
 
     serde_json::from_slice(&response.body).ok()
 }
@@ -395,323 +306,308 @@ async fn leader_status<P: ServerPlatform>(
 async fn probe_view<P: ServerPlatform>(
     config: &Config,
     cluster: &Cluster<P>,
-    leader: Option<u64>,
-) -> ServerResult<Vec<ClusterStatus>> {
-    let mut statuses = vec![ClusterStatus::default(); config.cluster.len()];
-    let mut tasks = Vec::new();
+    status: &Status<Resource>,
+) -> Vec<ClusterStatus> {
+    let probes = config
+        .cluster
+        .iter()
+        .enumerate()
+        .map(|(index, address)| async move {
+            let leader = Some(index as u64) == status.leader;
 
-    for (index, node) in config.cluster.iter().enumerate() {
-        if index != cluster.index {
-            let address = node.as_str().to_string();
-            let url = format!("{}/api/v1/status", node.trim_end_matches("/"));
-            let request = cluster.client.get(&url).timeout(Duration::from_secs(5));
-            let platform = cluster.platform.clone();
+            if index == cluster.index {
+                return ClusterStatus {
+                    address: address.clone(),
+                    status: true,
+                    leader,
+                    executed_index: status.applied,
+                    resync: repairing(status),
+                };
+            }
 
-            tasks.push(tokio::spawn(async move {
-                let status = platform.request().send_async(request).await.is_ok();
+            let alive = probe(cluster, index).await;
+            ClusterStatus {
+                address: address.clone(),
+                status: alive,
+                leader: alive && leader,
+                ..Default::default()
+            }
+        });
 
-                (
-                    index,
-                    ClusterStatus {
-                        address,
-                        status,
-                        leader: status && Some(index as u64) == leader,
-                        ..Default::default()
-                    },
-                )
-            }));
-        } else {
-            statuses[index] = ClusterStatus {
-                address: node.as_str().to_string(),
-                status: true,
-                leader: Some(index as u64) == leader,
-                executed_index: cluster.executed.borrow().prefix(),
-                resync: cluster.resync.load(Ordering::Relaxed),
-            };
-        }
-    }
+    futures::future::join_all(probes).await
+}
 
-    for task in tasks {
-        if let Ok((index, status)) = task.await {
-            statuses[index] = status;
-        }
-    }
+async fn probe<P: ServerPlatform>(cluster: &Cluster<P>, node: usize) -> bool {
+    let request = cluster.platform.request();
+    let Ok(client) = request.client() else {
+        return false;
+    };
+    let builder = client
+        .get(format!("{}/api/v1/status", cluster.forward.base_url(node)))
+        .timeout(STATUS_TIMEOUT);
 
-    Ok(statuses)
+    request.send_async(builder).await.is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action::db_add::DbAdd;
-    use crate::raft::Log;
-    use crate::raft::RequestType;
-    use crate::resync::test_cluster::*;
-    use agdb_api::DbKind;
+    use crate::cluster::message::Body;
+    use crate::cluster::message::LogId;
+    use crate::cluster::message::Message;
+    use crate::cluster::message::Reply;
+    use crate::cluster::message::ReplyBody;
+    use crate::cluster::tests::local_cluster;
+    use crate::cluster::tests::user_add;
+    use crate::config::cluster_config;
+    use crate::server_state::ServerState;
+    use crate::server_state::test_state;
+    use agplatform::RequestOutput;
+    use agplatform::test_platform::TestPlatform;
+    use tower::ServiceExt;
 
-    async fn resync_dbs(node: &Node) {
-        resync(node, "admin", "db").await;
-    }
-
-    async fn resync(node: &Node, owner: &str, db: &str) {
-        let request = node.cluster.raft().request_from(
-            1,
-            RequestType::ResyncDbs(vec![(owner.to_string(), db.to_string())]),
-        );
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-        cluster(
-            ClusterId(),
-            State(node.cluster.clone()),
-            State(node.config.clone()),
-            headers,
-            Bytes::from(serde_json::to_vec(&request).unwrap()),
+    async fn post(
+        state: &ServerState<TestPlatform>,
+        token: &str,
+        body: Vec<u8>,
+    ) -> axum::response::Response {
+        let router = crate::app::router(
+            state.cluster.clone(),
+            state.config.clone(),
+            state.db_pool.clone(),
+            state.server_db.clone(),
+            state.shutdown_sender.clone(),
+            state.platform.clone(),
         )
-        .await
         .unwrap();
+        let request = axum::http::Request::post("/api/v1/cluster")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, CONTENT_TYPE)
+            .body(axum::body::Body::from(body))
+            .unwrap();
+
+        router.oneshot(request).await.unwrap()
     }
 
-    async fn failed_log(node: &Node, index: u64, db: &str) {
-        failed_action(
-            node,
-            index,
-            ClusterAction::DbAdd(DbAdd {
-                owner: "admin".to_string(),
-                db: db.to_string(),
-                db_type: DbKind::Mapped,
-            }),
-        )
-        .await;
+    async fn body(response: axum::response::Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
     }
 
-    async fn failed_action(node: &Node, index: u64, data: ClusterAction) {
-        let storage = &node.cluster.raft().storage;
-        let log = Log {
-            db_id: None,
-            index,
+    fn pre_vote() -> Vec<u8> {
+        crate::cluster::message::encode(&Message::<crate::action::ClusterAction, Resource> {
+            hash: 1,
+            from: 1,
+            to: 0,
             term: 1,
-            data,
-        };
-        let id = storage.cluster_log.append_log(&log).unwrap();
-        storage.cluster_log.set_log_failed(id).unwrap();
-        *storage.failed_indices.write().unwrap() = storage.cluster_log.failed_indices().unwrap();
-        storage.executed.send_modify(|e| e.complete(index));
+            body: Body::PreVote {
+                last: LogId { index: 0, term: 0 },
+            },
+        })
     }
 
-    async fn failed_indices(node: &Node) -> (Vec<u64>, Vec<u64>) {
-        let storage = &node.cluster.raft().storage;
-        let local = storage.failed_indices.read().unwrap().clone();
-        (local, storage.cluster_log.failed_indices().unwrap())
-    }
-
-    fn resyncing(node: &Node) -> bool {
-        !node.cluster.resync_in_progress.lock().unwrap().is_empty()
-    }
-
-    // WHY: of the leader in the term the follower knows already, so no term write is needed.
-    async fn from_leader(
-        node: &Node,
-        last: (u64, u64),
-        data: RequestType<ClusterAction>,
-    ) -> Request<ClusterAction> {
-        node.cluster.raft().request_in_term(1, last, data)
-    }
-
-    async fn post(node: &Node, request: &Request<ClusterAction>) -> Response {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-        let response = cluster(
-            ClusterId(),
-            State(node.cluster.clone()),
-            State(node.config.clone()),
+    async fn statuses(
+        state: &ServerState<TestPlatform>,
+        headers: HeaderMap,
+    ) -> Vec<(String, bool, bool)> {
+        let (_, Json(statuses)) = status(
+            State(state.config.clone()),
+            State(state.cluster.clone()),
             headers,
-            Bytes::from(serde_json::to_vec(request).unwrap()),
         )
         .await
         .unwrap();
-        serde_json::from_slice(&output(response).await.body).unwrap()
+
+        statuses
+            .into_iter()
+            .map(|s| (s.address, s.status, s.leader))
+            .collect()
     }
 
     mod cluster {
         use super::*;
 
-        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn cluster_heartbeat_while_an_append_is_held_should_be_answered() {
-            // GIVEN: a follower whose append of log 1 is held writing the cluster log
-            let follower = follower().await;
-            let gates = hold_cluster_log(&follower.platform, "/data");
-            let log = Log {
-                db_id: None,
-                index: 1,
-                term: 1,
-                data: ClusterAction::Noop,
-            };
-            let append = from_leader(&follower, (1, 1), RequestType::Append(vec![log])).await;
-            let heartbeat = from_leader(&follower, (0, 0), RequestType::Heartbeat).await;
-            let node = follower.clone();
-            let appending = tokio::spawn(async move { post(&node, &append).await });
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        #[tokio::test]
+        async fn cluster_message_should_be_answered_with_the_reply_of_the_node() {
+            // GIVEN
+            let state = test_state().await;
 
             // WHEN
-            let answer = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                post(&follower, &heartbeat),
-            )
-            .await;
+            let response = post(&state, &state.config.cluster_token, pre_vote()).await;
 
             // THEN
-            assert!(matches!(
-                answer.expect("the heartbeat should be answered").result,
-                ResponseType::OkReport(_)
-            ));
-            assert!(!appending.is_finished());
-
-            // AND: the append is answered once its write is released
-            drop(gates);
-            assert!(matches!(
-                appending.await.unwrap().result,
-                ResponseType::OkReport(_)
-            ));
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
+            let reply: Reply<Resource> =
+                crate::cluster::message::decode(&body(response).await).unwrap();
+            assert_eq!((reply.from, reply.body), (0, ReplyBody::ClusterMismatch));
         }
 
-        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn cluster_append_should_report_every_failure_up_to_its_executed_index() {
-            // GIVEN: a follower whose append is held writing the cluster log
-            let follower = follower().await;
-            let gates = hold_cluster_log(&follower.platform, "/data");
-            let log = Log {
-                db_id: None,
-                index: 1,
-                term: 1,
-                data: ClusterAction::Noop,
-            };
-            let append = from_leader(&follower, (1, 1), RequestType::Append(vec![log])).await;
-            let node = follower.clone();
-            let appending = tokio::spawn(async move { post(&node, &append).await });
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        #[tokio::test]
+        async fn cluster_body_of_the_message_size_should_be_accepted() {
+            // GIVEN
+            let state = test_state().await;
+            let size = cluster_config(&state.config).max_message_size() as usize;
+            let over = state.config.request_body_limit as usize + 1;
 
-            // WHEN: a log fails and completes before the append is answered
-            {
-                let raft = follower.cluster.raft();
-                raft.storage.failed_indices.write().unwrap().push(1);
-                raft.storage.executed.send_modify(|e| e.complete(1));
-            }
-            drop(gates);
-            let response = appending.await.unwrap();
+            // WHEN
+            let accepted = post(&state, &state.config.cluster_token, vec![0; size]).await;
+            let refused = post(&state, &state.config.cluster_token, vec![0; over]).await;
 
             // THEN
-            let ResponseType::OkReport(failed) = response.result else {
-                panic!("{:?}", response.result);
-            };
+            assert_eq!(accepted.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+
+        #[tokio::test]
+        async fn cluster_without_the_cluster_token_should_be_unauthorized() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let response = post(&state, "wrong", pre_vote()).await;
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        async fn cluster_of_a_stopped_node_should_be_unavailable() {
+            // GIVEN
+            let state = test_state().await;
+            state.cluster.shutdown().await;
+
+            // WHEN
+            let response = post(&state, &state.config.cluster_token, pre_vote()).await;
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+
+    mod status {
+        use super::*;
+
+        #[tokio::test]
+        async fn status_of_a_single_node_should_be_the_leader_with_its_applied_index() {
+            // GIVEN
+            let state = test_state().await;
+            let (index, _) = state.cluster.exec(user_add("alice")).await.unwrap();
+            assert!(state.cluster.applied(index, Duration::from_secs(10)).await);
+
+            // WHEN
+            let (_, Json(statuses)) = status(
+                State(state.config.clone()),
+                State(state.cluster.clone()),
+                HeaderMap::new(),
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            assert_eq!(statuses.len(), 1);
+            assert!(statuses[0].status && statuses[0].leader && !statuses[0].resync);
+            assert_eq!(statuses[0].executed_index, index);
+        }
+
+        #[tokio::test]
+        async fn status_of_the_leader_should_report_every_node() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let (index, _) = nodes[0].cluster.exec(user_add("alice")).await.unwrap();
             assert!(
-                response.executed_index < 1 || failed.contains(&1),
-                "executed {} failed {failed:?}",
-                response.executed_index
+                nodes[0]
+                    .cluster
+                    .applied(index, Duration::from_secs(10))
+                    .await
             );
-        }
-
-        #[tokio::test]
-        async fn cluster_resync_dbs_during_a_resync_of_the_db_should_not_download_it_again() {
-            // GIVEN: a follower resyncing admin/db, its download waiting
-            let follower = follower().await;
-            add_db(&follower, 1).await;
-            let leader = leader(2).await;
-            let download = follower
-                .platform
-                .request
-                .set_pending(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
-            resync_dbs(&follower).await;
-            until(async || follower.platform.request.calls().len() == 1).await;
-
-            // WHEN: the leader asks for it again meanwhile
-            resync_dbs(&follower).await;
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            download.release();
-            until(async || !resyncing(&follower)).await;
-
-            // THEN: it was downloaded once
-            assert_eq!(follower.platform.request.calls().len(), 1);
-            assert_eq!(node_count(&follower).await, 2);
-
-            // AND: once done, a new request resyncs it again
-            resync_dbs(&follower).await;
-            until(async || follower.platform.request.calls().len() == 2).await;
-            until(async || !resyncing(&follower)).await;
-        }
-
-        #[tokio::test]
-        async fn cluster_resync_dbs_should_drain_the_failed_indices_of_the_db_at_once() {
-            // GIVEN: failed logs of admin/db and admin/other, the download waiting
-            let follower = follower().await;
-            add_db(&follower, 1).await;
-            failed_log(&follower, 1, "db").await;
-            failed_log(&follower, 2, "other").await;
-            let leader = leader(2).await;
-            let download = follower
-                .platform
-                .request
-                .set_pending(DB_SNAPSHOT, db_snapshot(&leader, admitted(&follower)).await);
 
             // WHEN
-            resync_dbs(&follower).await;
-
-            // THEN: the next report omits admin/db before its resync is done
-            assert_eq!(failed_indices(&follower).await.0, [2]);
-
-            // AND: its persisted failure is cleared once the resync succeeds
-            until(async || follower.platform.request.calls().len() == 1).await;
-            download.release();
-            until(async || !resyncing(&follower)).await;
-            assert_eq!(failed_indices(&follower).await, (vec![2], vec![2]));
-        }
-
-        #[tokio::test]
-        async fn cluster_resync_dbs_server_db_should_drain_and_clear_its_failed_indices() {
-            // GIVEN: failed logs of the server_db and of admin/db
-            let follower = follower().await;
-            add_db(&follower, 1).await;
-            failed_action(
-                &follower,
-                1,
-                ClusterAction::RemoveAllTokens(RemoveAllTokens {}),
+            let (_, Json(statuses)) = status(
+                State(nodes[0].config.clone()),
+                State(nodes[0].cluster.clone()),
+                HeaderMap::new(),
             )
-            .await;
-            failed_log(&follower, 2, "db").await;
-            let leader = leader(0).await;
-            follower.platform.request.set_response(
-                SERVER_DB_SNAPSHOT,
-                server_db_snapshot(&leader, admitted(&follower)).await,
-            );
-
-            // WHEN
-            resync(&follower, RESYNC_SERVER_DB_OWNER, RESYNC_SERVER_DB_NAME).await;
+            .await
+            .unwrap();
 
             // THEN
-            assert_eq!(failed_indices(&follower).await.0, [2]);
-            until(async || follower.platform.request.calls().len() == 1).await;
-            until(async || !resyncing(&follower)).await;
-            assert_eq!(failed_indices(&follower).await, (vec![2], vec![2]));
+            let leaders: Vec<bool> = statuses.iter().map(|s| s.leader).collect();
+            assert_eq!(leaders, [true, false, false]);
+            assert!(statuses.iter().all(|s| s.status && !s.resync));
+            assert_eq!(statuses[0].executed_index, index);
         }
 
         #[tokio::test]
-        async fn cluster_resync_dbs_failing_resync_should_report_the_failed_indices_again() {
-            // GIVEN: a failed log of admin/db whose download fails
-            let follower = follower().await;
-            add_db(&follower, 1).await;
-            failed_log(&follower, 1, "db").await;
-            follower
-                .platform
-                .request
-                .set_response(DB_SNAPSHOT, agplatform::RequestOutput::status(503));
+        async fn status_of_a_follower_without_a_client_should_report_the_other_nodes_down() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            nodes[1].platform.request.set_client_failure(true);
+            let mut forwarded = HeaderMap::new();
+            forwarded.insert("forwarded-by", 0.into());
 
             // WHEN
-            resync_dbs(&follower).await;
-            until(async || follower.platform.request.calls().len() == 1).await;
-            until(async || !resyncing(&follower)).await;
+            let statuses = statuses(&nodes[1], forwarded).await;
 
-            // THEN: the leader is asked to retry by the next report
-            assert_eq!(failed_indices(&follower).await, (vec![1], vec![1]));
-            assert_eq!(node_count(&follower).await, 1);
+            // THEN
+            let alive: Vec<bool> = statuses.iter().map(|s| s.1).collect();
+            assert_eq!(alive, [false, true, false]);
+        }
+
+        #[tokio::test]
+        async fn status_of_a_follower_should_be_the_status_of_the_leader() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let leader_view = vec![ClusterStatus {
+                address: "leader view".to_string(),
+                ..Default::default()
+            }];
+            nodes[1].platform.request.set_response(
+                "GET http://node0:3000/api/v1/cluster/status",
+                RequestOutput {
+                    success: true,
+                    status: 200,
+                    body: serde_json::to_vec(&leader_view).unwrap(),
+                    ..Default::default()
+                },
+            );
+
+            // WHEN
+            let statuses = statuses(&nodes[1], HeaderMap::new()).await;
+
+            // THEN
+            assert_eq!(statuses, [("leader view".to_string(), false, false)]);
+        }
+
+        #[tokio::test]
+        async fn status_of_a_follower_without_the_leader_should_probe_the_nodes() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            nodes[1].platform.request.set_response(
+                "GET http://node2:3000/api/v1/status",
+                RequestOutput {
+                    success: true,
+                    status: 200,
+                    ..Default::default()
+                },
+            );
+            let mut forwarded = HeaderMap::new();
+            forwarded.insert("forwarded-by", 0.into());
+
+            // WHEN
+            let unreachable = statuses(&nodes[1], HeaderMap::new()).await;
+            let probed = statuses(&nodes[1], forwarded).await;
+
+            // THEN
+            let expected = [
+                ("http://node0:3000".to_string(), false, false),
+                ("http://node1:3000".to_string(), true, false),
+                ("http://node2:3000".to_string(), true, false),
+            ];
+            assert_eq!(unreachable, expected);
+            assert_eq!(probed, expected);
         }
     }
 }

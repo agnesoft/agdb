@@ -11,6 +11,10 @@ pub const DEFAULT_CLUSTER_MAX_LOG_ENTRIES: u64 = 1000;
 pub const DEFAULT_CLUSTER_MAX_CHUNK_SIZE: u64 = 65_536;
 pub const DEFAULT_CLUSTER_MAX_APPEND_SIZE: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_CLUSTER_MAX_PARALLEL_LOGS: u64 = 64;
+pub const DEFAULT_CLUSTER_RPC_TIMEOUT_MS: u64 = 2000;
+pub const DEFAULT_CLUSTER_HOLD_TIMEOUT_MS: u64 = 300_000;
+pub const DEFAULT_CLUSTER_MAX_LOG_BYTES: u64 = 1024 * 1024 * 1024;
+pub const DEFAULT_CLUSTER_MAX_PENDING_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct ConfigImpl {
@@ -36,6 +40,10 @@ pub struct ConfigImpl {
     pub cluster_max_chunk_size: u64,
     pub cluster_max_append_size: u64,
     pub cluster_max_parallel_logs: u64,
+    pub cluster_rpc_timeout_ms: u64,
+    pub cluster_hold_timeout_ms: u64,
+    pub cluster_max_log_bytes: u64,
+    pub cluster_max_pending_bytes: u64,
     pub cluster_node_id: usize,
     pub start_time: u64,
     pub token_expiry_seconds: u64,
@@ -100,6 +108,22 @@ pub fn config_to_str(config: &ConfigImpl) -> String {
     buffer.push_str(&format!(
         "cluster_max_parallel_logs: {}\n",
         config.cluster_max_parallel_logs
+    ));
+    buffer.push_str(&format!(
+        "cluster_rpc_timeout_ms: {}\n",
+        config.cluster_rpc_timeout_ms
+    ));
+    buffer.push_str(&format!(
+        "cluster_hold_timeout_ms: {}\n",
+        config.cluster_hold_timeout_ms
+    ));
+    buffer.push_str(&format!(
+        "cluster_max_log_bytes: {}\n",
+        config.cluster_max_log_bytes
+    ));
+    buffer.push_str(&format!(
+        "cluster_max_pending_bytes: {}\n",
+        config.cluster_max_pending_bytes
     ));
     buffer.push_str(&format!(
         "token_expiry_seconds: {}\n",

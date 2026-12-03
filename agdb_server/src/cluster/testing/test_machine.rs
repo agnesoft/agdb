@@ -2,13 +2,14 @@
 //!
 //! The state is four resources: the entry `data` appends `(index, data)` to the resource `data % 4`
 //! and stamps it with the index. Gates hold the applies or the installs to simulate a slow machine,
-//! applying a chosen index faults or panics once, and installs can be made to fail. Snapshots are files on
-//! the file system of a test platform.
+//! applying a chosen index faults or panics once, or faults until it is abandoned, or fails, both
+//! of which stamp its resource without the entry, and installs can be made to fail. Snapshots are files on the file
+//! system of a test platform.
 
-use crate::state_machine::Access;
-use crate::state_machine::MachineError;
-use crate::state_machine::Outcome;
-use crate::state_machine::StateMachine;
+use crate::cluster::state_machine::Access;
+use crate::cluster::state_machine::MachineError;
+use crate::cluster::state_machine::Outcome;
+use crate::cluster::state_machine::StateMachine;
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::test_platform::TestPlatform;
@@ -48,6 +49,8 @@ pub(crate) struct TestMachine {
     platform: Arc<TestPlatform>,
     resources: Mutex<BTreeMap<u64, Resource>>,
     faults: Mutex<BTreeSet<u64>>,
+    stuck: Mutex<BTreeSet<u64>>,
+    failures: Mutex<BTreeSet<u64>>,
     panics: Mutex<BTreeSet<u64>>,
     fail_install: Mutex<bool>,
     pub(crate) applies: Gate,
@@ -89,6 +92,8 @@ impl TestMachine {
             platform,
             resources: Mutex::default(),
             faults: Mutex::default(),
+            stuck: Mutex::default(),
+            failures: Mutex::default(),
             panics: Mutex::default(),
             fail_install: Mutex::default(),
             applies: Gate::default(),
@@ -98,6 +103,14 @@ impl TestMachine {
 
     pub(crate) fn fault_at(&self, index: u64) {
         self.faults.lock().unwrap().insert(index);
+    }
+
+    pub(crate) fn stick_at(&self, index: u64) {
+        self.stuck.lock().unwrap().insert(index);
+    }
+
+    pub(crate) fn fail_at(&self, index: u64) {
+        self.failures.lock().unwrap().insert(index);
     }
 
     pub(crate) fn panic_at(&self, index: u64) {
@@ -145,7 +158,8 @@ impl StateMachine<u64> for TestMachine {
         self.applies.pass();
         let resource = data % RESOURCES;
 
-        if self.faults.lock().unwrap().remove(&index) {
+        if self.faults.lock().unwrap().remove(&index) || self.stuck.lock().unwrap().contains(&index)
+        {
             return Outcome::Fault(vec![resource]);
         }
 
@@ -160,8 +174,30 @@ impl StateMachine<u64> for TestMachine {
         }
 
         *stamp = index;
+
+        if self.failures.lock().unwrap().contains(&index) {
+            return Outcome::Failed(entries.len());
+        }
+
         entries.push((index, *data));
         Outcome::Done(entries.len())
+    }
+
+    fn abandon(&self, index: u64, data: &u64) -> Outcome<u64, usize> {
+        self.stuck.lock().unwrap().remove(&index);
+        let mut resources = self.resources.lock().unwrap();
+        let (stamp, entries) = resources.entry(data % RESOURCES).or_default();
+        *stamp = (*stamp).max(index);
+        Outcome::Done(entries.len())
+    }
+
+    fn stamp(&self, resource: &u64) -> Result<u64, MachineError> {
+        Ok(self
+            .resources
+            .lock()
+            .unwrap()
+            .get(resource)
+            .map_or(0, |r| r.0))
     }
 
     fn snapshot(&self, path: &Path) -> Result<(), MachineError> {

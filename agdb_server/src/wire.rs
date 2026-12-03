@@ -12,12 +12,6 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use serde::de::DeserializeOwned;
 
-// Cluster traffic uses agdb's binary serialization instead of JSON, which has
-// no byte type and sent binary payloads as arrays of numbers (~3.5x larger).
-// The version is part of the content type so a future format change is
-// negotiated the same way as binary vs JSON.
-pub(crate) const CONTENT_TYPE: &str = "application/vnd.agdb.cluster.v1";
-
 pub(crate) fn encode<T: AgdbSerialize>(value: &T) -> Vec<u8> {
     value.serialize()
 }

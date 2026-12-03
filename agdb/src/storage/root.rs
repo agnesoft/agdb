@@ -34,7 +34,8 @@ const HEADER: usize = 40;
 const GRAPH_AT: usize = HEADER + ALLOCATOR_SIZE;
 const KEYS_AT: usize = GRAPH_AT + GRAPH_SIZE;
 const INDEXES_AT: usize = KEYS_AT + KEYS_SIZE;
-const META_SIZE: usize = INDEXES_AT + INDEXES_SIZE - HEADER;
+const STAMP_AT: usize = INDEXES_AT + INDEXES_SIZE;
+const META_SIZE: usize = STAMP_AT + 8 - HEADER;
 const ROOT_SIZE: usize = HEADER + META_SIZE;
 const _: () = assert!(ROOT_SIZE as u64 <= ROOT_BYTES);
 
@@ -158,6 +159,7 @@ pub(crate) struct Meta {
     pub(crate) graph: GraphHeader,
     pub(crate) keys: Keys,
     pub(crate) indexes: Indexes,
+    pub(crate) stamp: u64,
 }
 
 impl Default for Meta {
@@ -174,6 +176,7 @@ impl Meta {
             graph: GraphHeader::new(layout),
             keys: Keys::new(layout.page_shift),
             indexes: Indexes::default(),
+            stamp: 0,
         }
     }
 
@@ -187,6 +190,7 @@ impl Meta {
         self.alloc.clone_from(&meta.alloc);
         self.graph.clone_from(&meta.graph);
         self.keys.share(&meta.keys);
+        self.stamp = meta.stamp;
 
         if self.indexes != meta.indexes {
             self.indexes.clone_from(&meta.indexes);
@@ -198,6 +202,7 @@ impl Meta {
         self.alloc.clone_from(&meta.alloc);
         self.graph.clone_from(&meta.graph);
         self.keys.copy_detached(&meta.keys);
+        self.stamp = meta.stamp;
 
         if self.indexes != meta.indexes {
             self.indexes.clone_from(&meta.indexes);
@@ -211,6 +216,7 @@ impl Meta {
             graph: self.graph.clone(),
             keys: self.keys.detached(),
             indexes: self.indexes.clone(),
+            stamp: self.stamp,
         }
     }
 
@@ -247,8 +253,9 @@ impl Meta {
             layout,
             alloc,
             graph: GraphHeader::decode(&bytes[GRAPH_AT..KEYS_AT], layout),
-            indexes: Indexes::load(view, &keys, &bytes[INDEXES_AT..ROOT_SIZE])?,
+            indexes: Indexes::load(view, &keys, &bytes[INDEXES_AT..STAMP_AT])?,
             keys,
+            stamp: u64_at(&bytes[STAMP_AT..ROOT_SIZE], 0),
         })
     }
 
@@ -262,7 +269,8 @@ impl Meta {
         bytes[HEADER..GRAPH_AT].copy_from_slice(&self.alloc.encode());
         bytes[GRAPH_AT..KEYS_AT].copy_from_slice(&self.graph.encode());
         bytes[KEYS_AT..INDEXES_AT].copy_from_slice(&self.keys.encode());
-        bytes[INDEXES_AT..].copy_from_slice(&self.indexes.encode());
+        bytes[INDEXES_AT..STAMP_AT].copy_from_slice(&self.indexes.encode());
+        bytes[STAMP_AT..].copy_from_slice(&self.stamp.to_le_bytes());
         bytes
     }
 }
@@ -1184,6 +1192,23 @@ mod tests {
                 );
                 drop(root);
                 assert!(assert_either(&open(&platform), [&state, &after]));
+            }
+
+            #[test]
+            fn commit_stamp_only_should_store_the_stamp() {
+                // GIVEN
+                let platform = platform();
+                let mut root = open(&platform);
+                let transaction = root.begin().unwrap();
+                transaction.meta.stamp = 42;
+
+                // WHEN
+                transaction.commit().unwrap();
+
+                // THEN
+                assert_eq!(root.read().unwrap().1.stamp, 42);
+                drop(root);
+                assert_eq!(open(&platform).read().unwrap().1.stamp, 42);
             }
 
             #[test]

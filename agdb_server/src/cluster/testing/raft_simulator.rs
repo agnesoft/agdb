@@ -1,11 +1,13 @@
 //! A deterministic simulator of a whole cluster of raft instances, for tests.
 //!
 //! It runs the pure raft of every node with a model of the rest of a node, a FIFO disk writer, a
-//! staging area and an applier over a stamped state machine, on a virtual clock and network driven
+//! staging area, an applier over a stamped state machine and the reconciliation of the outcomes
+//! the leader sends with its appends, on a virtual clock and network driven
 //! by one seeded random generator: a run is reproducible from its profile and seed. A profile sets
 //! the load and the faults: delayed, dropped and duplicated messages, partitions and blackholes,
 //! crashes of the followers and of the leader, slow and failing disks, stalls, a short log that
-//! forces snapshots and local apply faults that force resource resyncs.
+//! forces snapshots, local apply faults that force resource resyncs and entries faulting on every
+//! node that the leader gives up on.
 //!
 //! After every event it checks the safety invariants: one leader per term, log matching, leader
 //! completeness, committed entries never change, state machine safety, the commit never goes back,
@@ -14,32 +16,35 @@
 //! leader, every follower caught up and applied, no fault left, identical state machines and no
 //! proposal waiting.
 
-use crate::Body;
-use crate::Chunk;
-use crate::Config;
-use crate::ControlKind;
-use crate::Effect;
-use crate::Entry;
-use crate::Input;
-use crate::LogId;
-use crate::LogOp;
-use crate::LogStore;
-use crate::Message;
-use crate::Outbound;
-use crate::Payload;
-use crate::Raft;
-use crate::Reply;
-use crate::Role;
-use crate::SizedId;
-use crate::StagedResource;
-use crate::StagedSnapshot;
-use crate::StreamError;
-use crate::Target;
-use crate::applier::Applier;
-use crate::applier::Task;
-use crate::state_machine::Access;
-use crate::testing::TestLog;
-use crate::writer::Recovered;
+use crate::cluster::applier::Applier;
+use crate::cluster::applier::Task;
+use crate::cluster::config::Config;
+use crate::cluster::log_store::LogOp;
+use crate::cluster::log_store::LogStore;
+use crate::cluster::message::Body;
+use crate::cluster::message::Chunk;
+use crate::cluster::message::Entry;
+use crate::cluster::message::LogId;
+use crate::cluster::message::Message;
+use crate::cluster::message::Outcomes;
+use crate::cluster::message::Payload;
+use crate::cluster::message::Reply;
+use crate::cluster::message::SizedId;
+use crate::cluster::raft::ControlKind;
+use crate::cluster::raft::Effect;
+use crate::cluster::raft::Input;
+use crate::cluster::raft::Outbound;
+use crate::cluster::raft::Raft;
+use crate::cluster::raft::Role;
+use crate::cluster::raft::StagedResource;
+use crate::cluster::raft::StagedSnapshot;
+use crate::cluster::raft::StreamError;
+use crate::cluster::raft::Target;
+use crate::cluster::reconciler::Kind;
+use crate::cluster::reconciler::Reconciler;
+use crate::cluster::state_machine::Access;
+use crate::cluster::testing::TestLog;
+use crate::cluster::writer::Recovered;
 use agdb::AgdbSerialize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -107,6 +112,7 @@ pub(crate) struct Profile {
     pub(crate) max_log_entries: u64,
     pub(crate) stall_every: Option<(u64, u64)>,
     pub(crate) faults: f64,
+    pub(crate) poison: f64,
     pub(crate) stage: (u64, u64),
     pub(crate) install: Option<(u64, u64)>,
     pub(crate) apply: (u64, u64),
@@ -135,6 +141,7 @@ impl Profile {
         max_log_entries: 1000,
         stall_every: None,
         faults: 0.0,
+        poison: 0.0,
         stage: (5, 30),
         install: None,
         apply: (0, 3),
@@ -235,6 +242,19 @@ impl Profile {
     pub(crate) const EXEC_FAULTS: Self = Self {
         name: "exec_faults",
         faults: 0.01,
+        ..Self::QUIET
+    };
+
+    pub(crate) const LONE_FAULTS: Self = Self {
+        name: "lone_faults",
+        nodes: 1,
+        faults: 0.5,
+        ..Self::QUIET
+    };
+
+    pub(crate) const SHARED_FAULTS: Self = Self {
+        name: "shared_faults",
+        poison: 0.003,
         ..Self::QUIET
     };
 
@@ -392,7 +412,7 @@ enum DiskItem {
     Job {
         job: u64,
         epoch: u64,
-        ops: Vec<LogOp<u64>>,
+        ops: Vec<LogOp<u64, u64>>,
     },
     Install {
         snapshot: u64,
@@ -401,6 +421,7 @@ enum DiskItem {
     InstallResource {
         transfer: u64,
         resource: u64,
+        admitted: u64,
     },
 }
 
@@ -422,8 +443,8 @@ impl SimulatedMachine {
 
 struct SimulatedNode {
     raft: Option<Raft<u64, u64>>,
-    log: TestLog<u64>,
-    accepted: BTreeMap<u64, Entry<u64>>,
+    log: TestLog<u64, u64>,
+    accepted: BTreeMap<u64, Entry<u64, u64>>,
     accepted_first: LogId,
     disk: VecDeque<DiskItem>,
     disk_busy: bool,
@@ -431,6 +452,8 @@ struct SimulatedNode {
     stage_busy: bool,
     machine: SimulatedMachine,
     applier: Applier<u64, u64>,
+    taken: BTreeSet<u64>,
+    reconciler: Reconciler<u64>,
     tasks: BTreeMap<u64, Task<u64, u64>>,
     next_task: u64,
     commit: u64,
@@ -456,6 +479,7 @@ pub(crate) struct Metrics {
     pub(crate) applied: u64,
     pub(crate) refused: u64,
     pub(crate) abandoned: u64,
+    pub(crate) given_up: u64,
     pub(crate) events: u64,
     pub(crate) faults: u64,
     pub(crate) stages: u64,
@@ -486,6 +510,8 @@ pub(crate) struct RaftSimulator {
     // WHY: leader completeness binds only the leaders of terms after the commit was known.
     commit_terms: BTreeMap<u64, u64>,
     applied: BTreeMap<u64, u64>,
+    // WHY: a poisoned entry faults on every node, no node has a copy to resync.
+    poisoned: BTreeMap<u64, bool>,
     proposals: BTreeMap<u64, Proposal>,
     next_data: u64,
     snapshots: BTreeMap<u64, (u64, SimulatedMachine)>,
@@ -513,6 +539,7 @@ impl RaftSimulator {
             committed: BTreeMap::new(),
             commit_terms: BTreeMap::new(),
             applied: BTreeMap::new(),
+            poisoned: BTreeMap::new(),
             proposals: BTreeMap::new(),
             next_data: 0,
             snapshots: BTreeMap::new(),
@@ -537,6 +564,8 @@ impl RaftSimulator {
                 stage_busy: false,
                 machine: SimulatedMachine::default(),
                 applier: Applier::new(0),
+                taken: BTreeSet::new(),
+                reconciler: Reconciler::new(0, 1),
                 tasks: BTreeMap::new(),
                 next_task: 0,
                 commit: 0,
@@ -643,6 +672,8 @@ impl RaftSimulator {
         node.stage.clear();
         node.stage_busy = false;
         node.applier = Applier::new(state.first.index);
+        node.taken.clear();
+        node.reconciler = Reconciler::new(state.first.index, config.max_log_entries as usize);
         node.tasks.clear();
         node.commit = 0;
         node.pending.clear();
@@ -801,7 +832,9 @@ impl RaftSimulator {
                 );
                 self.transmit(index, peer, request);
             }
-            Effect::Reply { id, reply } => {
+            Effect::Reply { id, mut reply } => {
+                reply.reconciled = self.nodes[index as usize].reconciler.reconciled();
+
                 if let Some(request) = self.requests.get_mut(&id) {
                     request.reply = Some(Ok(reply));
                     let (to, from) = (request.from, request.to);
@@ -868,10 +901,10 @@ impl RaftSimulator {
                     },
                 );
             }
-            Effect::StageSnapshot => {
+            Effect::StageSnapshot { upto } => {
                 self.metrics.stages += 1;
                 let node = &mut self.nodes[index as usize];
-                let at = node.applier.watermark();
+                let at = node.applier.watermark().min(upto);
                 node.stage.push_back(StageItem::Snapshot { at });
                 self.kick_stage(index);
             }
@@ -901,12 +934,20 @@ impl RaftSimulator {
                 node.disk.push_back(DiskItem::InstallResource {
                     transfer: meta.id,
                     resource: meta.resource,
+                    admitted: meta.admitted,
                 });
                 self.kick_disk(index);
             }
             Effect::RemoveStaged { id } => self.remove_file(index, id),
-            Effect::RetryFaults => {
-                let tasks = self.nodes[index as usize].applier.retry();
+            Effect::AbandonFaults {
+                index: at,
+                resources,
+                snapshot,
+            } => {
+                self.nodes[index as usize].taken.insert(at);
+                let tasks = self.nodes[index as usize]
+                    .applier
+                    .abandon(&resources, snapshot);
                 self.run_tasks(index, tasks);
                 self.admit(index);
             }
@@ -937,12 +978,14 @@ impl RaftSimulator {
                     ));
                 }
 
-                let entries: Vec<Entry<u64>> = node
+                let entries: Vec<Entry<u64, u64>> = node
                     .accepted
                     .range(from..(to + 1).max(from))
                     .take(64)
                     .map(|(_, e)| e.clone())
                     .collect();
+                let node = &mut self.nodes[index as usize];
+                let outcomes = node.reconciler.report(peer, node.applier.watermark());
                 self.metrics.appends += 1;
                 (
                     term,
@@ -950,6 +993,7 @@ impl RaftSimulator {
                         prev,
                         entries,
                         commit,
+                        outcomes,
                     },
                 )
             }
@@ -1176,6 +1220,8 @@ impl RaftSimulator {
                 node.accepted_first = last;
                 node.machine = machine;
                 let dropped_stages = node.applier.reset(last.index);
+                node.reconciler.reset(last.index);
+                node.taken = node.taken.split_off(&(last.index + 1));
                 let resumed = node.applier.resume();
                 let resolved = node.pending.split_off(&(last.index + 1));
                 let dropped = std::mem::replace(&mut node.pending, resolved);
@@ -1202,7 +1248,11 @@ impl RaftSimulator {
                 self.step(index, Input::Installed { last: Some(last) });
                 self.admit(index);
             }
-            DiskItem::InstallResource { transfer, resource } => {
+            DiskItem::InstallResource {
+                transfer,
+                resource,
+                admitted,
+            } => {
                 let (stamp, entries) = self.staged_resources[&transfer].clone();
                 self.remove_file(index, transfer);
                 let node = &mut self.nodes[index as usize];
@@ -1210,9 +1260,12 @@ impl RaftSimulator {
                 node.machine
                     .resources
                     .retain(|_, (_, entries)| !entries.is_empty());
-                let tasks = node.applier.installed(&resource, stamp);
-                self.log(format!("n{index} installed r{resource} at {stamp}"));
-                self.step(index, Input::ResourceInstalled { resource, ok: true });
+                let tasks = node.applier.installed(&resource, admitted, stamp);
+                let ok = !node.applier.is_faulted(&resource);
+                self.log(format!(
+                    "n{index} installed r{resource} at {stamp} admitted {admitted} (resolved {ok})"
+                ));
+                self.step(index, Input::ResourceInstalled { resource, ok });
                 self.run_tasks(index, tasks);
                 self.admit(index);
             }
@@ -1300,10 +1353,17 @@ impl RaftSimulator {
         let mut tasks = vec![];
 
         for entry in entries {
-            let payload = match entry.payload {
+            let base = match &entry.payload {
                 Payload::Noop => u64::MAX,
-                Payload::Data(d) => d,
+                Payload::Data(d) => *d,
             };
+            let payload = entry.abandons.iter().fold(base, |key, a| {
+                a.resources.iter().fold(
+                    key.wrapping_mul(31)
+                        .wrapping_add(a.index << 2 | a.origin << 1 | u64::from(a.snapshot)),
+                    |key, r| key.wrapping_mul(31).wrapping_add(*r),
+                )
+            });
 
             match self.committed.get(&entry.index) {
                 Some(&(term, data)) if (term, data) != (entry.term, payload) => self.fail(format!(
@@ -1319,6 +1379,7 @@ impl RaftSimulator {
 
             let known = self.commit_terms.entry(entry.index).or_insert(term);
             *known = (*known).min(term);
+            let size = entry.serialized_size();
             let admitted = match entry.payload {
                 Payload::Noop => None,
                 Payload::Data(d) => Some((
@@ -1329,14 +1390,40 @@ impl RaftSimulator {
                     d,
                 )),
             };
-            tasks.extend(self.nodes[index as usize].applier.admit(
-                entry.index,
-                entry.serialized_size(),
-                admitted,
-            ));
+            let applier = &mut self.nodes[index as usize].applier;
+            tasks.extend(applier.admit(entry.index, size, admitted));
+
+            // WHY: like the node, the leader that gave up is the authority over the others and
+            // over itself after a restart, a resource stamped past the abandon is in sync.
+            let taken = self.nodes[index as usize].taken.remove(&entry.index);
+
+            for a in entry.abandons.iter().filter(|_| !taken) {
+                let node = &mut self.nodes[index as usize];
+                let resources: Vec<u64> = a
+                    .resources
+                    .iter()
+                    .copied()
+                    .filter(|r| node.machine.stamp(*r) <= entry.index)
+                    .collect();
+
+                if a.snapshot {
+                    node.applier.diverge(vec![]);
+                }
+
+                if !resources.is_empty() {
+                    node.applier.diverge(resources);
+                }
+
+                self.log(format!(
+                    "n{index} takes the abandon of {:?} at {} (snapshot {}) from n{}",
+                    a.resources, a.index, a.snapshot, a.origin
+                ));
+            }
         }
 
         self.run_tasks(index, tasks);
+
+        self.report_faults(index);
         self.report_applied(index);
         let held = self.nodes[index as usize].applier.held();
 
@@ -1349,7 +1436,7 @@ impl RaftSimulator {
         for task in tasks {
             let range = match (&task, self.profile.slow_apply) {
                 (Task::Apply { .. }, Some((slow, range))) if slow == index => range,
-                (Task::Apply { .. }, _) => self.profile.apply,
+                (Task::Apply { .. } | Task::Abandon { .. }, _) => self.profile.apply,
                 (Task::Stage { .. }, _) => self.profile.stage,
             };
             let node = &mut self.nodes[index as usize];
@@ -1375,17 +1462,32 @@ impl RaftSimulator {
             Task::Apply { index: at, data } => {
                 let tasks = match self.apply_entry(index, at, data) {
                     Some(resource) => {
-                        let applier = &mut self.nodes[index as usize].applier;
-                        applier.fault(at, data, vec![resource]);
-
-                        for fault in applier.take_faults() {
-                            self.step(index, Input::Faulted { fault });
-                        }
-
+                        self.nodes[index as usize]
+                            .applier
+                            .fault(at, data, vec![resource]);
+                        self.report_faults(index);
                         vec![]
                     }
                     None => self.nodes[index as usize].applier.complete(at),
                 };
+                self.run_tasks(index, tasks);
+                self.report_applied(index);
+                self.admit(index);
+            }
+            Task::Abandon { index: at, data } => {
+                self.metrics.given_up += 1;
+                self.log(format!("n{index} gives up at {at}"));
+                let node = &mut self.nodes[index as usize];
+                let state = node.machine.resources.entry(data % RESOURCES).or_default();
+                state.0 = state.0.max(at);
+                node.reconciler
+                    .record(at, Kind::Failed, vec![data % RESOURCES]);
+
+                if let Some(id) = node.pending.remove(&at) {
+                    self.proposals.remove(&id);
+                }
+
+                let tasks = self.nodes[index as usize].applier.complete(at);
                 self.run_tasks(index, tasks);
                 self.report_applied(index);
                 self.admit(index);
@@ -1424,6 +1526,27 @@ impl RaftSimulator {
         }
     }
 
+    fn report_faults(&mut self, index: u64) {
+        for fault in self.nodes[index as usize].applier.take_faults() {
+            self.step(index, Input::Faulted { fault });
+        }
+    }
+
+    // WHY: like the node, the outcomes of the leader's applied entries resync the resources of
+    // the entries that ended otherwise here.
+    fn reconcile(&mut self, index: u64, outcomes: &Outcomes) {
+        let node = &mut self.nodes[index as usize];
+        let applied = node.applier.watermark();
+        let diverged = node.reconciler.reconcile(outcomes, applied);
+
+        for (at, writes) in diverged {
+            self.log(format!("n{index} diverged at {at} on {writes:?}"));
+            self.nodes[index as usize].applier.diverge(writes);
+        }
+
+        self.report_faults(index);
+    }
+
     fn report_applied(&mut self, index: u64) {
         let applied = self.nodes[index as usize].applier.watermark();
         self.step(index, Input::Applied { index: applied });
@@ -1434,6 +1557,8 @@ impl RaftSimulator {
         let node = &mut self.nodes[index as usize];
 
         if node.machine.stamp(resource) >= at {
+            node.reconciler.record(at, Kind::Unknown, vec![resource]);
+
             if let Some(id) = node.pending.remove(&at) {
                 self.proposals.remove(&id);
             }
@@ -1441,14 +1566,22 @@ impl RaftSimulator {
             return None;
         }
 
-        // WHY: a resource corrupt on every node has no copy to resync from.
-        let healthy_elsewhere = (0..self.profile.nodes)
-            .any(|i| i != index && !self.nodes[i as usize].applier.is_faulted(&resource));
+        // WHY: a random fault leaves another node a copy to resync from, a poisoned entry is the
+        // fault on every node.
+        let recoverable = self.profile.nodes == 1
+            || (0..self.profile.nodes)
+                .any(|i| i != index && !self.nodes[i as usize].applier.is_faulted(&resource));
 
-        if healthy_elsewhere
-            && self.profile.faults > 0.0
-            && self.now < self.chaos_until
-            && self.rng.chance(self.profile.faults)
+        let poisoned = self.profile.poison > 0.0
+            && *self.poisoned.entry(at).or_insert_with(|| {
+                self.now < self.chaos_until && self.rng.chance(self.profile.poison)
+            });
+
+        if poisoned
+            || recoverable
+                && self.profile.faults > 0.0
+                && self.now < self.chaos_until
+                && self.rng.chance(self.profile.faults)
         {
             self.metrics.faults += 1;
             self.log(format!("n{index} fault r{resource} at {at}"));
@@ -1459,6 +1592,7 @@ impl RaftSimulator {
         let state = node.machine.resources.entry(resource).or_default();
         state.0 = at;
         state.1.push((at, data));
+        node.reconciler.record(at, Kind::Done, vec![resource]);
 
         match self.applied.get(&at) {
             Some(&other) if other != data => self.fail(format!(
@@ -1501,7 +1635,7 @@ impl RaftSimulator {
     }
 
     fn check_logs(&self) {
-        let logs: Vec<BTreeMap<u64, Entry<u64>>> = self
+        let logs: Vec<BTreeMap<u64, Entry<u64, u64>>> = self
             .nodes
             .iter()
             .map(|n| {
@@ -1573,6 +1707,13 @@ impl RaftSimulator {
                     "deliver {request} {from}->{to} {}",
                     summary(&message.body)
                 ));
+
+                if let Body::Append { outcomes, .. } = &message.body
+                    && message.term >= self.raft(to).status().term
+                {
+                    self.reconcile(to, outcomes);
+                }
+
                 self.step(
                     to,
                     Input::Message {
@@ -1626,6 +1767,12 @@ impl RaftSimulator {
 
                         self.nodes[to as usize].streams.remove(&r.to);
                         self.requests.remove(&request);
+
+                        if let Ok(reply) = &result {
+                            let reconciler = &mut self.nodes[to as usize].reconciler;
+                            reconciler.acked(r.to, reply.reconciled);
+                        }
+
                         self.step(to, Input::Replied { peer: r.to, result });
                     }
                     NetworkRequest::Control { kind, message } => {
@@ -1940,6 +2087,7 @@ fn summary(body: &Body<u64, u64>) -> String {
             prev,
             entries,
             commit,
+            ..
         } => format!(
             "append prev {prev:?} {:?} commit {commit}",
             entries
@@ -2003,7 +2151,7 @@ fn crash(sim: &mut RaftSimulator, index: u64) {
 }
 
 #[cfg(not(coverage))]
-const PROFILES: [Profile; 21] = [
+const PROFILES: [Profile; 22] = [
     Profile::QUIET,
     Profile::CALM,
     Profile::NETWORK,
@@ -2018,6 +2166,7 @@ const PROFILES: [Profile; 21] = [
     Profile::STALLS,
     Profile::BUSY,
     Profile::EXEC_FAULTS,
+    Profile::SHARED_FAULTS,
     Profile::RESYNC_UNDER_LOAD,
     Profile::SLOW_STAGING,
     Profile::LONG_DOWN,
@@ -2170,6 +2319,25 @@ mod raft {
         }
 
         #[test]
+        fn step_lone_faults_should_give_up_on_the_faults_it_cannot_repair() {
+            // WHEN
+            let metrics = run(Profile::LONE_FAULTS);
+
+            // THEN
+            assert!(total(&metrics, |m| m.given_up) > 0, "{metrics:?}");
+            assert!(total(&metrics, |m| m.resyncs) == 0, "{metrics:?}");
+        }
+
+        #[test]
+        fn step_shared_faults_should_give_up_on_the_faults_no_node_can_repair() {
+            // WHEN
+            let metrics = run(Profile::SHARED_FAULTS);
+
+            // THEN
+            assert!(total(&metrics, |m| m.given_up) > 0, "{metrics:?}");
+        }
+
+        #[test]
         fn step_resync_under_load_should_converge() {
             // WHEN
             let metrics = run(Profile::RESYNC_UNDER_LOAD);
@@ -2210,9 +2378,12 @@ mod raft {
             let metrics = run(Profile::SLOW_INSTALL);
 
             // THEN
+            // WHY: an abandon resyncs the other nodes too, once for each and once more after a
+            // change of the leader.
+            let abandons = total(&metrics, |m| m.given_up) * Profile::SLOW_INSTALL.nodes;
             assert!(total(&metrics, |m| m.faults) > 0, "{metrics:?}");
             assert!(
-                total(&metrics, |m| m.resyncs) <= total(&metrics, |m| m.faults) + SEEDS,
+                total(&metrics, |m| m.resyncs) <= total(&metrics, |m| m.faults) + abandons + SEEDS,
                 "{metrics:?}"
             );
         }
@@ -2692,7 +2863,7 @@ mod raft {
             sim.step(
                 follower,
                 Input::Faulted {
-                    fault: crate::Fault { resource: 0, since },
+                    fault: crate::cluster::message::Fault { resource: 0, since },
                 },
             );
 

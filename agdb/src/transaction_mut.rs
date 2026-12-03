@@ -73,6 +73,38 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
         result
     }
 
+    /// Returns the stamp of the database as set so far in the
+    /// transaction, `0` if it was never set. See
+    /// [`set_stamp()`](#method.set_stamp).
+    pub fn stamp(&self) -> u64 {
+        self.root.meta.stamp
+    }
+
+    /// Sets the stamp of the database, a number stored with the
+    /// transaction and committed with it atomically: it persists only if
+    /// the transaction commits. It is not visible to queries and is
+    /// carried by backups, copies and storage optimization. Use it to
+    /// record what the data reflects, e.g. the index of the last
+    /// replicated log entry applied to the database, together with the
+    /// change itself.
+    ///
+    /// ```
+    /// use agdb::{DbError, DbMemory, QueryBuilder};
+    ///
+    /// let db = DbMemory::new("stamp").unwrap();
+    /// db.transaction_mut(|t| {
+    ///     t.exec_mut(QueryBuilder::insert().nodes().count(1).query())?;
+    ///     t.set_stamp(42);
+    ///     Ok::<(), DbError>(())
+    /// })
+    /// .unwrap();
+    ///
+    /// assert_eq!(db.transaction(|t| t.stamp()).unwrap(), 42);
+    /// ```
+    pub fn set_stamp(&mut self, stamp: u64) {
+        self.root.meta.stamp = stamp;
+    }
+
     pub(crate) fn new(root: RootMut<'a, Store>) -> Self {
         Self { root, failed: None }
     }
@@ -861,6 +893,113 @@ mod tests {
                 assert_read_failures(|db| {
                     db.transaction_mut(|t| t.remove(&QueryId::Alias("a".to_string())))
                 });
+            }
+        }
+
+        mod set_stamp {
+            use super::*;
+
+            #[test]
+            fn set_stamp_should_commit_with_the_transaction() {
+                for backend in BACKENDS {
+                    // GIVEN
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    // WHEN
+                    db.transaction_mut(|t| -> Result<(), DbError> {
+                        t.set_stamp(7);
+                        t.exec_mut(QueryBuilder::insert().nodes().aliases("s").query())
+                            .map(|_| ())
+                    })
+                    .unwrap();
+
+                    // THEN
+                    assert_eq!(db.transaction(|t| t.stamp()).unwrap(), 7);
+                    assert!(db.transaction(|t| t.db_id(&QueryId::from("s"))).is_ok());
+                }
+            }
+
+            #[test]
+            fn set_stamp_rolled_back_transaction_should_keep_the_stamp() {
+                for backend in BACKENDS {
+                    // GIVEN
+                    let db = graph(&Arc::new(test_platform()), backend);
+                    db.transaction_mut(|t| {
+                        t.set_stamp(3);
+                        Ok::<(), DbError>(())
+                    })
+                    .unwrap();
+
+                    // WHEN
+                    let result = db.transaction_mut(|t| -> Result<(), DbError> {
+                        t.set_stamp(4);
+                        Err(DbError::db(DbErrorType::NotAllowed, "rollback"))
+                    });
+
+                    // THEN
+                    assert!(result.is_err());
+                    assert_eq!(db.transaction(|t| t.stamp()).unwrap(), 3);
+                }
+            }
+
+            #[test]
+            fn set_stamp_failed_query_should_keep_the_stamp() {
+                // GIVEN
+                let db = graph(&Arc::new(test_platform()), file);
+
+                // WHEN
+                let result = db.transaction_mut(|t| -> Result<(), DbError> {
+                    t.set_stamp(5);
+                    let _ = t.exec_mut(QueryBuilder::insert().aliases("").ids("a").query());
+                    Ok(())
+                });
+
+                // THEN
+                assert!(result.is_err());
+                assert_eq!(db.transaction(|t| t.stamp()).unwrap(), 0);
+            }
+
+            #[test]
+            fn set_stamp_alone_should_survive_reopening() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let db = graph(&platform, file);
+
+                // WHEN
+                db.transaction_mut(|t| {
+                    t.set_stamp(11);
+                    Ok::<(), DbError>(())
+                })
+                .unwrap();
+
+                // THEN
+                drop(db);
+                let reopened = DbImpl::with_data(file(&platform)).unwrap();
+                assert_eq!(reopened.transaction(|t| t.stamp()).unwrap(), 11);
+            }
+        }
+
+        mod stamp {
+            use super::*;
+
+            #[test]
+            fn stamp_should_read_the_stamp_set_in_the_transaction() {
+                for backend in BACKENDS {
+                    // GIVEN
+                    let db = graph(&Arc::new(test_platform()), backend);
+
+                    // WHEN
+                    let stamps = db
+                        .transaction_mut(|t| {
+                            let before = t.stamp();
+                            t.set_stamp(8);
+                            Ok::<_, DbError>((before, t.stamp()))
+                        })
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(stamps, (0, 8));
+                }
             }
         }
 

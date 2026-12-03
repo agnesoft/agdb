@@ -9,11 +9,11 @@
 //!
 //! - `propose` resolves on the leader once the entry is committed and applied there, with its index
 //!   and output. It fails with `NotLeader` naming the leader if known, `NoMajority` when the leader
-//!   has not heard a majority within the term timeout, `Transferring` during a handover,
-//!   `TooLarge` for an entry larger than an append, `Busy` while too many bytes wait to be
-//!   applied, or `LeadershipLost` when the entry may or may not commit. `ResultUnknown` means the
-//!   entry committed but its output is lost on this node: it was skipped by its stamp, faulted here
-//!   and was resynced, or arrived with an installed snapshot.
+//!   has not heard a majority within the term timeout, `TooLarge` for an entry larger than an
+//!   append, `Busy` while too many bytes wait to be applied, or `LeadershipLost` when the entry
+//!   may or may not commit. `ResultUnknown` means the entry committed but its output is lost on
+//!   this node: it was skipped by its stamp, faulted here and was resynced, or arrived with an
+//!   installed snapshot.
 //! - `handle` is the cluster route of the host: it takes a message of a peer and gives the reply,
 //!   nothing once the node stopped.
 //! - `status` watches the role, term, leader, commit and applied index of the node and, on the
@@ -23,52 +23,63 @@
 //! carries out its effects: log writes go to the single writer, committed entries to the applier
 //! and requests to the peers through the transport, each bounded by the rpc timeout. The log store,
 //! the state machine and the staging run on blocking threads; the writer and `parallelism` apply
-//! workers live as long as the node. The entries no longer in memory, for a lagging follower or
-//! for the replay after a restart, are read from the store in batches of an append; a replay that
-//! cannot read them needs a snapshot. A panicking apply is a local fault and a panicking task
-//! answers as failed. The leader stages snapshots under ids unique across leaders: its term in the
-//! high 32 bits and a counter in the low 32 bits.
+//! workers live as long as the node. The entries no longer in memory, for a lagging follower or for
+//! the replay after a restart, are read from the store in batches of an append; a replay that
+//! cannot read them needs a snapshot, a leader steps down for it, and reads them again a heartbeat
+//! later. A panicking apply is a local fault and a panicking task answers as failed. Every append
+//! carries the outcomes of the leader's applied entries, which a follower reconciles with its own,
+//! see `reconciler`. A leader abandoning its faults ends them in the applier once the abandon
+//! commits, the other nodes, and the leader itself after a restart, resync the resources it names
+//! when they admit it, but those a replay from the store finds stamped past it; a copy from before
+//! their latest hold leaves the resource faulted for a later one. The leader stages snapshots under
+//! ids unique across leaders: its term in the high 32 bits and a counter in the low 32 bits.
 
-use crate::Body;
-use crate::Chunk;
-use crate::ClusterError;
-use crate::Config;
-use crate::ControlKind;
-use crate::Effect;
-use crate::Entry;
-use crate::Input;
-use crate::LogOp;
-use crate::LogStore;
-use crate::Message;
-use crate::Outbound;
-use crate::Payload;
-use crate::Raft;
-use crate::Reply;
-use crate::ResourceMeta;
-use crate::SnapshotError;
-use crate::SnapshotMeta;
-use crate::StagedResource;
-use crate::StagedSnapshot;
-use crate::Status;
-use crate::StreamError;
-use crate::Target;
-use crate::accepted_log::AcceptedLog;
-use crate::accepted_log::Read;
-use crate::applier::Applier;
-use crate::applier::Task;
-use crate::log_store::Data;
-use crate::log_store::sized_ids;
-use crate::snapshot::Staging;
-use crate::snapshot::checksum;
-use crate::state_machine::Outcome;
-use crate::state_machine::StateMachine;
-use crate::transport::Transport;
-use crate::writer;
-use crate::writer::Job;
-use crate::writer::Written;
+use crate::cluster::accepted_log::AcceptedLog;
+use crate::cluster::accepted_log::Read;
+use crate::cluster::applier::Applier;
+use crate::cluster::applier::Task;
+use crate::cluster::config::Config;
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::LogOp;
+use crate::cluster::log_store::LogStore;
+use crate::cluster::log_store::sized_ids;
+use crate::cluster::message::Abandon;
+use crate::cluster::message::Body;
+use crate::cluster::message::Chunk;
+use crate::cluster::message::Entry;
+use crate::cluster::message::Message;
+use crate::cluster::message::Outcomes;
+use crate::cluster::message::Payload;
+use crate::cluster::message::Reply;
+use crate::cluster::message::ResourceMeta;
+use crate::cluster::message::SnapshotMeta;
+use crate::cluster::raft::ClusterError;
+use crate::cluster::raft::ControlKind;
+use crate::cluster::raft::Effect;
+use crate::cluster::raft::Input;
+use crate::cluster::raft::Outbound;
+use crate::cluster::raft::Raft;
+use crate::cluster::raft::StagedResource;
+use crate::cluster::raft::StagedSnapshot;
+use crate::cluster::raft::Status;
+use crate::cluster::raft::StreamError;
+use crate::cluster::raft::Target;
+use crate::cluster::reconciler::Kind;
+use crate::cluster::reconciler::Reconciler;
+use crate::cluster::snapshot::SnapshotError;
+use crate::cluster::snapshot::Staging;
+use crate::cluster::snapshot::checksum;
+use crate::cluster::state_machine::Access;
+use crate::cluster::state_machine::Outcome;
+use crate::cluster::state_machine::StateMachine;
+use crate::cluster::transport::Transport;
+use crate::cluster::writer;
+use crate::cluster::writer::Job;
+use crate::cluster::writer::Written;
 use agdb::AgdbSerialize;
 use agplatform::Clock;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -129,6 +140,7 @@ enum Event<T, R, O> {
         outcome: Outcome<R, O>,
     },
     SnapshotStaged(Option<StagedSnapshot>),
+    Refetch,
     ResourceStaged {
         key: u64,
         resource: R,
@@ -142,7 +154,7 @@ enum Event<T, R, O> {
         meta: ResourceMeta<R>,
         ok: bool,
     },
-    Fetched(Option<Vec<Entry<T>>>),
+    Fetched(Option<Vec<Entry<T, R>>>),
     Shutdown,
 }
 
@@ -160,13 +172,13 @@ impl<T, R, O> Clone for Node<T, R, O> {
     }
 }
 
-impl<T: Data, R: crate::Key, O: Send + 'static> Node<T, R, O> {
+impl<T: Data, R: crate::cluster::log_store::Key, O: Send + 'static> Node<T, R, O> {
     pub fn start<M, L, S, X, C>(
         parts: Parts<M, L, S, X, C>,
     ) -> Result<(Self, impl Future<Output = ()> + Send + 'static), NodeError>
     where
         M: StateMachine<T, Resource = R, Output = O>,
-        L: LogStore<T>,
+        L: LogStore<T, R>,
         S: Staging,
         X: Transport<T, R>,
         C: Clock + 'static,
@@ -239,9 +251,15 @@ fn panicked() -> StreamError {
     StreamError::Unreachable("the request panicked".to_string())
 }
 
+#[derive(Clone, Copy)]
+enum Run {
+    Apply,
+    Abandon,
+}
+
 fn next_apply<T>(
-    applies: &std::sync::Mutex<std::sync::mpsc::Receiver<(u64, Arc<T>)>>,
-) -> Option<(u64, Arc<T>)> {
+    applies: &std::sync::Mutex<std::sync::mpsc::Receiver<(u64, Arc<T>, Run)>>,
+) -> Option<(u64, Arc<T>, Run)> {
     applies
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -264,13 +282,14 @@ struct Runner<T: Data, M: StateMachine<T>, L, S, X, C> {
     staging: Arc<S>,
     transport: Arc<X>,
     parallelism: usize,
-    jobs: mpsc::UnboundedSender<Job<T>>,
-    applies: std::sync::mpsc::Sender<(u64, Arc<T>)>,
+    jobs: mpsc::UnboundedSender<Job<T, M::Resource>>,
+    applies: std::sync::mpsc::Sender<(u64, Arc<T>, Run)>,
     inbox: mpsc::UnboundedSender<Event<T, M::Resource, M::Output>>,
     status: watch::Sender<Status<M::Resource>>,
     inputs: VecDeque<Input<T, M::Resource>>,
-    accepted: AcceptedLog<T>,
+    accepted: AcceptedLog<T, M::Resource>,
     applier: Applier<Arc<T>, M::Resource>,
+    reconciler: Reconciler<M::Resource>,
     proposals: BTreeMap<u64, Waiter<M::Output>>,
     waiters: BTreeMap<u64, Waiter<M::Output>>,
     incoming: BTreeMap<u64, oneshot::Sender<Reply<M::Resource>>>,
@@ -281,7 +300,9 @@ struct Runner<T: Data, M: StateMachine<T>, L, S, X, C> {
     reported: u64,
     install: Option<SnapshotMeta>,
     resource_installs: usize,
+    taken: BTreeSet<u64>,
     fetching: bool,
+    refetching: bool,
     committed: u64,
     prefetched: BTreeMap<u64, Prefetched>,
     tasks: JoinSet<()>,
@@ -292,7 +313,7 @@ impl<T, M, L, S, X, C> Runner<T, M, L, S, X, C>
 where
     T: Data,
     M: StateMachine<T>,
-    L: LogStore<T>,
+    L: LogStore<T, M::Resource>,
     S: Staging,
     X: Transport<T, M::Resource>,
     C: Clock + 'static,
@@ -300,8 +321,8 @@ where
     fn new(
         parts: Parts<M, L, S, X, C>,
         inbox: mpsc::UnboundedSender<Event<T, M::Resource, M::Output>>,
-        jobs: mpsc::UnboundedSender<Job<T>>,
-        applies: std::sync::mpsc::Sender<(u64, Arc<T>)>,
+        jobs: mpsc::UnboundedSender<Job<T, M::Resource>>,
+        applies: std::sync::mpsc::Sender<(u64, Arc<T>, Run)>,
     ) -> Result<Self, NodeError> {
         parts.config.validate().map_err(|e| NodeError(e.0))?;
         let log = &parts.log;
@@ -320,6 +341,10 @@ where
                 parts.config.max_pending_bytes,
             ),
             applier: Applier::new(state.first.index),
+            reconciler: Reconciler::new(
+                state.first.index,
+                usize::try_from(parts.config.max_log_entries).unwrap_or(usize::MAX),
+            ),
             status: watch::Sender::new(raft.status()),
             raft,
             config: parts.config,
@@ -343,7 +368,9 @@ where
             reported: state.first.index,
             install: None,
             resource_installs: 0,
+            taken: BTreeSet::new(),
             fetching: false,
+            refetching: false,
             committed: state.first.index,
             prefetched: BTreeMap::new(),
             tasks: JoinSet::new(),
@@ -354,8 +381,8 @@ where
     async fn run(
         mut self,
         mut events: mpsc::UnboundedReceiver<Event<T, M::Resource, M::Output>>,
-        jobs: mpsc::UnboundedReceiver<Job<T>>,
-        applies: std::sync::mpsc::Receiver<(u64, Arc<T>)>,
+        jobs: mpsc::UnboundedReceiver<Job<T, M::Resource>>,
+        applies: std::sync::mpsc::Receiver<(u64, Arc<T>, Run)>,
     ) {
         let store = self.log.clone();
         let reports = self.inbox.clone();
@@ -375,11 +402,13 @@ where
             let machine = self.machine.clone();
             let inbox = self.inbox.clone();
             workers.push(tokio::task::spawn_blocking(move || {
-                while let Some((index, data)) = next_apply(&applies) {
+                while let Some((index, data, run)) = next_apply(&applies) {
                     // WHY: a panic is a local fault, the worker lives on.
-                    let outcome =
-                        std::panic::catch_unwind(AssertUnwindSafe(|| machine.apply(index, &data)))
-                            .unwrap_or(Outcome::Fault(vec![]));
+                    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| match run {
+                        Run::Apply => machine.apply(index, &data),
+                        Run::Abandon => machine.abandon(index, &data),
+                    }))
+                    .unwrap_or(Outcome::Fault(vec![]));
                     let _ = inbox.send(Event::Applied {
                         index,
                         data,
@@ -492,6 +521,12 @@ where
                 self.step(Input::Propose { id, data });
             }
             Event::Message { message, reply } => {
+                if let Body::Append { outcomes, .. } = &message.body
+                    && message.term >= self.raft.term()
+                {
+                    self.reconcile(outcomes);
+                }
+
                 let id = self.id();
                 self.incoming.insert(id, reply);
                 self.step(Input::Message { id, message });
@@ -514,7 +549,13 @@ where
                 let last = self.raft.last().index;
                 self.accepted.apply(&[LogOp::Truncate { after: last }]);
             }
-            Event::Replied { peer, result } => self.step(Input::Replied { peer, result }),
+            Event::Replied { peer, result } => {
+                if let Ok(reply) = &result {
+                    self.reconciler.acked(peer, reply.reconciled);
+                }
+
+                self.step(Input::Replied { peer, result })
+            }
             Event::Answered {
                 peer,
                 kind,
@@ -535,8 +576,23 @@ where
                 outcome,
             } => {
                 self.running -= 1;
+                let kind = match &outcome {
+                    Outcome::Done(_) => Some(Kind::Done),
+                    Outcome::Failed(_) => Some(Kind::Failed),
+                    Outcome::Skipped => Some(Kind::Unknown),
+                    Outcome::Fault(_) => None,
+                };
+
+                if let Some(kind) = kind {
+                    let writes = match self.machine.access(&data) {
+                        Access::Resources { write, .. } => write,
+                        Access::Barrier => vec![],
+                    };
+                    self.reconciler.record(index, kind, writes);
+                }
+
                 let tasks = match outcome {
-                    Outcome::Done(output) => {
+                    Outcome::Done(output) | Outcome::Failed(output) => {
                         self.resolve(index, Ok((index, output)));
                         self.applier.complete(index)
                     }
@@ -572,11 +628,15 @@ where
                 self.remove_staged(meta.id);
 
                 if ok {
-                    let tasks = self.applier.installed(&meta.resource, meta.stamp);
+                    let tasks = self
+                        .applier
+                        .installed(&meta.resource, meta.admitted, meta.stamp);
                     self.schedule(tasks);
                     self.commit();
                 }
 
+                // WHY: a copy from before a later hold leaves the fault for a later copy.
+                let ok = ok && !self.applier.is_faulted(&meta.resource);
                 self.step(Input::ResourceInstalled {
                     resource: meta.resource,
                     ok,
@@ -589,16 +649,24 @@ where
                     Some(entries) => {
                         self.admit(entries.into_iter().map(|entry| {
                             let size = entry.serialized_size();
-                            let data = match entry.payload {
-                                Payload::Noop => None,
-                                Payload::Data(data) => Some(Arc::new(data)),
-                            };
-                            (entry.index, size, data)
+                            (
+                                entry.index,
+                                size,
+                                entry.payload.map(Arc::new),
+                                entry.abandons,
+                            )
                         }));
                         self.commit();
                     }
-                    None => self.step(Input::NeedsSnapshot),
+                    None => {
+                        self.step(Input::NeedsSnapshot);
+                        self.refetch();
+                    }
                 }
+            }
+            Event::Refetch => {
+                self.refetching = false;
+                self.commit();
             }
             Event::Shutdown => return false,
         }
@@ -614,6 +682,14 @@ where
     fn resolve(&mut self, index: u64, result: Proposal<M::Output>) {
         if let Some(waiter) = self.waiters.remove(&index) {
             let _ = waiter.send(result);
+        }
+    }
+
+    fn reconcile(&mut self, outcomes: &Outcomes) {
+        let applied = self.applier.watermark();
+
+        for (_, writes) in self.reconciler.reconcile(outcomes, applied) {
+            self.applier.diverge(writes);
         }
     }
 
@@ -687,7 +763,8 @@ where
                     });
                 });
             }
-            Effect::Reply { id, reply } => {
+            Effect::Reply { id, mut reply } => {
+                reply.reconciled = self.reconciler.reconciled();
                 let _ = self.incoming.remove(&id).map(|sender| sender.send(reply));
             }
             Effect::Proposed { id, index } => {
@@ -727,9 +804,9 @@ where
                     report.send(Event::ChunkStored { id, target, ok });
                 });
             }
-            Effect::StageSnapshot => {
+            Effect::StageSnapshot { upto } => {
                 let id = self.stage_id();
-                let index = self.applier.watermark();
+                let index = self.applier.watermark().min(upto);
                 let machine = self.machine.clone();
                 let staging = self.staging.clone();
                 let report = Report::new(self.inbox.clone(), Event::SnapshotStaged(None));
@@ -754,8 +831,13 @@ where
                 self.install = Some(meta);
             }
             Effect::RemoveStaged { id } => self.remove_staged(id),
-            Effect::RetryFaults => {
-                let tasks = self.applier.retry();
+            Effect::AbandonFaults {
+                index,
+                resources,
+                snapshot,
+            } => {
+                self.taken.insert(index);
+                let tasks = self.applier.abandon(&resources, snapshot);
                 self.schedule(tasks);
                 self.commit();
             }
@@ -808,6 +890,7 @@ where
             } => {
                 let max = self.config.max_append_size;
                 let (hash, index) = (self.config.hash, self.config.index);
+                let outcomes = self.reconciler.report(peer, self.applier.watermark());
                 let message = move |entries| Message {
                     hash,
                     from: index,
@@ -817,6 +900,7 @@ where
                         prev,
                         entries,
                         commit,
+                        outcomes,
                     },
                 };
 
@@ -970,7 +1054,7 @@ where
             .max_pending_bytes
             .saturating_sub(self.applier.held());
 
-        if self.fetching || room == 0 {
+        if self.fetching || self.refetching || room == 0 {
             return;
         }
 
@@ -982,29 +1066,95 @@ where
         }
     }
 
-    fn admit(&mut self, entries: impl IntoIterator<Item = (u64, u64, Option<Arc<T>>)>) {
+    fn admit(
+        &mut self,
+        entries: impl IntoIterator<Item = (u64, u64, Payload<Arc<T>>, Vec<Abandon<M::Resource>>)>,
+    ) {
         let mut tasks = vec![];
 
-        for (index, size, data) in entries {
-            let admitted = data.map(|data| (self.machine.access(&data), data));
-            tasks.extend(self.applier.admit(index, size, admitted));
+        for (index, size, payload, abandons) in entries {
+            // WHY: a batch fetched before a snapshot install repeats the entries it covered.
+            if index <= self.applier.admitted() {
+                continue;
+            }
+
+            match payload {
+                Payload::Noop => tasks.extend(self.applier.admit(index, size, None)),
+                Payload::Data(data) => {
+                    let access = self.machine.access(&data);
+                    tasks.extend(self.applier.admit(index, size, Some((access, data))));
+                }
+            }
+
+            // WHY: a node that did not take its own abandon, e.g. after a restart, may have
+            // applied the entry since, so it takes the copy of the current leader like the others.
+            if !self.taken.remove(&index) {
+                for abandon in abandons {
+                    self.abandoned(abandon);
+                }
+            }
         }
 
         self.schedule(tasks);
+    }
+
+    // WHY: the leader that gave up on its faults is the authority, the other nodes take its copy
+    // of the resources, whether they applied the entries or faulted too. It took it on the commit.
+    fn abandoned(&mut self, abandon: Abandon<M::Resource>) {
+        if abandon.snapshot {
+            self.applier.diverge(vec![]);
+        }
+
+        if !abandon.resources.is_empty() {
+            self.applier.diverge(abandon.resources);
+        }
     }
 
     // WHY: the committed entries below the floor are only in the store, e.g. after a restart.
     fn fetch(&mut self, from: u64, to: u64, room: u64) {
         self.fetching = true;
         let log = self.log.clone();
+        let machine = self.machine.clone();
         let max = self.config.max_append_size.min(room);
         let report = Report::new(self.inbox.clone(), Event::Fetched(None));
         self.tasks.spawn_blocking(move || {
             let entries = log
                 .entries(from, to, max)
                 .ok()
-                .filter(|entries| entries.first().is_some_and(|entry| entry.index == from));
+                .filter(|entries| entries.first().is_some_and(|entry| entry.index == from))
+                .map(|entries| Self::unsynced(&*machine, entries));
             report.send(Event::Fetched(entries));
+        });
+    }
+
+    // WHY: a resource stamped past an abandon was written since, which waits for its resync, e.g.
+    // before a restart, so it is in sync already. The stamps are read before the entries are
+    // admitted, no later entry can stamp it meanwhile. A snapshot holds no entry, it is taken again.
+    fn unsynced(
+        machine: &M,
+        mut entries: Vec<Entry<T, M::Resource>>,
+    ) -> Vec<Entry<T, M::Resource>> {
+        for entry in &mut entries {
+            let index = entry.index;
+
+            for abandon in &mut entry.abandons {
+                abandon
+                    .resources
+                    .retain(|r| !machine.stamp(r).is_ok_and(|stamp| stamp > index));
+            }
+        }
+
+        entries
+    }
+
+    // WHY: nothing else wakes a node that cannot read its committed log, it reads it again later.
+    fn refetch(&mut self) {
+        self.refetching = true;
+        let sleep = self.clock.sleep(self.config.heartbeat_interval);
+        let report = Report::new(self.inbox.clone(), Event::Refetch);
+        self.tasks.spawn(async move {
+            sleep.await;
+            report.send(Event::Refetch);
         });
     }
 
@@ -1018,7 +1168,10 @@ where
 
             match task {
                 Task::Apply { index, data } => {
-                    let _ = self.applies.send((index, data));
+                    let _ = self.applies.send((index, data, Run::Apply));
+                }
+                Task::Abandon { index, data } => {
+                    let _ = self.applies.send((index, data, Run::Abandon));
                 }
                 Task::Stage {
                     key,
@@ -1107,6 +1260,8 @@ where
             self.reported = last.index;
 
             let dropped = self.applier.reset(last.index);
+            self.reconciler.reset(last.index);
+            self.taken = self.taken.split_off(&(last.index + 1));
             self.inputs.extend(dropped.into_iter().map(Self::unstaged));
 
             let resolved = self.waiters.split_off(&(last.index + 1));
@@ -1141,15 +1296,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FsStaging;
-    use crate::LogId;
-    use crate::LogState;
-    use crate::Role;
-    use crate::SnapshotError;
-    use crate::StoreError;
-    use crate::testing::Gate;
-    use crate::testing::TestLog;
-    use crate::testing::TestMachine;
+    use crate::cluster::log_store::LogState;
+    use crate::cluster::log_store::StoreError;
+    use crate::cluster::message::LogId;
+    use crate::cluster::raft::Role;
+    use crate::cluster::snapshot::FsStaging;
+    use crate::cluster::snapshot::SnapshotError;
+    use crate::cluster::testing::Gate;
+    use crate::cluster::testing::TestLog;
+    use crate::cluster::testing::TestMachine;
     use agplatform::ClockImpl;
     use agplatform::TestClock;
     use agplatform::test_platform::TestPlatform;
@@ -1163,7 +1318,7 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct GatedLog {
-        log: TestLog<u64>,
+        log: TestLog<u64, u64>,
         gate: Arc<Gate>,
         readable: Arc<Mutex<Option<usize>>>,
         reads: Arc<Mutex<usize>>,
@@ -1192,7 +1347,7 @@ mod tests {
         }
     }
 
-    impl LogStore<u64> for GatedLog {
+    impl LogStore<u64, u64> for GatedLog {
         fn state(&self) -> Result<LogState, StoreError> {
             self.read()?;
             self.log.state()
@@ -1203,17 +1358,21 @@ mod tests {
             from: u64,
             to: u64,
             max_size: u64,
-        ) -> Result<Vec<Entry<u64>>, StoreError> {
+        ) -> Result<Vec<Entry<u64, u64>>, StoreError> {
             self.read()?;
             self.log.entries(from, to, max_size)
         }
 
-        fn ids(&self, from: u64, to: u64) -> Result<Vec<crate::SizedId>, StoreError> {
+        fn ids(
+            &self,
+            from: u64,
+            to: u64,
+        ) -> Result<Vec<crate::cluster::message::SizedId>, StoreError> {
             self.read()?;
             self.log.ids(from, to)
         }
 
-        fn write(&self, ops: &[LogOp<u64>]) -> Result<(), StoreError> {
+        fn write(&self, ops: &[LogOp<u64, u64>]) -> Result<(), StoreError> {
             self.gate.pass();
             self.log.write(ops)
         }
@@ -1667,7 +1826,9 @@ mod tests {
                 for reads in 0..2 {
                     let log = GatedLog::default();
                     log.log
-                        .write(&[LogOp::Append(crate::log_store::tests::entries(1, 2, 1))])
+                        .write(&[LogOp::Append(crate::cluster::log_store::tests::entries(
+                            1, 2, 1,
+                        ))])
                         .unwrap();
                     log.readable(Some(reads));
                     let (machine, staging) = storage();
@@ -1903,7 +2064,9 @@ mod tests {
                         from: 1,
                         to: 0,
                         term: 1,
-                        body: Body::TimeoutNow,
+                        body: Body::PreVote {
+                            last: LogId::default(),
+                        },
                     })
                     .await;
 
@@ -1956,8 +2119,8 @@ mod tests {
 
     mod runner {
         use super::*;
-        use crate::Access;
-        use crate::log_store::tests::entries;
+        use crate::cluster::log_store::tests::entries;
+        use crate::cluster::state_machine::Access;
 
         mod stage_id {
             use super::*;
@@ -1966,7 +2129,7 @@ mod tests {
             fn stage_id_should_hold_the_term_and_a_counter_of_32_bits() {
                 // GIVEN
                 let log = GatedLog::default();
-                let hard = crate::HardState {
+                let hard = crate::cluster::log_store::HardState {
                     term: 3,
                     voted_for: None,
                 };
@@ -2059,6 +2222,56 @@ mod tests {
                 assert_eq!(runner.staging.size(5), Ok(2));
             }
 
+            #[tokio::test]
+            async fn effect_stage_snapshot_should_stage_at_the_cut_or_the_watermark_below_it() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                let (inbox, mut events) = mpsc::unbounded_channel();
+                runner.inbox = inbox;
+
+                for index in 1..=3 {
+                    runner.applier.admit(index, 1, None);
+                }
+
+                // WHEN
+                runner.effect(Effect::StageSnapshot { upto: 1 });
+                let cut = events.recv().await;
+                runner.effect(Effect::StageSnapshot { upto: 9 });
+                let watermark = events.recv().await;
+
+                // THEN
+                assert!(matches!(
+                    cut,
+                    Some(Event::SnapshotStaged(Some(StagedSnapshot { index: 1, .. })))
+                ));
+                assert!(matches!(
+                    watermark,
+                    Some(Event::SnapshotStaged(Some(StagedSnapshot { index: 3, .. })))
+                ));
+            }
+
+            #[test]
+            fn effect_abandon_faults_should_end_the_faults_of_the_resources() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                let access = Access::Resources {
+                    read: vec![],
+                    write: vec![2],
+                };
+                runner.applier.admit(1, 1, Some((access, Arc::new(2))));
+                runner.applier.fault(1, Arc::new(2), vec![2]);
+
+                // WHEN
+                runner.effect(Effect::AbandonFaults {
+                    index: 3,
+                    resources: vec![2],
+                    snapshot: false,
+                });
+
+                // THEN
+                assert!(!runner.applier.is_faulted(&2));
+            }
+
             #[test]
             fn effect_stage_resource_of_a_faulted_resource_should_answer_the_core_at_once() {
                 // GIVEN
@@ -2084,6 +2297,147 @@ mod tests {
                         staged: None
                     })
                 ));
+            }
+        }
+
+        mod admit {
+            use super::*;
+
+            type Admitted = (u64, u64, Payload<Arc<u64>>, Vec<Abandon<u64>>);
+
+            fn abandon(index: u64, origin: u64, resources: Vec<u64>, snapshot: bool) -> Admitted {
+                (
+                    index + 1,
+                    1,
+                    Payload::Noop,
+                    vec![Abandon {
+                        index,
+                        origin,
+                        resources,
+                        snapshot,
+                    }],
+                )
+            }
+
+            #[test]
+            fn admit_of_an_abandon_of_another_node_should_diverge_its_resources() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+
+                // WHEN
+                runner.admit(vec![
+                    (1, 1, Payload::Data(Arc::new(2)), vec![]),
+                    abandon(1, 1, vec![2], false),
+                ]);
+
+                // THEN
+                assert!(runner.applier.is_faulted(&2));
+                assert!(!runner.applier.is_faulted(&1));
+            }
+
+            #[test]
+            fn admit_of_an_abandon_of_another_node_with_the_snapshot_should_need_a_snapshot() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+
+                // WHEN
+                runner.admit(vec![abandon(0, 1, vec![], true)]);
+
+                // THEN
+                assert!(runner.applier.take_needs_snapshot());
+            }
+
+            #[test]
+            fn admit_of_its_own_abandon_it_took_should_not_diverge_again() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                runner.effect(Effect::AbandonFaults {
+                    index: 2,
+                    resources: vec![2],
+                    snapshot: false,
+                });
+
+                // WHEN
+                runner.admit(vec![abandon(1, 0, vec![2], false)]);
+
+                // THEN
+                assert!(!runner.applier.is_faulted(&2));
+            }
+
+            #[test]
+            fn admit_of_its_own_abandon_it_did_not_take_should_diverge_its_resources() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+
+                // WHEN
+                runner.admit(vec![abandon(1, 0, vec![2], false)]);
+
+                // THEN
+                assert!(runner.applier.is_faulted(&2));
+            }
+
+            #[test]
+            fn admit_of_an_abandon_already_admitted_should_not_diverge() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                runner.admit(vec![
+                    (1, 1, Payload::Noop, vec![]),
+                    (2, 1, Payload::Noop, vec![]),
+                ]);
+
+                // WHEN
+                runner.admit(vec![abandon(1, 1, vec![2], false)]);
+
+                // THEN
+                assert!(!runner.applier.is_faulted(&2));
+            }
+        }
+
+        mod unsynced {
+            use super::*;
+
+            fn carrier(index: u64, resources: Vec<u64>, snapshot: bool) -> Entry<u64, u64> {
+                Entry {
+                    index,
+                    term: 1,
+                    payload: Payload::Noop,
+                    abandons: vec![Abandon {
+                        index: 1,
+                        origin: 1,
+                        resources,
+                        snapshot,
+                    }],
+                }
+            }
+
+            #[test]
+            fn unsynced_should_drop_the_resources_stamped_past_the_abandon() {
+                // GIVEN
+                let runner = runner(GatedLog::default());
+                runner.machine.apply(5, &2);
+                runner.machine.apply(4, &1);
+
+                // WHEN
+                let entries =
+                    TestRunner::unsynced(&*runner.machine, vec![carrier(4, vec![1, 2, 3], false)]);
+
+                // THEN
+                assert_eq!(entries[0].abandons[0].resources, vec![1, 3]);
+            }
+
+            #[test]
+            fn unsynced_should_keep_the_snapshot_of_the_abandon() {
+                // GIVEN
+                let runner = runner(GatedLog::default());
+                runner.machine.apply(5, &2);
+
+                // WHEN
+                let entries =
+                    TestRunner::unsynced(&*runner.machine, vec![carrier(4, vec![2], true)]);
+
+                // THEN
+                assert!(entries[0].abandons[0].resources.is_empty());
+                assert!(entries[0].abandons[0].snapshot);
             }
         }
 
@@ -2237,7 +2591,7 @@ mod tests {
 
         mod event {
             use super::*;
-            use crate::log_store::tests::entries;
+            use crate::cluster::log_store::tests::entries;
 
             fn accept_three(runner: &mut TestRunner) {
                 let message = Message {
@@ -2249,12 +2603,15 @@ mod tests {
                         prev: LogId::default(),
                         entries: entries(1, 3, 1),
                         commit: 0,
+                        outcomes: Outcomes::default(),
                     },
                 };
                 runner.step(Input::Message { id: 1, message });
             }
 
-            fn failed(recovered: Option<crate::Recovered>) -> Event<u64, u64, usize> {
+            fn failed(
+                recovered: Option<crate::cluster::writer::Recovered>,
+            ) -> Event<u64, u64, usize> {
                 Event::Written(Written::Failed {
                     epoch: 0,
                     error: StoreError::Storage("write failed".to_string()),
@@ -2280,6 +2637,37 @@ mod tests {
 
                 // THEN
                 assert!(runner.raft.status().needs_snapshot);
+            }
+
+            #[tokio::test]
+            async fn event_resource_installed_below_a_later_hold_should_keep_the_fault() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                runner.applier.diverge(vec![2]);
+                runner.applier.admit(1, 1, None);
+                runner.applier.diverge(vec![2]);
+                runner.report_faults();
+                runner.resource_installs = 1;
+                let meta = ResourceMeta {
+                    id: 1,
+                    resource: 2,
+                    stamp: 0,
+                    admitted: 0,
+                    size: 0,
+                };
+
+                // WHEN
+                runner.event(Event::ResourceInstalled { meta, ok: true });
+
+                // THEN
+                assert!(runner.applier.is_faulted(&2));
+                assert_eq!(
+                    runner.raft.status().faults,
+                    vec![crate::cluster::message::Fault {
+                        resource: 2,
+                        since: 2
+                    }]
+                );
             }
 
             #[test]
@@ -2308,7 +2696,10 @@ mod tests {
 
                 // WHEN
                 let ids = entries(1, 2, 1).iter().map(Entry::sized_id).collect();
-                runner.event(failed(Some(crate::Recovered { state, ids })));
+                runner.event(failed(Some(crate::cluster::writer::Recovered {
+                    state,
+                    ids,
+                })));
 
                 // THEN
                 assert_eq!(
@@ -2358,7 +2749,9 @@ mod tests {
                 // GIVEN
                 let log = GatedLog::default();
                 log.log
-                    .write(&[LogOp::Append(crate::log_store::tests::entries(1, 3, 1))])
+                    .write(&[LogOp::Append(crate::cluster::log_store::tests::entries(
+                        1, 3, 1,
+                    ))])
                     .unwrap();
                 let mut runner = runner(log);
                 runner.committed = 3;
@@ -2377,7 +2770,9 @@ mod tests {
                 // GIVEN
                 let log = GatedLog::default();
                 log.log
-                    .write(&[LogOp::Append(crate::log_store::tests::entries(1, 3, 1))])
+                    .write(&[LogOp::Append(crate::cluster::log_store::tests::entries(
+                        1, 3, 1,
+                    ))])
                     .unwrap();
                 let mut runner = runner(log);
                 runner.config.max_pending_bytes = 1;
@@ -2406,6 +2801,7 @@ mod tests {
                     id: 1,
                     resource: 2,
                     stamp: 1,
+                    admitted: 1,
                     size: 0,
                 };
                 runner.effect(Effect::InstallResource {
@@ -2688,7 +3084,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn run_should_retry_the_faults_of_a_single_node() {
+            async fn run_should_abandon_a_fault_of_a_single_node_at_once() {
                 // GIVEN
                 let cluster = Cluster::new(1);
                 let leader = cluster.elect().await;
@@ -2699,7 +3095,7 @@ mod tests {
                 let result = cluster.propose(leader, 5).await;
 
                 // THEN
-                assert_eq!(result, Ok((next, 1)));
+                assert_eq!(result, Ok((next, 0)));
                 assert!(cluster.status(leader).faults.is_empty());
             }
 
@@ -2722,7 +3118,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn run_should_hand_over_from_a_faulted_leader() {
+            async fn run_should_keep_a_faulted_leader_and_resync_its_followers() {
                 // GIVEN
                 let cluster = Cluster::new(3);
                 let leader = cluster.elect().await;
@@ -2730,26 +3126,84 @@ mod tests {
                 let next = cluster.status(leader).last.index + 1;
                 cluster.machines[leader as usize].fault_at(next);
                 let node = cluster.node(leader);
-                let proposal = tokio::spawn(async move { node.propose(1).await });
 
                 // WHEN
-                assert!(
-                    cluster
-                        .until(Duration::from_secs(5), |c| c
-                            .leader()
-                            .is_some_and(|l| l != leader))
-                        .await
-                );
+                let abandoned = node.propose(1).await;
                 cluster.propose_all(2..6).await;
 
                 // THEN
                 cluster.converge().await;
-                assert!(proposal.is_finished());
-                assert_eq!(
-                    proposal.await.unwrap(),
-                    Err(ClusterError::ResultUnknown { index: next })
-                );
-                assert_eq!(cluster.applied(leader), 5);
+                assert_eq!(abandoned, Ok((next, 0)));
+                assert_eq!(cluster.leader(), Some(leader));
+
+                for node in 0..3 {
+                    assert_eq!(cluster.applied(node), 4);
+                }
+            }
+
+            #[tokio::test]
+            async fn run_single_node_should_abandon_an_entry_that_keeps_faulting() {
+                // GIVEN
+                let cluster = Cluster::new(1);
+                cluster.elect().await;
+                cluster.converge().await;
+                let next = cluster.status(0).last.index + 1;
+                cluster.machines[0].stick_at(next);
+                let node = cluster.node(0);
+                let proposal = tokio::spawn(async move { node.propose(1).await });
+
+                // WHEN
+                let ended = cluster
+                    .until(Duration::from_secs(60), |_| proposal.is_finished())
+                    .await;
+                let abandoned = proposal.await.unwrap();
+                cluster.propose_all(2..4).await;
+
+                // THEN
+                cluster.converge().await;
+                assert!(ended);
+                assert_eq!(abandoned, Ok((next, 0)));
+                assert_eq!(cluster.applied(0), 2);
+                assert!(cluster.status(0).faults.is_empty());
+            }
+
+            #[tokio::test]
+            async fn run_should_resync_the_followers_of_an_entry_that_failed_on_the_leader() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let leader = cluster.elect().await;
+                cluster.converge().await;
+                let next = cluster.status(leader).last.index + 1;
+                cluster.machines[leader as usize].fail_at(next);
+
+                // WHEN
+                let failed = cluster.propose(leader, 1).await;
+                cluster.propose_all(2..4).await;
+
+                // THEN
+                cluster.converge().await;
+                assert_eq!(failed, Ok((next, 0)));
+                assert_eq!(cluster.applied(leader), 2);
+            }
+
+            #[tokio::test]
+            async fn run_should_resync_a_follower_whose_entry_failed_alone() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let leader = cluster.elect().await;
+                cluster.converge().await;
+                let follower = (leader + 1) % 3;
+                let next = cluster.status(leader).last.index + 1;
+                cluster.machines[follower as usize].fail_at(next);
+
+                // WHEN
+                let done = cluster.propose(leader, 1).await;
+                cluster.propose_all(2..4).await;
+
+                // THEN
+                cluster.converge().await;
+                assert_eq!(done, Ok((next, 1)));
+                assert_eq!(cluster.applied(follower), 3);
             }
 
             #[tokio::test]
@@ -3440,7 +3894,7 @@ mod tests {
             }
 
             #[cfg(not(coverage))]
-            async fn bench<L: LogStore<u64>>(name: &str, logs: Vec<L>) {
+            async fn bench<L: LogStore<u64, u64>>(name: &str, logs: Vec<L>) {
                 let size = logs.len() as u64;
                 let net = Arc::new(Net {
                     nodes: Mutex::new(vec![None; size as usize]),
@@ -3541,8 +3995,13 @@ mod tests {
                 platform: &Arc<agplatform::PlatformImpl>,
                 dir: &std::path::Path,
                 sync: agdb::SyncMode,
-            ) -> Vec<crate::AgdbLog<u64, agdb::FileStorageImpl<agplatform::PlatformImpl>>>
-            {
+            ) -> Vec<
+                crate::cluster::agdb_log::AgdbLog<
+                    u64,
+                    u64,
+                    agdb::FileStorageImpl<agplatform::PlatformImpl>,
+                >,
+            > {
                 (0..3)
                     .map(|index| {
                         let path = dir.join(format!("{sync}_{index}.agdb"));
@@ -3555,7 +4014,7 @@ mod tests {
                         )
                         .unwrap();
                         db.set_sync_mode(sync);
-                        crate::AgdbLog::new(db).unwrap()
+                        crate::cluster::agdb_log::AgdbLog::new(db).unwrap()
                     })
                     .collect()
             }
@@ -3563,7 +4022,7 @@ mod tests {
             // WHY: ignored tests do not run under coverage.
             #[cfg(not(coverage))]
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-            #[ignore = "benchmark: cargo test -p agcluster --release -- --ignored --nocapture"]
+            #[ignore = "benchmark: cargo test -p agdb_server --release -- --ignored --nocapture"]
             async fn run_should_report_the_latency_and_throughput_of_proposals() {
                 use agplatform::Env;
                 use agplatform::Fs;
@@ -3580,7 +4039,7 @@ mod tests {
                 // WHEN
                 bench(
                     "TestLog",
-                    (0..3).map(|_| TestLog::<u64>::default()).collect(),
+                    (0..3).map(|_| TestLog::<u64, u64>::default()).collect(),
                 )
                 .await;
                 bench(
@@ -3611,7 +4070,7 @@ mod tests {
                 type Resource = u64;
                 type Output = usize;
 
-                fn access(&self, data: &u64) -> crate::Access<u64> {
+                fn access(&self, data: &u64) -> crate::cluster::state_machine::Access<u64> {
                     self.machine.access(data)
                 }
 
@@ -3619,7 +4078,21 @@ mod tests {
                     self.machine.apply(index, data)
                 }
 
-                fn snapshot(&self, path: &std::path::Path) -> Result<(), crate::MachineError> {
+                fn abandon(&self, index: u64, data: &u64) -> Outcome<u64, usize> {
+                    self.machine.abandon(index, data)
+                }
+
+                fn stamp(
+                    &self,
+                    resource: &u64,
+                ) -> Result<u64, crate::cluster::state_machine::MachineError> {
+                    self.machine.stamp(resource)
+                }
+
+                fn snapshot(
+                    &self,
+                    path: &std::path::Path,
+                ) -> Result<(), crate::cluster::state_machine::MachineError> {
                     use agplatform::Fs;
                     use agplatform::Platform;
                     use agplatform::WriteFile;
@@ -3644,7 +4117,10 @@ mod tests {
                     Ok(())
                 }
 
-                fn install(&self, _: &std::path::Path) -> Result<(), crate::MachineError> {
+                fn install(
+                    &self,
+                    _: &std::path::Path,
+                ) -> Result<(), crate::cluster::state_machine::MachineError> {
                     Ok(())
                 }
 
@@ -3652,16 +4128,20 @@ mod tests {
                     &self,
                     _: &u64,
                     _: &std::path::Path,
-                ) -> Result<u64, crate::MachineError> {
-                    Err(crate::MachineError("no resources".to_string()))
+                ) -> Result<u64, crate::cluster::state_machine::MachineError> {
+                    Err(crate::cluster::state_machine::MachineError(
+                        "no resources".to_string(),
+                    ))
                 }
 
                 fn install_resource(
                     &self,
                     _: &u64,
                     _: &std::path::Path,
-                ) -> Result<(), crate::MachineError> {
-                    Err(crate::MachineError("no resources".to_string()))
+                ) -> Result<(), crate::cluster::state_machine::MachineError> {
+                    Err(crate::cluster::state_machine::MachineError(
+                        "no resources".to_string(),
+                    ))
                 }
             }
 
@@ -3726,7 +4206,7 @@ mod tests {
                     let bandwidth = self.bandwidth;
 
                     async move {
-                        let bytes = crate::encode(&message);
+                        let bytes = crate::cluster::message::encode(&message);
 
                         if let Some(bandwidth) = bandwidth {
                             ClockImpl
@@ -3734,7 +4214,7 @@ mod tests {
                                 .await;
                         }
 
-                        let message = crate::decode(&bytes).unwrap();
+                        let message = crate::cluster::message::decode(&bytes).unwrap();
                         let node = net.node(peer);
                         let reply = match node {
                             Some(node) => node.handle(message).await,
@@ -3774,7 +4254,7 @@ mod tests {
                     let parts = Parts {
                         config,
                         clock: ClockImpl,
-                        log: TestLog::<u64>::default(),
+                        log: TestLog::<u64, u64>::default(),
                         machine: Arc::new(BigMachine {
                             machine: TestMachine::new(Arc::new(TestPlatform::default())),
                             platform: platform.clone(),
@@ -3840,7 +4320,7 @@ mod tests {
             // WHY: ignored tests do not run under coverage.
             #[cfg(not(coverage))]
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-            #[ignore = "benchmark: cargo test -p agcluster --release -- --ignored --nocapture"]
+            #[ignore = "benchmark: cargo test -p agdb_server --release -- --ignored --nocapture"]
             async fn run_should_report_the_throughput_of_a_snapshot_transfer() {
                 use agplatform::Env;
                 use agplatform::Fs;

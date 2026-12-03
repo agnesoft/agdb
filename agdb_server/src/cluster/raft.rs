@@ -21,15 +21,20 @@
 //!   staged full snapshot in chunks when the follower is behind the pruned log or reports that it
 //!   needs one. A resource the follower reports faulted is resynced on the same stream,
 //!   interleaved with entries once they match, from a copy staged once the leader admitted
-//!   everything before the fault.
+//!   everything before the fault. A fault reported again from a later index refuses the copy
+//!   under way and the leader stages a later one.
 //! - A follower receiving a snapshot refuses appends and pauses its election timer until the
 //!   install ends. A failed install keeps its own data. A resource being installed answers
 //!   `Installing` until its install ends, so it is never installed twice at once.
-//! - A leader with a faulted resource or needing a snapshot hands its leadership over to the
-//!   follower with the fewest faults that it heard recently and that has the whole log, then gets
-//!   resynced as a follower.
+//! - A faulted leader, one with a faulted resource or needing a snapshot, stays the leader: no
+//!   node can resync it, so a failure is final and nothing is retried. It records the outcome at
+//!   once on a noop entry, the abandons naming the faulted entries and their resources, or the
+//!   first entry of its term when it was elected faulted. It keeps its copy once that entry
+//!   commits and every other node takes that copy when it admits it. A snapshot it stages stops
+//!   below its earliest fault not yet abandoned.
 //! - A failed write discards every queued write of its epoch, fails their held replies and
-//!   steps down to the recovered durable state.
+//!   steps down to the recovered durable state. A leader that cannot read its committed log
+//!   steps down too: it cannot apply, so its state is no authority, it needs a snapshot.
 //! - The log is pruned only below the applied, committed and durable entries, to the configured
 //!   entries and bytes, one prune of at most a batch of entries at a time, the next one after it
 //!   is written. It keeps the entries of faulted resources for their replay and, on a leader,
@@ -41,36 +46,35 @@
 //!   expires after the hold timeout, a staged copy after the term timeout once no follower heard
 //!   within the hold timeout streams it, and its file is removed. Failed stages back off, and so
 //!   does a follower needing a snapshot again right after one.
-//! - A leader with faults it cannot hand over, e.g. a single node, retries them locally after a
-//!   backoff.
 //!
-//! Proposals are refused unless this node leads, is not handing over and has heard a majority
-//! within the term timeout. An entry larger than an append is refused as it could never be sent,
+//! Proposals are refused unless this node leads and has heard a majority within the term
+//! timeout. An entry larger than an append is refused as it could never be sent,
 //! and an entry over the bytes pending apply is refused as busy. `Abandon` tells the runtime that
 //! the proposals above the commit lost their leader and may or may not commit. An installed
 //! snapshot moves the log past entries this node never applied; the runtime reports their
 //! proposals as `ResultUnknown`.
 
-use crate::Body;
-use crate::Chunk;
-use crate::Config;
-use crate::Entry;
-use crate::Fault;
-use crate::HardState;
-use crate::LogId;
-use crate::LogOp;
-use crate::LogState;
-use crate::Message;
-use crate::Payload;
-use crate::Reply;
-use crate::ReplyBody;
-use crate::ResourceMeta;
-use crate::SizedId;
-use crate::SnapshotMeta;
-use crate::log_store::Data;
-use crate::log_store::Key;
-use crate::log_view::LogView;
-use crate::writer::Recovered;
+use crate::cluster::config::Config;
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::HardState;
+use crate::cluster::log_store::Key;
+use crate::cluster::log_store::LogOp;
+use crate::cluster::log_store::LogState;
+use crate::cluster::log_view::LogView;
+use crate::cluster::message::Abandon;
+use crate::cluster::message::Body;
+use crate::cluster::message::Chunk;
+use crate::cluster::message::Entry;
+use crate::cluster::message::Fault;
+use crate::cluster::message::LogId;
+use crate::cluster::message::Message;
+use crate::cluster::message::Payload;
+use crate::cluster::message::Reply;
+use crate::cluster::message::ReplyBody;
+use crate::cluster::message::ResourceMeta;
+use crate::cluster::message::SizedId;
+use crate::cluster::message::SnapshotMeta;
+use crate::cluster::writer::Recovered;
 use agdb::AgdbSerialize;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -93,7 +97,6 @@ pub enum Role {
 pub enum ClusterError {
     NotLeader { leader: Option<u64> },
     NoMajority,
-    Transferring,
     LeadershipLost,
     ResultUnknown { index: u64 },
     TooLarge,
@@ -112,7 +115,6 @@ pub enum StreamError {
 pub enum ControlKind {
     PreVote,
     Vote,
-    TimeoutNow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,7 +224,7 @@ pub enum Effect<T, R> {
     Write {
         job: u64,
         epoch: u64,
-        ops: Vec<LogOp<T>>,
+        ops: Vec<LogOp<T, R>>,
     },
     Send {
         peer: u64,
@@ -256,8 +258,14 @@ pub enum Effect<T, R> {
         target: Target<R>,
         chunk: Chunk,
     },
-    StageSnapshot,
-    RetryFaults,
+    StageSnapshot {
+        upto: u64,
+    },
+    AbandonFaults {
+        index: u64,
+        resources: Vec<R>,
+        snapshot: bool,
+    },
     StageResource {
         resource: R,
         since: u64,
@@ -491,15 +499,8 @@ impl<R: Key> Peer<R> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Transfer {
-    peer: u64,
-    until: Instant,
-    sent: bool,
-}
-
 #[derive(Clone, Debug)]
-enum RoleState {
+enum RoleState<R> {
     Follower,
     PreCandidate {
         votes: BTreeSet<u64>,
@@ -507,14 +508,13 @@ enum RoleState {
     Candidate {
         votes: BTreeSet<u64>,
         campaign_job: Option<u64>,
-        transfer: bool,
     },
     Leader {
-        transfer: Option<Transfer>,
+        abandoning: Option<(u64, Vec<Abandon<R>>)>,
     },
 }
 
-impl RoleState {
+impl<R> RoleState<R> {
     fn kind(&self) -> Role {
         match self {
             RoleState::Follower => Role::Follower,
@@ -565,7 +565,7 @@ impl Durability {
 
     fn write<T, R>(
         &mut self,
-        ops: Vec<LogOp<T>>,
+        ops: Vec<LogOp<T, R>>,
         last: u64,
         hard: Option<HardState>,
     ) -> Effect<T, R> {
@@ -697,7 +697,6 @@ enum ResourceStage<R> {
     },
     Staged {
         meta: ResourceMeta<R>,
-        admitted: u64,
         used: Instant,
     },
 }
@@ -769,7 +768,7 @@ struct Installs<R> {
 #[derive(Debug)]
 pub struct Raft<T, R> {
     config: Config,
-    role: RoleState,
+    role: RoleState<R>,
     hard: HardState,
     leader: Option<u64>,
     log: LogView,
@@ -783,14 +782,7 @@ pub struct Raft<T, R> {
     installs: Installs<R>,
     faults: Vec<Fault<R>>,
     needs_snapshot: bool,
-    repair: Repair,
     _data: std::marker::PhantomData<T>,
-}
-
-#[derive(Debug, Default)]
-struct Repair {
-    at: Option<Instant>,
-    backoff: Backoff,
 }
 
 impl<T: Data, R: Key> Raft<T, R> {
@@ -831,7 +823,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             },
             faults: vec![],
             needs_snapshot: false,
-            repair: Repair::default(),
             config,
             _data: std::marker::PhantomData,
         }
@@ -859,7 +850,7 @@ impl<T: Data, R: Key> Raft<T, R> {
                 self.prune(now, out);
             }
             Input::Faulted { fault } => self.faulted(now, fault, out),
-            Input::NeedsSnapshot => self.snapshot_needed(now, out),
+            Input::NeedsSnapshot => self.snapshot_needed(out),
             Input::SnapshotStaged { staged } => self.snapshot_staged(now, staged, out),
             Input::ResourceStaged { resource, staged } => {
                 self.resource_staged(now, resource, staged, out)
@@ -943,8 +934,8 @@ impl<T: Data, R: Key> Raft<T, R> {
             RoleState::PreCandidate { .. } | RoleState::Candidate { .. } => {
                 Some(self.timers.election_at)
             }
-            RoleState::Leader { transfer } => {
-                let mut at = transfer.map(|t| t.until).or(self.repair.at);
+            RoleState::Leader { .. } => {
+                let mut at: Option<Instant> = None;
 
                 for (i, peer) in self.peers.iter().enumerate() {
                     if i as u64 == self.config.index || peer.in_flight.is_some() {
@@ -1026,10 +1017,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.log.durable
     }
 
-    pub fn term_at(&self, index: u64) -> Option<u64> {
-        self.log.term_at(index)
-    }
-
     fn is_leader(&self) -> bool {
         matches!(self.role, RoleState::Leader { .. })
     }
@@ -1059,36 +1046,22 @@ impl<T: Data, R: Key> Raft<T, R> {
                     self.start_pre_vote(now, out);
                 }
             }
-            RoleState::Leader { transfer } => {
-                if transfer.is_some_and(|t| now >= t.until) {
-                    *transfer = None;
-                }
-
-                if !self.faults.is_empty() || self.needs_snapshot {
-                    self.start_transfer(now, out);
-                    self.repair(now, out);
-                } else {
-                    self.repair = Repair::default();
-                }
-
-                self.pump_all(now, out);
-            }
+            RoleState::Leader { .. } => self.pump_all(now, out),
         }
     }
 
     fn propose(&mut self, now: Instant, id: u64, data: T, out: &mut Vec<Effect<T, R>>) {
-        let entry = Entry {
+        let entry: Entry<T, R> = Entry {
             index: self.log.last.index + 1,
             term: self.hard.term,
             payload: Payload::Data(data),
+            abandons: vec![],
         };
 
         let error = if !self.is_leader() {
             Some(ClusterError::NotLeader {
                 leader: self.leader,
             })
-        } else if matches!(self.role, RoleState::Leader { transfer: Some(_) }) {
-            Some(ClusterError::Transferring)
         } else if !self.hears_majority(now) {
             Some(ClusterError::NoMajority)
         } else if entry.serialized_size() > self.config.max_append_size {
@@ -1106,23 +1079,34 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        let index = self.append(entry.payload, out);
+        let index = self.append(entry.payload, vec![], out);
         out.push(Effect::Proposed { id, index });
         self.pump_all(now, out);
     }
 
-    fn append(&mut self, payload: Payload<T>, out: &mut Vec<Effect<T, R>>) -> u64 {
+    fn append(
+        &mut self,
+        payload: Payload<T>,
+        abandons: Vec<Abandon<R>>,
+        out: &mut Vec<Effect<T, R>>,
+    ) -> u64 {
         let entry = Entry {
             index: self.log.last.index + 1,
             term: self.hard.term,
             payload,
+            abandons,
         };
         self.log.push(entry.id(), entry.serialized_size());
         self.write(vec![LogOp::Append(vec![entry])], None, out);
         self.log.last.index
     }
 
-    fn write(&mut self, ops: Vec<LogOp<T>>, hard: Option<HardState>, out: &mut Vec<Effect<T, R>>) {
+    fn write(
+        &mut self,
+        ops: Vec<LogOp<T, R>>,
+        hard: Option<HardState>,
+        out: &mut Vec<Effect<T, R>>,
+    ) {
         out.push(self.durability.write(ops, self.log.last.index, hard));
     }
 
@@ -1195,6 +1179,8 @@ impl<T: Data, R: Key> Raft<T, R> {
                     .collect()
             },
             needs_snapshot: self.needs_snapshot && !self.installs.installing,
+            // WHY: the outcomes are reconciled by the node, which sets it on the way out.
+            reconciled: 0,
         }
     }
 
@@ -1251,11 +1237,11 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
 
         if won {
-            self.campaign(now, false, out);
+            self.campaign(now, out);
         }
     }
 
-    fn campaign(&mut self, now: Instant, transfer: bool, out: &mut Vec<Effect<T, R>>) {
+    fn campaign(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
         self.hard.term += 1;
         self.hard.voted_for = Some(self.config.index);
         self.leader = None;
@@ -1264,18 +1250,16 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.role = RoleState::Candidate {
             votes: BTreeSet::from([self.config.index]),
             campaign_job: Some(self.durability.next_job),
-            transfer,
         };
     }
 
-    fn request_votes(&mut self, transfer: bool, out: &mut Vec<Effect<T, R>>) {
+    fn request_votes(&mut self, out: &mut Vec<Effect<T, R>>) {
         for peer in self.others() {
             let message = self.message(
                 peer,
                 self.hard.term,
                 Body::Vote {
                     last: self.log.last,
-                    transfer,
                 },
             );
             out.push(Effect::Control {
@@ -1287,7 +1271,7 @@ impl<T: Data, R: Key> Raft<T, R> {
     }
 
     fn become_leader(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
-        self.role = RoleState::Leader { transfer: None };
+        self.role = RoleState::Leader { abandoning: None };
         self.leader = Some(self.config.index);
         self.timers.uninformed_until = None;
         self.timers.elected = Some(now);
@@ -1300,10 +1284,17 @@ impl<T: Data, R: Key> Raft<T, R> {
             peer.failing = false;
             peer.retry_at = None;
             peer.commit_sent = 0;
+            peer.applied = 0;
             peer.resync.reset();
         }
 
-        self.append(Payload::Noop, out);
+        // WHY: the first entry of a faulted leader carries the outcome of its faulted entries.
+        if self.unhealthy() {
+            self.settle_faults(now, out);
+        } else {
+            self.append(Payload::Noop, vec![], out);
+        }
+
         self.advance_commit(now, out);
         self.pump_all(now, out);
     }
@@ -1326,18 +1317,16 @@ impl<T: Data, R: Key> Raft<T, R> {
                 prev,
                 entries,
                 commit,
+                ..
             } => self.append_request(now, id, m.from, m.term, (prev, entries, commit), out),
             Body::PreVote { last } => self.pre_vote_request(now, id, m.term, last, out),
-            Body::Vote { last, transfer } => {
-                self.vote_request(now, id, m.from, m.term, last, transfer, out)
-            }
+            Body::Vote { last } => self.vote_request(now, id, m.from, m.term, last, out),
             Body::Snapshot { meta, chunk } => {
                 self.snapshot_request(now, id, m.from, m.term, meta, chunk, out)
             }
             Body::Resource { meta, chunk } => {
                 self.resource_request(now, id, m.from, m.term, meta, chunk, out)
             }
-            Body::TimeoutNow => self.timeout_now_request(now, id, m.from, m.term, out),
         }
     }
 
@@ -1368,7 +1357,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         id: u64,
         from: u64,
         term: u64,
-        (prev, entries, commit): (LogId, Vec<Entry<T>>, u64),
+        (prev, entries, commit): (LogId, Vec<Entry<T, R>>, u64),
         out: &mut Vec<Effect<T, R>>,
     ) {
         if !self.accept_leader(now, from, term, out) {
@@ -1394,7 +1383,7 @@ impl<T: Data, R: Key> Raft<T, R> {
     fn accept_entries(
         &mut self,
         mut prev: LogId,
-        mut entries: Vec<Entry<T>>,
+        mut entries: Vec<Entry<T, R>>,
         out: &mut Vec<Effect<T, R>>,
     ) -> ReplyBody {
         if prev.index < self.log.first.index {
@@ -1491,7 +1480,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn vote_request(
         &mut self,
         now: Instant,
@@ -1499,10 +1487,9 @@ impl<T: Data, R: Key> Raft<T, R> {
         from: u64,
         term: u64,
         last: LogId,
-        transfer: bool,
         out: &mut Vec<Effect<T, R>>,
     ) {
-        if term < self.hard.term || !transfer && (self.is_leader() || self.hears_leader(now)) {
+        if term < self.hard.term || self.is_leader() || self.hears_leader(now) {
             self.respond(id, ReplyBody::Refused, out);
             return;
         }
@@ -1522,29 +1509,6 @@ impl<T: Data, R: Key> Raft<T, R> {
 
             self.timers.election_at = now + self.config.election_delay();
             self.respond(id, ReplyBody::Granted, out);
-        } else {
-            self.respond(id, ReplyBody::Refused, out);
-        }
-    }
-
-    fn timeout_now_request(
-        &mut self,
-        now: Instant,
-        id: u64,
-        from: u64,
-        term: u64,
-        out: &mut Vec<Effect<T, R>>,
-    ) {
-        if term == self.hard.term
-            && self.is_follower()
-            && self.leader == Some(from)
-            && !self.installs.installing
-        {
-            self.campaign(now, true, out);
-            out.push(Effect::Reply {
-                id,
-                reply: self.reply(ReplyBody::Granted),
-            });
         } else {
             self.respond(id, ReplyBody::Refused, out);
         }
@@ -1648,7 +1612,13 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        if !self.faults.iter().any(|f| f.resource == meta.resource) {
+        // WHY: a copy from before the fault would lose what the fault is about, the leader sends
+        // a later one once it hears the fault.
+        if !self
+            .faults
+            .iter()
+            .any(|f| f.resource == meta.resource && meta.admitted + 1 >= f.since)
+        {
             if let Some(old) = self.installs.resources.remove(&meta.resource) {
                 old.discard(old.meta.id, out);
             }
@@ -1843,6 +1813,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             peer.resync
                 .pick(&self.faults, now, self.config.term_timeout * 2, snapshot);
             self.pump(p, now, out);
+            self.settle_faults(now, out);
         }
     }
 
@@ -1932,11 +1903,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         out: &mut Vec<Effect<T, R>>,
     ) -> Option<ResourceMeta<R>> {
         match self.stages.resources.get_mut(&fault.resource) {
-            Some(ResourceStage::Staged {
-                meta,
-                admitted,
-                used,
-            }) if *admitted + 1 >= fault.since => {
+            Some(ResourceStage::Staged { meta, used }) if meta.admitted + 1 >= fault.since => {
                 *used = now;
                 return Some(meta.clone());
             }
@@ -1976,8 +1943,8 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        self.send_timeout_now(p, out);
         let heartbeat = self.config.heartbeat_interval;
+        let upto = self.snapshot_cut();
         let peer = &mut self.peers[p];
 
         if peer.in_flight.is_some() || peer.retry_at.is_some_and(|at| now < at) {
@@ -2008,8 +1975,6 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        let applied = self.applied;
-
         match peer.mode {
             StreamMode::Snapshot { offset } => match &mut self.stages.snapshot {
                 SnapshotStage::Staged { meta, used }
@@ -2033,8 +1998,8 @@ impl<T: Data, R: Key> Raft<T, R> {
                 stage => {
                     if heard && !matches!(stage, SnapshotStage::Staging { .. }) {
                         out.extend(remove_staged(stage.staged()));
-                        *stage = SnapshotStage::Staging { from: applied };
-                        out.push(Effect::StageSnapshot);
+                        *stage = SnapshotStage::Staging { from: upto };
+                        out.push(Effect::StageSnapshot { upto });
                     }
 
                     if due {
@@ -2132,31 +2097,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         });
     }
 
-    fn send_timeout_now(&mut self, p: usize, out: &mut Vec<Effect<T, R>>) {
-        let RoleState::Leader {
-            transfer: Some(transfer),
-        } = &mut self.role
-        else {
-            return;
-        };
-
-        if transfer.sent
-            || transfer.peer != p as u64
-            || self.peers[p].matched < self.log.last.index
-            || !self.peers[p].replicating()
-        {
-            return;
-        }
-
-        transfer.sent = true;
-        let message = self.message(p as u64, self.hard.term, Body::TimeoutNow);
-        out.push(Effect::Control {
-            peer: p as u64,
-            kind: ControlKind::TimeoutNow,
-            message,
-        });
-    }
-
     fn advance_commit(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
         let mut matched: Vec<u64> = self
             .peers
@@ -2178,6 +2118,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             self.commit = candidate;
             self.emit_commit(out);
             self.pump_all(now, out);
+            self.abandon_committed(now, out);
         }
     }
 
@@ -2218,7 +2159,7 @@ impl<T: Data, R: Key> Raft<T, R> {
                     }
 
                     if votes.len() >= self.config.quorum() {
-                        self.campaign(now, false, out);
+                        self.campaign(now, out);
                     }
                 }
             }
@@ -2238,7 +2179,6 @@ impl<T: Data, R: Key> Raft<T, R> {
                     }
                 }
             }
-            ControlKind::TimeoutNow => {}
         }
     }
 
@@ -2262,14 +2202,12 @@ impl<T: Data, R: Key> Raft<T, R> {
         if let RoleState::Candidate {
             votes,
             campaign_job,
-            transfer,
         } = &mut self.role
             && campaign_job.is_some_and(|c| c <= job)
         {
             *campaign_job = None;
             let won = votes.len() >= self.config.quorum();
-            let transfer = *transfer;
-            self.request_votes(transfer, out);
+            self.request_votes(out);
 
             if won {
                 self.become_leader(now, out);
@@ -2281,6 +2219,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
 
         self.emit_commit(out);
+        self.abandon_committed(now, out);
     }
 
     fn write_failed(
@@ -2322,18 +2261,24 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.prune(now, out);
     }
 
-    fn snapshot_needed(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
+    // WHY: a leader that cannot read its committed log cannot apply it, so its state is no
+    // authority to abandon with, another leader sends it a snapshot.
+    fn snapshot_needed(&mut self, out: &mut Vec<Effect<T, R>>) {
         self.needs_snapshot = true;
 
         if self.is_leader() {
-            self.start_transfer(now, out);
-            self.repair(now, out);
+            self.follow(self.hard.term, None, out);
         }
     }
 
     fn faulted(&mut self, now: Instant, fault: Fault<R>, out: &mut Vec<Effect<T, R>>) {
-        if !self.faults.iter().any(|f| f.resource == fault.resource) {
-            self.faults.push(fault);
+        match self
+            .faults
+            .iter_mut()
+            .find(|f| f.resource == fault.resource)
+        {
+            Some(known) => known.since = known.since.max(fault.since),
+            None => self.faults.push(fault),
         }
 
         // WHY: resyncing many resources one by one takes longer than one snapshot.
@@ -2341,67 +2286,108 @@ impl<T: Data, R: Key> Raft<T, R> {
             self.needs_snapshot = true;
         }
 
-        if self.is_leader() {
-            self.start_transfer(now, out);
-            self.repair(now, out);
-        }
+        self.settle_faults(now, out);
     }
 
-    // WHY: without a follower to hand over to nobody resyncs the faults, the stamps make a local
-    // rerun safe.
-    fn repair(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
-        if !matches!(self.role, RoleState::Leader { transfer: None }) {
+    fn unhealthy(&self) -> bool {
+        self.needs_snapshot || !self.faults.is_empty()
+    }
+
+    // WHY: the leader is the authority, its failure too: no node can resync it, so it records the
+    // outcome of its faulted entries at once and the others take its copy.
+    fn settle_faults(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
+        if !self.unhealthy() || !matches!(self.role, RoleState::Leader { abandoning: None }) {
             return;
         }
 
-        match self.repair.at {
-            None => self.repair.at = Some(now + self.repair.backoff.next(&self.config)),
-            Some(at) if now >= at => {
-                self.repair.at = None;
-                self.faults.clear();
-                self.needs_snapshot = false;
-                out.push(Effect::RetryFaults);
+        let abandons = self.abandons();
+        let index = self.append(Payload::Noop, abandons.clone(), out);
+
+        if let RoleState::Leader { abandoning } = &mut self.role {
+            *abandoning = Some((index, abandons));
+        }
+
+        self.pump_all(now, out);
+    }
+
+    // WHY: an outcome is recorded on the index of the faulted entry, a node needing a snapshot
+    // faulted on no entry, its state lacks every one past the applied.
+    fn abandons(&self) -> Vec<Abandon<R>> {
+        let origin = self.config.index;
+
+        if self.needs_snapshot {
+            return vec![Abandon {
+                index: self
+                    .faults
+                    .iter()
+                    .map(|f| f.since)
+                    .min()
+                    .unwrap_or(self.applied + 1),
+                origin,
+                resources: self.faults.iter().map(|f| f.resource.clone()).collect(),
+                snapshot: true,
+            }];
+        }
+
+        let mut abandons: Vec<Abandon<R>> = vec![];
+
+        for fault in &self.faults {
+            match abandons.iter_mut().find(|a| a.index == fault.since) {
+                Some(abandon) => abandon.resources.push(fault.resource.clone()),
+                None => abandons.push(Abandon {
+                    index: fault.since,
+                    origin,
+                    resources: vec![fault.resource.clone()],
+                    snapshot: false,
+                }),
             }
-            Some(_) => {}
         }
+
+        abandons.sort_by_key(|a| a.index);
+        abandons
     }
 
-    fn start_transfer(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
-        if self.config.size == 1 || !matches!(self.role, RoleState::Leader { transfer: None }) {
+    // WHY: the leader takes its abandon once committed, its log may not be read or admitted by then.
+    fn abandon_committed(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
+        let emitted = self.durability.emitted;
+        let abandons = match &mut self.role {
+            RoleState::Leader { abandoning }
+                if abandoning.as_ref().is_some_and(|(at, _)| *at <= emitted) =>
+            {
+                abandoning.take()
+            }
+            _ => None,
+        };
+
+        let Some((index, abandons)) = abandons else {
             return;
+        };
+
+        let snapshot = abandons.iter().any(|a| a.snapshot);
+        let resources: Vec<R> = abandons.into_iter().flat_map(|a| a.resources).collect();
+
+        if snapshot {
+            self.faults.clear();
+            self.needs_snapshot = false;
+        } else {
+            self.faults.retain(|f| !resources.contains(&f.resource));
         }
 
-        // WHY: handing over only to fewer faults ends at a leader that can resync the others.
-        let own = (self.needs_snapshot, self.faults.len());
-        let Some(peer) = self
-            .others()
-            .filter(|p| {
-                let peer = &self.peers[*p as usize];
-                (peer.needs_snapshot, peer.resync.faults.len()) < own
-                    && peer.replicating()
-                    && peer.heard(now, &self.config)
-            })
-            .min_by_key(|p| {
-                let peer = &self.peers[*p as usize];
-                (
-                    peer.needs_snapshot,
-                    peer.resync.faults.len(),
-                    u64::MAX - peer.matched,
-                    *p,
-                )
-            })
-        else {
-            return;
-        };
-
-        self.role = RoleState::Leader {
-            transfer: Some(Transfer {
-                peer,
-                until: now + self.config.term_timeout,
-                sent: false,
-            }),
-        };
-        self.pump(peer as usize, now, out);
+        // WHY: the origin takes the abandon before it admits the carrier with the commit, so it
+        // knows not to take its own copy from the leader.
+        let at = out
+            .iter()
+            .rposition(|e| matches!(e, Effect::Commit { .. }))
+            .unwrap_or(out.len());
+        out.insert(
+            at,
+            Effect::AbandonFaults {
+                index,
+                resources,
+                snapshot,
+            },
+        );
+        self.settle_faults(now, out);
     }
 
     fn snapshot_staged(
@@ -2473,9 +2459,9 @@ impl<T: Data, R: Key> Raft<T, R> {
                         id: staged.id,
                         resource,
                         stamp: staged.stamp,
+                        admitted: staged.admitted,
                         size: staged.size,
                     },
-                    admitted: staged.admitted,
                     used: now,
                 },
             ),
@@ -2494,6 +2480,15 @@ impl<T: Data, R: Key> Raft<T, R> {
         let base = self.prunable();
         let since = self.faults.iter().map(|f| f.since.saturating_sub(1)).min();
         since.map_or(base, |since| since.min(base))
+    }
+
+    // WHY: a snapshot holds only entries whose outcome is in the log, it is cut below the earliest
+    // fault not yet abandoned, but never below the log, or it could not be sent.
+    fn snapshot_cut(&self) -> u64 {
+        let since = self.faults.iter().map(|f| f.since.saturating_sub(1)).min();
+        since
+            .map_or(self.applied, |since| since.min(self.applied))
+            .max(self.log.first.index)
     }
 
     // WHY: the replay after a restart starts at the first entry, the log is not pruned past
@@ -2552,7 +2547,8 @@ impl<T: Data, R: Key> Raft<T, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_store::tests::entries;
+    use crate::cluster::log_store::tests::entries;
+    use crate::cluster::message::Outcomes;
     use std::time::Duration;
 
     type TestRaft = Raft<u64, u64>;
@@ -2652,6 +2648,22 @@ mod tests {
             })
         }
 
+        fn report(&mut self, peer: u64, applied: u64, faults: Vec<Fault<u64>>) -> Vec<TestEffect> {
+            let mut reply = reply(
+                peer,
+                self.raft.hard.term,
+                ReplyBody::Appended {
+                    matched: self.raft.log.last.index,
+                },
+            );
+            reply.applied = applied;
+            reply.faults = faults;
+            self.step(Input::Replied {
+                peer,
+                result: Ok(reply),
+            })
+        }
+
         fn leader(size: u64) -> (Self, Vec<TestEffect>) {
             let mut h = Self::new(0, size);
             let mut all = h.tick_at_deadline();
@@ -2702,6 +2714,7 @@ mod tests {
                     prev: LogId::default(),
                     entries: entries(1, count, term),
                     commit: 0,
+                    outcomes: Outcomes::default(),
                 },
             );
             h.persist(&effects);
@@ -2718,6 +2731,7 @@ mod tests {
             applied: 0,
             faults: vec![],
             needs_snapshot: false,
+            reconciled: 0,
         }
     }
 
@@ -2731,7 +2745,7 @@ mod tests {
             .max()
     }
 
-    fn writes(effects: &[TestEffect]) -> Vec<Vec<LogOp<u64>>> {
+    fn writes(effects: &[TestEffect]) -> Vec<Vec<LogOp<u64, u64>>> {
         effects
             .iter()
             .filter_map(|e| match e {
@@ -2793,11 +2807,12 @@ mod tests {
         LogId { index, term }
     }
 
-    fn append(prev: LogId, entries: Vec<Entry<u64>>, commit: u64) -> Body<u64, u64> {
+    fn append(prev: LogId, entries: Vec<Entry<u64, u64>>, commit: u64) -> Body<u64, u64> {
         Body::Append {
             prev,
             entries,
             commit,
+            outcomes: Outcomes::default(),
         }
     }
 
@@ -2830,6 +2845,28 @@ mod tests {
 
     fn fault(resource: u64, since: u64) -> Fault<u64> {
         Fault { resource, since }
+    }
+
+    fn abandons(effects: &[TestEffect]) -> Vec<Abandon<u64>> {
+        writes(effects)
+            .into_iter()
+            .flatten()
+            .filter_map(|op| match op {
+                LogOp::Append(entries) => Some(entries),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|entry| entry.abandons)
+            .collect()
+    }
+
+    fn abandon(index: u64, resources: Vec<u64>, snapshot: bool) -> Abandon<u64> {
+        Abandon {
+            index,
+            origin: 0,
+            resources,
+            snapshot,
+        }
     }
 
     mod raft {
@@ -2911,7 +2948,11 @@ mod tests {
                 let effects = h.tick_at_deadline();
 
                 // THEN
-                assert!(!effects.contains(&Effect::StageSnapshot));
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
+                );
                 assert_eq!(h.raft.peers[1].mode, StreamMode::Log);
                 assert_eq!(sends(&effects), lagging_heartbeat());
             }
@@ -2939,8 +2980,43 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert!(effects.contains(&Effect::StageSnapshot));
+                assert!(effects.contains(&Effect::StageSnapshot { upto: 11 }));
                 assert_eq!(h.raft.peers[1].mode, StreamMode::Snapshot { offset: 0 });
+            }
+
+            #[test]
+            fn tick_of_a_heard_follower_behind_the_log_on_a_faulted_leader_should_stage_below_the_fault()
+             {
+                // GIVEN
+                let mut h = lagging_unheard();
+                h.raft.peers[1].heard = Some(h.now);
+                h.raft.faults = vec![fault(3, 12), fault(4, 11)];
+
+                // WHEN
+                let effects = h.step(Input::Tick);
+
+                // THEN
+                assert!(effects.contains(&Effect::StageSnapshot { upto: 10 }));
+                assert!(matches!(
+                    h.raft.stages.snapshot,
+                    SnapshotStage::Staging { from: 10 }
+                ));
+            }
+
+            #[test]
+            fn tick_of_a_heard_follower_behind_the_log_on_a_leader_faulted_below_its_log_should_stage_at_the_log()
+             {
+                // GIVEN
+                let mut h = lagging_unheard();
+                h.raft.peers[1].heard = Some(h.now);
+                h.raft.faults = vec![fault(3, 1)];
+                let first = h.raft.log.first.index;
+
+                // WHEN
+                let effects = h.step(Input::Tick);
+
+                // THEN
+                assert!(effects.contains(&Effect::StageSnapshot { upto: first }));
             }
 
             #[test]
@@ -2954,7 +3030,11 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert!(!effects.contains(&Effect::StageSnapshot));
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
+                );
                 assert_eq!(sends(&effects), vec![]);
                 assert_eq!(
                     h.raft.peers[1].retry_at,
@@ -3021,7 +3101,11 @@ mod tests {
                 let effects = h.tick_at_deadline();
 
                 // THEN
-                assert!(!effects.contains(&Effect::StageSnapshot));
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
+                );
                 assert_eq!(sends(&effects), lagging_heartbeat());
             }
 
@@ -3061,54 +3145,19 @@ mod tests {
             }
 
             #[test]
-            fn tick_faulted_leader_without_a_successor_should_retry_the_faults_after_a_backoff() {
+            fn tick_faulted_follower_unheard_for_the_election_delay_should_stand() {
                 // GIVEN
-                let (mut h, _) = Harness::leader(1);
-                let min = h.config().backoff_min;
-                h.step(Input::Faulted { fault: fault(7, 2) });
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.step(Input::Faulted { fault: fault(1, 1) });
+                let deadline = h.now + h.config().election_delay();
 
                 // WHEN
-                let waiting = h.step(Input::Tick);
-                let deadline = h.raft.next_deadline();
-                let retried = h.tick_at_deadline();
-                let cleared = h.raft.status().faults;
-                h.step(Input::Faulted { fault: fault(7, 2) });
-                h.step(Input::Tick);
-                let again = h.raft.next_deadline();
+                let effects = h.tick_at_deadline();
 
                 // THEN
-                assert!(!waiting.contains(&Effect::RetryFaults));
-                assert_eq!(deadline, Some(h.now));
-                assert!(retried.contains(&Effect::RetryFaults));
-                assert_eq!(cleared, vec![]);
-                assert_eq!(again, Some(h.now + min * 2));
-            }
-
-            #[test]
-            fn tick_healthy_leader_should_reset_the_repair_backoff() {
-                // GIVEN
-                let (mut h, _) = Harness::leader(1);
-                h.raft.repair.backoff.next(&h.raft.config);
-
-                // WHEN
-                h.step(Input::Tick);
-
-                // THEN
-                assert!(h.raft.repair.backoff.delay.is_zero());
-            }
-
-            #[test]
-            fn tick_faulted_leader_handing_over_should_not_retry_the_faults() {
-                // GIVEN
-                let mut h = Harness::replicating(3);
-                h.step(Input::Faulted { fault: fault(7, 2) });
-
-                // WHEN
-                let effects = h.step(Input::Tick);
-
-                // THEN
-                assert!(!effects.contains(&Effect::RetryFaults));
-                assert_eq!(h.raft.repair.at, None);
+                assert_eq!(h.now, deadline);
+                assert_eq!(h.raft.status().role, Role::PreCandidate);
+                assert_eq!(controls(&effects).len(), 2);
             }
 
             #[test]
@@ -3217,24 +3266,8 @@ mod tests {
                 assert_eq!(
                     controls(&persisted),
                     vec![
-                        (
-                            1,
-                            ControlKind::Vote,
-                            1,
-                            Body::Vote {
-                                last: id(0, 0),
-                                transfer: false
-                            }
-                        ),
-                        (
-                            2,
-                            ControlKind::Vote,
-                            1,
-                            Body::Vote {
-                                last: id(0, 0),
-                                transfer: false
-                            }
-                        )
+                        (1, ControlKind::Vote, 1, Body::Vote { last: id(0, 0) }),
+                        (2, ControlKind::Vote, 1, Body::Vote { last: id(0, 0) })
                     ]
                 );
             }
@@ -3276,7 +3309,8 @@ mod tests {
                     vec![vec![LogOp::Append(vec![Entry {
                         index: 1,
                         term: 1,
-                        payload: Payload::Noop
+                        payload: Payload::Noop,
+                        abandons: vec![],
                     }])]]
                 );
                 let noop = Outbound::Append {
@@ -3380,14 +3414,7 @@ mod tests {
             fn pre_vote_request_should_be_answered_before_a_pending_vote_is_durable() {
                 // GIVEN
                 let mut h = Harness::new(1, 3);
-                let (_, voted) = h.message(
-                    2,
-                    1,
-                    Body::Vote {
-                        last: id(0, 0),
-                        transfer: false,
-                    },
-                );
+                let (_, voted) = h.message(2, 1, Body::Vote { last: id(0, 0) });
 
                 // WHEN
                 let (_, effects) = h.message(0, 2, Body::PreVote { last: id(0, 0) });
@@ -3466,14 +3493,7 @@ mod tests {
                 let mut h = Harness::new(1, 3);
 
                 // WHEN
-                let (id, effects) = h.message(
-                    0,
-                    1,
-                    Body::Vote {
-                        last: id(0, 0),
-                        transfer: false,
-                    },
-                );
+                let (id, effects) = h.message(0, 1, Body::Vote { last: id(0, 0) });
                 let persisted = h.persist(&effects);
 
                 // THEN
@@ -3502,14 +3522,7 @@ mod tests {
                 h.advance(h.config().term_timeout);
 
                 // WHEN
-                let (_, voted) = h.message(
-                    2,
-                    2,
-                    Body::Vote {
-                        last: id(2, 1),
-                        transfer: false,
-                    },
-                );
+                let (_, voted) = h.message(2, 2, Body::Vote { last: id(2, 1) });
                 let first = last_job(&appended).unwrap();
                 let early = h.step(Input::Persisted { job: first });
                 let late = h.persist(&voted);
@@ -3526,10 +3539,7 @@ mod tests {
             fn vote_request_should_be_refused_after_voting_for_another() {
                 // GIVEN
                 let mut h = Harness::new(1, 3);
-                let vote = Body::Vote {
-                    last: id(0, 0),
-                    transfer: false,
-                };
+                let vote = Body::Vote { last: id(0, 0) };
                 let (_, effects) = h.message(0, 1, vote.clone());
                 h.persist(&effects);
 
@@ -3543,34 +3553,17 @@ mod tests {
             }
 
             #[test]
-            fn vote_request_should_be_refused_while_hearing_a_leader_unless_transferred() {
+            fn vote_request_should_be_refused_while_hearing_a_leader() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
 
                 // WHEN
-                let (_, plain) = h.message(
-                    2,
-                    2,
-                    Body::Vote {
-                        last: id(1, 1),
-                        transfer: false,
-                    },
-                );
-                let (_, transferred) = h.message(
-                    2,
-                    2,
-                    Body::Vote {
-                        last: id(1, 1),
-                        transfer: true,
-                    },
-                );
-                let granted = h.persist(&transferred);
+                let (_, effects) = h.message(2, 2, Body::Vote { last: id(1, 1) });
 
                 // THEN
-                assert_eq!(reply_bodies(&plain), vec![ReplyBody::Refused]);
-                assert_eq!(reply_bodies(&granted), vec![ReplyBody::Granted]);
-                assert_eq!(h.raft.status().leader, None);
-                assert_eq!(h.raft.status().term, 2);
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert_eq!(h.raft.status().leader, Some(0));
+                assert_eq!(h.raft.status().term, 1);
             }
 
             #[test]
@@ -3580,22 +3573,8 @@ mod tests {
                 h.advance(h.config().term_timeout);
 
                 // WHEN
-                let (_, stale) = h.message(
-                    0,
-                    2,
-                    Body::Vote {
-                        last: id(9, 9),
-                        transfer: false,
-                    },
-                );
-                let (_, behind) = h.message(
-                    0,
-                    4,
-                    Body::Vote {
-                        last: id(1, 3),
-                        transfer: false,
-                    },
-                );
+                let (_, stale) = h.message(0, 2, Body::Vote { last: id(9, 9) });
+                let (_, behind) = h.message(0, 4, Body::Vote { last: id(1, 3) });
 
                 // THEN
                 assert_eq!(reply_bodies(&stale), vec![ReplyBody::Refused]);
@@ -3604,34 +3583,16 @@ mod tests {
             }
 
             #[test]
-            fn vote_request_with_a_higher_term_should_depose_a_leader_only_on_transfer() {
+            fn vote_request_with_a_higher_term_should_not_depose_a_leader() {
                 // GIVEN
                 let (mut h, _) = Harness::leader(3);
 
                 // WHEN
-                let (_, plain) = h.message(
-                    1,
-                    2,
-                    Body::Vote {
-                        last: id(1, 1),
-                        transfer: false,
-                    },
-                );
-                let role = h.raft.status().role;
-                let (_, transferred) = h.message(
-                    1,
-                    2,
-                    Body::Vote {
-                        last: id(1, 1),
-                        transfer: true,
-                    },
-                );
+                let (_, effects) = h.message(1, 2, Body::Vote { last: id(1, 1) });
 
                 // THEN
-                assert_eq!(reply_bodies(&plain), vec![ReplyBody::Refused]);
-                assert_eq!(role, Role::Leader);
-                assert!(transferred.contains(&Effect::Abandon { after: 0 }));
-                assert_eq!(h.raft.status().role, Role::Follower);
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert_eq!(h.raft.status().role, Role::Leader);
             }
         }
 
@@ -3930,44 +3891,6 @@ mod tests {
             }
         }
 
-        mod timeout_now_request {
-            use super::*;
-
-            #[test]
-            fn timeout_now_request_from_the_leader_should_campaign_with_transfer() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-
-                // WHEN
-                let (_, effects) = h.message(0, 1, Body::TimeoutNow);
-                let persisted = h.persist(&effects);
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Granted]);
-                assert_eq!(h.raft.status().term, 2);
-                assert_eq!(
-                    controls(&persisted)[0].3,
-                    Body::Vote {
-                        last: id(1, 1),
-                        transfer: true
-                    }
-                );
-            }
-
-            #[test]
-            fn timeout_now_request_from_another_should_be_refused() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-
-                // WHEN
-                let (_, effects) = h.message(2, 1, Body::TimeoutNow);
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
-                assert_eq!(h.raft.status().term, 1);
-            }
-        }
-
         mod snapshot_request {
             use super::*;
 
@@ -4069,7 +3992,7 @@ mod tests {
                 );
                 assert!(installing.contains(&Effect::Install { meta: meta(6) }));
                 assert_eq!(reply_bodies(&installing), vec![ReplyBody::Installing]);
-                assert_eq!(commits(&installed), vec![]);
+                assert_eq!(commits(&installed), Vec::<u64>::new());
                 let status = h.raft.status();
                 assert_eq!(
                     (status.first, status.last, status.commit),
@@ -4275,6 +4198,7 @@ mod tests {
                     id: 4,
                     resource: 7,
                     stamp: 3,
+                    admitted: 3,
                     size: 2,
                 };
                 let (part, _) = h.message(
@@ -4412,6 +4336,7 @@ mod tests {
                     id: 4,
                     resource: 7,
                     stamp: 3,
+                    admitted: 4,
                     size: 2,
                 }
             }
@@ -4543,6 +4468,26 @@ mod tests {
                     ok: true,
                 });
                 h.raft.faults.clear();
+
+                // WHEN
+                let (_, effects) = request(&mut h, 1, 1);
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
+            }
+
+            #[test]
+            fn resource_request_of_a_copy_from_before_the_fault_should_refuse_and_remove_it() {
+                // GIVEN
+                let mut h = faulted();
+                let (first, _) = request(&mut h, 0, 1);
+                h.step(Input::ChunkStored {
+                    id: first,
+                    target: Target::Resource(meta()),
+                    ok: true,
+                });
+                h.step(Input::Faulted { fault: fault(7, 6) });
 
                 // WHEN
                 let (_, effects) = request(&mut h, 1, 1);
@@ -4755,7 +4700,6 @@ mod tests {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
                 h.step(Input::Faulted { fault: fault(7, 5) });
-                h.step(Input::Faulted { fault: fault(7, 6) });
 
                 // WHEN
                 let (id, effects) = h.message(0, 1, append(id(1, 1), vec![], 0));
@@ -4867,7 +4811,13 @@ mod tests {
             fn propose_of_an_entry_as_large_as_an_append_should_be_accepted() {
                 // GIVEN
                 let mut h = Harness::replicating(3);
-                h.raft.config.max_append_size = 25;
+                h.raft.config.max_append_size = Entry::<u64, u64> {
+                    index: 2,
+                    term: 1,
+                    payload: Payload::Data(5),
+                    abandons: vec![],
+                }
+                .serialized_size();
 
                 // WHEN
                 let effects = h.step(Input::Propose { id: 1, data: 5 });
@@ -4881,7 +4831,14 @@ mod tests {
                 // GIVEN
                 let mut h = Harness::replicating(3);
                 let pending = h.raft.log.bytes(h.raft.applied, h.raft.log.last.index);
-                h.raft.config.max_pending_bytes = pending + 50;
+                let size = Entry::<u64, u64> {
+                    index: 2,
+                    term: 1,
+                    payload: Payload::Data(5),
+                    abandons: vec![],
+                }
+                .serialized_size();
+                h.raft.config.max_pending_bytes = pending + size * 2;
                 let first = h.step(Input::Propose { id: 1, data: 5 });
                 let second = h.step(Input::Propose { id: 2, data: 5 });
 
@@ -4973,29 +4930,31 @@ mod tests {
                 assert!(commits(&lagging).is_empty());
                 assert_eq!(sends(&lagging), vec![(1, heartbeat(1, id(2, 1), 2))]);
             }
-
-            #[test]
-            fn propose_while_transferring_should_be_refused() {
-                // GIVEN
-                let mut h = Harness::replicating(3);
-                h.step(Input::Faulted { fault: fault(1, 2) });
-
-                // WHEN
-                let effects = h.step(Input::Propose { id: 1, data: 5 });
-
-                // THEN
-                assert_eq!(
-                    effects,
-                    vec![Effect::Refused {
-                        id: 1,
-                        error: ClusterError::Transferring
-                    }]
-                );
-            }
         }
 
         mod replied {
             use super::*;
+
+            #[test]
+            fn replied_matching_the_abandon_on_a_majority_should_abandon_the_faults() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.raft.peers[1].resync.faults = vec![fault(1, 2)];
+                h.raft.peers[2].resync.faults = vec![fault(1, 2)];
+                let faulted = h.step(Input::Faulted { fault: fault(1, 2) });
+                h.persist(&faulted);
+
+                // WHEN
+                let effects = h.report(1, 1, vec![fault(1, 2)]);
+
+                // THEN
+                assert!(effects.contains(&Effect::AbandonFaults {
+                    index: 2,
+                    resources: vec![1],
+                    snapshot: false
+                }));
+                assert_eq!(h.raft.status().faults, vec![]);
+            }
 
             #[test]
             fn replied_without_a_request_in_flight_should_be_ignored() {
@@ -5198,7 +5157,7 @@ mod tests {
                 });
 
                 // THEN
-                assert!(effects.contains(&Effect::StageSnapshot));
+                assert!(effects.contains(&Effect::StageSnapshot { upto: 0 }));
                 assert_eq!(h.raft.peers[1].mode, StreamMode::Snapshot { offset: 0 });
             }
 
@@ -5257,10 +5216,11 @@ mod tests {
                 // GIVEN
                 let mut h = Harness::replicating(2);
                 h.step(Input::Applied { index: 1 });
-                h.raft.config.max_pending_bytes = Entry {
+                h.raft.config.max_pending_bytes = Entry::<u64, u64> {
                     index: 2,
                     term: 1,
-                    payload: Payload::Data(5_u64),
+                    payload: Payload::<u64>::Data(5),
+                    abandons: vec![],
                 }
                 .serialized_size();
                 let proposed = h.step(Input::Propose { id: 1, data: 5 });
@@ -5294,10 +5254,11 @@ mod tests {
                 // GIVEN
                 let mut h = Harness::replicating(2);
                 h.step(Input::Applied { index: 1 });
-                let size = Entry {
+                let size = Entry::<u64, u64> {
                     index: 2,
                     term: 1,
-                    payload: Payload::Data(5_u64),
+                    payload: Payload::<u64>::Data(5),
+                    abandons: vec![],
                 }
                 .serialized_size();
                 h.raft.config.max_pending_bytes = size * 2;
@@ -5483,7 +5444,11 @@ mod tests {
                 let chunk = h.stream(1, ReplyBody::Received { offset: 4 });
 
                 // THEN
-                assert!(staging.contains(&Effect::StageSnapshot));
+                assert!(
+                    staging
+                        .iter()
+                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
+                );
                 assert!(sends(&staging).is_empty());
                 assert_eq!(h.raft.status().peers[1].mode, PeerMode::Snapshot);
                 assert_eq!(
@@ -5563,6 +5528,7 @@ mod tests {
                     id: 5,
                     resource: 7,
                     stamp: 1,
+                    admitted: 1,
                     size: 3,
                 };
                 let faulted = |body| Reply {
@@ -5623,9 +5589,9 @@ mod tests {
                             id: 5,
                             resource: 7,
                             stamp: 1,
+                            admitted: 1,
                             size: 3,
                         },
-                        admitted: 1,
                         used: h.now,
                     },
                 );
@@ -5659,9 +5625,9 @@ mod tests {
                             id: 5,
                             resource: 7,
                             stamp: 1,
+                            admitted: 1,
                             size: 9,
                         },
-                        admitted: 1,
                         used: h.now,
                     },
                 );
@@ -5743,7 +5709,11 @@ mod tests {
 
                 // THEN
                 assert!(sends(&effects).is_empty());
-                assert!(!effects.contains(&Effect::StageSnapshot));
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
+                );
                 assert_eq!(first, Some(h.now + min));
                 assert_eq!(second, Some(h.now + min * 2));
                 assert_eq!(reset, Some(h.now + min));
@@ -5890,6 +5860,7 @@ mod tests {
                             id: 4,
                             resource: 7,
                             stamp: 3,
+                            admitted: 3,
                             size: 2,
                         },
                         chunk: Chunk {
@@ -5930,9 +5901,9 @@ mod tests {
                             id: 5,
                             resource: 7,
                             stamp: 1,
+                            admitted: 1,
                             size: 3,
                         },
-                        admitted: 1,
                         used,
                     },
                 );
@@ -5978,7 +5949,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert_eq!(removed(&effects), vec![]);
+                assert_eq!(removed(&effects), Vec::<u64>::new());
             }
 
             #[test]
@@ -5994,7 +5965,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert_eq!(removed(&effects), vec![]);
+                assert_eq!(removed(&effects), Vec::<u64>::new());
             }
 
             #[test]
@@ -6010,7 +5981,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert_eq!(removed(&effects), vec![]);
+                assert_eq!(removed(&effects), Vec::<u64>::new());
             }
 
             #[test]
@@ -6044,7 +6015,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert_eq!(removed(&effects), vec![]);
+                assert_eq!(removed(&effects), Vec::<u64>::new());
             }
 
             #[test]
@@ -6066,7 +6037,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert_eq!(removed(&effects), vec![]);
+                assert_eq!(removed(&effects), Vec::<u64>::new());
             }
 
             #[test]
@@ -6087,7 +6058,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert_eq!(removed(&effects), vec![]);
+                assert_eq!(removed(&effects), Vec::<u64>::new());
             }
 
             #[test]
@@ -6150,17 +6121,165 @@ mod tests {
             use super::*;
 
             #[test]
-            fn faulted_leader_should_not_transfer_to_a_follower_that_does_not_replicate() {
+            fn faulted_leader_should_record_the_abandon_on_the_faulted_index_at_once() {
                 // GIVEN
-                let mut h = Harness::replicating(2);
+                let mut h = Harness::replicating(3);
                 h.raft.peers[1].failing = true;
 
                 // WHEN
                 let effects = h.step(Input::Faulted { fault: fault(1, 2) });
 
                 // THEN
-                assert!(controls(&effects).is_empty());
-                assert!(h.raft.repair.at.is_some());
+                assert_eq!(abandons(&effects), vec![abandon(2, vec![1], false)]);
+                assert_eq!(h.raft.status().role, Role::Leader);
+                assert_eq!(h.raft.status().faults, vec![fault(1, 2)]);
+            }
+
+            #[test]
+            fn faulted_leader_should_carry_the_abandon_on_a_noop() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+
+                // WHEN
+                let effects = h.step(Input::Faulted { fault: fault(1, 2) });
+
+                // THEN
+                assert_eq!(
+                    writes(&effects),
+                    vec![vec![LogOp::Append(vec![Entry {
+                        index: 2,
+                        term: 1,
+                        payload: Payload::Noop,
+                        abandons: vec![abandon(2, vec![1], false)],
+                    }])]]
+                );
+            }
+
+            #[test]
+            fn faulted_single_node_should_abandon_the_faults_at_once() {
+                // GIVEN
+                let (mut h, _) = Harness::leader(1);
+
+                // WHEN
+                let effects = h.step(Input::Faulted { fault: fault(1, 2) });
+
+                // THEN
+                assert_eq!(abandons(&effects), vec![abandon(2, vec![1], false)]);
+                assert_eq!(h.raft.status().faults, vec![fault(1, 2)]);
+            }
+
+            #[test]
+            fn faulted_leader_abandoning_should_not_abandon_again() {
+                // GIVEN
+                let (mut h, _) = Harness::leader(1);
+                h.step(Input::Faulted { fault: fault(1, 2) });
+
+                // WHEN
+                let mut effects = h.step(Input::Faulted { fault: fault(2, 3) });
+                effects.extend(h.step(Input::Tick));
+
+                // THEN
+                assert!(abandons(&effects).is_empty());
+                assert_eq!(h.raft.status().faults, vec![fault(1, 2), fault(2, 3)]);
+            }
+
+            #[test]
+            fn faulted_leader_hearing_a_follower_that_applied_the_entry_should_not_step_down() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.raft.peers[2].applied = 2;
+
+                // WHEN
+                let faulted = h.step(Input::Faulted { fault: fault(1, 2) });
+                let reported = h.report(2, 3, vec![]);
+
+                // THEN
+                assert!(controls(&faulted).is_empty());
+                assert!(controls(&reported).is_empty());
+                assert_eq!(abandons(&faulted), vec![abandon(2, vec![1], false)]);
+                assert_eq!(h.raft.status().role, Role::Leader);
+            }
+
+            #[test]
+            fn faulted_leader_should_accept_proposals_while_abandoning() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.step(Input::Faulted { fault: fault(1, 2) });
+
+                // WHEN
+                let effects = h.step(Input::Propose { id: 1, data: 5 });
+
+                // THEN
+                assert!(effects.contains(&Effect::Proposed { id: 1, index: 3 }));
+            }
+
+            #[test]
+            fn faulted_candidate_elected_should_record_the_abandon_on_its_first_entry() {
+                // GIVEN
+                let mut h = Harness::new(0, 3);
+                h.step(Input::Faulted { fault: fault(4, 1) });
+                let mut all = h.tick_at_deadline();
+                all.extend(h.answer(1, ControlKind::PreVote, 1, ReplyBody::Granted));
+                let persisted = h.persist(&all);
+                all.extend(persisted);
+
+                // WHEN
+                let effects = h.answer(1, ControlKind::Vote, 1, ReplyBody::Granted);
+
+                // THEN
+                assert_eq!(h.raft.status().role, Role::Leader);
+                assert_eq!(
+                    writes(&effects),
+                    vec![vec![LogOp::Append(vec![Entry {
+                        index: 1,
+                        term: 1,
+                        payload: Payload::Noop,
+                        abandons: vec![abandon(1, vec![4], false)],
+                    }])]]
+                );
+            }
+
+            #[test]
+            fn faulted_follower_should_keep_the_faults_for_the_leader_to_resync() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+
+                // WHEN
+                let effects = h.step(Input::Faulted { fault: fault(1, 1) });
+
+                // THEN
+                assert!(abandons(&effects).is_empty());
+                assert_eq!(h.raft.status().faults, vec![fault(1, 1)]);
+            }
+
+            #[test]
+            fn faulted_follower_again_from_a_later_index_should_keep_the_later_since() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.step(Input::Faulted { fault: fault(1, 2) });
+
+                // WHEN
+                h.step(Input::Faulted { fault: fault(1, 4) });
+                h.step(Input::Faulted { fault: fault(1, 3) });
+
+                // THEN
+                assert_eq!(h.raft.status().faults, vec![fault(1, 4)]);
+            }
+
+            #[test]
+            fn faulted_follower_should_not_defer_its_election() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+
+                // WHEN
+                h.step(Input::Faulted { fault: fault(1, 1) });
+                let (_, _) = h.message(0, 1, append(id(1, 1), vec![], 0));
+
+                // THEN
+                assert_eq!(
+                    h.raft.next_deadline(),
+                    Some(h.now + h.config().election_delay())
+                );
             }
 
             #[test]
@@ -6179,53 +6298,107 @@ mod tests {
                 assert!(!within);
                 assert!(h.raft.status().needs_snapshot);
             }
+        }
+
+        mod persisted {
+            use super::*;
 
             #[test]
-            fn faulted_leader_should_transfer_to_the_most_up_to_date_follower() {
+            fn persisted_abandon_of_a_single_node_should_abandon_the_faults() {
                 // GIVEN
-                let mut h = Harness::replicating(3);
-                let proposed = h.step(Input::Propose { id: 1, data: 5 });
-                h.persist(&proposed);
-                h.stream(2, ReplyBody::Appended { matched: 2 });
-                let mut lagging = Harness::replicating(3);
-                lagging.step(Input::Propose { id: 1, data: 5 });
+                let (mut h, _) = Harness::leader(1);
+                let faulted = h.step(Input::Faulted { fault: fault(1, 2) });
 
                 // WHEN
-                let ahead = h.step(Input::Faulted { fault: fault(1, 2) });
-                let behind = lagging.step(Input::Faulted { fault: fault(1, 2) });
-                let caught_up = lagging.stream(1, ReplyBody::Appended { matched: 2 });
+                let effects = h.persist(&faulted);
 
                 // THEN
-                assert_eq!(
-                    controls(&ahead),
-                    vec![(2, ControlKind::TimeoutNow, 1, Body::TimeoutNow)]
-                );
-                assert!(controls(&behind).is_empty());
-                assert_eq!(
-                    controls(&caught_up),
-                    vec![(1, ControlKind::TimeoutNow, 1, Body::TimeoutNow)]
-                );
+                assert!(effects.contains(&Effect::AbandonFaults {
+                    index: 2,
+                    resources: vec![1],
+                    snapshot: false
+                }));
+                assert_eq!(h.raft.status().faults, vec![]);
             }
 
             #[test]
-            fn faulted_leader_should_retry_the_transfer_after_the_term_timeout() {
+            fn persisted_abandon_should_be_taken_before_the_commit_of_the_carrier() {
                 // GIVEN
-                let mut h = Harness::replicating(2);
-                let first = h.step(Input::Faulted { fault: fault(1, 2) });
-
-                let until = h.now + h.config().term_timeout;
-                let mut retried = vec![];
+                let (mut h, _) = Harness::leader(1);
+                let faulted = h.step(Input::Faulted { fault: fault(1, 2) });
 
                 // WHEN
-                while h.now < until {
-                    retried.extend(h.tick_at_deadline());
-                    h.settle();
-                }
+                let effects = h.persist(&faulted);
 
                 // THEN
-                let timeout_now = vec![(1, ControlKind::TimeoutNow, 1, Body::TimeoutNow)];
-                assert_eq!(controls(&first), timeout_now);
-                assert_eq!(controls(&retried), timeout_now);
+                let abandon = effects
+                    .iter()
+                    .position(|e| matches!(e, Effect::AbandonFaults { index: 2, .. }));
+                let commit = effects
+                    .iter()
+                    .position(|e| matches!(e, Effect::Commit { index: 2 }));
+                assert!(abandon.is_some() && abandon < commit);
+            }
+
+            #[test]
+            fn persisted_abandon_should_abandon_the_faults_reported_after_it_next() {
+                // GIVEN
+                let (mut h, _) = Harness::leader(1);
+                let faulted = h.step(Input::Faulted { fault: fault(1, 2) });
+                h.step(Input::Faulted { fault: fault(2, 3) });
+
+                // WHEN
+                let effects = h.persist(&faulted);
+
+                // THEN
+                assert!(effects.contains(&Effect::AbandonFaults {
+                    index: 2,
+                    resources: vec![1],
+                    snapshot: false
+                }));
+                assert_eq!(abandons(&effects), vec![abandon(3, vec![2], false)]);
+                assert_eq!(h.raft.status().faults, vec![fault(2, 3)]);
+            }
+
+            #[test]
+            fn persisted_abandon_with_the_snapshot_should_clear_every_fault() {
+                // GIVEN
+                let (mut h, _) = Harness::leader(1);
+                h.raft.config.max_faults = 0;
+                let needed = h.step(Input::Faulted { fault: fault(1, 2) });
+                h.step(Input::Faulted { fault: fault(2, 3) });
+
+                // WHEN
+                let effects = h.persist(&needed);
+
+                // THEN
+                assert!(effects.contains(&Effect::AbandonFaults {
+                    index: 2,
+                    resources: vec![1],
+                    snapshot: true
+                }));
+                assert_eq!(h.raft.status().faults, vec![]);
+                assert!(!h.raft.status().needs_snapshot);
+            }
+
+            #[test]
+            fn persisted_abandon_without_a_majority_should_keep_the_faults() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.raft.peers[1].resync.faults = vec![fault(1, 2)];
+                h.raft.peers[2].resync.faults = vec![fault(1, 2)];
+                let faulted = h.step(Input::Faulted { fault: fault(1, 2) });
+
+                // WHEN
+                let effects = h.persist(&faulted);
+
+                // THEN
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, Effect::AbandonFaults { .. }))
+                );
+                assert_eq!(h.raft.status().faults, vec![fault(1, 2)]);
             }
         }
 
@@ -6281,22 +6454,23 @@ mod tests {
             }
 
             #[test]
-            fn snapshot_needed_on_a_leader_should_transfer_to_a_healthy_follower() {
+            fn snapshot_needed_on_a_leader_should_step_down_without_an_abandon() {
                 // GIVEN
                 let mut h = Harness::replicating(2);
-                let mut sick = Harness::replicating(2);
-                sick.raft.peers[1].needs_snapshot = true;
+                h.raft.faults = vec![fault(3, 2)];
 
                 // WHEN
-                let healthy = h.step(Input::NeedsSnapshot);
-                let unhealthy = sick.step(Input::NeedsSnapshot);
+                let effects = h.step(Input::NeedsSnapshot);
 
                 // THEN
-                assert_eq!(
-                    controls(&healthy),
-                    vec![(1, ControlKind::TimeoutNow, 1, Body::TimeoutNow)]
-                );
-                assert!(controls(&unhealthy).is_empty());
+                assert!(effects.contains(&Effect::Abandon { after: 1 }));
+                assert!(abandons(&effects).is_empty());
+                let status = h.raft.status();
+                assert_eq!(status.role, Role::Follower);
+                assert_eq!(status.leader, None);
+                assert_eq!(status.term, 1);
+                assert!(status.needs_snapshot);
+                assert_eq!(status.faults, vec![fault(3, 2)]);
             }
         }
 
@@ -6757,22 +6931,6 @@ mod tests {
                 assert_eq!(status.peers[0].matched, 1);
                 assert_eq!(status.peers[1].mode, PeerMode::Replicate);
                 assert_eq!(status.peers[2].matched, 1);
-            }
-        }
-
-        mod term_at {
-            use super::*;
-
-            #[test]
-            fn term_at_should_return_the_term_of_a_held_entry() {
-                // GIVEN
-                let h = Harness::follower(1, 3, 2, 3);
-
-                // WHEN
-                let terms = [h.raft.term_at(2), h.raft.term_at(4)];
-
-                // THEN
-                assert_eq!(terms, [Some(2), None]);
             }
         }
     }

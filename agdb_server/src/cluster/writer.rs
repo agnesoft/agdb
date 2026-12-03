@@ -15,13 +15,13 @@
 //!
 //! The writer runs until its job queue closes.
 
-use crate::SizedId;
-use crate::log_store::Data;
-use crate::log_store::LogOp;
-use crate::log_store::LogState;
-use crate::log_store::LogStore;
-use crate::log_store::StoreError;
-use crate::log_store::sized_ids;
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::LogOp;
+use crate::cluster::log_store::LogState;
+use crate::cluster::log_store::LogStore;
+use crate::cluster::log_store::StoreError;
+use crate::cluster::log_store::sized_ids;
+use crate::cluster::message::SizedId;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use tokio::sync::mpsc;
@@ -31,11 +31,11 @@ const MAX_BATCH: usize = 256;
 const PANICKED: &str = "the log store panicked";
 
 #[derive(Debug)]
-pub(crate) enum Job<T> {
+pub(crate) enum Job<T, R> {
     Write {
         job: u64,
         epoch: u64,
-        ops: Vec<LogOp<T>>,
+        ops: Vec<LogOp<T, R>>,
     },
     Hold {
         held: oneshot::Sender<()>,
@@ -61,9 +61,9 @@ pub(crate) enum Written {
     },
 }
 
-pub(crate) fn run<T: Data, L: LogStore<T>, F: FnMut(Written)>(
+pub(crate) fn run<T: Data, R: Data, L: LogStore<T, R>, F: FnMut(Written)>(
     store: L,
-    mut jobs: mpsc::UnboundedReceiver<Job<T>>,
+    mut jobs: mpsc::UnboundedReceiver<Job<T, R>>,
     mut report: F,
 ) {
     let mut failed: Option<u64> = None;
@@ -127,14 +127,14 @@ pub(crate) fn run<T: Data, L: LogStore<T>, F: FnMut(Written)>(
     }
 }
 
-struct Batch<T> {
+struct Batch<T, R> {
     failed: Option<u64>,
-    ops: Vec<LogOp<T>>,
+    ops: Vec<LogOp<T, R>>,
     last: Option<(u64, u64)>,
     jobs: usize,
 }
 
-impl<T> Batch<T> {
+impl<T, R> Batch<T, R> {
     fn new(failed: Option<u64>) -> Self {
         Self {
             failed,
@@ -149,7 +149,7 @@ impl<T> Batch<T> {
         self.last.is_none_or(|(_, last)| last == epoch)
     }
 
-    fn add(&mut self, job: u64, epoch: u64, ops: Vec<LogOp<T>>) {
+    fn add(&mut self, job: u64, epoch: u64, ops: Vec<LogOp<T, R>>) {
         self.jobs += 1;
 
         if self.failed.is_some_and(|failed| epoch <= failed) {
@@ -164,16 +164,16 @@ impl<T> Batch<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Entry;
-    use crate::HardState;
-    use crate::log_store::tests::entries;
-    use crate::testing::TestLog;
+    use crate::cluster::log_store::HardState;
+    use crate::cluster::log_store::tests::entries;
+    use crate::cluster::message::Entry;
+    use crate::cluster::testing::TestLog;
     use std::sync::Arc;
     use std::sync::Mutex;
 
     #[derive(Clone)]
     struct Recorder {
-        log: TestLog<u64>,
+        log: TestLog<u64, u64>,
         writes: Arc<Mutex<Vec<usize>>>,
         panics: Arc<Mutex<usize>>,
     }
@@ -188,7 +188,7 @@ mod tests {
         }
     }
 
-    impl LogStore<u64> for Recorder {
+    impl LogStore<u64, u64> for Recorder {
         fn state(&self) -> Result<LogState, StoreError> {
             self.panic();
             self.log.state()
@@ -199,15 +199,19 @@ mod tests {
             from: u64,
             to: u64,
             max_size: u64,
-        ) -> Result<Vec<crate::Entry<u64>>, StoreError> {
+        ) -> Result<Vec<crate::cluster::message::Entry<u64, u64>>, StoreError> {
             self.log.entries(from, to, max_size)
         }
 
-        fn ids(&self, from: u64, to: u64) -> Result<Vec<crate::SizedId>, StoreError> {
+        fn ids(
+            &self,
+            from: u64,
+            to: u64,
+        ) -> Result<Vec<crate::cluster::message::SizedId>, StoreError> {
             self.log.ids(from, to)
         }
 
-        fn write(&self, ops: &[LogOp<u64>]) -> Result<(), StoreError> {
+        fn write(&self, ops: &[LogOp<u64, u64>]) -> Result<(), StoreError> {
             self.panic();
             self.writes.lock().unwrap().push(ops.len());
             self.log.write(ops)
@@ -222,7 +226,7 @@ mod tests {
         }
     }
 
-    fn append(job: u64, epoch: u64, index: u64) -> Job<u64> {
+    fn append(job: u64, epoch: u64, index: u64) -> Job<u64, u64> {
         Job::Write {
             job,
             epoch,
@@ -231,7 +235,7 @@ mod tests {
     }
 
     struct Spawned {
-        jobs: mpsc::UnboundedSender<Job<u64>>,
+        jobs: mpsc::UnboundedSender<Job<u64, u64>>,
         reports: Arc<Mutex<Vec<Written>>>,
         writer: std::thread::JoinHandle<()>,
     }
@@ -245,7 +249,7 @@ mod tests {
     }
 
     // WHY: one report closure for every test, the coverage of one instantiation counts.
-    fn spawn(store: Recorder, jobs: Vec<Job<u64>>, then: Vec<Job<u64>>) -> Spawned {
+    fn spawn(store: Recorder, jobs: Vec<Job<u64, u64>>, then: Vec<Job<u64, u64>>) -> Spawned {
         let (tx, rx) = mpsc::unbounded_channel();
 
         for job in jobs {
@@ -277,7 +281,7 @@ mod tests {
         }
     }
 
-    fn run_all(store: Recorder, jobs: Vec<Job<u64>>) -> Vec<Written> {
+    fn run_all(store: Recorder, jobs: Vec<Job<u64, u64>>) -> Vec<Written> {
         spawn(store, jobs, vec![]).join()
     }
 
@@ -459,7 +463,7 @@ mod tests {
             store
                 .log
                 .write(&[LogOp::Reset {
-                    to: crate::LogId { index: 1, term: 1 },
+                    to: crate::cluster::message::LogId { index: 1, term: 1 },
                 }])
                 .unwrap();
             drop(release_tx);

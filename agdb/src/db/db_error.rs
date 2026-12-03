@@ -185,21 +185,21 @@ impl Error for DbError {
 impl<T> From<PoisonError<T>> for DbError {
     #[track_caller]
     fn from(value: PoisonError<T>) -> Self {
-        DbError::db(DbErrorType::TypeError, value.to_string())
+        DbError::db(DbErrorType::Poisoned, value.to_string())
     }
 }
 
 impl From<IOError> for DbError {
     #[track_caller]
     fn from(error: IOError) -> Self {
-        DbError::db(DbErrorType::TypeError, error.to_string())
+        DbError::storage(DbErrorType::TypeError, error.to_string())
     }
 }
 
 impl From<agplatform::Error> for DbError {
     #[track_caller]
     fn from(error: agplatform::Error) -> Self {
-        DbError::db(DbErrorType::TypeError, error.to_string())
+        DbError::storage(DbErrorType::TypeError, error.to_string())
     }
 }
 
@@ -746,11 +746,11 @@ mod tests {
                 use super::*;
 
                 #[test]
-                fn from_io_error_should_keep_message_as_type_error() {
+                fn from_io_error_should_keep_message_as_storage_error() {
                     let error = DbError::from(IOError::new(ErrorKind::NotFound, "missing"));
 
                     assert_eq!(error.ty, DbErrorType::TypeError);
-                    assert_eq!(error.category, DbErrorCategory::Db);
+                    assert_eq!(error.category, DbErrorCategory::Storage);
                     assert_eq!(error.description, "missing");
                 }
 
@@ -766,11 +766,11 @@ mod tests {
                 }
 
                 #[test]
-                fn from_platform_error_should_keep_description() {
+                fn from_platform_error_should_keep_description_as_storage_error() {
                     let error = DbError::from(agplatform::Error::fs("disk gone"));
 
                     assert_eq!(error.ty, DbErrorType::TypeError);
-                    assert_eq!(error.category, DbErrorCategory::Db);
+                    assert_eq!(error.category, DbErrorCategory::Storage);
                     assert!(error.description.contains("disk gone"));
                 }
 
@@ -808,10 +808,10 @@ mod tests {
                 }
 
                 #[test]
-                fn from_poison_error_should_keep_message() {
+                fn from_poison_error_should_keep_message_as_poisoned() {
                     let error = DbError::from(PoisonError::<i32>::new(0));
 
-                    assert_eq!(error.ty, DbErrorType::TypeError);
+                    assert_eq!(error.ty, DbErrorType::Poisoned);
                     assert_eq!(
                         error.description,
                         "poisoned lock: another task failed inside"

@@ -1,9 +1,9 @@
 //! The log store in an agdb database, the production log.
 //!
-//! Each entry is a node with the alias `e<index>` holding its term, its serialized payload and the
-//! serialized size of the entry, so ids and sizes are read without the payloads. The node `log`
-//! holds the state: the term and vote and the first and last entry, the first being the prune or
-//! snapshot boundary. Every write, a whole group committed batch of the writer, is one
+//! Each entry is a node with the alias `e<index>` holding its term, its serialized payload and
+//! abandons and the serialized size of the entry, so ids and sizes are read without the payloads.
+//! The node `log` holds the state: the term and vote and the first and last entry, the first being
+//! the prune or snapshot boundary. Every write, a whole group committed batch of the writer, is one
 //! database transaction, atomic and as durable as the sync mode of the storage makes it.
 //!
 //! The database can be on any agdb storage, e.g. a file through agplatform or memory. Clones share
@@ -11,17 +11,18 @@
 //! corrupted log, e.g. a missing entry or state value or a payload of the wrong type, fails as a
 //! storage error, never as a panic.
 
-use crate::Entry;
-use crate::LogId;
-use crate::Payload;
-use crate::SizedId;
-use crate::log_store::Data;
-use crate::log_store::HardState;
-use crate::log_store::LogOp;
-use crate::log_store::LogState;
-use crate::log_store::LogStore;
-use crate::log_store::StoreError;
-use crate::log_store::apply_ops;
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::HardState;
+use crate::cluster::log_store::LogOp;
+use crate::cluster::log_store::LogState;
+use crate::cluster::log_store::LogStore;
+use crate::cluster::log_store::StoreError;
+use crate::cluster::log_store::apply_ops;
+use crate::cluster::message::Abandon;
+use crate::cluster::message::Entry;
+use crate::cluster::message::LogId;
+use crate::cluster::message::Payload;
+use crate::cluster::message::SizedId;
 use agdb::AgdbSerialize;
 use agdb::DbError;
 use agdb::DbImpl;
@@ -49,15 +50,16 @@ const NO_VOTE: u64 = u64::MAX;
 const ENTRY_TERM: &str = "t";
 const ENTRY_PAYLOAD: &str = "p";
 const ENTRY_SIZE: &str = "s";
+const ENTRY_ABANDONS: &str = "a";
 const READ_BATCH: u64 = 64;
 
-pub struct AgdbLog<T, S: StorageData> {
+pub struct AgdbLog<T, R, S: StorageData> {
     db: Arc<DbImpl<S>>,
-    data: PhantomData<fn() -> T>,
+    data: PhantomData<fn() -> (T, R)>,
 }
 
-// WHY: a derive would require `T: Clone` and `S: Clone`, the `Arc` shares the database.
-impl<T, S: StorageData> Clone for AgdbLog<T, S> {
+// WHY: a derive would require `T: Clone`, `R: Clone` and `S: Clone`, the `Arc` shares the database.
+impl<T, R, S: StorageData> Clone for AgdbLog<T, R, S> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
@@ -66,7 +68,7 @@ impl<T, S: StorageData> Clone for AgdbLog<T, S> {
     }
 }
 
-impl<T: Data, S: StorageData> AgdbLog<T, S> {
+impl<T: Data, R: Data, S: StorageData> AgdbLog<T, R, S> {
     pub fn new(db: DbImpl<S>) -> Result<Self, StoreError> {
         db.transaction_mut(|t| match t.exec(QueryBuilder::select().ids(META).query()) {
             Ok(_) => Ok(()),
@@ -84,10 +86,6 @@ impl<T: Data, S: StorageData> AgdbLog<T, S> {
             db: Arc::new(db),
             data: PhantomData,
         })
-    }
-
-    pub fn db(&self) -> &DbImpl<S> {
-        &self.db
     }
 }
 
@@ -155,13 +153,18 @@ fn read_state(meta: Result<QueryResult, DbError>) -> Result<LogState, StoreError
     })
 }
 
-fn read_entry<T: Data>(id: LogId, values: &[DbKeyValue]) -> Result<Entry<T>, StoreError> {
+fn read_entry<T: Data, R: Data>(
+    id: LogId,
+    values: &[DbKeyValue],
+) -> Result<Entry<T, R>, StoreError> {
     let payload = value(values, ENTRY_PAYLOAD)?.bytes()?;
+    let abandons = value(values, ENTRY_ABANDONS)?.bytes()?;
 
     Ok(Entry {
         index: id.index,
         term: id.term,
         payload: Payload::<T>::deserialize(payload)?,
+        abandons: Vec::<Abandon<R>>::deserialize(abandons)?,
     })
 }
 
@@ -220,13 +223,13 @@ fn remove_range<S: StorageData>(
         })
 }
 
-impl<T: Data, S: StorageData + Send + Sync + 'static> LogStore<T> for AgdbLog<T, S> {
+impl<T: Data, R: Data, S: StorageData + Send + Sync + 'static> LogStore<T, R> for AgdbLog<T, R, S> {
     fn state(&self) -> Result<LogState, StoreError> {
         self.db
             .transaction(|t| read_state(t.exec(QueryBuilder::select().ids(META).query())))
     }
 
-    fn entries(&self, from: u64, to: u64, max_size: u64) -> Result<Vec<Entry<T>>, StoreError> {
+    fn entries(&self, from: u64, to: u64, max_size: u64) -> Result<Vec<Entry<T, R>>, StoreError> {
         self.db.transaction(|t| {
             let to = held_to(t, from, to)?;
             let mut ids = vec![];
@@ -257,10 +260,10 @@ impl<T: Data, S: StorageData + Send + Sync + 'static> LogStore<T> for AgdbLog<T,
                                 .iter()
                                 .zip(batch)
                                 .map(|(element, id)| read_entry(id.id, &element.values))
-                                .collect::<Result<Vec<Entry<T>>, StoreError>>()
+                                .collect::<Result<Vec<Entry<T, R>>, StoreError>>()
                         })
                 })
-                .collect::<Result<Vec<Vec<Entry<T>>>, StoreError>>()
+                .collect::<Result<Vec<Vec<Entry<T, R>>>, StoreError>>()
                 .map(|batches| batches.into_iter().flatten().collect())
         })
     }
@@ -281,7 +284,7 @@ impl<T: Data, S: StorageData + Send + Sync + 'static> LogStore<T> for AgdbLog<T,
         })
     }
 
-    fn write(&self, ops: &[LogOp<T>]) -> Result<(), StoreError> {
+    fn write(&self, ops: &[LogOp<T, R>]) -> Result<(), StoreError> {
         self.db.transaction_mut(|t| {
             let state = read_state(t.exec(QueryBuilder::select().ids(META).query()))?;
             let after = apply_ops(state, ops, |index| {
@@ -323,6 +326,7 @@ impl<T: Data, S: StorageData + Send + Sync + 'static> LogStore<T> for AgdbLog<T,
                                             vec![
                                                 (ENTRY_TERM, e.term).into(),
                                                 (ENTRY_PAYLOAD, e.payload.serialize()).into(),
+                                                (ENTRY_ABANDONS, e.abandons.serialize()).into(),
                                                 (ENTRY_SIZE, e.serialized_size()).into(),
                                             ]
                                         })
@@ -359,18 +363,18 @@ impl<T: Data, S: StorageData + Send + Sync + 'static> LogStore<T> for AgdbLog<T,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_store::tests::entries;
+    use crate::cluster::log_store::tests::entries;
     use agdb::FileStorageImpl;
     use agdb::MemoryStorageImpl;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_fs::FsOp;
 
-    type FileLog = AgdbLog<u64, FileStorageImpl<TestPlatform>>;
-    type MemoryLog = AgdbLog<u64, MemoryStorageImpl<TestPlatform>>;
+    type FileLog = AgdbLog<u64, u64, FileStorageImpl<TestPlatform>>;
+    type MemoryLog = AgdbLog<u64, u64, MemoryStorageImpl<TestPlatform>>;
     type Corruption = fn(&MemoryLog);
 
     fn exec_mut(log: &MemoryLog, query: impl QueryMut) {
-        log.db().exec_mut(query).unwrap();
+        log.db.exec_mut(query).unwrap();
     }
 
     fn corrupted(corruption: Corruption) -> MemoryLog {
@@ -542,6 +546,16 @@ mod tests {
             use super::*;
 
             #[test]
+            fn new_should_create_the_log_node() {
+                // WHEN
+                let log = memory_log();
+
+                // THEN
+                let result = log.db.exec(QueryBuilder::select().ids(META).query());
+                assert_eq!(result.unwrap().elements.len(), 1);
+            }
+
+            #[test]
             fn new_failing_at_any_write_should_fail_or_open_an_empty_log() {
                 let mut failed_at = 0;
 
@@ -599,25 +613,9 @@ mod tests {
             }
         }
 
-        mod db {
-            use super::*;
-
-            #[test]
-            fn db_should_hold_the_log_node() {
-                // GIVEN
-                let log = memory_log();
-
-                // WHEN
-                let result = log.db().exec(QueryBuilder::select().ids(META).query());
-
-                // THEN
-                assert_eq!(result.unwrap().elements.len(), 1);
-            }
-        }
-
         mod log_store {
             use super::*;
-            use crate::log_store::tests::log_store as case;
+            use crate::cluster::log_store::tests::log_store as case;
 
             mod state {
                 use super::*;
@@ -643,7 +641,7 @@ mod tests {
                 fn state_with_a_corrupted_value_should_fail() {
                     // GIVEN
                     let log = memory_log();
-                    log.db()
+                    log.db
                         .exec_mut(QueryBuilder::remove().values([TERM]).ids(META).query())
                         .unwrap();
 
@@ -759,7 +757,7 @@ mod tests {
                 fn entries_should_not_read_the_payloads_past_the_max_size() {
                     // GIVEN
                     let log = corrupted(with_a_payload_of_the_wrong_type);
-                    let size = crate::log_store::tests::entry(1, 1).serialized_size();
+                    let size = crate::cluster::log_store::tests::entry(1, 1).serialized_size();
 
                     // WHEN
                     let result = log.entries(1, 4, size * 2);
@@ -955,7 +953,7 @@ mod tests {
                     // THEN
                     let kept = (1..=last)
                         .filter(|index| {
-                            log.db()
+                            log.db
                                 .exec(QueryBuilder::select().ids(alias(*index)).query())
                                 .is_ok()
                         })

@@ -192,6 +192,7 @@ fn rebuild<S: StorageData>(
     root: &mut Root<S>,
     fixed: &mut Vec<String>,
     ids: Ids,
+    stamp: u64,
 ) -> Result<(), DbError> {
     let slots = source.slots();
     let mut nodes = 0;
@@ -249,6 +250,7 @@ fn rebuild<S: StorageData>(
     let indexes = source.indexes()?;
     batch(root, |transaction| {
         let meta = &mut transaction.meta;
+        meta.stamp = stamp;
 
         for key in &indexes {
             if meta.indexes.index(key).is_some() {
@@ -388,7 +390,7 @@ pub(crate) fn migrate<S: StorageData>(storage: S) -> Result<(Root<S>, DbMigratio
         let legacy = Legacy::open(&reader)?;
         from = legacy.version();
         root = Root::open(target(&storage)?, Layout::default())?;
-        rebuild(&legacy, &mut root, &mut fixed, Ids::Renumber)?;
+        rebuild(&legacy, &mut root, &mut fixed, Ids::Renumber, 0)?;
         root.storage_mut().sync()?;
     }
 
@@ -409,9 +411,10 @@ pub(crate) fn migrate<S: StorageData>(storage: S) -> Result<(Root<S>, DbMigratio
 pub(crate) fn optimize<S: StorageData>(root: &mut Root<S>) -> Result<(), DbError> {
     let mut rebuilt = {
         let (reader, meta) = root.read()?;
+        let stamp = meta.stamp;
         let mut rebuilt = Root::open(target(root.storage())?, meta.layout)?;
         let transaction = Transaction::new(ReadView::Committed(reader), meta);
-        rebuild(&transaction, &mut rebuilt, &mut vec![], Ids::Keep)?;
+        rebuild(&transaction, &mut rebuilt, &mut vec![], Ids::Keep, stamp)?;
         rebuilt
     };
 
@@ -626,7 +629,7 @@ mod tests {
             let mut root = empty_root(&platform);
             let mut fixed = vec![];
 
-            rebuild(&source, &mut root, &mut fixed, Ids::Keep).unwrap();
+            rebuild(&source, &mut root, &mut fixed, Ids::Keep, 0).unwrap();
 
             assert_eq!(
                 fixed,
@@ -662,7 +665,7 @@ mod tests {
                 let source = duplicates(&reader, fail);
                 let mut root = empty_root(&platform);
 
-                match rebuild(&source, &mut root, &mut vec![], Ids::Keep) {
+                match rebuild(&source, &mut root, &mut vec![], Ids::Keep, 0) {
                     Ok(()) => break,
                     Err(error) => assert_eq!(error.description, format!("Call {fail} failed")),
                 }
@@ -689,7 +692,7 @@ mod tests {
                 .set_io_error(FsOp::Read, "/.target", ErrorKind::Other);
             drop(transaction);
 
-            assert!(rebuild(&legacy, &mut root, &mut vec![], Ids::Keep).is_err());
+            assert!(rebuild(&legacy, &mut root, &mut vec![], Ids::Keep, 0).is_err());
         }
 
         #[test]
@@ -702,7 +705,7 @@ mod tests {
             let mut root = empty_root(&platform);
             let mut fixed = vec![];
 
-            rebuild(&legacy, &mut root, &mut fixed, Ids::Keep).unwrap();
+            rebuild(&legacy, &mut root, &mut fixed, Ids::Keep, 0).unwrap();
 
             assert_eq!(fixed.len(), 11);
             assert_eq!(
@@ -759,7 +762,7 @@ mod tests {
             let reader = Reader::new(&storage);
             let legacy = Legacy::open(&reader).unwrap();
             let mut root = empty_root(&platform);
-            rebuild(&legacy, &mut root, &mut vec![], Ids::Keep).unwrap();
+            rebuild(&legacy, &mut root, &mut vec![], Ids::Keep, 0).unwrap();
 
             let nodes = exec_mut(&mut root, QueryBuilder::insert().nodes().count(2).query());
             let edges = exec_mut(
@@ -787,7 +790,7 @@ mod tests {
             let reader = Reader::new(&storage);
             let legacy = Legacy::open(&reader).unwrap();
             let mut root = empty_root(&platform);
-            rebuild(&legacy, &mut root, &mut vec![], Ids::Keep).unwrap();
+            rebuild(&legacy, &mut root, &mut vec![], Ids::Keep, 0).unwrap();
 
             let nodes = exec_mut(&mut root, QueryBuilder::insert().nodes().count(2).query());
 
@@ -805,7 +808,7 @@ mod tests {
             let mut root = empty_root(&platform);
             let mut fixed = vec![];
 
-            rebuild(&legacy, &mut root, &mut fixed, Ids::Renumber).unwrap();
+            rebuild(&legacy, &mut root, &mut fixed, Ids::Renumber, 0).unwrap();
 
             assert_eq!(fixed.len(), 11);
             assert_eq!(
@@ -862,7 +865,7 @@ mod tests {
             let reader = Reader::new(&storage);
             let legacy = Legacy::open(&reader).unwrap();
             let mut root = empty_root(&platform);
-            rebuild(&legacy, &mut root, &mut vec![], Ids::Renumber).unwrap();
+            rebuild(&legacy, &mut root, &mut vec![], Ids::Renumber, 0).unwrap();
 
             let nodes = exec_mut(&mut root, QueryBuilder::insert().nodes().count(2).query());
             let edges = exec_mut(
@@ -891,7 +894,7 @@ mod tests {
             let legacy = Legacy::open(&reader).unwrap();
             let mut root = empty_root(&platform);
 
-            let error = rebuild(&legacy, &mut root, &mut vec![], Ids::Renumber).unwrap_err();
+            let error = rebuild(&legacy, &mut root, &mut vec![], Ids::Renumber, 0).unwrap_err();
 
             assert_eq!(
                 error.description,
@@ -921,7 +924,7 @@ mod tests {
                             .chain([None]),
                     );
 
-                    if rebuild(&source, &mut root, &mut vec![], ids).is_ok() {
+                    if rebuild(&source, &mut root, &mut vec![], ids, 0).is_ok() {
                         break;
                     }
 
@@ -1002,7 +1005,7 @@ mod tests {
                 let mut root = empty_root(&platform);
 
                 assert_eq!(
-                    rebuild(&legacy, &mut root, &mut vec![], Ids::Keep)
+                    rebuild(&legacy, &mut root, &mut vec![], Ids::Keep, 0)
                         .unwrap_err()
                         .description,
                     description
@@ -1141,6 +1144,24 @@ mod tests {
             assert!(root.storage().len() < len);
             assert!(!platform.fs().exists(REBUILD).unwrap());
             assert_populated(&root);
+        }
+
+        #[test]
+        fn optimize_should_keep_the_stamp() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let mut root = populated(&platform);
+            batch(&mut root, |transaction| {
+                transaction.meta.stamp = 9;
+                Ok(())
+            })
+            .unwrap();
+
+            // WHEN
+            optimize(&mut root).unwrap();
+
+            // THEN
+            assert_eq!(root.read().unwrap().1.stamp, 9);
         }
 
         #[test]

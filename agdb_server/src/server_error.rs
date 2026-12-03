@@ -1,4 +1,11 @@
+//! The error of a request or an action. A fault is an error of this node only, e.g. of its
+//! storage, rather than of the request, so a replicated action ending in one is resynced from the
+//! leader instead of being answered with it.
+
 use crate::error_code::ErrorCode;
+use agdb::DbError;
+use agdb::DbErrorCategory;
+use agdb::DbErrorType;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -7,6 +14,7 @@ use axum::response::Response;
 pub(crate) struct ServerError {
     pub(crate) description: String,
     pub(crate) status: StatusCode,
+    fault: bool,
 }
 
 pub(crate) type ServerResult<T = ()> = Result<T, ServerError>;
@@ -33,7 +41,6 @@ macro_rules! internal_error {
 internal_error!(
     &str,
     String,
-    agdb::DbError,
     agplatform::reqwest::Error,
     serde_json::Error,
     std::array::TryFromSliceError,
@@ -45,6 +52,16 @@ internal_error!(
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for ServerError {
     fn from(value: tokio::sync::mpsc::error::SendError<T>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, &value.to_string())
+    }
+}
+
+impl From<DbError> for ServerError {
+    fn from(value: DbError) -> Self {
+        if is_storage(&value) {
+            storage_error(&value.description)
+        } else {
+            Self::new(StatusCode::INTERNAL_SERVER_ERROR, &value.to_string())
+        }
     }
 }
 
@@ -68,15 +85,30 @@ impl ServerError {
         Self {
             description: description.to_string(),
             status,
+            // WHY: an internal error is never a property of the request itself.
+            fault: status == StatusCode::INTERNAL_SERVER_ERROR,
         }
+    }
+
+    pub(crate) fn is_deterministic(&self) -> bool {
+        !self.fault
     }
 }
 
+pub(crate) fn is_storage(error: &DbError) -> bool {
+    error.category == DbErrorCategory::Storage
+        || error.ty == DbErrorType::Poisoned
+        || error.cause.as_deref().is_some_and(is_storage)
+}
+
 pub(crate) fn storage_error(message: &str) -> ServerError {
-    ServerError::new(
-        ErrorCode::StorageError.into(),
-        &format!("{}: {message}", ErrorCode::StorageError.as_str()),
-    )
+    ServerError {
+        fault: true,
+        ..ServerError::new(
+            ErrorCode::StorageError.into(),
+            &format!("{}: {message}", ErrorCode::StorageError.as_str()),
+        )
+    }
 }
 
 pub(crate) fn permission_denied(message: &str) -> ServerError {
@@ -98,6 +130,51 @@ mod tests {
             let debug = format!("{:?}", ServerError::from("my error"));
 
             assert!(debug.contains("my error"));
+        }
+
+        mod is_deterministic {
+            use super::*;
+
+            #[test]
+            fn is_deterministic_of_a_client_error_should_be_true() {
+                // GIVEN
+                let errors = [
+                    ServerError::new(StatusCode::NOT_FOUND, "missing"),
+                    ErrorCode::DbError.into(),
+                    permission_denied("admin only"),
+                ];
+
+                // WHEN
+                let deterministic = errors
+                    .iter()
+                    .map(|e| e.is_deterministic())
+                    .collect::<Vec<_>>();
+
+                // THEN
+                assert_eq!(deterministic, vec![true, true, true]);
+            }
+
+            #[test]
+            fn is_deterministic_of_a_storage_or_internal_error_should_be_false() {
+                // GIVEN
+                let errors = [
+                    storage_error("disk"),
+                    ServerError::from(std::io::Error::other("disk")),
+                    ServerError::from(agplatform::Error::fs("disk")),
+                    ServerError::from(agdb::DbError::from(std::io::Error::other("disk"))),
+                    ServerError::from("internal"),
+                    ServerError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+                ];
+
+                // WHEN
+                let deterministic = errors
+                    .iter()
+                    .map(|e| e.is_deterministic())
+                    .collect::<Vec<_>>();
+
+                // THEN
+                assert_eq!(deterministic, vec![false; 6]);
+            }
         }
 
         mod into_response {
@@ -137,6 +214,32 @@ mod tests {
                 #[test]
                 fn from_other_platform_error_should_return_internal_error() {
                     let error = ServerError::from(agplatform::Error::other("other"));
+
+                    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+                }
+
+                #[test]
+                fn from_storage_db_error_should_return_storage_error() {
+                    let io = ServerError::from(agdb::DbError::from(std::io::Error::other("disk")));
+                    let caused = ServerError::from(
+                        agdb::DbError::db(agdb::DbErrorType::DbCreate, "open")
+                            .caused_by(agdb::DbError::from(std::io::Error::other("disk"))),
+                    );
+                    let poisoned =
+                        ServerError::from(agdb::DbError::from(std::sync::PoisonError::new(())));
+
+                    assert_eq!(io.status, StatusCode::from(ErrorCode::StorageError));
+                    assert_eq!(io.description, "storage error: disk");
+                    assert_eq!(caused.status, StatusCode::from(ErrorCode::StorageError));
+                    assert_eq!(poisoned.status, StatusCode::from(ErrorCode::StorageError));
+                }
+
+                #[test]
+                fn from_other_db_error_should_return_internal_error() {
+                    let error = ServerError::from(agdb::DbError::query(
+                        agdb::DbErrorType::NotFound,
+                        "missing",
+                    ));
 
                     assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
                 }

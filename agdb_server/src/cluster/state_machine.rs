@@ -8,11 +8,13 @@
 //! stamps make applying idempotent: an entry at or below the stamps of the resources it writes must
 //! be reported as skipped, so a restart, a snapshot install or a resource install simply replays
 //! the entries above the stamps. The cluster never applies an entry at or below the stamps of only
-//! some of the resources it writes.
+//! some of the resources it writes. `stamp` returns the stamp of a resource, 0 for one the
+//! machine does not hold.
 //!
 //! Applying an entry ends as one of:
-//! - `Done(output)`: applied. A deterministic error of the entry is an output too and must be the
-//!   same on every node.
+//! - `Done(output)`: applied.
+//! - `Failed(output)`: a deterministic error of the entry, an output too. The nodes compare which
+//!   entries failed and resync the resources of one whose outcome differs from the leader's.
 //! - `Skipped`: applied before, as above.
 //! - `Fault(resources)`: applying failed on this node only, e.g. on I/O. The resources are faulted:
 //!   the entry and every later entry touching them wait until the leader resyncs them. No resources
@@ -30,8 +32,8 @@
 //!
 //! The paths are on the file system of the host platform.
 
-use crate::log_store::Data;
-use crate::log_store::Key;
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::Key;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +45,7 @@ pub enum Access<R> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome<R, O> {
     Done(O),
+    Failed(O),
     Skipped,
     Fault(Vec<R>),
 }
@@ -57,6 +60,10 @@ pub trait StateMachine<T: Data>: Send + Sync + 'static {
     fn access(&self, data: &T) -> Access<Self::Resource>;
 
     fn apply(&self, index: u64, data: &T) -> Outcome<Self::Resource, Self::Output>;
+
+    fn abandon(&self, index: u64, data: &T) -> Outcome<Self::Resource, Self::Output>;
+
+    fn stamp(&self, resource: &Self::Resource) -> Result<u64, MachineError>;
 
     fn snapshot(&self, path: &Path) -> Result<(), MachineError>;
 

@@ -12,7 +12,7 @@
 //!   as busy and every node admits entries to its applier only below it;
 //! - appends and snapshot chunks of up to 4 MiB;
 //! - a full snapshot instead of resyncing more than 64 faulted resources one by one;
-//! - retries of failed stages and repairs backing off from 100 ms to 30 s.
+//! - retries of failed stages backing off from 100 ms to 30 s, a faulted entry is never retried.
 //!
 //! An entry larger than an append is refused. The route of the host must accept a message of
 //! `max_message_size`: the larger of an append and a chunk plus 64 KiB for the rest of the

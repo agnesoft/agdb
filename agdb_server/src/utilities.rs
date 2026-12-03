@@ -5,7 +5,6 @@ use agdb::StorageData;
 use agdb_api::DbUserRole;
 use agdb_api::Queries;
 use agplatform::Clock;
-use agplatform::Env;
 use agplatform::Fs;
 use agplatform::OpenWriteOptions;
 use agplatform::WriteFile;
@@ -13,12 +12,8 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
-
-static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static TIMESTAMP_CACHE: RefCell<(u64, String)> = const { RefCell::new((u64::MAX, String::new())) };
@@ -130,6 +125,15 @@ pub(crate) fn remove_any(fs: &impl Fs, path: &Path) -> ServerResult {
     }
 
     Ok(())
+}
+
+// WHY: a name becomes one path segment under the data dir, so it must not leave it, name a
+// drive, hide as a dot file or alias one of the `reserved` server entries next to it.
+pub(crate) fn is_own_file_name(name: &str, reserved: &[&str]) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', ':', '\0'])
+        && !reserved.iter().any(|r| r.eq_ignore_ascii_case(name))
 }
 
 pub(crate) fn is_not_found(error: &agplatform::Error) -> bool {
@@ -284,16 +288,6 @@ pub(crate) fn unix_secs(clock: &impl Clock) -> ServerResult<u64> {
     Ok(clock.now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-/// A path in the temporary dir unique within this process (its id and a
-/// counter). A leftover of a dead process with the same id may exist.
-pub(crate) fn unique_temp_dir(env: &impl Env, prefix: &str) -> PathBuf {
-    env.tmp_dir().join(format!(
-        "{prefix}_{}_{}",
-        env.process_id(),
-        TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
 /// The seconds since the Unix epoch, 0 for a clock before it.
 pub(crate) fn now_secs(clock: &impl Clock) -> u64 {
     clock
@@ -350,6 +344,23 @@ pub(crate) fn civil_from_unix_days(days: u64) -> (u64, u64, u64) {
     }
 
     (year, month, day)
+}
+
+/// Polls `done` every millisecond until it holds, failing the test at the caller after 10 s.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn until(mut done: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
+    let caller = std::panic::Location::caller();
+
+    async move {
+        let mut polls = 0;
+
+        while !done().await {
+            assert!(polls < 10_000, "timed out waiting at {caller}");
+            polls += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1282,38 +1293,6 @@ mod tests {
         #[test]
         fn unix_secs_of_os_clock_should_be_after_2020() {
             assert!(unix_secs(&agplatform::ClockImpl).unwrap() > 1_600_000_000);
-        }
-    }
-
-    mod unique_temp_dir {
-        use super::*;
-        use agplatform::TestEnv;
-
-        #[test]
-        fn unique_temp_dir_should_be_in_tmp_dir_with_process_id() {
-            let env = TestEnv::new()
-                .with_process_id(42)
-                .with_vars(vec![("TMPDIR", "/tmp")]);
-
-            let dir = unique_temp_dir(&env, "agdb_x");
-
-            assert_eq!(dir.parent(), Some(Path::new("/tmp")));
-            assert!(
-                dir.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("agdb_x_42_")
-            );
-        }
-
-        #[test]
-        fn unique_temp_dir_should_differ_on_each_call() {
-            let env = TestEnv::new();
-
-            let first = unique_temp_dir(&env, "agdb_x");
-            let second = unique_temp_dir(&env, "agdb_x");
-
-            assert_ne!(first, second);
         }
     }
 

@@ -2,20 +2,27 @@
 //!
 //! Every message carries the cluster hash, the sender, the receiver and the sender's term. An entry
 //! is at a log position, its index (1-based, 0 is the empty log) and the term it was proposed in.
+//! Its payload is `Noop` (the first entry of a leader) or `Data`. The outcome of an entry is a
+//! property of its index: the entry is applied unless the log records it abandoned. An election
+//! compares only the last entries, so the outcome rides an entry: the leader records the outcome of
+//! its faulted entries as `Abandon`s on a noop it appends. An `Abandon` names the `index` of the
+//! faulted entry and the leader `origin` that gave up on its faulted `resources` there, or on
+//! everything with `snapshot` when it faulted on an entry naming no resource. The other nodes take
+//! the leader's copy of them. A `Resource` copy carries its `stamp`, the last entry that wrote it,
+//! and the index the leader had `admitted` when it took the copy.
 //! The bodies:
-//! - `Append`: the entries after a previous entry the follower must hold, with the leader's commit.
-//!   Without entries it is the heartbeat.
+//! - `Append`: the entries after a previous entry the follower must hold, with the leader's commit
+//!   and the outcomes of its applied entries. Without entries it is the heartbeat.
 //! - `PreVote`: asks whether the sender could win an election in the next term without starting it,
 //!   so a node that comes back from a partition does not disturb the cluster.
-//! - `Vote`: asks for the vote. A leadership handover sets `transfer`, which a follower grants even
-//!   while it hears its leader.
+//! - `Vote`: asks for the vote.
 //! - `Snapshot` and `Resource`: one chunk of a full snapshot, or of the snapshot of one resource
 //!   with its stamp, resumed from the offset the receiver reports. A chunk carries the checksum of
 //!   its data.
-//! - `TimeoutNow`: the leader asks a follower to start an election at once.
 //!
-//! A reply carries the receiver's term, applied index, faulted resources and whether it needs a
-//! whole snapshot, so the leader learns of faults on its regular stream. Its outcome is `Appended` up to a durable match, `Conflict`
+//! A reply carries the receiver's term, applied index, faulted resources, whether it needs a whole
+//! snapshot and up to where it reconciled the leader's outcomes, so the leader learns of faults on
+//! its regular stream. Its outcome is `Appended` up to a durable match, `Conflict`
 //! with a hint to skip back by whole terms, `Installing`, `Granted`, `Uninformed` for a restarted
 //! node that has not heard a leader yet, `Refused`, `Received` with the next snapshot offset,
 //! `StaleTerm`, `ClusterMismatch` or `Failed`.
@@ -39,13 +46,31 @@ pub enum Payload<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, DbSerialize)]
-pub struct Entry<T> {
+pub struct Abandon<R> {
+    pub index: u64,
+    pub origin: u64,
+    pub resources: Vec<R>,
+    pub snapshot: bool,
+}
+
+impl<T> Payload<T> {
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Payload<U> {
+        match self {
+            Payload::Noop => Payload::Noop,
+            Payload::Data(data) => Payload::Data(f(data)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, DbSerialize)]
+pub struct Entry<T, R> {
     pub index: u64,
     pub term: u64,
     pub payload: Payload<T>,
+    pub abandons: Vec<Abandon<R>>,
 }
 
-impl<T> Entry<T> {
+impl<T, R> Entry<T, R> {
     pub fn id(&self) -> LogId {
         LogId {
             index: self.index,
@@ -60,9 +85,10 @@ pub struct SizedId {
     pub size: u64,
 }
 
-impl<T> Entry<T>
+#[cfg(test)]
+impl<T, R> Entry<T, R>
 where
-    Entry<T>: AgdbSerialize,
+    Entry<T, R>: AgdbSerialize,
 {
     pub fn sized_id(&self) -> SizedId {
         SizedId {
@@ -84,6 +110,7 @@ pub struct ResourceMeta<R> {
     pub id: u64,
     pub resource: R,
     pub stamp: u64,
+    pub admitted: u64,
     pub size: u64,
 }
 
@@ -94,19 +121,28 @@ pub struct Chunk {
     pub crc: u64,
 }
 
+/// The failed and unknown outcomes of the entries in `from + 1..=through`, every other one is done.
+#[derive(Clone, Debug, Default, PartialEq, DbSerialize)]
+pub struct Outcomes {
+    pub from: u64,
+    pub through: u64,
+    pub failed: Vec<u64>,
+    pub unknown: Vec<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, DbSerialize)]
 pub enum Body<T, R> {
     Append {
         prev: LogId,
-        entries: Vec<Entry<T>>,
+        entries: Vec<Entry<T, R>>,
         commit: u64,
+        outcomes: Outcomes,
     },
     PreVote {
         last: LogId,
     },
     Vote {
         last: LogId,
-        transfer: bool,
     },
     Snapshot {
         meta: SnapshotMeta,
@@ -116,7 +152,6 @@ pub enum Body<T, R> {
         meta: ResourceMeta<R>,
         chunk: Chunk,
     },
-    TimeoutNow,
 }
 
 #[derive(Clone, Debug, PartialEq, DbSerialize)]
@@ -157,6 +192,7 @@ pub struct Reply<R> {
     pub applied: u64,
     pub faults: Vec<Fault<R>>,
     pub needs_snapshot: bool,
+    pub reconciled: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,11 +220,12 @@ pub fn decode<V: AgdbSerialize>(bytes: &[u8]) -> Result<V, WireError> {
 mod tests {
     use super::*;
 
-    fn entry(index: u64, term: u64, payload: Payload<u64>) -> Entry<u64> {
+    fn entry(index: u64, term: u64, payload: Payload<u64>) -> Entry<u64, String> {
         Entry {
             index,
             term,
             payload,
+            abandons: vec![],
         }
     }
 
@@ -196,15 +233,32 @@ mod tests {
         vec![
             Body::Append {
                 prev: LogId { index: 1, term: 1 },
-                entries: vec![entry(2, 1, Payload::Noop), entry(3, 2, Payload::Data(7))],
+                entries: vec![
+                    entry(2, 1, Payload::Noop),
+                    entry(3, 2, Payload::Data(7)),
+                    Entry {
+                        abandons: vec![Abandon {
+                            index: 3,
+                            origin: 1,
+                            resources: vec!["db".to_string()],
+                            snapshot: false,
+                        }],
+                        ..entry(4, 2, Payload::Noop)
+                    },
+                ],
                 commit: 1,
+                outcomes: Outcomes {
+                    from: 1,
+                    through: 3,
+                    failed: vec![2],
+                    unknown: vec![3],
+                },
             },
             Body::PreVote {
                 last: LogId { index: 3, term: 2 },
             },
             Body::Vote {
                 last: LogId { index: 3, term: 2 },
-                transfer: true,
             },
             Body::Snapshot {
                 meta: SnapshotMeta {
@@ -223,6 +277,7 @@ mod tests {
                     id: 5,
                     resource: "db".to_string(),
                     stamp: 8,
+                    admitted: 8,
                     size: 3,
                 },
                 chunk: Chunk {
@@ -231,7 +286,6 @@ mod tests {
                     crc: 12,
                 },
             },
-            Body::TimeoutNow,
         ]
     }
 
@@ -260,6 +314,7 @@ mod tests {
                 since: 4,
             }],
             needs_snapshot: true,
+            reconciled: 5,
         })
         .collect()
     }
@@ -280,23 +335,6 @@ mod tests {
 
                 // THEN
                 assert_eq!(id, LogId { index: 4, term: 2 });
-            }
-        }
-
-        mod sized_id {
-            use super::*;
-
-            #[test]
-            fn sized_id_should_hold_the_serialized_size() {
-                // GIVEN
-                let entry = entry(4, 2, Payload::Data(7));
-
-                // WHEN
-                let sized = entry.sized_id();
-
-                // THEN
-                assert_eq!(sized.id, entry.id());
-                assert_eq!(sized.size, entry.serialized_size());
             }
         }
     }
@@ -380,6 +418,7 @@ mod tests {
                         since: 4,
                     }],
                     needs_snapshot: reply.needs_snapshot,
+                    reconciled: reply.reconciled,
                 });
 
                 for len in 0..bytes.len() {

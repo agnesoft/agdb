@@ -1,14 +1,19 @@
 use crate::utilities::now_secs;
 use crate::utilities::rename_durable;
 use crate::utilities::write_synced;
+use agdb::StableHash;
 use agdb::StorageConfig;
 use agdb::SyncMode;
 use agdb_api::LogLevelFilter;
 use agdb_api::config_impl::ConfigImpl;
+use agdb_api::config_impl::DEFAULT_CLUSTER_HOLD_TIMEOUT_MS;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_APPEND_SIZE;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_CHUNK_SIZE;
+use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_BYTES;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS;
+use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PENDING_BYTES;
+use agdb_api::config_impl::DEFAULT_CLUSTER_RPC_TIMEOUT_MS;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
@@ -19,6 +24,7 @@ use agplatform::Fs;
 use agplatform::Platform;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(crate) type Config = Arc<ConfigImpl>;
 
@@ -79,7 +85,58 @@ fn load(fs: &impl Fs, content: &str, start_time: u64) -> Result<Config, String> 
         ));
     }
 
+    validate_cluster(&config)?;
+
     Ok(config)
+}
+
+pub(crate) fn cluster_config(config: &ConfigImpl) -> crate::cluster::config::Config {
+    let index = config
+        .cluster
+        .iter()
+        .position(|url| url == &config.server_url())
+        .unwrap_or_default();
+    let mut hashed: Vec<String> = config.cluster.clone();
+    hashed.sort();
+    hashed.push(config.cluster_max_log_entries.to_string());
+    // WHY: nodes on different database formats must not replicate to each other.
+    hashed.push(agdb::DB_VERSION.to_string());
+
+    crate::cluster::config::Config {
+        heartbeat_interval: Duration::from_millis(config.cluster_heartbeat_timeout_ms),
+        term_timeout: Duration::from_millis(config.cluster_term_timeout_ms),
+        election_factor: Duration::from_millis(config.cluster_election_factor_ms),
+        rpc_timeout: Duration::from_millis(config.cluster_rpc_timeout_ms),
+        hold_timeout: Duration::from_millis(config.cluster_hold_timeout_ms),
+        max_log_entries: config.cluster_max_log_entries,
+        max_log_bytes: config.cluster_max_log_bytes,
+        max_pending_bytes: config.cluster_max_pending_bytes,
+        max_append_size: config.cluster_max_append_size,
+        chunk_size: config.cluster_max_chunk_size,
+        ..crate::cluster::config::Config::new(
+            index as u64,
+            config.cluster.len().max(1) as u64,
+            hashed.stable_hash(),
+        )
+    }
+}
+
+fn validate_cluster(config: &ConfigImpl) -> Result<(), String> {
+    let cluster = cluster_config(config);
+    cluster
+        .validate()
+        .map_err(|e| format!("Invalid cluster config: {}", e.0))?;
+
+    // WHY: a follower refuses a body over its limit, a smaller limit stalls replication.
+    if !config.cluster.is_empty() && config.request_body_limit < cluster.max_message_size() {
+        return Err(format!(
+            "request_body_limit ({}) must be at least the cluster message size ({})",
+            config.request_body_limit,
+            cluster.max_message_size()
+        ));
+    }
+
+    Ok(())
 }
 
 fn create_default(fs: &impl Fs, config_file: &str, start_time: u64) -> Result<Config, String> {
@@ -243,6 +300,26 @@ pub(crate) fn from_str(content: &str) -> Result<ConfigImpl, String> {
                         config.cluster_max_parallel_logs = DEFAULT_CLUSTER_MAX_PARALLEL_LOGS;
                     }
                 }
+                "cluster_rpc_timeout_ms" => {
+                    config.cluster_rpc_timeout_ms = value
+                        .parse()
+                        .map_err(|e| format!("Invalid cluster_rpc_timeout_ms: {e:?}"))?
+                }
+                "cluster_hold_timeout_ms" => {
+                    config.cluster_hold_timeout_ms = value
+                        .parse()
+                        .map_err(|e| format!("Invalid cluster_hold_timeout_ms: {e:?}"))?
+                }
+                "cluster_max_log_bytes" => {
+                    config.cluster_max_log_bytes = value
+                        .parse()
+                        .map_err(|e| format!("Invalid cluster_max_log_bytes: {e:?}"))?
+                }
+                "cluster_max_pending_bytes" => {
+                    config.cluster_max_pending_bytes = value
+                        .parse()
+                        .map_err(|e| format!("Invalid cluster_max_pending_bytes: {e:?}"))?
+                }
                 "token_expiry_seconds" => {
                     config.token_expiry_seconds = value
                         .parse()
@@ -282,18 +359,6 @@ pub(crate) fn from_str(content: &str) -> Result<ConfigImpl, String> {
                 _ => return Err(format!("Unknown key: {key}")),
             }
         }
-    }
-
-    // Followers reject Append bodies over their own request_body_limit. The
-    // generated config file spells out the default, so a later lower limit
-    // must not stop the server from starting.
-    if config.cluster_max_append_size > config.request_body_limit {
-        crate::warn!(
-            "cluster_max_append_size ({}) exceeds request_body_limit ({}), using request_body_limit",
-            config.cluster_max_append_size,
-            config.request_body_limit
-        );
-        config.cluster_max_append_size = config.request_body_limit;
     }
 
     normalize_address(&mut config);
@@ -340,6 +405,10 @@ pub(crate) fn default_config() -> ConfigImpl {
         cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
         cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
         cluster_max_parallel_logs: DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
+        cluster_rpc_timeout_ms: DEFAULT_CLUSTER_RPC_TIMEOUT_MS,
+        cluster_hold_timeout_ms: DEFAULT_CLUSTER_HOLD_TIMEOUT_MS,
+        cluster_max_log_bytes: DEFAULT_CLUSTER_MAX_LOG_BYTES,
+        cluster_max_pending_bytes: DEFAULT_CLUSTER_MAX_PENDING_BYTES,
         cluster_node_id: 0,
         start_time: 0,
         token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
@@ -578,6 +647,51 @@ mod tests {
         }
 
         #[test]
+        fn new_invalid_cluster_config_should_fail() {
+            // GIVEN
+            let platform =
+                platform_with("cluster_heartbeat_timeout_ms: 3000\ncluster_term_timeout_ms: 3000");
+
+            // WHEN
+            let error = new(&platform, FILE).unwrap_err();
+
+            // THEN
+            assert_eq!(
+                error,
+                "Invalid cluster config: term_timeout must be greater than heartbeat_interval"
+            );
+        }
+
+        #[test]
+        fn new_cluster_with_a_request_body_limit_below_the_message_size_should_fail() {
+            // GIVEN
+            let platform = platform_with(
+                "address: http://localhost:3000\ncluster: [http://localhost:3000, http://localhost:3001]\nrequest_body_limit: 4194304",
+            );
+
+            // WHEN
+            let error = new(&platform, FILE).unwrap_err();
+
+            // THEN
+            assert_eq!(
+                error,
+                "request_body_limit (4194304) must be at least the cluster message size (4259840)"
+            );
+        }
+
+        #[test]
+        fn new_single_node_with_a_small_request_body_limit_should_start() {
+            // GIVEN
+            let platform = platform_with("request_body_limit: 1024");
+
+            // WHEN
+            let config = new(&platform, FILE).unwrap();
+
+            // THEN
+            assert_eq!(config.request_body_limit, 1024);
+        }
+
+        #[test]
         fn new_pepper_file_should_set_the_pepper() {
             let platform = platform_with(&with_pepper("pepper"));
             platform.fs.write("pepper", PEPPER).unwrap();
@@ -630,6 +744,82 @@ mod tests {
             let error = new(&platform, FILE).unwrap_err();
 
             assert!(error.starts_with("Failed to read the pepper file 'pepper'"));
+        }
+    }
+
+    mod cluster_config {
+        use super::*;
+
+        #[test]
+        fn cluster_config_should_map_the_cluster_keys() {
+            // GIVEN
+            let config = from_str(
+                "address: http://b:1\ncluster: [http://a:1, http://b:1, http://c:1]\ncluster_heartbeat_timeout_ms: 1\ncluster_term_timeout_ms: 2\ncluster_election_factor_ms: 3\ncluster_max_log_entries: 4\ncluster_max_chunk_size: 5\ncluster_max_append_size: 6\ncluster_rpc_timeout_ms: 7\ncluster_hold_timeout_ms: 8\ncluster_max_log_bytes: 9\ncluster_max_pending_bytes: 10",
+            )
+            .unwrap();
+
+            // WHEN
+            let cluster = cluster_config(&config);
+
+            // THEN
+            assert_eq!((cluster.index, cluster.size), (1, 3));
+            assert_eq!(cluster.heartbeat_interval, Duration::from_millis(1));
+            assert_eq!(cluster.term_timeout, Duration::from_millis(2));
+            assert_eq!(cluster.election_factor, Duration::from_millis(3));
+            assert_eq!(cluster.max_log_entries, 4);
+            assert_eq!(cluster.chunk_size, 5);
+            assert_eq!(cluster.max_append_size, 6);
+            assert_eq!(cluster.rpc_timeout, Duration::from_millis(7));
+            assert_eq!(cluster.hold_timeout, Duration::from_millis(8));
+            assert_eq!(cluster.max_log_bytes, 9);
+            assert_eq!(cluster.max_pending_bytes, 10);
+        }
+
+        #[test]
+        fn cluster_config_without_a_cluster_should_be_a_single_node() {
+            // GIVEN
+            let config = default_config();
+
+            // WHEN
+            let cluster = cluster_config(&config);
+
+            // THEN
+            assert_eq!((cluster.index, cluster.size), (0, 1));
+        }
+
+        #[test]
+        fn cluster_config_should_hash_the_same_on_every_node() {
+            // GIVEN
+            let first = from_str("address: http://a:1\ncluster: [http://a:1, http://b:1]").unwrap();
+            let second =
+                from_str("address: http://b:1\ncluster: [http://b:1, http://a:1]").unwrap();
+            let other = from_str("address: http://a:1\ncluster: [http://a:1, http://c:1]").unwrap();
+
+            // WHEN
+            let hashes = [&first, &second, &other].map(|c| cluster_config(c).hash);
+
+            // THEN
+            assert_eq!(hashes[0], hashes[1]);
+            assert_ne!(hashes[0], hashes[2]);
+        }
+
+        #[test]
+        fn cluster_config_of_the_default_config_should_be_valid() {
+            // GIVEN
+            let config = ConfigImpl {
+                cluster: vec![
+                    "http://localhost:3000".to_string(),
+                    "http://b:1".to_string(),
+                ],
+                ..default_config()
+            };
+
+            // WHEN
+            let cluster = cluster_config(&config);
+
+            // THEN
+            assert_eq!(cluster.validate(), Ok(()));
+            assert!(config.request_body_limit >= cluster.max_message_size());
         }
     }
 
@@ -707,6 +897,19 @@ mod tests {
             assert_eq!(config.cluster_election_factor_ms, 1000);
             assert!(config.cluster.is_empty());
             assert_eq!(config.cluster_node_id, 0);
+            assert_eq!(
+                config.cluster_rpc_timeout_ms,
+                DEFAULT_CLUSTER_RPC_TIMEOUT_MS
+            );
+            assert_eq!(
+                config.cluster_hold_timeout_ms,
+                DEFAULT_CLUSTER_HOLD_TIMEOUT_MS
+            );
+            assert_eq!(config.cluster_max_log_bytes, DEFAULT_CLUSTER_MAX_LOG_BYTES);
+            assert_eq!(
+                config.cluster_max_pending_bytes,
+                DEFAULT_CLUSTER_MAX_PENDING_BYTES
+            );
             assert_eq!(config.start_time, 0);
             assert_eq!(config.token_expiry_seconds, DEFAULT_TOKEN_EXPIRY_SECONDS);
             assert_eq!(config.storage.sync_mode, SyncMode::None);
@@ -731,7 +934,7 @@ mod tests {
         #[test]
         fn from_str_should_set_every_key() {
             let config = from_str(
-                "bind: 0.0.0.0:1\naddress: http://a:1\nbasepath: p\nstatic_roots: [x, y]\nadmin: root\nlog_level: debug\nlog_body_limit: 5\nrequest_body_limit: 6000\ndata_dir: d\npepper_path: pp\ntls_certificate: c\ntls_key: k\ntls_root: r\ncluster_token: t\ncluster_heartbeat_timeout_ms: 1\ncluster_term_timeout_ms: 2\ncluster_election_factor_ms: 3\ncluster: [http://a:1/p]\ncluster_max_log_entries: 4\ncluster_max_chunk_size: 7\ncluster_max_append_size: 8\ncluster_max_parallel_logs: 9\ntoken_expiry_seconds: 3600\nsync_mode: strict\noverlay_limit: 10\nmemory_limit: 11",
+                "bind: 0.0.0.0:1\naddress: http://a:1\nbasepath: p\nstatic_roots: [x, y]\nadmin: root\nlog_level: debug\nlog_body_limit: 5\nrequest_body_limit: 6000\ndata_dir: d\npepper_path: pp\ntls_certificate: c\ntls_key: k\ntls_root: r\ncluster_token: t\ncluster_heartbeat_timeout_ms: 1\ncluster_term_timeout_ms: 2\ncluster_election_factor_ms: 3\ncluster: [http://a:1/p]\ncluster_max_log_entries: 4\ncluster_max_chunk_size: 7\ncluster_max_append_size: 8\ncluster_max_parallel_logs: 9\ncluster_rpc_timeout_ms: 12\ncluster_hold_timeout_ms: 13\ncluster_max_log_bytes: 14\ncluster_max_pending_bytes: 15\ntoken_expiry_seconds: 3600\nsync_mode: strict\noverlay_limit: 10\nmemory_limit: 11",
             )
             .unwrap();
 
@@ -757,6 +960,10 @@ mod tests {
             assert_eq!(config.cluster_max_chunk_size, 7);
             assert_eq!(config.cluster_max_append_size, 8);
             assert_eq!(config.cluster_max_parallel_logs, 9);
+            assert_eq!(config.cluster_rpc_timeout_ms, 12);
+            assert_eq!(config.cluster_hold_timeout_ms, 13);
+            assert_eq!(config.cluster_max_log_bytes, 14);
+            assert_eq!(config.cluster_max_pending_bytes, 15);
             assert_eq!(config.token_expiry_seconds, 3600);
             assert_eq!(config.storage.sync_mode, SyncMode::Strict);
             assert_eq!(config.storage.overlay_limit, 10);
@@ -800,6 +1007,10 @@ mod tests {
                 "cluster_max_chunk_size",
                 "cluster_max_append_size",
                 "cluster_max_parallel_logs",
+                "cluster_rpc_timeout_ms",
+                "cluster_hold_timeout_ms",
+                "cluster_max_log_bytes",
+                "cluster_max_pending_bytes",
                 "token_expiry_seconds",
                 "overlay_limit",
                 "memory_limit",
@@ -847,21 +1058,16 @@ mod tests {
         }
 
         #[test]
-        fn from_str_append_size_over_the_request_limit_should_be_capped() {
-            let config = from_str("cluster_max_append_size: 20971520").unwrap();
-            let lowered = from_str("request_body_limit: 2048").unwrap();
+        fn from_str_append_size_over_the_request_limit_should_be_kept() {
+            // GIVEN
+            let text = "request_body_limit: 2048\ncluster_max_append_size: 20971520";
 
-            assert_eq!(config.cluster_max_append_size, DEFAULT_REQUEST_BODY_LIMIT);
-            assert_eq!(lowered.cluster_max_append_size, 2048);
-        }
+            // WHEN
+            let config = from_str(text).unwrap();
 
-        #[test]
-        fn from_str_append_size_within_the_request_limit_should_be_kept() {
-            let config =
-                from_str("request_body_limit: 31457280\ncluster_max_append_size: 20971520")
-                    .unwrap();
-
+            // THEN
             assert_eq!(config.cluster_max_append_size, 20971520);
+            assert_eq!(config.request_body_limit, 2048);
         }
 
         #[test]

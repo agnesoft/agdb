@@ -9,8 +9,8 @@
 //! The accepted log is ahead of the durable one: an entry handed to the writer counts for matching
 //! at once, but is acknowledged only once durable.
 
-use crate::LogId;
-use crate::SizedId;
+use crate::cluster::message::LogId;
+use crate::cluster::message::SizedId;
 use std::collections::VecDeque;
 
 #[derive(Clone, Debug, PartialEq)]

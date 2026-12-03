@@ -266,24 +266,28 @@ The server reads a YAML-like config file (default: `agdb_server.yaml`). First ru
 | `cluster_heartbeat_timeout_ms` | `1000`                  | Raft heartbeat interval                                                                           |
 | `cluster_term_timeout_ms`      | `3000`                  | Raft term/election timeout                                                                        |
 | `cluster_election_factor_ms`   | `1000`                  | Per-node election delay (node_id × factor)                                                        |
-| `cluster_max_log_entries`      | `1000`                  | Max Raft log entries before pruning                                                               |
-| `cluster_max_chunk_size`       | `65536`                 | Max bytes per resync chunk                                                                        |
-| `cluster_max_append_size`      | `4194304`               | Max bytes of log entries per catch-up append (≤ request limit)                                    |
+| `cluster_max_log_entries`      | `1000`                  | Applied Raft log entries kept before pruning (same on every node)                                 |
+| `cluster_max_chunk_size`       | `65536`                 | Max bytes per snapshot chunk                                                                      |
+| `cluster_max_append_size`      | `4194304`               | Max bytes of log entries per append to a follower                                                 |
 | `cluster_max_parallel_logs`    | `64`                    | Max committed logs executing at once                                                              |
+| `cluster_rpc_timeout_ms`       | `2000`                  | Timeout of one request to another node                                                            |
+| `cluster_hold_timeout_ms`      | `300000`                | How long the leader keeps the log and a snapshot for an unheard follower                          |
+| `cluster_max_log_bytes`        | `1073741824`            | Max bytes kept in the Raft log                                                                    |
+| `cluster_max_pending_bytes`    | `67108864`              | Max bytes of committed entries waiting to be applied (503 past it)                                |
 | `token_expiry_seconds`         | `3600`                  | Auth token TTL (range: 60–86400)                                                                  |
 | `sync_mode`                    | `none`                  | `none` (OS-managed flush), `commit` (fsync every commit) or `strict` (also fsync the cleared WAL) |
 | `overlay_limit`                | `67108864`              | Bytes of a transaction held in memory before written ahead of its commit                          |
 
 ## Cluster / Raft
 
-The server supports Raft-based clustering for high availability:
+The server always runs Raft, a single server (`cluster: []` or one URL) being a cluster of one:
 
 - **Leader election**: PreVote → Vote protocol. Election timeout staggered per node (`node_id × cluster_election_factor_ms`) to reduce split votes.
-- **Log replication**: Leader replicates `ClusterAction` entries (all mutating API operations) to followers.
-- **Commit rule**: Entry committed once majority (⌊N/2⌋ + 1) acknowledge.
-- **Write forwarding**: All mutable API requests on non-leader nodes are forwarded to the leader. Reads are served locally.
-- **Resync**: Nodes that fall behind fully resync databases from the leader in chunks.
-- **Single-node mode**: `cluster: ["http://localhost:3000"]` runs Raft but auto-commits immediately.
+- **Log replication**: Leader replicates `ClusterAction` entries (all mutating API operations) to followers. An entry commits once a majority (⌊N/2⌋ + 1) has it durable; a write is answered once committed and applied.
+- **Write forwarding**: All mutable API requests on non-leader nodes are forwarded to the leader. Reads are served locally, except on a node repairing its state, which forwards them too.
+- **Catch-up and resync**: A lagging follower gets appends; one behind the pruned log gets a full snapshot in chunks. A storage fault on one node resyncs only the faulted databases or records from the leader. A faulted entry is never retried: a faulted leader stays the leader and abandons it at once with 471 (recorded in the log on the faulted entry's index) and the other nodes take its copy.
+- **Errors**: 503 when there is no leader or majority, when too much waits to be applied, the result was lost or the action did not finish within 50 s; 413 for an action larger than an append.
+- **Sizes**: every node's `request_body_limit` must be at least the larger of `cluster_max_append_size` and `cluster_max_chunk_size` plus 64 KiB.
 - **Cluster auth endpoints**: `/cluster/user/login` and `/cluster/user/logout` propagate sessions across all nodes; regular `/user/login` is node-local.
 
 ### Cluster setup

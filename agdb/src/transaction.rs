@@ -89,6 +89,25 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         query.process(self)
     }
 
+    /// Returns the committed stamp of the database, `0` if it was never
+    /// set, or the error if the database cannot be read. See
+    /// [`TransactionMut::set_stamp()`](crate::TransactionMut::set_stamp).
+    ///
+    /// ```
+    /// use agdb::DbMemory;
+    ///
+    /// let db = DbMemory::new("stamp").unwrap();
+    ///
+    /// assert_eq!(db.transaction(|t| t.stamp()).unwrap(), 0);
+    /// ```
+    pub fn stamp(&self) -> Result<u64, DbError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+
+        Ok(self.meta.stamp)
+    }
+
     pub(crate) fn new(view: ReadView<'a, Store>, meta: Cow<'a, Meta>) -> Self {
         Self {
             view,
@@ -782,6 +801,42 @@ mod tests {
 
     mod transaction {
         use super::*;
+
+        mod stamp {
+            use super::*;
+
+            #[test]
+            fn stamp_of_a_new_database_should_be_zero() {
+                for backend in BACKENDS {
+                    // GIVEN
+                    let db = diamond(backend);
+
+                    // WHEN
+                    let stamp = db.transaction(|t| t.stamp());
+
+                    // THEN
+                    assert_eq!(stamp.unwrap(), 0);
+                }
+            }
+
+            #[test]
+            fn stamp_of_a_failed_transaction_should_fail() {
+                // GIVEN
+                let root =
+                    Root::open(memory(&Arc::new(test_platform())), Layout::default()).unwrap();
+                let (reader, _) = root.read().unwrap();
+                let transaction = Transaction::failed(
+                    ReadView::Committed(reader),
+                    DbError::storage(DbErrorType::Poisoned, "poisoned"),
+                );
+
+                // WHEN
+                let stamp = transaction.stamp();
+
+                // THEN
+                assert_eq!(stamp.unwrap_err().description, "poisoned");
+            }
+        }
 
         mod alias {
             use super::*;

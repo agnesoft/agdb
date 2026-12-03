@@ -96,13 +96,10 @@ pub(crate) async fn test_state_on(
     let server_db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
         .await
         .unwrap();
-    let cluster_log = crate::cluster_log::new(platform.clone(), &config)
-        .await
-        .unwrap();
     let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
         .await
         .unwrap();
-    let cluster = crate::cluster::new(&config, &server_db, &cluster_log, &db_pool)
+    let cluster = crate::cluster::new(&config, &server_db, &db_pool)
         .await
         .unwrap();
 

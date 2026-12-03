@@ -1,6 +1,9 @@
+use crate::cluster::LEGACY_LOG_FILE;
 use crate::error_code::ErrorCode;
+use crate::server_db::SERVER_DB_FILE;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::utilities::is_own_file_name;
 use agdb_api::config_impl::SALT_LEN;
 use axum::http::StatusCode;
 use ring::digest;
@@ -124,9 +127,19 @@ pub(crate) fn validate_password(password: &str) -> ServerResult {
     }
 }
 
+pub(crate) const RESERVED_USERNAMES: [&str; 2] = [SERVER_DB_FILE, LEGACY_LOG_FILE];
+
 pub(crate) fn validate_username(name: &str) -> ServerResult {
     if name.len() < 3 {
         Err(ErrorCode::NameTooShort.into())
+    } else if !is_own_file_name(name, &RESERVED_USERNAMES) {
+        Err(ServerError::new(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "invalid user name '{}': it must not start with '.', contain '/', '\\', ':' or NUL, or be a server file name",
+                name.escape_default()
+            ),
+        ))
     } else {
         Ok(())
     }
@@ -256,6 +269,46 @@ mod tests {
                 assert!(other.verify_password("MyPassword123"));
                 assert!(!other.verify_password("MyPassword"));
                 Ok(())
+            }
+        }
+    }
+
+    mod validate_username {
+        use super::*;
+
+        #[test]
+        fn validate_username_plain_names_should_be_accepted() {
+            for name in ["alice", "john.doe", "a-b_c", "user@example.com"] {
+                assert!(validate_username(name).is_ok(), "{name}");
+            }
+        }
+
+        #[test]
+        fn validate_username_short_name_should_be_too_short() {
+            let error = validate_username("ab").unwrap_err();
+
+            assert_eq!(error.status, StatusCode::from(ErrorCode::NameTooShort));
+        }
+
+        #[test]
+        fn validate_username_name_outside_its_own_dir_should_be_rejected() {
+            let names = [
+                "...",
+                "../x",
+                "/tmp/x",
+                "a/b",
+                "a\\b",
+                "C:x",
+                "a\0b",
+                ".agcluster",
+                "agdb_server.agdb",
+                "Agdb_Server.Log",
+            ];
+
+            for name in names {
+                let error = validate_username(name).unwrap_err();
+
+                assert_eq!(error.status, StatusCode::BAD_REQUEST, "{name}");
             }
         }
     }

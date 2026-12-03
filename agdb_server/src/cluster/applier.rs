@@ -12,15 +12,19 @@
 //!   at or below that stamp touching it would see a later state than it saw on the leader, so it
 //!   faults the other resources it writes instead of running and those get resynced too. A barrier
 //!   or a fault naming no resource cannot be resynced by resource: the node needs a snapshot.
+//! - A diverged resource, applied alike but with another outcome than on the leader, is faulted
+//!   after the fact: a hold writing it keeps every later entry touching it waiting until the leader
+//!   resynced it. A copy from before a later hold releases only the earlier holds, the resource
+//!   stays faulted from the later one.
 //! - Staging a resource for a resync waits until the earlier entries writing it finished and holds
 //!   the later ones, so the resource is captured with a consistent stamp.
 //! - Installing a snapshot pauses the applier and resets it to the index of the snapshot.
 //!
 //! The scheduling rules are ported from the resource-key scheduler of agdb_server.
 
-use crate::Fault;
-use crate::log_store::Key;
-use crate::state_machine::Access;
+use crate::cluster::log_store::Key;
+use crate::cluster::message::Fault;
+use crate::cluster::state_machine::Access;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -31,6 +35,10 @@ const HOLD_KEYS: u64 = 1 << 63;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Task<T, R> {
     Apply {
+        index: u64,
+        data: T,
+    },
+    Abandon {
         index: u64,
         data: T,
     },
@@ -45,11 +53,17 @@ pub(crate) enum Task<T, R> {
 enum Job<T, R> {
     Task(Task<T, R>),
     Noop(u64),
+    Hold,
 }
 
 struct Faulted<T, R> {
     resources: BTreeSet<R>,
     data: T,
+}
+
+struct Hold<R> {
+    resources: BTreeSet<R>,
+    since: u64,
 }
 
 pub(crate) struct Applier<T, R> {
@@ -59,6 +73,7 @@ pub(crate) struct Applier<T, R> {
     held: u64,
     running: BTreeSet<u64>,
     faulted: BTreeMap<u64, Faulted<T, R>>,
+    holds: BTreeMap<u64, Hold<R>>,
     faults: BTreeMap<R, u64>,
     reported: Vec<Fault<R>>,
     needs_snapshot: bool,
@@ -78,6 +93,7 @@ impl<T, R: Key> Applier<T, R> {
             held: 0,
             running: BTreeSet::new(),
             faulted: BTreeMap::new(),
+            holds: BTreeMap::new(),
             faults: BTreeMap::new(),
             reported: vec![],
             needs_snapshot: false,
@@ -188,18 +204,53 @@ impl<T, R: Key> Applier<T, R> {
         let claimed: Vec<R> = resources.iter().cloned().collect();
         self.schedule.claim(index, &claimed);
         self.needs_snapshot |= resources.is_empty();
+        self.report(&resources, index);
+        self.faulted.insert(index, Faulted { resources, data });
+    }
 
-        for resource in &resources {
+    fn report(&mut self, resources: &BTreeSet<R>, since: u64) {
+        for resource in resources {
             if !self.faults.contains_key(resource) {
-                self.faults.insert(resource.clone(), index);
+                self.faults.insert(resource.clone(), since);
                 self.reported.push(Fault {
                     resource: resource.clone(),
-                    since: index,
+                    since,
+                });
+            }
+        }
+    }
+
+    // WHY: the entries admitted here already ran or run before the hold, the resync must carry them.
+    pub(crate) fn diverge(&mut self, resources: Vec<R>) {
+        if resources.is_empty() {
+            self.needs_snapshot = true;
+            return;
+        }
+
+        let resources: BTreeSet<R> = resources.into_iter().collect();
+        let since = self.admitted + 1;
+        let key = self.next_hold;
+        self.next_hold += 1;
+        let access = Access::Resources {
+            read: vec![],
+            write: resources.iter().cloned().collect(),
+        };
+        self.schedule.admit(key, access, Job::Hold);
+
+        // WHY: a resync already under way may carry a copy from before this hold, the resource
+        // is reported again so that the leader sends a copy past it.
+        for resource in &resources {
+            if self.faults.get(resource).is_none_or(|at| *at < since) {
+                self.faults.insert(resource.clone(), since);
+                self.reported.retain(|f| f.resource != *resource);
+                self.reported.push(Fault {
+                    resource: resource.clone(),
+                    since,
                 });
             }
         }
 
-        self.faulted.insert(index, Faulted { resources, data });
+        self.holds.insert(key, Hold { resources, since });
     }
 
     fn tainted(&mut self, index: u64) -> Option<Vec<R>> {
@@ -222,29 +273,57 @@ impl<T, R: Key> Applier<T, R> {
         }
     }
 
-    pub(crate) fn retry(&mut self) -> Vec<Task<T, R>> {
-        self.faults.clear();
-        let jobs = std::mem::take(&mut self.faulted)
-            .into_iter()
+    // WHY: the faults end as they are, the entries faulted on them are not run again.
+    pub(crate) fn abandon(&mut self, resources: &[R], snapshot: bool) -> Vec<Task<T, R>> {
+        let ends = |held: &mut BTreeSet<R>| {
+            held.retain(|r| !resources.contains(r));
+            snapshot || held.is_empty()
+        };
+
+        if snapshot {
+            self.faults.clear();
+            self.reported.clear();
+            self.needs_snapshot = false;
+        } else {
+            self.faults.retain(|r, _| !resources.contains(r));
+            self.reported.retain(|f| !resources.contains(&f.resource));
+        }
+
+        let mut jobs: Vec<Job<T, R>> = self
+            .faulted
+            .extract_if(.., |_, faulted| {
+                (snapshot || !faulted.resources.is_empty()) && ends(&mut faulted.resources)
+            })
             .map(|(index, faulted)| {
-                Job::Task(Task::Apply {
+                Job::Task(Task::Abandon {
                     index,
                     data: faulted.data,
                 })
             })
             .collect();
+        let released: Vec<u64> = self
+            .holds
+            .extract_if(.., |_, hold| ends(&mut hold.resources))
+            .map(|(key, _)| key)
+            .collect();
+
+        for key in released {
+            jobs.extend(self.end_hold(key));
+        }
+
         self.release(jobs)
     }
 
-    pub(crate) fn installed(&mut self, resource: &R, stamp: u64) -> Vec<Task<T, R>> {
-        if self.faults.remove(resource).is_none() {
+    // WHY: a hold made past the copy stays and keeps the resource faulted for a later copy.
+    pub(crate) fn installed(&mut self, resource: &R, admitted: u64, stamp: u64) -> Vec<Task<T, R>> {
+        if !self.faults.contains_key(resource) {
             return vec![];
         }
 
         let cover = self.covers.entry(resource.clone()).or_default();
         *cover = (*cover).max(stamp);
 
-        let jobs = self
+        let mut jobs: Vec<Job<T, R>> = self
             .faulted
             .extract_if(.., |_, faulted| {
                 faulted.resources.remove(resource) && faulted.resources.is_empty()
@@ -256,8 +335,40 @@ impl<T, R: Key> Applier<T, R> {
                 })
             })
             .collect();
+        let released: Vec<u64> = self
+            .holds
+            .extract_if(.., |_, hold| {
+                hold.since <= admitted + 1
+                    && hold.resources.remove(resource)
+                    && hold.resources.is_empty()
+            })
+            .map(|(key, _)| key)
+            .collect();
+
+        if !self
+            .holds
+            .values()
+            .any(|hold| hold.resources.contains(resource))
+        {
+            self.faults.remove(resource);
+        }
+
+        for key in released {
+            jobs.extend(self.end_hold(key));
+        }
 
         self.release(jobs)
+    }
+
+    // WHY: a hold still waiting for an earlier writer ends after it, the later entries keep the order.
+    fn end_hold(&mut self, key: u64) -> Vec<Job<T, R>> {
+        match self.schedule.unfinished.get_mut(&key) {
+            Some(unfinished) if unfinished.task.is_some() => {
+                unfinished.task = Some(Job::Noop(key));
+                vec![]
+            }
+            _ => self.schedule.complete(key),
+        }
     }
 
     pub(crate) fn stage(&mut self, resource: R, since: u64) -> Option<Vec<Task<T, R>>> {
@@ -344,6 +455,7 @@ impl<T, R: Key> Applier<T, R> {
 
         while let Some(job) = jobs.pop() {
             match job {
+                Job::Hold => {}
                 Job::Noop(index) => {
                     self.finish(index);
                     let mut ready = self.schedule.complete(index);
@@ -358,7 +470,7 @@ impl<T, R: Key> Applier<T, R> {
                 }
                 Job::Task(task) => {
                     self.running.insert(match &task {
-                        Task::Apply { index, .. } => *index,
+                        Task::Apply { index, .. } | Task::Abandon { index, .. } => *index,
                         Task::Stage { key, .. } => *key,
                     });
                     tasks.push(task);
@@ -367,7 +479,7 @@ impl<T, R: Key> Applier<T, R> {
         }
 
         tasks.sort_by_key(|task| match task {
-            Task::Apply { index, .. } => *index,
+            Task::Apply { index, .. } | Task::Abandon { index, .. } => *index,
             Task::Stage { key, .. } => *key,
         });
         tasks
@@ -953,7 +1065,7 @@ mod tests {
 
                 // THEN
                 assert!(reader.is_empty());
-                assert_eq!(applier.installed(&1, 0), vec![apply(1)]);
+                assert_eq!(applier.installed(&1, 0, 0), vec![apply(1)]);
                 assert_eq!(applier.complete(1), vec![apply(2)]);
             }
 
@@ -1018,31 +1130,238 @@ mod tests {
 
                 // THEN
                 assert!(faults.is_empty());
-                assert_eq!(applier.installed(&1, 0), vec![apply(1), apply(2)]);
+                assert_eq!(applier.installed(&1, 0, 0), vec![apply(1), apply(2)]);
             }
         }
 
-        mod retry {
+        mod abandon {
             use super::*;
 
             #[test]
-            fn retry_should_rerun_every_faulted_entry() {
+            fn abandon_should_end_the_faulted_entries_of_the_resources_and_then_run_the_held_ones()
+            {
                 // GIVEN
                 let mut applier = Applier::new(0);
                 applier.admit(1, 1, entry(1, write(&[1, 2])));
                 applier.admit(2, 1, entry(2, write(&[3])));
                 applier.admit(3, 1, entry(3, write(&[1])));
                 applier.fault(1, 1, vec![1, 2]);
-                applier.fault(2, 2, vec![]);
+                applier.fault(2, 2, vec![3]);
 
                 // WHEN
-                let rerun = applier.retry();
+                let abandoned = applier.abandon(&[1, 2], false);
                 let held = applier.complete(1);
 
                 // THEN
-                assert_eq!(rerun, vec![apply(1), apply(2)]);
+                assert_eq!(abandoned, vec![Task::Abandon { index: 1, data: 1 }]);
                 assert_eq!(held, vec![apply(3)]);
+                assert!(applier.is_faulted(&3));
+                assert!(!applier.is_faulted(&1));
+            }
+
+            #[test]
+            fn abandon_should_release_the_holds_of_the_resources() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.diverge(vec![1]);
+                applier.admit(1, 1, entry(1, write(&[1])));
+
+                // WHEN
+                let released = applier.abandon(&[1], false);
+
+                // THEN
+                assert_eq!(released, vec![apply(1)]);
+                assert!(!applier.is_faulted(&1));
+            }
+
+            #[test]
+            fn abandon_of_a_resource_held_and_faulted_should_release_both() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.diverge(vec![1]);
+                applier.admit(2, 1, entry(2, write(&[1])));
+                applier.fault(1, 1, vec![1]);
+
+                // WHEN
+                let abandoned = applier.abandon(&[1], false);
+                let held = applier.complete(1);
+
+                // THEN
+                assert_eq!(abandoned, vec![Task::Abandon { index: 1, data: 1 }]);
+                assert_eq!(held, vec![apply(2)]);
                 assert!(applier.faults().is_empty());
+            }
+
+            #[test]
+            fn abandon_of_other_resources_should_end_nothing() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.fault(1, 1, vec![1]);
+
+                // WHEN
+                let abandoned = applier.abandon(&[2], false);
+
+                // THEN
+                assert!(abandoned.is_empty());
+                assert!(applier.is_faulted(&1));
+            }
+
+            #[test]
+            fn abandon_should_drop_the_unreported_faults_of_the_resources() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.admit(2, 1, entry(2, write(&[2])));
+                applier.fault(1, 1, vec![1]);
+                applier.fault(2, 2, vec![2]);
+
+                // WHEN
+                applier.abandon(&[1], false);
+
+                // THEN
+                assert_eq!(applier.take_faults(), vec![fault(2, 2)]);
+            }
+
+            #[test]
+            fn abandon_with_the_snapshot_should_end_every_faulted_entry_and_hold() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, Access::Barrier));
+                applier.fault(1, 1, vec![]);
+                applier.diverge(vec![2]);
+                applier.admit(2, 1, entry(2, write(&[2])));
+
+                // WHEN
+                let abandoned = applier.abandon(&[], true);
+                let held = applier.complete(1);
+
+                // THEN
+                assert_eq!(abandoned, vec![Task::Abandon { index: 1, data: 1 }]);
+                assert_eq!(held, vec![apply(2)]);
+                assert!(applier.faults().is_empty());
+                assert!(applier.take_faults().is_empty());
+                assert!(!applier.take_needs_snapshot());
+            }
+        }
+
+        mod diverge {
+            use super::*;
+
+            #[test]
+            fn diverge_should_hold_the_later_entries_until_the_resource_is_installed() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.complete(1);
+                applier.diverge(vec![1]);
+                let held = applier.admit(2, 1, entry(2, write(&[1])));
+                let other = applier.admit(3, 1, entry(3, write(&[2])));
+                let faults = applier.take_faults();
+
+                // WHEN
+                let released = applier.installed(&1, 1, 1);
+
+                // THEN
+                assert!(held.is_empty());
+                assert_eq!(other, vec![apply(3)]);
+                assert_eq!(faults, vec![fault(1, 2)]);
+                assert_eq!(released, vec![apply(2)]);
+                assert!(!applier.is_faulted(&1));
+            }
+
+            #[test]
+            fn diverge_should_resync_the_resource_past_the_admitted_entries() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.admit(2, 1, entry(2, write(&[1])));
+                applier.complete(1);
+                applier.complete(2);
+
+                // WHEN
+                applier.diverge(vec![1]);
+
+                // THEN
+                assert_eq!(applier.take_faults(), vec![fault(1, 3)]);
+            }
+
+            #[test]
+            fn diverge_should_hold_after_a_running_writer() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.diverge(vec![1]);
+                let held = applier.admit(2, 1, entry(2, write(&[1])));
+
+                // WHEN
+                let completed = applier.complete(1);
+
+                // THEN
+                assert!(held.is_empty());
+                assert!(completed.is_empty());
+                assert_eq!(applier.installed(&1, 1, 1), vec![apply(2)]);
+            }
+
+            #[test]
+            fn diverge_should_wait_for_every_resource_of_the_hold() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.diverge(vec![1, 2]);
+                applier.admit(1, 1, entry(1, write(&[1])));
+
+                // WHEN
+                let first = applier.installed(&2, 0, 0);
+                let second = applier.installed(&1, 0, 0);
+
+                // THEN
+                assert!(first.is_empty());
+                assert_eq!(second, vec![apply(1)]);
+            }
+
+            #[test]
+            fn diverge_of_a_faulted_resource_should_report_it_again_from_the_later_index() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.fault(1, 1, vec![1]);
+                applier.take_faults();
+
+                // WHEN
+                applier.diverge(vec![1, 2]);
+                applier.diverge(vec![1]);
+
+                // THEN
+                assert_eq!(applier.take_faults(), vec![fault(1, 2), fault(2, 2)]);
+                assert_eq!(applier.faults().get(&1), Some(&2));
+            }
+
+            #[test]
+            fn diverge_of_a_resource_reported_but_not_taken_should_report_only_the_later_index() {
+                // GIVEN
+                let mut applier = Applier::<u64, u64>::new(0);
+                applier.diverge(vec![1]);
+                applier.admit(1, 1, None);
+
+                // WHEN
+                applier.diverge(vec![1]);
+
+                // THEN
+                assert_eq!(applier.take_faults(), vec![fault(1, 2)]);
+            }
+
+            #[test]
+            fn diverge_of_an_entry_without_resources_should_need_a_snapshot() {
+                // GIVEN
+                let mut applier = Applier::<u64, u64>::new(0);
+
+                // WHEN
+                applier.diverge(vec![]);
+
+                // THEN
+                assert!(applier.take_needs_snapshot());
+                assert!(applier.take_faults().is_empty());
             }
         }
 
@@ -1058,7 +1377,7 @@ mod tests {
                 applier.fault(1, 1, vec![1]);
 
                 // WHEN
-                let rerun = applier.installed(&1, 0);
+                let rerun = applier.installed(&1, 0, 0);
                 let held = applier.complete(1);
 
                 // THEN
@@ -1069,6 +1388,24 @@ mod tests {
             }
 
             #[test]
+            fn installed_should_keep_a_hold_behind_a_faulted_writer_until_it_finished() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.diverge(vec![1]);
+                applier.admit(2, 1, entry(2, write(&[1])));
+                applier.fault(1, 1, vec![1]);
+
+                // WHEN
+                let rerun = applier.installed(&1, 1, 0);
+                let held = applier.complete(1);
+
+                // THEN
+                assert_eq!(rerun, vec![apply(1)]);
+                assert_eq!(held, vec![apply(2)]);
+            }
+
+            #[test]
             fn installed_should_wait_for_every_faulted_resource_of_the_entry() {
                 // GIVEN
                 let mut applier = Applier::new(0);
@@ -1076,8 +1413,8 @@ mod tests {
                 applier.fault(1, 1, vec![1, 2]);
 
                 // WHEN
-                let first = applier.installed(&1, 0);
-                let second = applier.installed(&2, 0);
+                let first = applier.installed(&1, 0, 0);
+                let second = applier.installed(&2, 0, 0);
 
                 // THEN
                 assert!(first.is_empty());
@@ -1095,10 +1432,10 @@ mod tests {
                 applier.admit(3, 1, entry(3, write(&[1])));
 
                 // WHEN
-                let rerun = applier.installed(&1, 3);
+                let rerun = applier.installed(&1, 3, 3);
                 let held = applier.complete(1);
                 let tainted = applier.take_faults();
-                let resynced = applier.installed(&2, 3);
+                let resynced = applier.installed(&2, 3, 3);
                 let after = applier.complete(2);
 
                 // THEN
@@ -1118,7 +1455,7 @@ mod tests {
                 applier.admit(2, 1, entry(2, access(&[1], &[2])));
 
                 // WHEN
-                applier.installed(&1, 1);
+                applier.installed(&1, 1, 1);
                 let held = applier.complete(1);
 
                 // THEN
@@ -1132,7 +1469,7 @@ mod tests {
                 applier.admit(1, 1, entry(1, write(&[1])));
                 applier.fault(1, 1, vec![1]);
                 applier.take_faults();
-                applier.installed(&1, 5);
+                applier.installed(&1, 5, 5);
                 applier.complete(1);
 
                 // WHEN
@@ -1156,7 +1493,7 @@ mod tests {
                 applier.admit(2, 1, entry(2, Access::Barrier));
 
                 // WHEN
-                applier.installed(&1, 2);
+                applier.installed(&1, 2, 2);
                 let held = applier.complete(1);
 
                 // THEN
@@ -1166,12 +1503,57 @@ mod tests {
             }
 
             #[test]
+            fn installed_below_a_later_hold_should_release_only_the_earlier_and_keep_the_fault() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.complete(1);
+                applier.diverge(vec![1]);
+                applier.admit(2, 1, entry(2, write(&[1])));
+                applier.admit(3, 1, None);
+                applier.diverge(vec![1]);
+                applier.admit(4, 1, entry(4, write(&[1])));
+                applier.take_faults();
+
+                // WHEN
+                let released = applier.installed(&1, 2, 1);
+                let completed = applier.complete(2);
+                let faulted = applier.is_faulted(&1);
+                let resynced = applier.installed(&1, 3, 2);
+
+                // THEN
+                assert_eq!(released, vec![apply(2)]);
+                assert!(completed.is_empty());
+                assert!(faulted);
+                assert_eq!(resynced, vec![apply(4)]);
+                assert!(!applier.is_faulted(&1));
+            }
+
+            #[test]
+            fn installed_past_every_hold_should_release_them_all() {
+                // GIVEN
+                let mut applier = Applier::new(0);
+                applier.admit(1, 1, entry(1, write(&[1])));
+                applier.complete(1);
+                applier.diverge(vec![1]);
+                applier.admit(2, 1, entry(2, write(&[1])));
+                applier.diverge(vec![1]);
+
+                // WHEN
+                let released = applier.installed(&1, 2, 1);
+
+                // THEN
+                assert_eq!(released, vec![apply(2)]);
+                assert!(!applier.is_faulted(&1));
+            }
+
+            #[test]
             fn installed_of_a_healthy_resource_should_do_nothing() {
                 // GIVEN
                 let mut applier = Applier::<u64, u64>::new(0);
 
                 // WHEN
-                let ready = applier.installed(&1, 0);
+                let ready = applier.installed(&1, 0, 0);
 
                 // THEN
                 assert!(ready.is_empty());

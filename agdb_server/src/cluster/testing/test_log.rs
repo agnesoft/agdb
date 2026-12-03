@@ -4,33 +4,33 @@
 //! copy, e.g. of a disk at the moment of a crash. Writes can be made to fail to test the recovery
 //! from storage errors. A poisoned lock is recovered.
 
-use crate::Entry;
-use crate::SizedId;
-use crate::log_store::Data;
-use crate::log_store::LogOp;
-use crate::log_store::LogState;
-use crate::log_store::LogStore;
-use crate::log_store::StoreError;
-use crate::log_store::apply_ops;
-use crate::log_store::tests::entries;
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::LogOp;
+use crate::cluster::log_store::LogState;
+use crate::cluster::log_store::LogStore;
+use crate::cluster::log_store::StoreError;
+use crate::cluster::log_store::apply_ops;
+use crate::cluster::log_store::tests::entries;
+use crate::cluster::message::Entry;
+use crate::cluster::message::SizedId;
 use agdb::AgdbSerialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
 #[derive(Clone, Debug)]
-pub(crate) struct TestLog<T> {
-    inner: Arc<Mutex<Inner<T>>>,
+pub(crate) struct TestLog<T, R> {
+    inner: Arc<Mutex<Inner<T, R>>>,
 }
 
 #[derive(Debug)]
-struct Inner<T> {
+struct Inner<T, R> {
     state: LogState,
-    entries: BTreeMap<u64, Entry<T>>,
+    entries: BTreeMap<u64, Entry<T, R>>,
     failing: bool,
 }
 
-impl<T> Default for TestLog<T> {
+impl<T, R> Default for TestLog<T, R> {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -42,7 +42,7 @@ impl<T> Default for TestLog<T> {
     }
 }
 
-impl<T: Data> TestLog<T> {
+impl<T: Data, R: Data> TestLog<T, R> {
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -62,17 +62,17 @@ impl<T: Data> TestLog<T> {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner<T>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner<T, R>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-impl<T: Data> LogStore<T> for TestLog<T> {
+impl<T: Data, R: Data> LogStore<T, R> for TestLog<T, R> {
     fn state(&self) -> Result<LogState, StoreError> {
         Ok(self.lock().state)
     }
 
-    fn entries(&self, from: u64, to: u64, max_size: u64) -> Result<Vec<Entry<T>>, StoreError> {
+    fn entries(&self, from: u64, to: u64, max_size: u64) -> Result<Vec<Entry<T, R>>, StoreError> {
         let inner = self.lock();
 
         if from <= inner.state.first.index {
@@ -117,7 +117,7 @@ impl<T: Data> LogStore<T> for TestLog<T> {
             .collect())
     }
 
-    fn write(&self, ops: &[LogOp<T>]) -> Result<(), StoreError> {
+    fn write(&self, ops: &[LogOp<T, R>]) -> Result<(), StoreError> {
         let mut inner = self.lock();
 
         if inner.failing {
@@ -157,7 +157,7 @@ impl<T: Data> LogStore<T> for TestLog<T> {
 
 mod log_store {
     use super::*;
-    use crate::log_store::tests::log_store as case;
+    use crate::cluster::log_store::tests::log_store as case;
 
     mod state {
         use super::*;
@@ -170,7 +170,7 @@ mod log_store {
         #[test]
         fn state_of_a_poisoned_log_should_recover_the_log() {
             // GIVEN
-            let log = TestLog::<u64>::new();
+            let log = TestLog::<u64, u64>::new();
             let poisoner = log.clone();
             let poisoned = std::thread::spawn(move || {
                 let _held = poisoner.lock();
@@ -296,7 +296,7 @@ mod log_store {
         #[test]
         fn write_should_fail_while_set_failing() {
             // GIVEN
-            let log = TestLog::<u64>::new();
+            let log = TestLog::<u64, u64>::new();
             log.set_failing(true);
 
             // WHEN
@@ -312,7 +312,7 @@ mod log_store {
         #[test]
         fn write_to_a_duplicate_should_not_change_the_original() {
             // GIVEN
-            let log = TestLog::<u64>::new();
+            let log = TestLog::<u64, u64>::new();
             log.write(&[LogOp::Append(entries(1, 1, 1))]).unwrap();
 
             // WHEN

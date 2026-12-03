@@ -9,13 +9,13 @@
 //! the body, passes it to `Node::handle` and returns the serialized reply. A failed request, a
 //! non-success status or a reply that does not decode is unreachable.
 
-use crate::Message;
-use crate::Reply;
-use crate::StreamError;
-use crate::decode;
-use crate::encode;
-use crate::log_store::Data;
-use crate::log_store::Key;
+use crate::cluster::log_store::Data;
+use crate::cluster::log_store::Key;
+use crate::cluster::message::Message;
+use crate::cluster::message::Reply;
+use crate::cluster::message::decode;
+use crate::cluster::message::encode;
+use crate::cluster::raft::StreamError;
 use agplatform::Platform;
 use agplatform::Request;
 use std::future::Future;
@@ -81,9 +81,9 @@ impl<T: Data, R: Key, P: Platform + 'static> Transport<T, R> for HttpTransport<P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Body;
-    use crate::LogId;
-    use crate::ReplyBody;
+    use crate::cluster::message::Body;
+    use crate::cluster::message::LogId;
+    use crate::cluster::message::ReplyBody;
     use agplatform::RequestOutput;
     use agplatform::test_platform::TestPlatform;
     use std::sync::Arc;
@@ -109,6 +109,7 @@ mod tests {
             applied: 3,
             faults: vec![],
             needs_snapshot: false,
+            reconciled: 0,
         }
     }
 

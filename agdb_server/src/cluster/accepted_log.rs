@@ -15,35 +15,35 @@
 //! An entry keeps its serialized size and shares its payload, so sizing a batch costs nothing and
 //! the committed entries go to the applier without a copy.
 
-use crate::Entry;
-use crate::LogId;
-use crate::LogOp;
-use crate::Payload;
+use crate::cluster::log_store::LogOp;
+use crate::cluster::message::Abandon;
+use crate::cluster::message::Entry;
+use crate::cluster::message::LogId;
+use crate::cluster::message::Payload;
 use agdb::AgdbSerialize;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-struct Accepted<T> {
+struct Accepted<T, R> {
     index: u64,
     term: u64,
-    data: Option<Arc<T>>,
+    payload: Payload<Arc<T>>,
+    abandons: Vec<Abandon<R>>,
     size: u64,
 }
 
-impl<T: Clone> Accepted<T> {
-    fn entry(&self) -> Entry<T> {
+impl<T: Clone, R: Clone> Accepted<T, R> {
+    fn entry(&self) -> Entry<T, R> {
         Entry {
             index: self.index,
             term: self.term,
-            payload: self
-                .data
-                .as_ref()
-                .map_or(Payload::Noop, |data| Payload::Data(T::clone(data))),
+            payload: self.payload.clone().map(|data| T::clone(&data)),
+            abandons: self.abandons.clone(),
         }
     }
 }
 
-pub(crate) type Admitted<T> = (u64, u64, Option<Arc<T>>);
+pub(crate) type Admitted<T, R> = (u64, u64, Payload<Arc<T>>, Vec<Abandon<R>>);
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Read<V> {
@@ -69,10 +69,10 @@ impl<V> Read<V> {
     }
 }
 
-pub(crate) struct AcceptedLog<T> {
+pub(crate) struct AcceptedLog<T, R> {
     first: LogId,
     floor: u64,
-    entries: VecDeque<Accepted<T>>,
+    entries: VecDeque<Accepted<T, R>>,
     window: u64,
     budget: u64,
     admitted: u64,
@@ -80,7 +80,7 @@ pub(crate) struct AcceptedLog<T> {
     total: u64,
 }
 
-impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
+impl<T: Clone + AgdbSerialize, R: Clone + AgdbSerialize> AcceptedLog<T, R> {
     pub(crate) fn new(first: LogId, last: u64, window: u64, budget: u64) -> Self {
         Self {
             first,
@@ -99,7 +99,7 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
         self.first
     }
 
-    pub(crate) fn apply(&mut self, ops: &[LogOp<T>]) {
+    pub(crate) fn apply(&mut self, ops: &[LogOp<T, R>]) {
         for op in ops {
             match op {
                 LogOp::Hard(_) => {}
@@ -160,7 +160,7 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
         }
     }
 
-    pub(crate) fn entries(&self, from: u64, to: u64, max_size: u64) -> Read<Vec<Entry<T>>> {
+    pub(crate) fn entries(&self, from: u64, to: u64, max_size: u64) -> Read<Vec<Entry<T, R>>> {
         let mut size = 0;
         self.accepted(from, to, |entry| {
             size += entry.size;
@@ -169,7 +169,7 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
         .map(|accepted| accepted.iter().map(|entry| entry.entry()).collect())
     }
 
-    pub(crate) fn range(&self, from: u64, to: u64, max_size: u64) -> Read<Vec<Admitted<T>>> {
+    pub(crate) fn range(&self, from: u64, to: u64, max_size: u64) -> Read<Vec<Admitted<T, R>>> {
         let mut size = 0;
         self.accepted(from, to, |entry| {
             size += entry.size;
@@ -178,7 +178,14 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
         .map(|accepted| {
             accepted
                 .iter()
-                .map(|entry| (entry.index, entry.size, entry.data.clone()))
+                .map(|entry| {
+                    (
+                        entry.index,
+                        entry.size,
+                        entry.payload.clone(),
+                        entry.abandons.clone(),
+                    )
+                })
                 .collect()
         })
     }
@@ -187,8 +194,8 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
         &self,
         from: u64,
         to: u64,
-        mut fits: impl FnMut(&Accepted<T>) -> bool,
-    ) -> Read<Vec<&Accepted<T>>> {
+        mut fits: impl FnMut(&Accepted<T, R>) -> bool,
+    ) -> Read<Vec<&Accepted<T, R>>> {
         if from > to {
             return Read::Memory(vec![]);
         }
@@ -221,9 +228,10 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
         Read::Memory(entries)
     }
 
-    fn extend<'a>(&mut self, entries: impl Iterator<Item = &'a Entry<T>>)
+    fn extend<'a>(&mut self, entries: impl Iterator<Item = &'a Entry<T, R>>)
     where
         T: 'a,
+        R: 'a,
     {
         for entry in entries {
             let size = entry.serialized_size();
@@ -232,10 +240,8 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
                 index: entry.index,
                 term: entry.term,
                 size,
-                data: match &entry.payload {
-                    Payload::Noop => None,
-                    Payload::Data(data) => Some(Arc::new(data.clone())),
-                },
+                payload: entry.payload.clone().map(Arc::new),
+                abandons: entry.abandons.clone(),
             });
         }
     }
@@ -244,9 +250,9 @@ impl<T: Clone + AgdbSerialize> AcceptedLog<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_store::tests::entries;
+    use crate::cluster::log_store::tests::entries;
 
-    fn ids(read: Read<Vec<Entry<u64>>>) -> Vec<u64> {
+    fn ids(read: Read<Vec<Entry<u64, u64>>>) -> Vec<u64> {
         read.memory()
             .unwrap()
             .iter()
@@ -258,7 +264,7 @@ mod tests {
         LogId { index, term }
     }
 
-    fn accepted_log() -> AcceptedLog<u64> {
+    fn accepted_log() -> AcceptedLog<u64, u64> {
         let mut log = AcceptedLog::new(LogId::default(), 0, u64::MAX, u64::MAX);
         log.apply(&[LogOp::Append(entries(1, 5, 1))]);
         log
@@ -277,7 +283,7 @@ mod tests {
             #[test]
             fn new_should_read_the_held_entries_from_the_store() {
                 // WHEN
-                let log = AcceptedLog::<u64>::new(id(2, 1), 7, u64::MAX, u64::MAX);
+                let log = AcceptedLog::<u64, u64>::new(id(2, 1), 7, u64::MAX, u64::MAX);
 
                 // THEN
                 assert_eq!(log.entries(3, 9, u64::MAX), Read::Store { to: 7 });
@@ -351,17 +357,19 @@ mod tests {
             #[test]
             fn range_should_share_the_payloads() {
                 // GIVEN
-                let mut log = AcceptedLog::new(LogId::default(), 0, u64::MAX, u64::MAX);
+                let mut log = AcceptedLog::<u64, u64>::new(LogId::default(), 0, u64::MAX, u64::MAX);
                 log.apply(&[LogOp::Append(vec![
                     Entry {
                         index: 1,
                         term: 1,
                         payload: Payload::Noop,
+                        abandons: vec![],
                     },
                     Entry {
                         index: 2,
                         term: 1,
                         payload: Payload::Data(7_u64),
+                        abandons: vec![],
                     },
                 ])]);
 
@@ -371,12 +379,16 @@ mod tests {
 
                 // THEN
                 let (first, second) = (first.memory().unwrap(), second.memory().unwrap());
-                let data: Vec<_> = first.iter().map(|(i, _, d)| (*i, d.clone())).collect();
-                assert_eq!(data, vec![(1, None), (2, Some(Arc::new(7)))]);
-                assert!(Arc::ptr_eq(
-                    first[1].2.as_ref().unwrap(),
-                    second[0].2.as_ref().unwrap()
-                ));
+                let data: Vec<_> = first.iter().map(|(i, _, d, _)| (*i, d.clone())).collect();
+                assert_eq!(
+                    data,
+                    vec![(1, Payload::Noop), (2, Payload::Data(Arc::new(7)))]
+                );
+                let (Payload::Data(first), Payload::Data(second)) = (&first[1].2, &second[0].2)
+                else {
+                    panic!("data expected");
+                };
+                assert!(Arc::ptr_eq(first, second));
             }
 
             #[test]
@@ -399,13 +411,39 @@ mod tests {
             #[test]
             fn range_below_the_floor_should_read_the_store() {
                 // GIVEN
-                let log = AcceptedLog::<u64>::new(LogId::default(), 4, u64::MAX, u64::MAX);
+                let log = AcceptedLog::<u64, u64>::new(LogId::default(), 4, u64::MAX, u64::MAX);
 
                 // WHEN
                 let range = log.range(2, 9, u64::MAX);
 
                 // THEN
                 assert_eq!(range, Read::Store { to: 4 });
+            }
+
+            #[test]
+            fn range_should_carry_the_abandons_of_an_entry() {
+                // GIVEN
+                let mut log = AcceptedLog::<u64, u64>::new(LogId::default(), 0, u64::MAX, u64::MAX);
+                let abandon = Abandon {
+                    index: 1,
+                    origin: 0,
+                    resources: vec![7],
+                    snapshot: false,
+                };
+                log.apply(&[LogOp::Append(vec![Entry {
+                    index: 1,
+                    term: 1,
+                    payload: Payload::Noop,
+                    abandons: vec![abandon.clone()],
+                }])]);
+
+                // WHEN
+                let range = log.range(1, 1, u64::MAX).memory().unwrap();
+                let entries = log.entries(1, 1, u64::MAX).memory().unwrap();
+
+                // THEN
+                assert_eq!(range[0].3, vec![abandon.clone()]);
+                assert_eq!(entries[0].abandons, vec![abandon]);
             }
         }
 
@@ -488,12 +526,13 @@ mod tests {
 
                 // WHEN
                 log.apply(&[
-                    LogOp::Hard(crate::HardState::default()),
+                    LogOp::Hard(crate::cluster::log_store::HardState::default()),
                     LogOp::Truncate { after: 3 },
                     LogOp::Append(vec![Entry {
                         index: 4,
                         term: 2,
                         payload: Payload::Noop,
+                        abandons: vec![],
                     }]),
                     LogOp::Prune { to: id(1, 1) },
                 ]);
@@ -528,7 +567,7 @@ mod tests {
             #[test]
             fn apply_truncate_below_the_floor_should_lower_it() {
                 // GIVEN
-                let mut log = AcceptedLog::<u64>::new(LogId::default(), 5, u64::MAX, u64::MAX);
+                let mut log = AcceptedLog::<u64, u64>::new(LogId::default(), 5, u64::MAX, u64::MAX);
 
                 // WHEN
                 log.apply(&[LogOp::Truncate { after: 3 }]);

@@ -42,7 +42,7 @@ pub(crate) fn app<P: ServerPlatform>(
     )
 }
 
-// WHY: the studio files are process-global, the cluster simulator builds a router per node in one process.
+// WHY: the studio files are process-global, a test builds a router per node in one process.
 pub(crate) fn router<P: ServerPlatform>(
     cluster: Cluster<P>,
     config: Config,
@@ -329,19 +329,6 @@ pub(crate) fn router<P: ServerPlatform>(
         .route(
             "/cluster/admin/user/logout_all",
             routing::post(routes::cluster::admin_logout_all::<P>),
-        )
-        .route("/cluster/logs", routing::get(routes::resync::logs::<P>))
-        .route(
-            "/cluster/snapshot",
-            routing::get(routes::resync::snapshot::<P>),
-        )
-        .route(
-            "/cluster/snapshot/{owner}/{db}",
-            routing::get(routes::resync::snapshot_db::<P>),
-        )
-        .route(
-            "/cluster/snapshot/server_db",
-            routing::get(routes::resync::snapshot_server_db::<P>),
         )
         .route(
             "/cluster/status",

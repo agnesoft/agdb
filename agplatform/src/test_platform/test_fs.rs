@@ -3886,9 +3886,11 @@ mod tests {
                 std::thread::scope(|scope| {
                     let gate = fs.set_pending(FsOp::Write, "/data");
                     let writing = scope.spawn(|| fs.write("/data/a.txt", "a"));
-                    while fs.metadata("/data/a.txt").is_err() {
+                    std::iter::repeat_with(|| {
                         std::thread::yield_now();
-                    }
+                        fs.metadata("/data/a.txt")
+                    })
+                    .find(Result::is_ok);
 
                     assert!(fs.write("/b.txt", "b").is_ok());
                     assert!(fs.metadata("/data/a.txt").is_ok());

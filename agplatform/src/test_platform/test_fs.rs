@@ -137,6 +137,14 @@ enum Fault {
     Held(Gate<std::convert::Infallible>),
 }
 
+/// What a [`Fault`] makes of a call.
+enum Injected {
+    /// Reads or writes limited to the given number of bytes, if any.
+    Limit(Option<usize>),
+    /// Held until the gate is released.
+    Held(Gate<std::convert::Infallible>),
+}
+
 /// A fault set for an operation on the paths starting with `path`.
 struct Rule {
     op: FsOp,
@@ -151,38 +159,21 @@ struct Faults {
 }
 
 impl Faults {
-    /// Returns the gate holding the `op` on `path`, if the fault matching it
-    /// holds it.
-    fn held(&self, op: FsOp, path: &Path) -> Option<Gate<std::convert::Infallible>> {
-        match self
-            .rules
-            .iter()
-            .rev()
-            .find(|rule| rule.op == op && path.starts_with(&rule.path))
-        {
-            Some(Rule {
-                fault: Fault::Held(gate),
-                ..
-            }) => Some(gate.clone()),
-            _ => None,
-        }
-    }
-
-    /// Returns the bytes a read or write `op` on `path` is limited to, if
-    /// any, or the error it fails with, advancing the matching sequence.
-    fn take(&mut self, op: FsOp, path: &Path) -> std::io::Result<Option<usize>> {
+    /// Returns what the `op` on `path` is subject to, or the error it fails
+    /// with, advancing the matching sequence.
+    fn take(&mut self, op: FsOp, path: &Path) -> std::io::Result<Injected> {
         let Some(rule) = self
             .rules
             .iter_mut()
             .rev()
             .find(|rule| rule.op == op && path.starts_with(&rule.path))
         else {
-            return Ok(None);
+            return Ok(Injected::Limit(None));
         };
 
         match &mut rule.fault {
-            Fault::Short(max) => Ok(Some(*max)),
-            Fault::Held(_) => Ok(None),
+            Fault::Short(max) => Ok(Injected::Limit(Some(*max))),
+            Fault::Held(gate) => Ok(Injected::Held(gate.clone())),
             Fault::Errors(results) => {
                 let result = if results.len() > 1 {
                     results.pop_front().flatten()
@@ -195,7 +186,7 @@ impl Faults {
                         kind,
                         format!("simulated {op:?} failure"),
                     )),
-                    None => Ok(None),
+                    None => Ok(Injected::Limit(None)),
                 }
             }
         }
@@ -630,13 +621,9 @@ impl Shared {
             return Ok(None);
         }
 
-        let held = {
-            let mut faults = lock(&self.faults);
-
-            match faults.held(op, path) {
-                Some(gate) => gate,
-                None => return faults.take(op, path),
-            }
+        let held = match lock(&self.faults).take(op, path)? {
+            Injected::Limit(max) => return Ok(max),
+            Injected::Held(gate) => gate,
         };
         held.wait_blocking();
 
@@ -3477,7 +3464,10 @@ mod tests {
                     fault: Fault::Errors(VecDeque::from([Some(ErrorKind::Other)])),
                 });
 
-                let error = faults.take(FsOp::SyncData, Path::new("/a")).unwrap_err();
+                let error = faults
+                    .take(FsOp::SyncData, Path::new("/a"))
+                    .map(|_| ())
+                    .unwrap_err();
 
                 assert_eq!(error.to_string(), "simulated SyncData failure");
             }

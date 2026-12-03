@@ -849,7 +849,7 @@ mod tests {
             // THEN
             state.platform.fs.clear_faults();
             assert_eq!(added.err().unwrap().status.as_u16(), 471);
-            assert!(state.cluster.status().faults.is_empty());
+            crate::utilities::until(async || state.cluster.status().faults.is_empty()).await;
             assert!(
                 state
                     .server_db

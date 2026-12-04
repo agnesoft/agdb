@@ -793,6 +793,17 @@ impl TestFs {
         }
     }
 
+    /// Returns the normalized path used for this input in filesystem diagnostics.
+    /// Relative paths use the test filesystem's current directory. On Windows,
+    /// a rooted path such as `/data/file` uses the current drive and native
+    /// separators. The path need not exist and symlinks are left in the path.
+    pub fn normalize_path<P: AsRef<Path>>(&self, path: P) -> Result<PathBuf> {
+        let path = path.as_ref();
+        with_current_dir(&self.env, &[path], |current_dir| {
+            normalize_at(current_dir, path)
+        })
+    }
+
     /// Makes the `op` on the paths starting with `path` fail with an
     /// [`std::io::Error`] of `kind`, e.g.
     /// [`StorageFull`](std::io::ErrorKind::StorageFull) for a `write` to a
@@ -1282,9 +1293,8 @@ impl TestFs {
 
     /// Locks the tree and returns it with the normalized `path`.
     fn lock_normalize(&self, path: &Path) -> Result<(MutexGuard<'_, Tree>, PathBuf)> {
-        with_current_dir(&self.env, &[path], |current_dir| {
-            self.lock_normalize_at(current_dir, path)
-        })
+        let path = self.normalize_path(path)?;
+        Ok((lock(&self.shared.tree), path))
     }
 
     /// Locks the tree and returns it with the normalized `first` and
@@ -1297,20 +1307,9 @@ impl TestFs {
     ) -> Result<(MutexGuard<'_, Tree>, PathBuf, PathBuf)> {
         with_current_dir(&self.env, &[first, second], |current_dir| {
             let first = normalize_at(current_dir, first)?;
-            let (tree, second) = self.lock_normalize_at(current_dir, second)?;
-            Ok((tree, first, second))
+            let second = normalize_at(current_dir, second)?;
+            Ok((lock(&self.shared.tree), first, second))
         })
-    }
-
-    /// Locks the tree and returns it with the `path` normalized against
-    /// `current_dir`, see [`normalize_at`].
-    fn lock_normalize_at(
-        &self,
-        current_dir: &Path,
-        path: &Path,
-    ) -> Result<(MutexGuard<'_, Tree>, PathBuf)> {
-        let normalized_path = normalize_at(current_dir, path)?;
-        Ok((lock(&self.shared.tree), normalized_path))
     }
 
     /// Resolves the `..` and the symlinks of a `path` normalized by
@@ -3872,6 +3871,26 @@ mod tests {
                     fs.metadata("/a.txt").unwrap().modified,
                     SystemTime::UNIX_EPOCH
                 );
+            }
+        }
+
+        mod normalize_path {
+            use super::*;
+
+            #[test]
+            fn normalize_path_should_resolve_paths_without_requiring_them_to_exist() {
+                // GIVEN
+                let fs = TestFs::new();
+                fs.env.replace_current_dir(root("/data"));
+
+                // WHEN
+                let relative = fs.normalize_path("missing/file").unwrap();
+                let rooted = fs.normalize_path("/missing/file").unwrap();
+
+                // THEN
+                assert_eq!(relative, root("/data/missing/file"));
+                assert_eq!(rooted, root("/missing/file"));
+                assert!(rooted.is_absolute());
             }
         }
 

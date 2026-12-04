@@ -295,16 +295,12 @@ pub(crate) fn remove_wal<P: Platform>(platform: &P, filename: &str) -> Result<()
 }
 
 pub(crate) fn wal_filename(filename: &str) -> String {
-    let pos;
+    #[cfg(windows)]
+    let separator = filename.rfind(['/', '\\']);
+    #[cfg(not(windows))]
+    let separator = filename.rfind('/').or_else(|| filename.rfind('\\'));
 
-    if let Some(slash) = filename.rfind('/') {
-        pos = slash + 1;
-    } else if let Some(backslash) = filename.rfind('\\') {
-        pos = backslash + 1
-    } else {
-        pos = 0;
-    }
-
+    let pos = separator.map_or(0, |index| index + 1);
     let mut name = filename.to_owned();
     name.insert(pos, '.');
 
@@ -1227,6 +1223,10 @@ mod tests {
                 ("/file", "/.file"),
                 ("/some/path/file", "/some/path/.file"),
                 ("\\some\\path\\file", "\\some\\path\\.file"),
+                #[cfg(windows)]
+                ("C:/some\\path\\file", "C:/some\\path\\.file"),
+                #[cfg(not(windows))]
+                ("/some/path\\file", "/some/.path\\file"),
             ] {
                 assert_eq!(wal_filename(filename), expected, "filename: {filename}");
             }

@@ -509,7 +509,19 @@ impl<P: ServerPlatform> DbPool<P> {
 
         if new_owner != owner {
             self.fs()
-                .create_dir_all(Path::new(&self.config.data_dir).join(new_owner))?;
+                .create_dir_all(Path::new(&self.config.data_dir).join(new_owner))
+                .map_err(|error| {
+                    if error.source_as::<std::io::Error>().is_some_and(|source| {
+                        matches!(
+                            source.kind(),
+                            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotADirectory
+                        )
+                    }) {
+                        ServerError::new(ErrorCode::DbInvalid.into(), &error.to_string())
+                    } else {
+                        error.into()
+                    }
+                })?;
         }
 
         let source_db = DbName::new(owner, db);

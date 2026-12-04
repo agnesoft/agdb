@@ -444,7 +444,8 @@ mod tests {
                 error.status,
                 axum::http::StatusCode::from(crate::error_code::ErrorCode::StorageError)
             );
-            assert!(error.description.contains("/missing"));
+            let path = platform.fs.normalize_path("/missing").unwrap();
+            assert!(error.description.contains(path.to_str().unwrap()));
         }
 
         #[test]
@@ -457,7 +458,8 @@ mod tests {
 
             let error = get_size(platform.fs(), Path::new("/data")).unwrap_err();
 
-            assert!(error.description.contains("/data"));
+            let path = platform.fs.normalize_path("/data").unwrap();
+            assert!(error.description.contains(path.to_str().unwrap()));
         }
 
         #[test]
@@ -470,7 +472,8 @@ mod tests {
 
             let error = get_size(platform.fs(), Path::new("/data")).unwrap_err();
 
-            assert!(error.description.contains("/data/a"));
+            let path = platform.fs.normalize_path("/data/a").unwrap();
+            assert!(error.description.contains(path.to_str().unwrap()));
         }
     }
 
@@ -504,7 +507,8 @@ mod tests {
 
             let error = remove_file_if_exists(platform.fs(), Path::new("/data/a")).unwrap_err();
 
-            assert!(error.description.contains("/data/a"));
+            let path = platform.fs.normalize_path("/data/a").unwrap();
+            assert!(error.description.contains(path.to_str().unwrap()));
             assert!(platform.fs.exists("/data/a").unwrap());
         }
 
@@ -517,7 +521,8 @@ mod tests {
 
             let error = remove_file_if_exists(platform.fs(), Path::new("/data/a")).unwrap_err();
 
-            assert!(error.description.contains("/data/a"));
+            let path = platform.fs.normalize_path("/data/a").unwrap();
+            assert!(error.description.contains(path.to_str().unwrap()));
         }
     }
 
@@ -624,7 +629,8 @@ mod tests {
 
             let error = sync_parents(platform.fs(), &[Path::new("/a/b")]).unwrap_err();
 
-            assert!(error.description.contains("/a"));
+            let path = platform.fs.normalize_path("/a").unwrap();
+            assert!(error.description.contains(path.to_str().unwrap()));
         }
 
         #[test]

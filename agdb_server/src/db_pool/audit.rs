@@ -696,7 +696,8 @@ mod tests {
 
             let error = append(&p.fs, Path::new(DB), &[entry(DAY_2020_01_01)]).unwrap_err();
 
-            assert!(error.description.contains("/data/db"));
+            let path = p.fs.normalize_path(DB).unwrap();
+            assert!(error.description.contains(path.to_str().unwrap()));
         }
 
         #[test]

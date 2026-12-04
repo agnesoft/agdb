@@ -118,7 +118,7 @@ const allDbActions: Action<ServerDatabase>[] = [
         { emphasizedWords: ["backup"] },
       ),
       ...convertArrayOfStringsToContent([
-        "This will swap the existing backup with the current db.",
+        "This will replace the existing backup with a copy of the current db.",
       ]),
     ],
     confirmationHeader: getConfirmationHeaderFn,

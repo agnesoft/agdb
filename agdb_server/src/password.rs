@@ -1,4 +1,4 @@
-use crate::cluster::LEGACY_LOG_FILE;
+use crate::cluster::LOG_FILE;
 use crate::error_code::ErrorCode;
 use crate::server_db::SERVER_DB_FILE;
 use crate::server_error::ServerError;
@@ -126,7 +126,7 @@ pub(crate) fn validate_password(password: &str) -> ServerResult {
     }
 }
 
-pub(crate) const RESERVED_USERNAMES: [&str; 2] = [SERVER_DB_FILE, LEGACY_LOG_FILE];
+pub(crate) const RESERVED_USERNAMES: [&str; 2] = [SERVER_DB_FILE, LOG_FILE];
 
 pub(crate) fn validate_username(name: &str) -> ServerResult {
     if name.len() < 3 {

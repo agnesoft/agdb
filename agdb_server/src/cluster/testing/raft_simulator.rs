@@ -29,6 +29,7 @@ use crate::cluster::message::Message;
 use crate::cluster::message::Outcomes;
 use crate::cluster::message::Payload;
 use crate::cluster::message::Reply;
+use crate::cluster::message::ReplyBody;
 use crate::cluster::message::SizedId;
 use crate::cluster::raft::ControlKind;
 use crate::cluster::raft::Effect;
@@ -370,6 +371,16 @@ enum Event {
         incarnation: u64,
         task: u64,
     },
+    Fetch {
+        node: u64,
+        incarnation: u64,
+        fetch: u64,
+    },
+    FetchEnded {
+        node: u64,
+        incarnation: u64,
+        fetch: u64,
+    },
     Propose,
     Crash,
     Restart {
@@ -405,6 +416,14 @@ struct InFlightRequest {
     to: u64,
     request: NetworkRequest,
     reply: Option<Result<Reply<u64>, StreamError>>,
+}
+
+#[derive(Clone, Debug)]
+struct SimulatedFetch {
+    peer: u64,
+    target: Target<u64>,
+    offset: u64,
+    sent: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -465,6 +484,7 @@ struct SimulatedNode {
     stall_until: Duration,
     chunks: BTreeMap<u64, Vec<u8>>,
     files: BTreeSet<u64>,
+    fetches: BTreeMap<u64, SimulatedFetch>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -503,6 +523,7 @@ pub(crate) struct RaftSimulator {
     queue: BinaryHeap<Reverse<Scheduled>>,
     nodes: Vec<SimulatedNode>,
     requests: BTreeMap<u64, InFlightRequest>,
+    fetched: BTreeMap<u64, (u64, u64)>,
     next_request: u64,
     cut: BTreeSet<(u64, u64)>,
     leaders: BTreeMap<u64, u64>,
@@ -531,6 +552,7 @@ impl RaftSimulator {
             queue: BinaryHeap::new(),
             nodes: vec![],
             requests: BTreeMap::new(),
+            fetched: BTreeMap::new(),
             next_request: 0,
             cut: BTreeSet::new(),
             leaders: BTreeMap::new(),
@@ -575,6 +597,7 @@ impl RaftSimulator {
                 stall_until: Duration::ZERO,
                 chunks: BTreeMap::new(),
                 files: BTreeSet::new(),
+                fetches: BTreeMap::new(),
             });
             sim.start(index);
         }
@@ -678,6 +701,7 @@ impl RaftSimulator {
         node.streams.clear();
         node.chunks.clear();
         node.files.clear();
+        node.fetches.clear();
         node.deadline = None;
         node.incarnation += 1;
         let now = self.base + self.now;
@@ -831,6 +855,11 @@ impl RaftSimulator {
             Effect::Reply { id, mut reply } => {
                 reply.reconciled = self.nodes[index as usize].reconciler.reconciled();
 
+                if let Some((node, fetch)) = self.fetched.remove(&id) {
+                    self.fetch_replied(node, fetch, &reply.body);
+                    return;
+                }
+
                 if let Some(request) = self.requests.get_mut(&id) {
                     request.reply = Some(Ok(reply));
                     let (to, from) = (request.from, request.to);
@@ -935,6 +964,35 @@ impl RaftSimulator {
                 self.kick_disk(index);
             }
             Effect::RemoveStaged { id } => self.remove_file(index, id),
+            Effect::Fetch {
+                fetch,
+                peer,
+                target,
+                offset,
+            } => {
+                self.nodes[index as usize].fetches.insert(
+                    fetch,
+                    SimulatedFetch {
+                        peer,
+                        target,
+                        offset,
+                        sent: None,
+                    },
+                );
+                self.schedule_in(
+                    self.profile.delay,
+                    Event::Fetch {
+                        node: index,
+                        incarnation,
+                        fetch,
+                    },
+                );
+            }
+            Effect::CancelFetch { fetch } => {
+                if self.nodes[index as usize].fetches.remove(&fetch).is_some() {
+                    self.end_fetch(index, fetch);
+                }
+            }
             Effect::AbandonFaults {
                 index: at,
                 resources,
@@ -980,6 +1038,7 @@ impl RaftSimulator {
                     .take(64)
                     .map(|(_, e)| e.clone())
                     .collect();
+                let view = self.raft(index).view();
                 let node = &mut self.nodes[index as usize];
                 let outcomes = node.reconciler.report(peer, node.applier.watermark());
                 self.metrics.appends += 1;
@@ -990,56 +1049,14 @@ impl RaftSimulator {
                         entries,
                         commit,
                         outcomes,
+                        view,
                     },
                 )
             }
-            Outbound::Chunk {
-                term,
-                target: Target::Snapshot(meta),
-                offset,
-            } => {
-                let size = meta.size;
-                let len = 4.min(size.saturating_sub(offset));
-
-                if offset == 0 {
-                    self.metrics.snapshots += 1;
-                }
-
-                (
-                    term,
-                    Body::Snapshot {
-                        meta,
-                        chunk: Chunk {
-                            offset,
-                            data: vec![7; len as usize],
-                            crc: 0,
-                        },
-                    },
-                )
-            }
-            Outbound::Chunk {
-                term,
-                target: Target::Resource(meta),
-                offset,
-            } => {
-                let len = 4.min(meta.size.saturating_sub(offset));
-
-                if offset == 0 {
-                    self.metrics.resyncs += 1;
-                }
-
-                (
-                    term,
-                    Body::Resource {
-                        meta,
-                        chunk: Chunk {
-                            offset,
-                            data: vec![3; len as usize],
-                            crc: 0,
-                        },
-                    },
-                )
-            }
+            Outbound::Offer { term, target } => match target {
+                Target::Snapshot(meta) => (term, Body::Snapshot { meta }),
+                Target::Resource(meta) => (term, Body::Resource { meta }),
+            },
         };
 
         self.next_request += 1;
@@ -1073,6 +1090,125 @@ impl RaftSimulator {
             },
         );
         self.transmit(index, peer, request);
+    }
+
+    fn end_fetch(&mut self, index: u64, fetch: u64) {
+        let incarnation = self.nodes[index as usize].incarnation;
+        self.schedule_in(
+            self.profile.delay,
+            Event::FetchEnded {
+                node: index,
+                incarnation,
+                fetch,
+            },
+        );
+    }
+
+    fn fetch_chunk(&mut self, index: u64, fetch: u64) {
+        let Some(state) = self.nodes[index as usize].fetches.get(&fetch).cloned() else {
+            return;
+        };
+        let peer = &self.nodes[state.peer as usize];
+        let stalled = peer.stall_until.saturating_sub(self.now);
+        let idle = self.config(index).rpc_timeout;
+
+        if stalled > Duration::ZERO && stalled <= idle {
+            let at = peer.stall_until;
+            let incarnation = self.nodes[index as usize].incarnation;
+            self.schedule(
+                at,
+                Event::Fetch {
+                    node: index,
+                    incarnation,
+                    fetch,
+                },
+            );
+            return;
+        }
+
+        let size = match &state.target {
+            Target::Snapshot(meta) => meta.size,
+            Target::Resource(meta) => meta.size,
+        };
+        let lost = stalled > idle
+            || !self.reachable(index, state.peer)
+            || !self.nodes[state.peer as usize]
+                .files
+                .contains(&state.target.id())
+            || state.offset >= size
+            || (self.chaotic() && self.rng.chance(self.profile.drop));
+
+        if lost {
+            self.nodes[index as usize].fetches.remove(&fetch);
+            self.end_fetch(index, fetch);
+            return;
+        }
+
+        let (byte, snapshot) = match &state.target {
+            Target::Snapshot(_) => (7, true),
+            Target::Resource(_) => (3, false),
+        };
+
+        if state.offset == 0 {
+            if snapshot {
+                self.metrics.snapshots += 1;
+            } else {
+                self.metrics.resyncs += 1;
+            }
+        }
+
+        let len = 4.min(size - state.offset);
+        self.nodes[index as usize]
+            .fetches
+            .get_mut(&fetch)
+            .expect("fetch")
+            .sent = Some(state.offset + len);
+        self.next_request += 1;
+        let id = self.next_request;
+        self.fetched.insert(id, (index, fetch));
+        self.log(format!(
+            "fetch {fetch} n{index}<-n{} {}+{len}",
+            state.peer, state.offset
+        ));
+        self.step(
+            index,
+            Input::Fetched {
+                id,
+                fetch,
+                chunk: Chunk {
+                    offset: state.offset,
+                    data: vec![byte; len as usize],
+                    crc: 0,
+                },
+            },
+        );
+    }
+
+    fn fetch_replied(&mut self, index: u64, fetch: u64, body: &ReplyBody) {
+        let node = &mut self.nodes[index as usize];
+        let incarnation = node.incarnation;
+        let Some(state) = node.fetches.get_mut(&fetch) else {
+            return;
+        };
+
+        match (body, state.sent) {
+            (ReplyBody::Received { offset }, Some(end)) if *offset == end => {
+                state.offset = end;
+                state.sent = None;
+                self.schedule_in(
+                    self.profile.delay,
+                    Event::Fetch {
+                        node: index,
+                        incarnation,
+                        fetch,
+                    },
+                );
+            }
+            _ => {
+                node.fetches.remove(&fetch);
+                self.end_fetch(index, fetch);
+            }
+        }
     }
 
     fn transmit(&mut self, from: u64, to: u64, request: u64) {
@@ -1776,6 +1912,39 @@ impl RaftSimulator {
                             },
                         );
                     }
+                }
+            }
+            Event::Fetch {
+                node,
+                incarnation,
+                fetch,
+            } => {
+                if self.nodes[node as usize].incarnation != incarnation || !self.up(node) {
+                    return;
+                }
+
+                if self.now < self.nodes[node as usize].stall_until {
+                    let at = self.nodes[node as usize].stall_until;
+                    self.schedule(
+                        at,
+                        Event::Fetch {
+                            node,
+                            incarnation,
+                            fetch,
+                        },
+                    );
+                    return;
+                }
+
+                self.fetch_chunk(node, fetch);
+            }
+            Event::FetchEnded {
+                node,
+                incarnation,
+                fetch,
+            } => {
+                if self.nodes[node as usize].incarnation == incarnation && self.up(node) {
+                    self.step(node, Input::FetchEnded { fetch });
                 }
             }
             Event::StreamTimeout {

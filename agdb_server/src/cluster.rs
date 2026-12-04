@@ -496,6 +496,31 @@ pub(crate) mod tests {
                 db_exec(QueryBuilder::insert().nodes().count(1).query())
             }
 
+            #[tokio::test]
+            async fn exec_waiting_for_a_committed_action_should_time_out_without_cancelling_it() {
+                // GIVEN
+                let state = test_state().await;
+                let pool_guard = state.db_pool.pool.write().await;
+                let index = state.cluster.status().commit + 1;
+                let cluster = state.cluster.clone();
+                let proposal = tokio::spawn(async move { cluster.exec(db_add()).await });
+                until(async || state.cluster.status().commit >= index).await;
+
+                // WHEN
+                state.platform.clock.advance(EXEC_TIMEOUT);
+                let error = proposal.await.unwrap().err().unwrap();
+                drop(pool_guard);
+
+                // THEN
+                assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(
+                    error.description,
+                    "the request did not finish in time, it may or may not have been executed"
+                );
+                until(async || state.cluster.status().applied >= index).await;
+                assert_eq!(state.server_db.db_count().await.unwrap(), 1);
+            }
+
             async fn node_count(node: &ServerState<TestPlatform>) -> u64 {
                 node.db_pool
                     .exec(
@@ -789,6 +814,39 @@ pub(crate) mod tests {
                 "{}",
                 error.description
             );
+        }
+
+        #[tokio::test]
+        async fn new_with_a_failed_log_path_operation_should_report_the_storage_error() {
+            for (operation, path) in [
+                (FsOp::Remove, "/data/agdb_server.log"),
+                (FsOp::CreateDir, "/data/.agcluster"),
+                (FsOp::Open, "/data/.agcluster/log.agdb"),
+            ] {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform.fs.create_dir_all("/data").unwrap();
+                platform
+                    .fs
+                    .write("/data/agdb_server.log", b"old log")
+                    .unwrap();
+                platform
+                    .fs
+                    .set_io_error(operation, path, std::io::ErrorKind::PermissionDenied);
+
+                // WHEN
+                let error = started(platform.clone(), crate::config::default_config())
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert!(!error.is_deterministic(), "{error:?}");
+                assert!(
+                    error.description.contains(path.rsplit('/').next().unwrap()),
+                    "{error:?}"
+                );
+                assert!(!platform.fs.exists("/data/.agcluster/log.agdb").unwrap());
+            }
         }
 
         #[tokio::test]

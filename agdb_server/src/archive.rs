@@ -111,6 +111,7 @@ impl<R: Read> Reader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufWriter;
 
     fn written(write: impl FnOnce(&mut Writer<Vec<u8>>) -> ServerResult) -> Vec<u8> {
         let mut writer = Writer::new(vec![]).unwrap();
@@ -124,41 +125,139 @@ mod tests {
         #[test]
         fn writer_fields_should_be_read_back_in_order() {
             // GIVEN
-            let data = written(|w| {
-                w.u64(7)?;
-                w.bytes(b"name")?;
-                w.stream(&mut &b"content"[..], 7)
+            let data = written(|writer| {
+                writer.u64(7).unwrap();
+                writer.bytes(b"name").unwrap();
+                writer.stream(&mut &b"content"[..], 7)
             });
 
             // WHEN
             let mut reader = Reader::new(&data[..]).unwrap();
-            let mut content = vec![];
+            let mut content = [0; 7];
             let fields = (
                 reader.u64().unwrap(),
                 reader.bytes().unwrap(),
-                reader.stream(&mut content),
+                reader.stream(&mut &mut content[..]),
             );
 
             // THEN
             assert_eq!(fields.0, 7);
             assert_eq!(fields.1, b"name");
             assert!(fields.2.is_ok());
-            assert_eq!(content, b"content");
+            assert_eq!(&content, b"content");
         }
 
-        #[test]
-        fn writer_stream_of_a_shrunk_file_should_fail() {
-            // GIVEN
-            let mut writer = Writer::new(vec![]).unwrap();
+        mod new {
+            use super::*;
 
-            // WHEN
-            let error = writer.stream(&mut &b"abc"[..], 5).unwrap_err();
+            #[test]
+            fn new_should_write_the_magic_or_report_the_write_error() {
+                let mut output = [0; 8];
+                assert!(Writer::new(&mut output[..]).is_ok());
+                assert_eq!(&output, MAGIC);
 
-            // THEN
-            assert_eq!(
-                error.description,
-                "storage error: file shrank while copied: 3 of 5 bytes"
-            );
+                let error = Writer::new(&mut output[..7]).err().unwrap();
+                assert!(error.description.contains("failed to write whole buffer"));
+            }
+        }
+
+        mod u64 {
+            use super::*;
+
+            #[test]
+            fn u64_should_write_the_number_or_report_the_write_error() {
+                let mut output = [0; 16];
+                let mut writer = Writer::new(&mut output[..]).unwrap();
+                writer.u64(42).unwrap();
+                let error = writer.u64(43).unwrap_err();
+
+                assert_eq!(&output[8..], &42_u64.to_le_bytes());
+                assert!(error.description.contains("failed to write whole buffer"));
+            }
+        }
+
+        mod bytes {
+            use super::*;
+
+            #[test]
+            fn bytes_should_write_the_field_or_report_an_error_at_either_write() {
+                for capacity in [8, 16, 20] {
+                    let mut output = [0; 20];
+                    let mut writer = Writer::new(&mut output[..capacity]).unwrap();
+                    let result = writer.bytes(b"name");
+
+                    if capacity == 20 {
+                        assert!(result.is_ok());
+                        assert_eq!(&output[8..16], &4_u64.to_le_bytes());
+                        assert_eq!(&output[16..], b"name");
+                    } else {
+                        assert!(
+                            result
+                                .unwrap_err()
+                                .description
+                                .contains("failed to write whole buffer")
+                        );
+                    }
+                }
+            }
+        }
+
+        mod stream {
+            use super::*;
+
+            #[test]
+            fn stream_of_a_shrunk_file_should_fail() {
+                // GIVEN
+                let mut output = [0; 24];
+                let mut writer = Writer::new(&mut output[..]).unwrap();
+
+                // WHEN
+                let error = writer.stream(&mut &b"abc"[..], 5).unwrap_err();
+
+                // THEN
+                assert_eq!(
+                    error.description,
+                    "storage error: file shrank while copied: 3 of 5 bytes"
+                );
+            }
+
+            #[test]
+            fn stream_should_write_the_file_or_report_an_error_at_either_write() {
+                for capacity in [8, 16, 19] {
+                    let mut output = [0; 19];
+                    let mut writer = Writer::new(&mut output[..capacity]).unwrap();
+                    let result = writer.stream(&mut &b"abc"[..], 3);
+
+                    if capacity == 19 {
+                        assert!(result.is_ok());
+                        assert_eq!(&output[16..], b"abc");
+                    } else {
+                        assert!(
+                            result
+                                .unwrap_err()
+                                .description
+                                .contains("failed to write whole buffer")
+                        );
+                    }
+                }
+            }
+        }
+
+        mod finish {
+            use super::*;
+
+            #[test]
+            fn finish_should_flush_the_header_or_report_the_flush_error() {
+                let mut output = [0; 8];
+                let writer = Writer::new(BufWriter::new(&mut output[..])).unwrap();
+                writer.finish().unwrap();
+                assert_eq!(&output, MAGIC);
+
+                let writer = Writer::new(BufWriter::new(&mut output[..7])).unwrap();
+                let error = writer.finish().unwrap_err();
+                assert!(error.description.starts_with("storage error: "));
+                assert!(!error.is_deterministic());
+            }
         }
     }
 
@@ -197,7 +296,7 @@ mod tests {
                 Reader::new(&field[..]).unwrap().bytes().unwrap_err(),
                 Reader::new(&field[..])
                     .unwrap()
-                    .stream(&mut vec![])
+                    .stream(&mut &mut [0; 4][..])
                     .unwrap_err(),
             ];
 
@@ -222,6 +321,41 @@ mod tests {
                 error.description,
                 format!("storage error: snapshot field too long: {}", MAX_BYTES + 1)
             );
+        }
+
+        mod bytes {
+            use super::*;
+
+            #[test]
+            fn bytes_without_a_complete_length_should_fail() {
+                let mut reader = Reader::new(&MAGIC[..]).unwrap();
+
+                let error = reader.bytes().unwrap_err();
+
+                assert_eq!(error.description, "storage error: snapshot truncated");
+            }
+        }
+
+        mod stream {
+            use super::*;
+
+            #[test]
+            fn stream_without_a_complete_length_should_fail() {
+                let mut reader = Reader::new(&MAGIC[..]).unwrap();
+
+                let error = reader.stream(&mut &mut [][..]).unwrap_err();
+
+                assert_eq!(error.description, "storage error: snapshot truncated");
+            }
+
+            #[test]
+            fn stream_with_a_failing_destination_should_report_the_write_error() {
+                let data = written(|writer| writer.bytes(b"abc"));
+                let mut reader = Reader::new(&data[..]).unwrap();
+                let error = reader.stream(&mut &mut [][..]).unwrap_err();
+
+                assert!(error.description.contains("failed to write whole buffer"));
+            }
         }
     }
 }

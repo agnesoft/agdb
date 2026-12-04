@@ -21,6 +21,8 @@ mod db_exec_test;
 mod db_remove_test;
 mod db_rename_test;
 mod misc_routes;
+#[cfg(feature = "studio")]
+mod studio;
 #[cfg(feature = "tls")]
 mod tls;
 mod user_login_test;
@@ -49,6 +51,8 @@ pub(super) const TESTS: &[&[crate::runner::Test]] = &[
     db_remove_test::TESTS,
     db_rename_test::TESTS,
     misc_routes::TESTS,
+    #[cfg(feature = "studio")]
+    studio::TESTS,
     #[cfg(feature = "tls")]
     tls::TESTS,
     user_login_test::TESTS,

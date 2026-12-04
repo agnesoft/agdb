@@ -173,6 +173,26 @@ mod tests {
     mod password {
         use super::*;
 
+        mod new {
+            use super::*;
+
+            #[test]
+            fn new_with_a_malformed_hash_or_salt_should_fail() {
+                let hash = [0; PASSWORD_LEN];
+                let salt = [0; SALT_LEN];
+
+                for (hash, salt) in [
+                    (&hash[..PASSWORD_LEN - 1], &salt[..]),
+                    (&hash[..], &salt[..SALT_LEN - 1]),
+                ] {
+                    let error = Password::new("alice", hash, salt).err().unwrap();
+
+                    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+                    assert!(!error.is_deterministic());
+                }
+            }
+        }
+
         mod create {
             use super::*;
 
@@ -269,6 +289,25 @@ mod tests {
                 assert!(!other.verify_password("MyPassword"));
                 Ok(())
             }
+        }
+    }
+
+    mod hash_failed {
+        use super::*;
+
+        #[tokio::test]
+        async fn hash_failed_after_task_cancellation_should_return_service_unavailable() {
+            let task = tokio::spawn(std::future::pending::<()>());
+            task.abort();
+
+            let error = hash_failed(task.await.unwrap_err());
+
+            assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(
+                error
+                    .description
+                    .starts_with("the password hash did not complete: ")
+            );
         }
     }
 

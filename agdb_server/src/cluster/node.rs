@@ -1016,6 +1016,7 @@ where
                 let max = self.config.max_append_size;
                 let (hash, index) = (self.config.hash, self.config.index);
                 let outcomes = self.reconciler.report(peer, self.applier.watermark());
+                let view = self.raft.view();
                 let message = move |entries| Message {
                     hash,
                     from: index,
@@ -1026,6 +1027,7 @@ where
                         entries,
                         commit,
                         outcomes,
+                        view,
                     },
                 };
 
@@ -2857,6 +2859,7 @@ mod tests {
                         entries: entries(1, 3, 1),
                         commit: 0,
                         outcomes: Outcomes::default(),
+                        view: vec![],
                     },
                 };
                 runner.step(Input::Message { id: 1, message });

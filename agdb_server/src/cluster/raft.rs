@@ -2,7 +2,9 @@
 //! as an `Input` through `Raft::step(now, input, out)` and carries out the `Effect`s it pushes:
 //! writes to the log writer, requests to peers, replies, commits to apply, staging and installs.
 //! It does no I/O and reads no clock; the runtime ticks it at `next_deadline` and publishes
-//! `status` to readers. Every effect that expects an answer comes back as a matching input.
+//! `status` to readers. Every effect that expects an answer comes back as a matching input. The
+//! status of a follower holds the view of every node its leader sent with the last append, until
+//! a term timeout passes without one.
 //!
 //! Invariants:
 //! - The log has two positions. Accepted entries were handed to the writer and are used for log
@@ -72,6 +74,7 @@ use crate::cluster::message::Entry;
 use crate::cluster::message::Fault;
 use crate::cluster::message::LogId;
 use crate::cluster::message::Message;
+use crate::cluster::message::NodeView;
 use crate::cluster::message::Payload;
 use crate::cluster::message::Reply;
 use crate::cluster::message::ReplyBody;
@@ -317,6 +320,18 @@ pub struct PeerStatus<R> {
     pub faults: Vec<Fault<R>>,
 }
 
+impl<R> From<&PeerStatus<R>> for NodeView {
+    fn from(peer: &PeerStatus<R>) -> Self {
+        NodeView {
+            applied: peer.applied,
+            live: peer.mode != PeerMode::Probe,
+            resync: peer.mode == PeerMode::Snapshot
+                || peer.resync.is_some()
+                || !peer.faults.is_empty(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status<R> {
     pub index: u64,
@@ -332,6 +347,7 @@ pub struct Status<R> {
     pub faults: Vec<Fault<R>>,
     pub needs_snapshot: bool,
     pub peers: Vec<PeerStatus<R>>,
+    pub view: Vec<NodeView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -694,6 +710,12 @@ impl Durability {
 }
 
 #[derive(Debug)]
+struct LeaderView {
+    nodes: Vec<NodeView>,
+    until: Instant,
+}
+
+#[derive(Debug)]
 struct Timers {
     election_at: Instant,
     heard: Option<Instant>,
@@ -849,6 +871,7 @@ pub struct Raft<T, R> {
     installs: Installs<R>,
     faults: Vec<Fault<R>>,
     needs_snapshot: bool,
+    view: Option<LeaderView>,
     _data: std::marker::PhantomData<T>,
 }
 
@@ -891,6 +914,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             },
             faults: vec![],
             needs_snapshot: false,
+            view: None,
             config,
             _data: std::marker::PhantomData,
         }
@@ -999,6 +1023,13 @@ impl<T: Data, R: Key> Raft<T, R> {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
+        self.timer_deadline()
+            .into_iter()
+            .chain(self.view.as_ref().map(|view| view.until))
+            .min()
+    }
+
+    fn timer_deadline(&self) -> Option<Instant> {
         match &self.role {
             RoleState::Follower => (!self.installs.installing).then_some(self.timers.election_at),
             RoleState::PreCandidate { .. } | RoleState::Candidate { .. } => {
@@ -1025,8 +1056,41 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
     }
 
+    pub fn view(&self) -> Vec<NodeView> {
+        self.peer_statuses().iter().map(NodeView::from).collect()
+    }
+
     pub fn status(&self) -> Status<R> {
-        let peers = if self.is_leader() {
+        let peers = self.peer_statuses();
+        let view = if self.is_leader() {
+            peers.iter().map(NodeView::from).collect()
+        } else {
+            self.view
+                .as_ref()
+                .map(|view| view.nodes.clone())
+                .unwrap_or_default()
+        };
+
+        Status {
+            index: self.config.index,
+            term: self.hard.term,
+            role: self.role.kind(),
+            leader: self.leader,
+            commit: self.commit,
+            applied: self.applied,
+            first: self.log.first,
+            last: self.log.last,
+            durable: self.log.durable,
+            installing: self.installs.installing,
+            faults: self.faults.clone(),
+            needs_snapshot: self.needs_snapshot,
+            peers,
+            view,
+        }
+    }
+
+    fn peer_statuses(&self) -> Vec<PeerStatus<R>> {
+        if self.is_leader() {
             self.peers
                 .iter()
                 .enumerate()
@@ -1056,22 +1120,6 @@ impl<T: Data, R: Key> Raft<T, R> {
                 .collect()
         } else {
             vec![]
-        };
-
-        Status {
-            index: self.config.index,
-            term: self.hard.term,
-            role: self.role.kind(),
-            leader: self.leader,
-            commit: self.commit,
-            applied: self.applied,
-            first: self.log.first,
-            last: self.log.last,
-            durable: self.log.durable,
-            installing: self.installs.installing,
-            faults: self.faults.clone(),
-            needs_snapshot: self.needs_snapshot,
-            peers,
         }
     }
 
@@ -1096,7 +1144,11 @@ impl<T: Data, R: Key> Raft<T, R> {
     }
 
     fn tick(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
-        if let Some(due) = self.next_deadline() {
+        if self.view.as_ref().is_some_and(|view| now >= view.until) {
+            self.view = None;
+        }
+
+        if let Some(due) = self.timer_deadline() {
             let late = now.saturating_duration_since(due);
 
             if late > self.config.heartbeat_interval && self.is_follower() {
@@ -1278,6 +1330,7 @@ impl<T: Data, R: Key> Raft<T, R> {
 
         self.role = RoleState::Follower;
         self.leader = leader;
+        self.view = None;
     }
 
     fn start_pre_vote(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
@@ -1382,8 +1435,12 @@ impl<T: Data, R: Key> Raft<T, R> {
                 prev,
                 entries,
                 commit,
+                view,
                 ..
-            } => self.append_request(now, id, m.from, m.term, (prev, entries, commit), out),
+            } => {
+                let append = (prev, entries, commit, view);
+                self.append_request(now, id, m.from, m.term, append, out);
+            }
             Body::PreVote { last } => self.pre_vote_request(now, id, m.term, last, out),
             Body::Vote { last } => self.vote_request(now, id, m.from, m.term, last, out),
             Body::Snapshot { meta } => self.snapshot_request(now, id, m.from, m.term, meta, out),
@@ -1418,12 +1475,19 @@ impl<T: Data, R: Key> Raft<T, R> {
         id: u64,
         from: u64,
         term: u64,
-        (prev, entries, commit): (LogId, Vec<Entry<T, R>>, u64),
+        (prev, entries, commit, view): (LogId, Vec<Entry<T, R>>, u64, Vec<NodeView>),
         out: &mut Vec<Effect<T, R>>,
     ) {
         if !self.accept_leader(now, from, term, out) {
             self.respond(id, ReplyBody::StaleTerm, out);
             return;
+        }
+
+        if view.len() as u64 == self.config.size {
+            self.view = Some(LeaderView {
+                nodes: view,
+                until: now + self.config.term_timeout,
+            });
         }
 
         if self.installs.installing {
@@ -2807,6 +2871,7 @@ mod tests {
                     entries: entries(1, count, term),
                     commit: 0,
                     outcomes: Outcomes::default(),
+                    view: vec![],
                 },
             );
             h.persist(&effects);
@@ -2928,6 +2993,25 @@ mod tests {
             entries,
             commit,
             outcomes: Outcomes::default(),
+            view: vec![],
+        }
+    }
+
+    fn viewed(prev: LogId, view: Vec<NodeView>) -> Body<u64, u64> {
+        Body::Append {
+            prev,
+            entries: vec![],
+            commit: 0,
+            outcomes: Outcomes::default(),
+            view,
+        }
+    }
+
+    fn node(applied: u64, live: bool, resync: bool) -> NodeView {
+        NodeView {
+            applied,
+            live,
+            resync,
         }
     }
 
@@ -7088,6 +7172,108 @@ mod tests {
                 assert_eq!(status.peers[0].matched, 1);
                 assert_eq!(status.peers[1].mode, PeerMode::Replicate);
                 assert_eq!(status.peers[2].matched, 1);
+            }
+
+            #[test]
+            fn status_of_a_leader_should_view_every_node() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.raft.peers[1].applied = 1;
+                h.raft.peers[1].resync.faults = vec![fault(9, 1)];
+                h.raft.peers[2].failing = true;
+
+                // WHEN
+                let status = h.raft.status();
+
+                // THEN
+                assert_eq!(
+                    status.view,
+                    vec![
+                        node(0, true, false),
+                        node(1, true, true),
+                        node(0, false, false)
+                    ]
+                );
+                assert_eq!(h.raft.view(), status.view);
+            }
+
+            #[test]
+            fn status_of_a_follower_should_be_the_view_of_its_leader() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 2);
+                let view = vec![
+                    node(2, true, false),
+                    node(1, true, false),
+                    node(0, false, true),
+                ];
+
+                // WHEN
+                h.message(0, 1, viewed(id(2, 1), view.clone()));
+
+                // THEN
+                assert_eq!(h.raft.status().view, view);
+                assert!(h.raft.view().is_empty());
+            }
+
+            #[test]
+            fn status_of_a_follower_with_a_view_of_another_size_should_not_view_the_nodes() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 2);
+
+                // WHEN
+                h.message(0, 1, viewed(id(2, 1), vec![node(2, true, false)]));
+
+                // THEN
+                assert!(h.raft.status().view.is_empty());
+            }
+
+            #[test]
+            fn status_of_a_follower_should_drop_the_view_after_the_term_timeout() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 2);
+                h.raft.installs.installing = true;
+                h.message(0, 1, viewed(id(2, 1), vec![node(2, true, false); 3]));
+                let expires = h.now + h.config().term_timeout;
+
+                // WHEN
+                let deadline = h.raft.next_deadline();
+                h.tick_at_deadline();
+
+                // THEN
+                assert_eq!(deadline, Some(expires));
+                assert!(h.raft.status().view.is_empty());
+                assert_eq!(h.raft.next_deadline(), None);
+            }
+
+            #[test]
+            fn status_of_a_follower_should_keep_the_view_refreshed_within_the_term_timeout() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 2);
+                let view = vec![node(2, true, false); 3];
+                h.message(0, 1, viewed(id(2, 1), view.clone()));
+                h.advance(h.config().term_timeout / 2);
+                h.message(0, 1, viewed(id(2, 1), view.clone()));
+
+                // WHEN
+                h.advance(h.config().term_timeout / 2);
+                h.step(Input::Tick);
+
+                // THEN
+                assert_eq!(h.raft.status().view, view);
+            }
+
+            #[test]
+            fn status_of_a_follower_should_not_view_the_nodes_by_a_former_leader() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 2);
+                h.message(0, 1, viewed(id(2, 1), vec![node(2, true, false); 3]));
+
+                // WHEN
+                h.message(2, 2, append(id(2, 1), vec![], 0));
+
+                // THEN
+                assert_eq!(h.raft.status().leader, Some(2));
+                assert!(h.raft.status().view.is_empty());
             }
         }
     }

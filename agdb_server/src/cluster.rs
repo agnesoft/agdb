@@ -69,11 +69,14 @@ use crate::server_machine::INSTALL_DIR;
 use crate::server_machine::Output;
 use crate::server_machine::ServerMachine;
 use crate::server_state::ServerPlatform;
+use crate::utilities::is_not_found;
 use crate::utilities::remove_any;
 use agdb::DbImpl;
 use agplatform::Clock;
+use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
+use agplatform::ReadFile;
 use axum::http::StatusCode;
 use futures::Stream;
 use std::path::Path;
@@ -85,6 +88,7 @@ use std::time::Duration;
 pub(crate) const CLUSTER_DIR: &str = ".agcluster";
 pub(crate) const LOG_FILE: &str = "agdb_server.log";
 const STAGING_DIR: &str = "staging";
+const VERSION_RECORD: usize = 24;
 const SINGLE_NODE_ELECTION: Duration = Duration::from_secs(10);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(50);
 
@@ -181,6 +185,29 @@ pub(crate) async fn new<P: ServerPlatform>(
     start(config, server_db, db_pool, transport).await
 }
 
+/// Whether the log at `path` is of agdb 0.17 or older, whose files lack the
+/// leading version record `[0][8][version]` of a version 2 or newer.
+fn is_legacy_log(fs: &impl Fs, path: &Path) -> ServerResult<bool> {
+    let len = match fs.metadata(path) {
+        Ok(metadata) => metadata.len,
+        Err(e) if is_not_found(&e) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    if len == 0 {
+        return Ok(false);
+    }
+    if len < VERSION_RECORD as u64 {
+        return Ok(true);
+    }
+
+    let mut record = [0_u8; VERSION_RECORD];
+    fs.open_read(path)?.read_exact_at(&mut record, 0)?;
+    let [index, size, version] =
+        [0, 8, 16].map(|at| u64::from_le_bytes(record[at..at + 8].try_into().unwrap_or_default()));
+
+    Ok(index != 0 || size != 8 || version < 2)
+}
+
 pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resource>>(
     config: &Config,
     server_db: &ServerDb<P>,
@@ -194,16 +221,13 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     remove_any(fs, &data_dir.join(INSTALL_DIR))?;
 
     let path = data_dir.join(LOG_FILE);
-    let file = path.to_string_lossy().to_string();
-    let mut storage = ServerStorage::with_platform(platform.clone(), &file)?;
 
-    if DbImpl::is_legacy(&storage)? {
-        drop(storage);
+    if is_legacy_log(fs, &path)? {
         remove_any(fs, &path)?;
         remove_any(fs, &data_dir.join(format!(".{LOG_FILE}")))?;
-        storage = ServerStorage::with_platform(platform.clone(), &file)?;
     }
 
+    let storage = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())?;
     let db = DbImpl::with_data(storage)?;
     db.set_storage_config(server_storage(config));
     let log = AgdbLog::new(db).map_err(|e| ServerError::from(format!("cluster log: {e:?}")))?;
@@ -938,7 +962,10 @@ pub(crate) mod tests {
                 ..crate::config::default_config()
             });
             platform.fs.create_dir_all("/data/.install").unwrap();
-            platform.fs.write("/data/agdb_server.log", b"old").unwrap();
+            platform
+                .fs
+                .write("/data/agdb_server.log", words(&[0, 8, 1, 1, 8, 0]))
+                .unwrap();
             platform.fs.write("/data/.agdb_server.log", b"old").unwrap();
 
             // WHEN
@@ -953,9 +980,7 @@ pub(crate) mod tests {
             // THEN
             assert!(added.is_ok());
             assert!(platform.fs.exists("/data/agdb_server.log").unwrap());
-            let storage =
-                ServerStorage::with_platform(platform.clone(), "/data/agdb_server.log").unwrap();
-            assert!(!DbImpl::is_legacy(&storage).unwrap());
+            assert!(!is_legacy_log(platform.fs(), Path::new("/data/agdb_server.log")).unwrap());
             assert!(!platform.fs.exists("/data/.install").unwrap());
         }
 
@@ -981,6 +1006,75 @@ pub(crate) mod tests {
             // THEN
             assert!(reopened.cluster.status().last.index > index);
             assert!(platform.fs.exists("/data/agdb_server.log").unwrap());
+        }
+    }
+
+    fn words(words: &[u64]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    mod is_legacy_log {
+        use super::*;
+
+        const LOG: &str = "/data/agdb_server.log";
+
+        #[test]
+        fn is_legacy_log_should_tell_the_logs_of_agdb_0_17_and_older_matrix() {
+            let cases: [(&str, Option<Vec<u8>>, bool); 5] = [
+                ("missing", None, false),
+                ("empty", Some(Vec::new()), false),
+                ("shorter than a record", Some(b"old".to_vec()), true),
+                ("storage version 1", Some(words(&[0, 8, 1, 1, 8, 0])), true),
+                ("storage version 0", Some(words(&[1, 8, 0])), true),
+            ];
+            for (case, content, legacy) in cases {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform.fs.create_dir_all("/data").unwrap();
+                if let Some(content) = content {
+                    platform.fs.write(LOG, content).unwrap();
+                }
+
+                // WHEN
+                let is_legacy = is_legacy_log(platform.fs(), Path::new(LOG)).unwrap();
+
+                // THEN
+                assert_eq!(is_legacy, legacy, "{case}");
+            }
+        }
+
+        #[test]
+        fn is_legacy_log_of_a_current_log_should_be_false() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            platform.fs.create_dir_all("/data").unwrap();
+            let storage = ServerStorage::with_platform(platform.clone(), LOG).unwrap();
+            drop(DbImpl::with_data(storage).unwrap());
+
+            // WHEN
+            let is_legacy = is_legacy_log(platform.fs(), Path::new(LOG)).unwrap();
+
+            // THEN
+            assert!(!is_legacy);
+        }
+
+        #[test]
+        fn is_legacy_log_with_a_failing_operation_should_fail() {
+            for operation in [FsOp::Metadata, FsOp::Open, FsOp::Read] {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform.fs.create_dir_all("/data").unwrap();
+                platform.fs.write(LOG, words(&[0, 8, 1])).unwrap();
+                platform
+                    .fs
+                    .set_io_error(operation, LOG, std::io::ErrorKind::PermissionDenied);
+
+                // WHEN
+                let result = is_legacy_log(platform.fs(), Path::new(LOG));
+
+                // THEN
+                assert!(result.is_err(), "{operation:?}");
+            }
         }
     }
 

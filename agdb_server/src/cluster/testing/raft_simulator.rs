@@ -1038,6 +1038,7 @@ impl RaftSimulator {
                     .take(64)
                     .map(|(_, e)| e.clone())
                     .collect();
+                let view = self.raft(index).view();
                 let node = &mut self.nodes[index as usize];
                 let outcomes = node.reconciler.report(peer, node.applier.watermark());
                 self.metrics.appends += 1;
@@ -1048,6 +1049,7 @@ impl RaftSimulator {
                         entries,
                         commit,
                         outcomes,
+                        view,
                     },
                 )
             }

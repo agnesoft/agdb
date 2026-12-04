@@ -11,8 +11,9 @@
 //! the leader's copy of them. A `Resource` copy carries its `stamp`, the last entry that wrote it,
 //! and the index the leader had `admitted` when it took the copy.
 //! The bodies:
-//! - `Append`: the entries after a previous entry the follower must hold, with the leader's commit
-//!   and the outcomes of its applied entries. Without entries it is the heartbeat.
+//! - `Append`: the entries after a previous entry the follower must hold, with the leader's commit,
+//!   the outcomes of its applied entries and its view of every node: the applied index, whether
+//!   it replicates and whether it resyncs. Without entries it is the heartbeat.
 //! - `PreVote`: asks whether the sender could win an election in the next term without starting it,
 //!   so a node that comes back from a partition does not disturb the cluster.
 //! - `Vote`: asks for the vote.
@@ -130,6 +131,13 @@ pub struct Outcomes {
     pub unknown: Vec<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, DbSerialize)]
+pub struct NodeView {
+    pub applied: u64,
+    pub live: bool,
+    pub resync: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, DbSerialize)]
 pub enum Body<T, R> {
     Append {
@@ -137,6 +145,7 @@ pub enum Body<T, R> {
         entries: Vec<Entry<T, R>>,
         commit: u64,
         outcomes: Outcomes,
+        view: Vec<NodeView>,
     },
     PreVote {
         last: LogId,
@@ -251,6 +260,18 @@ mod tests {
                     failed: vec![2],
                     unknown: vec![3],
                 },
+                view: vec![
+                    NodeView {
+                        applied: 3,
+                        live: true,
+                        resync: false,
+                    },
+                    NodeView {
+                        applied: 1,
+                        live: false,
+                        resync: true,
+                    },
+                ],
             },
             Body::PreVote {
                 last: LogId { index: 3, term: 2 },

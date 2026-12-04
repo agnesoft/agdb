@@ -161,6 +161,20 @@ pub struct ClusterStatus {
     pub resync: bool,
 }
 
+/// Sizes in bytes of a database file before and after its storage was optimized.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, ToSchema, PartialEq)]
+pub struct StorageOptimized {
+    pub before: u64,
+    pub after: u64,
+}
+
+/// The server database and the cluster log of the node, optimized by the admin optimize endpoint.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, ToSchema, PartialEq)]
+pub struct AdminOptimize {
+    pub server_db: StorageOptimized,
+    pub cluster_log: StorageOptimized,
+}
+
 /// Server-wide status information returned by the admin status endpoint.
 #[derive(Debug, Default, Clone, Deserialize, Serialize, ToSchema, PartialEq)]
 pub struct AdminStatus {

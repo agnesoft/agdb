@@ -8,7 +8,8 @@
 //! timeout without data and abandons it by dropping the future or the sink.
 //!
 //! `HttpTransport` posts the serialized message as `application/octet-stream` to the full URL of
-//! the cluster route of the peer, with a bearer token if one is set. The route of the host decodes
+//! the cluster route of the peer, with a bearer token if one is set and its sender and term in the
+//! `cluster-from` and `cluster-term` headers, known before its body arrives. The route of the host decodes
 //! the body, passes it to `Node::handle` and returns the serialized reply. A failed request, a
 //! non-success status or a reply that does not decode is unreachable. It fetches with a get of
 //! `<route>/snapshot/<id>?offset=<offset>`, the route of the host streaming `snapshot::serve`.
@@ -27,6 +28,9 @@ use agplatform::Request;
 use agplatform::interceptor::Sink;
 use std::future::Future;
 use tokio::sync::mpsc;
+
+pub(crate) const FROM_HEADER: &str = "cluster-from";
+pub(crate) const TERM_HEADER: &str = "cluster-term";
 
 pub trait Transport<T: Data, R: Key>: Send + Sync + 'static {
     fn send(
@@ -94,6 +98,8 @@ impl<T: Data, R: Key, P: Platform + 'static> Transport<T, R> for HttpTransport<P
                 .map_err(unreachable)?
                 .post(address)
                 .header("content-type", "application/octet-stream")
+                .header(FROM_HEADER, message.from)
+                .header(TERM_HEADER, message.term)
                 .body(encode(&message));
 
             if let Some(token) = token {
@@ -227,6 +233,8 @@ mod tests {
                         calls[0].headers.get("authorization").unwrap(),
                         "Bearer secret"
                     );
+                    assert_eq!(calls[0].headers.get(FROM_HEADER).unwrap(), "0");
+                    assert_eq!(calls[0].headers.get(TERM_HEADER).unwrap(), "2");
                 }
 
                 #[test]

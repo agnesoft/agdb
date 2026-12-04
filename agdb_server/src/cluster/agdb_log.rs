@@ -68,6 +68,10 @@ impl<T, R, S: StorageData> Clone for AgdbLog<T, R, S> {
 }
 
 impl<T: Data, R: Data, S: StorageData> AgdbLog<T, R, S> {
+    pub fn database(&self) -> &DbImpl<S> {
+        &self.db
+    }
+
     pub fn new(db: DbImpl<S>) -> Result<Self, StoreError> {
         db.transaction_mut(|t| match t.exec(QueryBuilder::select().ids(META).query()) {
             Ok(_) => Ok(()),

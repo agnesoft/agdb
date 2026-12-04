@@ -731,6 +731,26 @@ class AgdbApi
     }
 
     /**
+     * @return array{int, AdminOptimize}
+     * @phpstan-impure
+     */
+    public function admin_optimize(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            AdminOptimize::fromJson($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/admin/optimize",
+                    null,
+                    $this->token
+                )
+            )
+        );
+    }
+
+    /**
      * @return array{int, AdminStatus}
      * @phpstan-impure
      */

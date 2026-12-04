@@ -314,6 +314,10 @@ pub(crate) fn router<P: ServerPlatform>(
         )
         .route("/cluster", routing::post(routes::cluster::cluster::<P>))
         .route(
+            "/cluster/snapshot/{id}",
+            routing::get(routes::cluster::snapshot::<P>),
+        )
+        .route(
             "/cluster/user/login",
             routing::post(routes::cluster::login::<P>),
         )

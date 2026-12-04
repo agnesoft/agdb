@@ -268,7 +268,9 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     let status = cluster.status();
     let leader = status.leader.map(|leader| leader as usize);
     let path = request.uri().path();
-    let served_locally = path.ends_with("/cluster") || path.ends_with("/cluster/status");
+    let served_locally = path.ends_with("/cluster")
+        || path.ends_with("/cluster/status")
+        || path.contains("/api/v1/cluster/snapshot/");
 
     if !served_locally
         && repairing(&status)
@@ -522,9 +524,7 @@ mod tests {
             assert_eq!(text(response).await, "local");
         }
 
-        #[tokio::test]
-        async fn forward_to_leader_reads_while_repairing_should_use_the_leader() {
-            // GIVEN
+        async fn repairing_follower() -> ServerState<TestPlatform> {
             let nodes = local_cluster(3).await;
             nodes[0]
                 .cluster
@@ -535,7 +535,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            let follower = &nodes[1];
+            let follower = nodes[1].clone();
             follower.platform.fs.set_io_error(
                 FsOp::Write,
                 "/data/admin",
@@ -552,6 +552,13 @@ mod tests {
                 .await
                 .unwrap();
             until(async || repairing(&follower.cluster.status())).await;
+            follower
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_reads_while_repairing_should_use_the_leader() {
+            // GIVEN
+            let follower = &repairing_follower().await;
             follower
                 .platform
                 .request
@@ -576,6 +583,44 @@ mod tests {
             let call = &follower.platform.request.call_details()[0];
             assert_eq!(call.url, "http://node0:3000/api/v1/db/list");
             assert_eq!(call.headers["forwarded-by"], "1");
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_the_cluster_routes_while_repairing_should_serve_them_locally()
+        {
+            // GIVEN
+            let follower = repairing_follower().await;
+            let paths = [
+                "/api/v1/cluster",
+                "/api/v1/cluster/status",
+                "/api/v1/cluster/snapshot/9",
+            ];
+            let router = paths
+                .iter()
+                .fold(axum::Router::new(), |router, path| {
+                    router.route(path, axum::routing::get(|| async { "follower" }))
+                })
+                .layer(axum::middleware::from_fn_with_state(
+                    follower.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(follower.clone());
+
+            // WHEN
+            let mut texts = vec![];
+
+            for path in paths {
+                let response = router
+                    .clone()
+                    .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                texts.push(text(response).await);
+            }
+
+            // THEN
+            assert_eq!(texts, vec!["follower"; 3]);
+            assert!(follower.platform.request.call_details().is_empty());
         }
     }
 

@@ -2,18 +2,23 @@
 //!
 //! A snapshot, of the whole state machine or of one resource, is one file the state machine writes
 //! and installs itself, so it never has to fit in memory. The leader creates a staged file under an
-//! id, the machine writes the snapshot into it and the leader streams it in chunks. Every chunk
-//! carries a checksum, so a corrupted chunk is refused before it is stored. The follower stores the
-//! chunks in its own staging under the same id and hands the complete file to the machine, which may
-//! move it away. A transfer resumes from the size the receiver has stored: a chunk at another offset
-//! is refused and a chunk at offset 0 starts over. The leader picks ids unique across leaders, so the
-//! chunks of different snapshots never mix.
+//! id, the machine writes the snapshot into it and the follower fetches it as one stream of frames
+//! that `serve` reads from the staging, each a length and a `Chunk` of the file. Every chunk
+//! carries a checksum, so a corrupted chunk is refused before it is stored. The follower splits the
+//! stream back into chunks with `Frames`, stores them in its own staging under the same id and
+//! hands the complete file to the machine, which may move it away. A transfer resumes from the size
+//! the receiver has stored: a chunk at another offset is refused and a chunk at offset 0 starts
+//! over. The leader picks ids unique across leaders, so the chunks of different snapshots never
+//! mix.
 //!
 //! `FsStaging` keeps the snapshots in the files `<id>.snapshot` of a directory through the
 //! agplatform file system. The transfers do not survive a restart, so it removes those files when it
 //! is opened, and only those, so a misconfigured directory loses nothing else. It does not sync the
 //! chunks: the machine makes an installed snapshot durable.
 
+use crate::cluster::message::Chunk;
+use crate::cluster::message::decode;
+use crate::cluster::message::encode;
 use agplatform::FileType;
 use agplatform::Fs;
 use agplatform::OpenWriteOptions;
@@ -22,8 +27,11 @@ use agplatform::ReadFile;
 use agplatform::WriteFile;
 use crc::CRC_32_ISCSI;
 use crc::Crc;
+use futures::Stream;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+const FRAME_HEADER: usize = 8;
 const CRC32: Crc<u32, crc::Table<16>> = Crc::<u32, crc::Table<16>>::new(&CRC_32_ISCSI);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +45,109 @@ impl From<agplatform::Error> for SnapshotError {
 
 pub fn checksum(data: &[u8]) -> u64 {
     u64::from(CRC32.checksum(data))
+}
+
+pub fn frame(chunk: &Chunk) -> Vec<u8> {
+    let body = encode(chunk);
+    let mut frame = Vec::with_capacity(FRAME_HEADER + body.len());
+    frame.extend((body.len() as u64).to_le_bytes());
+    frame.extend(body);
+    frame
+}
+
+/// The chunks of a stream of frames arriving in pieces, each frame at most `max` bytes.
+pub struct Frames {
+    buffer: Vec<u8>,
+    max: u64,
+}
+
+impl Frames {
+    pub fn new(max: u64) -> Self {
+        Self {
+            buffer: vec![],
+            max,
+        }
+    }
+
+    pub fn push(&mut self, data: &[u8]) {
+        self.buffer.extend_from_slice(data);
+    }
+
+    pub fn next(&mut self) -> Result<Option<Chunk>, SnapshotError> {
+        let Some(header) = self.buffer.first_chunk::<FRAME_HEADER>() else {
+            return Ok(None);
+        };
+        let len = u64::from_le_bytes(*header);
+
+        if len > self.max {
+            return Err(SnapshotError(format!(
+                "frame of {len} bytes exceeds {}",
+                self.max
+            )));
+        }
+
+        let end = FRAME_HEADER + len as usize;
+
+        if self.buffer.len() < end {
+            return Ok(None);
+        }
+
+        let chunk = decode(&self.buffer[FRAME_HEADER..end]).map_err(|e| SnapshotError(e.0))?;
+        self.buffer.drain(..end);
+        Ok(Some(chunk))
+    }
+}
+
+/// The frames of the staged `id` from `offset` to its end, `len` bytes of it each, read on blocking
+/// threads one at a time as the stream is polled. A failed read ends the stream with its error.
+pub async fn serve<S: Staging + ?Sized>(
+    staging: Arc<S>,
+    id: u64,
+    offset: u64,
+    len: u64,
+) -> Result<impl Stream<Item = Result<Vec<u8>, SnapshotError>> + Send + 'static, SnapshotError> {
+    let sized = staging.clone();
+    let size = blocking(move || sized.size(id)).await?;
+
+    if offset > size {
+        return Err(SnapshotError(format!(
+            "offset {offset} is past the {size} bytes of snapshot {id}"
+        )));
+    }
+
+    Ok(futures::stream::unfold(offset, move |offset| {
+        let staging = staging.clone();
+
+        async move {
+            if offset >= size {
+                return None;
+            }
+
+            let read = blocking(move || staging.read(id, offset, len)).await;
+
+            match read {
+                Ok(data) if !data.is_empty() => {
+                    let next = offset + data.len() as u64;
+                    let chunk = Chunk {
+                        offset,
+                        crc: checksum(&data),
+                        data,
+                    };
+                    Some((Ok(frame(&chunk)), next))
+                }
+                Ok(_) => Some((Err(SnapshotError(format!("snapshot {id} shrank"))), size)),
+                Err(error) => Some((Err(error), size)),
+            }
+        }
+    }))
+}
+
+async fn blocking<V: Send + 'static>(
+    read: impl FnOnce() -> Result<V, SnapshotError> + Send + 'static,
+) -> Result<V, SnapshotError> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .unwrap_or_else(|e| Err(SnapshotError(e.to_string())))
 }
 
 pub trait Staging: Send + Sync + 'static {
@@ -445,6 +556,202 @@ mod tests {
                     assert!(results.iter().all(Result::is_err), "{results:?}");
                 }
             }
+        }
+    }
+
+    mod frames {
+        use super::*;
+
+        fn chunk(offset: u64, data: &[u8]) -> Chunk {
+            Chunk {
+                offset,
+                data: data.to_vec(),
+                crc: checksum(data),
+            }
+        }
+
+        #[test]
+        fn frames_of_a_frame_arriving_in_pieces_should_decode_it_once_complete() {
+            // GIVEN
+            let bytes = frame(&chunk(3, b"abc"));
+            let mut frames = Frames::new(1024);
+            let mut decoded = vec![];
+
+            // WHEN
+            for byte in &bytes {
+                frames.push(std::slice::from_ref(byte));
+                decoded.push(frames.next().unwrap());
+            }
+
+            // THEN
+            let (last, pending) = decoded.split_last().unwrap();
+            assert!(pending.iter().all(Option::is_none));
+            assert_eq!(last, &Some(chunk(3, b"abc")));
+        }
+
+        #[test]
+        fn frames_of_frames_arriving_together_should_decode_them_in_order() {
+            // GIVEN
+            let mut frames = Frames::new(1024);
+            frames.push(&[frame(&chunk(0, b"ab")), frame(&chunk(2, b"cd"))].concat());
+
+            // WHEN
+            let decoded = [frames.next(), frames.next(), frames.next()];
+
+            // THEN
+            assert_eq!(
+                decoded,
+                [
+                    Ok(Some(chunk(0, b"ab"))),
+                    Ok(Some(chunk(2, b"cd"))),
+                    Ok(None)
+                ]
+            );
+        }
+
+        #[test]
+        fn frames_of_a_frame_past_the_bound_should_fail() {
+            // GIVEN
+            let bytes = frame(&chunk(0, &[1; 100]));
+            let mut frames = Frames::new(50);
+
+            // WHEN
+            frames.push(&bytes[..FRAME_HEADER]);
+
+            // THEN
+            assert!(frames.next().is_err());
+        }
+
+        #[test]
+        fn frames_of_a_corrupt_frame_should_fail() {
+            // GIVEN
+            let mut frames = Frames::new(1024);
+            frames.push(&4_u64.to_le_bytes());
+            frames.push(&[0xff; 4]);
+
+            // WHEN
+            let decoded = frames.next();
+
+            // THEN
+            assert!(decoded.is_err());
+        }
+    }
+
+    mod serve {
+        use super::*;
+        use futures::StreamExt;
+
+        async fn chunks(
+            staging: FsStaging<Arc<TestPlatform>>,
+            offset: u64,
+        ) -> Result<Vec<Result<Chunk, SnapshotError>>, SnapshotError> {
+            let frames = serve(Arc::new(staging), 1, offset, 2).await?;
+            let frames: Vec<_> = frames.collect().await;
+            Ok(frames
+                .into_iter()
+                .map(|frame| {
+                    let mut frames = Frames::new(1024);
+                    frames.push(&frame?);
+                    Ok(frames.next()?.unwrap())
+                })
+                .collect())
+        }
+
+        fn chunk(offset: u64, data: &[u8]) -> Result<Chunk, SnapshotError> {
+            Ok(Chunk {
+                offset,
+                data: data.to_vec(),
+                crc: checksum(data),
+            })
+        }
+
+        #[tokio::test]
+        async fn serve_should_stream_the_chunks_from_the_offset_to_the_end() {
+            // GIVEN
+            let (_, staging) = staged(1, b"abcdef");
+
+            // WHEN
+            let chunks = chunks(staging, 1).await.unwrap();
+
+            // THEN
+            assert_eq!(
+                chunks,
+                vec![chunk(1, b"bc"), chunk(3, b"de"), chunk(5, b"f")]
+            );
+        }
+
+        #[tokio::test]
+        async fn serve_from_the_end_should_stream_nothing() {
+            // GIVEN
+            let (_, staging) = staged(1, b"abcdef");
+
+            // WHEN
+            let chunks = chunks(staging, 6).await.unwrap();
+
+            // THEN
+            assert!(chunks.is_empty());
+        }
+
+        #[tokio::test]
+        async fn serve_past_the_end_should_fail() {
+            // GIVEN
+            let (_, staging) = staged(1, b"abcdef");
+
+            // WHEN
+            let chunks = chunks(staging, 7).await;
+
+            // THEN
+            assert_eq!(
+                chunks,
+                Err(SnapshotError(
+                    "offset 7 is past the 6 bytes of snapshot 1".to_string()
+                ))
+            );
+        }
+
+        #[tokio::test]
+        async fn serve_of_a_missing_snapshot_should_fail() {
+            // GIVEN
+            let (_, staging) = fs_staging();
+
+            // WHEN
+            let chunks = chunks(staging, 0).await;
+
+            // THEN
+            assert!(chunks.is_err());
+        }
+
+        #[tokio::test]
+        async fn serve_of_a_failed_read_should_end_with_its_error() {
+            // GIVEN
+            let staging = failing(FsOp::Read, [None, FAIL]);
+
+            // WHEN
+            let chunks = chunks(staging, 0).await.unwrap();
+
+            // THEN
+            assert_eq!(chunks.len(), 2);
+            assert_eq!(chunks[0], chunk(0, b"ab"));
+            assert!(chunks[1].is_err());
+        }
+
+        #[tokio::test]
+        async fn serve_of_a_shrunk_snapshot_should_end_with_an_error() {
+            // GIVEN
+            let (platform, staging) = staged(1, b"abcdef");
+            let staging = Arc::new(staging);
+            let frames = serve(staging.clone(), 1, 0, 2).await.unwrap();
+            platform.fs().write(staging.path(1), b"ab").unwrap();
+
+            // WHEN
+            let frames: Vec<_> = frames.collect().await;
+
+            // THEN
+            assert_eq!(frames.len(), 2);
+            assert_eq!(
+                frames[1],
+                Err(SnapshotError("snapshot 1 shrank".to_string()))
+            );
         }
     }
 }

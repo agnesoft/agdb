@@ -4,9 +4,9 @@
 //! snapshot or the state of a single resource. A leader that faults stays the leader and abandons
 //! the faulted action, the followers take its copy of what it touched. The node runs on a thread
 //! and runtime of its own and lives until `shutdown`, which waits for it to stop so the databases
-//! may be reopened. Its log is `.agcluster/log.agdb` and its staged snapshots `.agcluster/staging`
-//! in the data directory. The log of the previous cluster cannot be replayed and is removed on
-//! start, so every node must start from the same data.
+//! may be reopened. Its log is `agdb_server.log` and its staged snapshots `.agcluster/staging` in
+//! the data directory. A log of the previous cluster, in the legacy storage format, cannot be
+//! replayed and is reset on start, so every node must start from the same data.
 //!
 //! `exec` proposes an action and answers with its index and result once this node applied it, or
 //! with 503 after 50 s as it may or may not be executed. Every error of the cluster maps to a known
@@ -20,7 +20,8 @@
 //! - `node`: the runtime that drives it with the inbox, timers, writer, applier and transport.
 //! - `writer`, `log_store`, `agdb_log`, `log_view`, `accepted_log`: the log.
 //! - `applier`, `state_machine`: applying the committed entries in parallel by resource.
-//! - `snapshot`: staging of snapshot files and chunk checksums.
+//! - `snapshot`: staging of snapshot files and serving them as streams of checksummed chunks,
+//!   `serve` answering the fetch of a follower.
 //! - `message`, `transport`: the wire.
 //! - `config`: the settings.
 //! - `testing`: test only, an in-memory log store, a state machine for tests and a deterministic
@@ -52,6 +53,7 @@ use crate::cluster::node::Parts;
 use crate::cluster::raft::ClusterError;
 use crate::cluster::raft::Status;
 use crate::cluster::snapshot::FsStaging;
+use crate::cluster::snapshot::SnapshotError;
 use crate::cluster::transport::HttpTransport;
 use crate::cluster::transport::Transport;
 use crate::config::Config;
@@ -67,13 +69,16 @@ use crate::server_machine::INSTALL_DIR;
 use crate::server_machine::Output;
 use crate::server_machine::ServerMachine;
 use crate::server_state::ServerPlatform;
+use crate::utilities::is_not_found;
 use crate::utilities::remove_any;
 use agdb::DbImpl;
 use agplatform::Clock;
 use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
+use agplatform::ReadFile;
 use axum::http::StatusCode;
+use futures::Stream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -81,9 +86,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub(crate) const CLUSTER_DIR: &str = ".agcluster";
-const LOG_FILE: &str = "log.agdb";
+pub(crate) const LOG_FILE: &str = "agdb_server.log";
 const STAGING_DIR: &str = "staging";
-pub(crate) const LEGACY_LOG_FILE: &str = "agdb_server.log";
+const VERSION_RECORD: usize = 24;
 const SINGLE_NODE_ELECTION: Duration = Duration::from_secs(10);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(50);
 
@@ -95,6 +100,8 @@ pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) node: ClusterNode,
     pub(crate) forward: Forward<P>,
     pub(crate) platform: Arc<P>,
+    pub(crate) staging: Arc<FsStaging<Arc<P>>>,
+    chunk_size: u64,
     run: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -117,6 +124,16 @@ impl<P: ServerPlatform> ClusterImpl<P> {
 
     pub(crate) fn status(&self) -> Status<Resource> {
         self.node.status().borrow().clone()
+    }
+
+    /// The frames of the staged snapshot `id` from `offset`, fetched by a follower.
+    pub(crate) async fn serve(
+        &self,
+        id: u64,
+        offset: u64,
+    ) -> Result<impl Stream<Item = Result<Vec<u8>, SnapshotError>> + Send + 'static, SnapshotError>
+    {
+        snapshot::serve(self.staging.clone(), id, offset, self.chunk_size).await
     }
 
     /// Whether this node applied `index` within `timeout`.
@@ -168,6 +185,29 @@ pub(crate) async fn new<P: ServerPlatform>(
     start(config, server_db, db_pool, transport).await
 }
 
+/// Whether the log at `path` is of agdb 0.17 or older, whose files lack the
+/// leading version record `[0][8][version]` of a version 2 or newer.
+fn is_legacy_log(fs: &impl Fs, path: &Path) -> ServerResult<bool> {
+    let len = match fs.metadata(path) {
+        Ok(metadata) => metadata.len,
+        Err(e) if is_not_found(&e) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    if len == 0 {
+        return Ok(false);
+    }
+    if len < VERSION_RECORD as u64 {
+        return Ok(true);
+    }
+
+    let mut record = [0_u8; VERSION_RECORD];
+    fs.open_read(path)?.read_exact_at(&mut record, 0)?;
+    let [index, size, version] =
+        [0, 8, 16].map(|at| u64::from_le_bytes(record[at..at + 8].try_into().unwrap_or_default()));
+
+    Ok(index != 0 || size != 8 || version < 2)
+}
+
 pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resource>>(
     config: &Config,
     server_db: &ServerDb<P>,
@@ -178,33 +218,35 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     let fs = platform.fs();
     let data_dir = Path::new(&config.data_dir);
     let dir = data_dir.join(CLUSTER_DIR);
+    remove_any(fs, &data_dir.join(INSTALL_DIR))?;
 
-    for stale in [
-        LEGACY_LOG_FILE.to_string(),
-        format!(".{LEGACY_LOG_FILE}"),
-        INSTALL_DIR.to_string(),
-    ] {
-        remove_any(fs, &data_dir.join(stale))?;
+    let path = data_dir.join(LOG_FILE);
+
+    if is_legacy_log(fs, &path)? {
+        remove_any(fs, &path)?;
+        remove_any(fs, &data_dir.join(format!(".{LOG_FILE}")))?;
     }
 
-    fs.create_dir_all(&dir)?;
-    let file = dir.join(LOG_FILE).to_string_lossy().to_string();
-    let db = DbImpl::with_data(ServerStorage::with_platform(platform.clone(), &file)?)?;
+    let storage = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())?;
+    let db = DbImpl::with_data(storage)?;
     db.set_storage_config(server_storage(config));
     let log = AgdbLog::new(db).map_err(|e| ServerError::from(format!("cluster log: {e:?}")))?;
     let staging = FsStaging::new(platform.clone(), dir.join(STAGING_DIR))
         .map_err(|e| ServerError::from(format!("cluster staging: {}", e.0)))?;
+    let staging = Arc::new(staging);
+    let cluster_config = cluster_config(config);
+    let chunk_size = cluster_config.chunk_size;
     let machine = ServerMachine::new(
         server_db.clone(),
         db_pool.clone(),
         tokio::runtime::Handle::current(),
     );
     let (node, run) = Node::start(Parts {
-        config: cluster_config(config),
+        config: cluster_config,
         clock: platform.clock().clone(),
         log,
         machine: Arc::new(machine),
-        staging: Arc::new(staging),
+        staging: staging.clone(),
         transport: Arc::new(transport),
         parallelism: config.cluster_max_parallel_logs as usize,
     })
@@ -221,6 +263,8 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         node,
         forward: Forward::new(platform.clone(), config),
         platform,
+        staging,
+        chunk_size,
         run: Mutex::new(Some(run)),
     });
 
@@ -286,6 +330,7 @@ fn cluster_error(error: ClusterError) -> ServerError {
 
 #[cfg(feature = "tls")]
 fn set_tls_root(platform: &impl Platform, config: &Config) -> ServerResult {
+    use agplatform::Fs;
     use agplatform::Request;
 
     if config.tls_root.is_empty() {
@@ -332,6 +377,7 @@ pub(crate) mod tests {
     use agdb_api::DbKind;
     use agdb_api::Queries;
     use agdb_api::config_impl::ConfigImpl;
+    use agplatform::Fs;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_fs::FsOp;
     use agplatform::test_platform::test_platform;
@@ -345,8 +391,23 @@ pub(crate) mod tests {
         }
     }
 
+    type Clusters = Arc<tokio::sync::watch::Sender<Option<Vec<Cluster<TestPlatform>>>>>;
+
     #[derive(Clone)]
-    struct LocalTransport(Arc<tokio::sync::watch::Sender<Option<Vec<ClusterNode>>>>);
+    struct LocalTransport(Clusters);
+
+    impl LocalTransport {
+        async fn cluster(&self, peer: u64) -> Cluster<TestPlatform> {
+            self.0
+                .subscribe()
+                .wait_for(Option::is_some)
+                .await
+                .expect("the cluster is registered")
+                .as_ref()
+                .expect("the cluster is registered")[peer as usize]
+                .clone()
+        }
+    }
 
     impl Transport<ClusterAction, Resource> for LocalTransport {
         fn send(
@@ -354,18 +415,41 @@ pub(crate) mod tests {
             peer: u64,
             message: Message<ClusterAction, Resource>,
         ) -> impl Future<Output = Result<Reply<Resource>, StreamError>> + Send {
-            let mut nodes = self.0.subscribe();
+            let transport = self.clone();
 
             async move {
-                let node = nodes
-                    .wait_for(Option::is_some)
-                    .await
-                    .expect("the cluster is registered")
-                    .as_ref()
-                    .expect("the cluster is registered")[peer as usize]
-                    .clone();
+                let cluster = transport.cluster(peer).await;
                 let stopped = StreamError::Unreachable(format!("node {peer} is stopped"));
-                node.handle(message).await.ok_or(stopped)
+                cluster.node.handle(message).await.ok_or(stopped)
+            }
+        }
+
+        fn fetch(
+            &self,
+            peer: u64,
+            id: u64,
+            offset: u64,
+            sink: tokio::sync::mpsc::Sender<Vec<u8>>,
+        ) -> impl Future<Output = Result<(), StreamError>> + Send {
+            let transport = self.clone();
+
+            async move {
+                let cluster = transport.cluster(peer).await;
+                let frames = cluster
+                    .serve(id, offset)
+                    .await
+                    .map_err(|e| StreamError::Unreachable(e.0))?;
+                let mut frames = std::pin::pin!(frames);
+
+                while let Some(frame) = futures::StreamExt::next(&mut frames).await {
+                    let frame = frame.map_err(|e| StreamError::Unreachable(e.0))?;
+
+                    if sink.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+
+                Ok(())
             }
         }
     }
@@ -410,9 +494,9 @@ pub(crate) mod tests {
             });
         }
 
-        transport.0.send_replace(Some(
-            states.iter().map(|s| s.cluster.node.clone()).collect(),
-        ));
+        transport
+            .0
+            .send_replace(Some(states.iter().map(|s| s.cluster.clone()).collect()));
         until(async || states.iter().all(|s| s.cluster.status().leader == Some(0))).await;
         states
     }
@@ -821,8 +905,7 @@ pub(crate) mod tests {
         async fn new_with_a_failed_log_path_operation_should_report_the_storage_error() {
             for (operation, path) in [
                 (FsOp::Remove, "/data/agdb_server.log"),
-                (FsOp::CreateDir, "/data/.agcluster"),
-                (FsOp::Open, "/data/.agcluster/log.agdb"),
+                (FsOp::Open, "/data/agdb_server.log"),
             ] {
                 // GIVEN
                 let platform = Arc::new(test_platform());
@@ -846,7 +929,6 @@ pub(crate) mod tests {
                     error.description.contains(path.rsplit('/').next().unwrap()),
                     "{error:?}"
                 );
-                assert!(!platform.fs.exists("/data/.agcluster/log.agdb").unwrap());
             }
         }
 
@@ -907,7 +989,7 @@ pub(crate) mod tests {
         }
 
         #[tokio::test]
-        async fn new_should_remove_the_previous_log_and_install_dir() {
+        async fn new_should_reset_a_legacy_log_and_remove_the_install_dir() {
             // GIVEN
             let platform = Arc::new(test_platform());
             let config: Config = Arc::new(ConfigImpl {
@@ -915,17 +997,119 @@ pub(crate) mod tests {
                 ..crate::config::default_config()
             });
             platform.fs.create_dir_all("/data/.install").unwrap();
-            platform.fs.write("/data/agdb_server.log", b"old").unwrap();
+            platform
+                .fs
+                .write("/data/agdb_server.log", words(&[0, 8, 1, 1, 8, 0]))
+                .unwrap();
             platform.fs.write("/data/.agdb_server.log", b"old").unwrap();
 
             // WHEN
-            let _state = test_state_on(platform.clone(), config).await;
+            let state = test_state_on(platform.clone(), config).await;
+            let added = state.cluster.exec(user_add("alice")).await;
+            state.cluster.shutdown().await;
+            state.shutdown_sender.send(()).unwrap();
+            drop(state);
+            until(async || platform.clock.sleepers() == 0).await;
+            tokio::task::yield_now().await;
 
             // THEN
-            assert!(!platform.fs.exists("/data/agdb_server.log").unwrap());
-            assert!(!platform.fs.exists("/data/.agdb_server.log").unwrap());
+            assert!(added.is_ok());
+            assert!(platform.fs.exists("/data/agdb_server.log").unwrap());
+            assert!(!is_legacy_log(platform.fs(), Path::new("/data/agdb_server.log")).unwrap());
             assert!(!platform.fs.exists("/data/.install").unwrap());
-            assert!(platform.fs.exists("/data/.agcluster/log.agdb").unwrap());
+        }
+
+        #[tokio::test]
+        async fn new_should_keep_the_log_of_the_cluster() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let config: Config = Arc::new(ConfigImpl {
+                data_dir: "/data".to_string(),
+                ..crate::config::default_config()
+            });
+            let state = test_state_on(platform.clone(), config.clone()).await;
+            let (index, _) = state.cluster.exec(user_add("alice")).await.unwrap();
+            state.cluster.shutdown().await;
+            state.shutdown_sender.send(()).unwrap();
+            drop(state);
+            until(async || platform.clock.sleepers() == 0).await;
+            tokio::task::yield_now().await;
+
+            // WHEN
+            let reopened = test_state_on(platform.clone(), config).await;
+
+            // THEN
+            assert!(reopened.cluster.status().last.index > index);
+            assert!(platform.fs.exists("/data/agdb_server.log").unwrap());
+        }
+    }
+
+    fn words(words: &[u64]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    mod is_legacy_log {
+        use super::*;
+
+        const LOG: &str = "/data/agdb_server.log";
+
+        #[test]
+        fn is_legacy_log_should_tell_the_logs_of_agdb_0_17_and_older_matrix() {
+            let cases: [(&str, Option<Vec<u8>>, bool); 5] = [
+                ("missing", None, false),
+                ("empty", Some(Vec::new()), false),
+                ("shorter than a record", Some(b"old".to_vec()), true),
+                ("storage version 1", Some(words(&[0, 8, 1, 1, 8, 0])), true),
+                ("storage version 0", Some(words(&[1, 8, 0])), true),
+            ];
+            for (case, content, legacy) in cases {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform.fs.create_dir_all("/data").unwrap();
+                if let Some(content) = content {
+                    platform.fs.write(LOG, content).unwrap();
+                }
+
+                // WHEN
+                let is_legacy = is_legacy_log(platform.fs(), Path::new(LOG)).unwrap();
+
+                // THEN
+                assert_eq!(is_legacy, legacy, "{case}");
+            }
+        }
+
+        #[test]
+        fn is_legacy_log_of_a_current_log_should_be_false() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            platform.fs.create_dir_all("/data").unwrap();
+            let storage = ServerStorage::with_platform(platform.clone(), LOG).unwrap();
+            drop(DbImpl::with_data(storage).unwrap());
+
+            // WHEN
+            let is_legacy = is_legacy_log(platform.fs(), Path::new(LOG)).unwrap();
+
+            // THEN
+            assert!(!is_legacy);
+        }
+
+        #[test]
+        fn is_legacy_log_with_a_failing_operation_should_fail() {
+            for operation in [FsOp::Metadata, FsOp::Open, FsOp::Read] {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform.fs.create_dir_all("/data").unwrap();
+                platform.fs.write(LOG, words(&[0, 8, 1])).unwrap();
+                platform
+                    .fs
+                    .set_io_error(operation, LOG, std::io::ErrorKind::PermissionDenied);
+
+                // WHEN
+                let result = is_legacy_log(platform.fs(), Path::new(LOG));
+
+                // THEN
+                assert!(result.is_err(), "{operation:?}");
+            }
         }
     }
 

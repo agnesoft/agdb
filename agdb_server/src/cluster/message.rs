@@ -11,20 +11,21 @@
 //! the leader's copy of them. A `Resource` copy carries its `stamp`, the last entry that wrote it,
 //! and the index the leader had `admitted` when it took the copy.
 //! The bodies:
-//! - `Append`: the entries after a previous entry the follower must hold, with the leader's commit
-//!   and the outcomes of its applied entries. Without entries it is the heartbeat.
+//! - `Append`: the entries after a previous entry the follower must hold, with the leader's commit,
+//!   the outcomes of its applied entries and its view of every node: the applied index, whether
+//!   it replicates and whether it resyncs. Without entries it is the heartbeat.
 //! - `PreVote`: asks whether the sender could win an election in the next term without starting it,
 //!   so a node that comes back from a partition does not disturb the cluster.
 //! - `Vote`: asks for the vote.
-//! - `Snapshot` and `Resource`: one chunk of a full snapshot, or of the snapshot of one resource
-//!   with its stamp, resumed from the offset the receiver reports. A chunk carries the checksum of
-//!   its data.
+//! - `Snapshot` and `Resource`: the offer of a staged full snapshot, or of the snapshot of one
+//!   resource with its stamp, that the receiver fetches from the sender as a stream of `Chunk`s,
+//!   resumed from the offset it stored. A chunk carries the checksum of its data.
 //!
 //! A reply carries the receiver's term, applied index, faulted resources, whether it needs a whole
 //! snapshot and up to where it reconciled the leader's outcomes, so the leader learns of faults on
 //! its regular stream. Its outcome is `Appended` up to a durable match, `Conflict`
 //! with a hint to skip back by whole terms, `Installing`, `Granted`, `Uninformed` for a restarted
-//! node that has not heard a leader yet, `Refused`, `Received` with the next snapshot offset,
+//! node that has not heard a leader yet, `Refused`, `Received` with the snapshot bytes stored,
 //! `StaleTerm`, `ClusterMismatch` or `Failed`.
 //!
 //! The nodes of a cluster run the same version of the format. `decode` requires the bytes to hold
@@ -130,6 +131,13 @@ pub struct Outcomes {
     pub unknown: Vec<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, DbSerialize)]
+pub struct NodeView {
+    pub applied: u64,
+    pub live: bool,
+    pub resync: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, DbSerialize)]
 pub enum Body<T, R> {
     Append {
@@ -137,6 +145,7 @@ pub enum Body<T, R> {
         entries: Vec<Entry<T, R>>,
         commit: u64,
         outcomes: Outcomes,
+        view: Vec<NodeView>,
     },
     PreVote {
         last: LogId,
@@ -146,11 +155,9 @@ pub enum Body<T, R> {
     },
     Snapshot {
         meta: SnapshotMeta,
-        chunk: Chunk,
     },
     Resource {
         meta: ResourceMeta<R>,
-        chunk: Chunk,
     },
 }
 
@@ -253,6 +260,18 @@ mod tests {
                     failed: vec![2],
                     unknown: vec![3],
                 },
+                view: vec![
+                    NodeView {
+                        applied: 3,
+                        live: true,
+                        resync: false,
+                    },
+                    NodeView {
+                        applied: 1,
+                        live: false,
+                        resync: true,
+                    },
+                ],
             },
             Body::PreVote {
                 last: LogId { index: 3, term: 2 },
@@ -266,11 +285,6 @@ mod tests {
                     last: LogId { index: 9, term: 3 },
                     size: 100,
                 },
-                chunk: Chunk {
-                    offset: 10,
-                    data: vec![1, 2, 3],
-                    crc: 11,
-                },
             },
             Body::Resource {
                 meta: ResourceMeta {
@@ -279,11 +293,6 @@ mod tests {
                     stamp: 8,
                     admitted: 8,
                     size: 3,
-                },
-                chunk: Chunk {
-                    offset: 0,
-                    data: vec![4, 5, 6],
-                    crc: 12,
                 },
             },
         ]

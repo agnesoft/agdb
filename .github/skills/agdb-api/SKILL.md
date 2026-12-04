@@ -267,10 +267,11 @@ The server reads a YAML-like config file (default: `agdb_server.yaml`). First ru
 | `cluster_term_timeout_ms`      | `3000`                  | Raft term/election timeout                                                                        |
 | `cluster_election_factor_ms`   | `1000`                  | Per-node election delay (node_id × factor)                                                        |
 | `cluster_max_log_entries`      | `1000`                  | Applied Raft log entries kept before pruning (same on every node)                                 |
-| `cluster_max_chunk_size`       | `65536`                 | Max bytes per snapshot chunk                                                                      |
+| `cluster_max_chunk_size`       | `4194304`               | Max bytes per chunk of a streamed snapshot                                                        |
 | `cluster_max_append_size`      | `4194304`               | Max bytes of log entries per append to a follower                                                 |
 | `cluster_max_parallel_logs`    | `64`                    | Max committed logs executing at once                                                              |
 | `cluster_rpc_timeout_ms`       | `2000`                  | Timeout of one request to another node                                                            |
+| `cluster_min_throughput`       | `32768`                 | Bytes/s an append is given on top of the rpc timeout                                              |
 | `cluster_hold_timeout_ms`      | `300000`                | How long the leader keeps the log and a snapshot for an unheard follower                          |
 | `cluster_max_log_bytes`        | `1073741824`            | Max bytes kept in the Raft log                                                                    |
 | `cluster_max_pending_bytes`    | `67108864`              | Max bytes of committed entries waiting to be applied (503 past it)                                |
@@ -285,9 +286,9 @@ The server always runs Raft, a single server (`cluster: []` or one URL) being a 
 - **Leader election**: PreVote → Vote protocol. Election timeout staggered per node (`node_id × cluster_election_factor_ms`) to reduce split votes.
 - **Log replication**: Leader replicates `ClusterAction` entries (all mutating API operations) to followers. An entry commits once a majority (⌊N/2⌋ + 1) has it durable; a write is answered once committed and applied.
 - **Write forwarding**: All mutable API requests on non-leader nodes are forwarded to the leader. Reads are served locally, except on a node repairing its state, which forwards them too.
-- **Catch-up and resync**: A lagging follower gets appends; one behind the pruned log gets a full snapshot in chunks. A storage fault on one node resyncs only the faulted databases or records from the leader. A faulted entry is never retried: a faulted leader stays the leader and abandons it at once with 471 (recorded in the log on the faulted entry's index) and the other nodes take its copy.
+- **Catch-up and resync**: A lagging follower gets appends; one behind the pruned log fetches a full snapshot from the leader as one stream, resumed where it stopped. A storage fault on one node resyncs only the faulted databases or records from the leader. A faulted entry is never retried: a faulted leader stays the leader and abandons it at once with 471 (recorded in the log on the faulted entry's index) and the other nodes take its copy.
 - **Errors**: 503 when there is no leader or majority, when too much waits to be applied, the result was lost or the action did not finish within 50 s; 413 for an action larger than an append.
-- **Sizes**: every node's `request_body_limit` must be at least the larger of `cluster_max_append_size` and `cluster_max_chunk_size` plus 64 KiB.
+- **Sizes**: every node's `request_body_limit` must be at least `cluster_max_append_size` plus 64 KiB.
 - **Cluster auth endpoints**: `/cluster/user/login` and `/cluster/user/logout` propagate sessions across all nodes; regular `/user/login` is node-local.
 
 ### Cluster setup

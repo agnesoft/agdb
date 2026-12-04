@@ -6,7 +6,7 @@ import IndexPage from "./index.vue";
 // Stub ContentRenderer to surface received value
 const ContentRenderer = defineComponent({
   name: "ContentRenderer",
-  props: { value: { type: Object }, prose: { type: Boolean } },
+  props: { value: { type: Object } },
   setup(props) {
     return () => {
       const val = (props as { value?: unknown }).value;

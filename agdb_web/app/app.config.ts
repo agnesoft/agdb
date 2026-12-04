@@ -1,9 +1,20 @@
 export default defineAppConfig({
   ui: {
     colors: {
-      primary: "green",
-      neutral: "slate",
+      primary: "agdb",
+      neutral: "neutral",
     },
+    // Headings are semibold, as in agdb studio.
+    prose: {
+      h1: { slots: { base: "font-semibold" } },
+      h2: { slots: { base: "font-semibold [&>a>code]:font-semibold" } },
+      h3: { slots: { base: "font-semibold [&>a>code]:font-semibold" } },
+      h4: { slots: { base: "font-semibold" } },
+    },
+    pageHeader: { slots: { title: "font-semibold" } },
+    pageHero: { slots: { title: "font-semibold" } },
+    pageSection: { slots: { title: "font-semibold" } },
+    pageCTA: { slots: { title: "font-semibold" } },
     footer: {
       slots: {
         root: "border-t border-default",

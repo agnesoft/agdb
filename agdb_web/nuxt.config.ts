@@ -16,7 +16,14 @@ export default defineNuxtConfig({
     enabled: true,
   },
 
-  css: ["~/assets/css/main.css"],
+  css: [
+    "@fontsource/red-hat-display/400.css",
+    "@fontsource/red-hat-display/400-italic.css",
+    "@fontsource/red-hat-display/500.css",
+    "@fontsource/red-hat-display/600.css",
+    "@fontsource/red-hat-display/700.css",
+    "~/assets/css/main.css",
+  ],
 
   content: {
     experimental: {
@@ -51,6 +58,11 @@ export default defineNuxtConfig({
         },
       },
     },
+  },
+
+  // Fonts are self-hosted (as in agdb studio), not fetched from Google.
+  ui: {
+    fonts: false,
   },
 
   compatibilityDate: "2024-07-11",

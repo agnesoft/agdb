@@ -1371,80 +1371,86 @@ pub(crate) mod tests {
                 bytes
             }
 
-            #[test]
-            fn serialize_json_should_use_the_binary_action_as_a_byte_array() {
-                for action in exec::cases() {
-                    let json = serde_json::to_vec(&action).unwrap();
-                    let bytes: Vec<u8> = serde_json::from_slice(&json).unwrap();
+            #[allow(clippy::module_inception)]
+            mod serialize {
+                use super::*;
 
+                #[test]
+                fn serialize_json_should_use_the_binary_action_as_a_byte_array() {
+                    for action in exec::cases() {
+                        let json = serde_json::to_vec(&action).unwrap();
+                        let bytes: Vec<u8> = serde_json::from_slice(&json).unwrap();
+
+                        assert_eq!(
+                            bytes,
+                            agdb::AgdbSerialize::serialize(&action),
+                            "{}",
+                            action.name()
+                        );
+                    }
+                }
+
+                #[test]
+                fn serialize_stored_logouts_without_user_should_decode_as_barriers() {
+                    // GIVEN
+                    let token = stored_logout(2, "tok");
+                    let session = stored_logout(5, "ses");
+
+                    // WHEN
+                    let token =
+                        <ClusterAction as agdb::AgdbSerialize>::deserialize(&token).unwrap();
+                    let session =
+                        <ClusterAction as agdb::AgdbSerialize>::deserialize(&session).unwrap();
+
+                    // THEN
+                    assert!(
+                        matches!(&token, ClusterAction::RemoveUserToken(a) if a.token == "tok" && a.user.is_empty())
+                    );
+                    assert!(
+                        matches!(&session, ClusterAction::RemoveUserSession(a) if a.session == "ses" && a.user.is_empty())
+                    );
+                    assert_eq!(token.access(), Access::Barrier);
+                    assert_eq!(session.access(), Access::Barrier);
+                }
+
+                #[test]
+                fn serialize_logouts_in_a_batch_should_roundtrip() {
+                    // GIVEN
+                    let actions: Vec<ClusterAction> = vec![
+                        RemoveUserToken {
+                            token: "a".into(),
+                            user: "alice".into(),
+                        }
+                        .into(),
+                        RemoveUserSession {
+                            session: "b".into(),
+                            user: "alice".into(),
+                        }
+                        .into(),
+                        RemoveUserToken {
+                            token: "c".into(),
+                            user: String::new(),
+                        }
+                        .into(),
+                        RemoveUserTokens { user: "bob".into() }.into(),
+                    ];
+                    let bytes = agdb::AgdbSerialize::serialize(&actions);
+
+                    // WHEN
+                    let decoded =
+                        <Vec<ClusterAction> as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
+
+                    // THEN
                     assert_eq!(
-                        bytes,
-                        agdb::AgdbSerialize::serialize(&action),
-                        "{}",
-                        action.name()
+                        decoded.iter().map(|a| a.name()).collect::<Vec<_>>(),
+                        actions.iter().map(|a| a.name()).collect::<Vec<_>>()
+                    );
+                    assert_eq!(agdb::AgdbSerialize::serialize(&decoded), bytes);
+                    assert_eq!(
+                        bytes.len() as u64,
+                        agdb::AgdbSerialize::serialized_size(&actions)
                     );
                 }
-            }
-
-            #[test]
-            fn serialize_stored_logouts_without_user_should_decode_as_barriers() {
-                // GIVEN
-                let token = stored_logout(2, "tok");
-                let session = stored_logout(5, "ses");
-
-                // WHEN
-                let token = <ClusterAction as agdb::AgdbSerialize>::deserialize(&token).unwrap();
-                let session =
-                    <ClusterAction as agdb::AgdbSerialize>::deserialize(&session).unwrap();
-
-                // THEN
-                assert!(
-                    matches!(&token, ClusterAction::RemoveUserToken(a) if a.token == "tok" && a.user.is_empty())
-                );
-                assert!(
-                    matches!(&session, ClusterAction::RemoveUserSession(a) if a.session == "ses" && a.user.is_empty())
-                );
-                assert_eq!(token.access(), Access::Barrier);
-                assert_eq!(session.access(), Access::Barrier);
-            }
-
-            #[test]
-            fn serialize_logouts_in_a_batch_should_roundtrip() {
-                // GIVEN
-                let actions: Vec<ClusterAction> = vec![
-                    RemoveUserToken {
-                        token: "a".into(),
-                        user: "alice".into(),
-                    }
-                    .into(),
-                    RemoveUserSession {
-                        session: "b".into(),
-                        user: "alice".into(),
-                    }
-                    .into(),
-                    RemoveUserToken {
-                        token: "c".into(),
-                        user: String::new(),
-                    }
-                    .into(),
-                    RemoveUserTokens { user: "bob".into() }.into(),
-                ];
-                let bytes = agdb::AgdbSerialize::serialize(&actions);
-
-                // WHEN
-                let decoded =
-                    <Vec<ClusterAction> as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
-
-                // THEN
-                assert_eq!(
-                    decoded.iter().map(|a| a.name()).collect::<Vec<_>>(),
-                    actions.iter().map(|a| a.name()).collect::<Vec<_>>()
-                );
-                assert_eq!(agdb::AgdbSerialize::serialize(&decoded), bytes);
-                assert_eq!(
-                    bytes.len() as u64,
-                    agdb::AgdbSerialize::serialized_size(&actions)
-                );
             }
         }
 

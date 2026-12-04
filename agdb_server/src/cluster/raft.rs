@@ -3090,6 +3090,13 @@ mod tests {
         )
     }
 
+    fn holding_follower() -> (Harness, Vec<TestEffect>) {
+        let mut h = Harness::follower(1, 3, 1, 1);
+        let (_, effects) = h.message(0, 1, append(id(1, 1), entries(2, 2, 1), 0));
+        assert!(replies(&effects).is_empty());
+        (h, effects)
+    }
+
     fn fault(resource: u64, since: u64) -> Fault<u64> {
         Fault { resource, since }
     }
@@ -3484,6 +3491,20 @@ mod tests {
                 assert_eq!(deadline, start + h.config().heartbeat_interval);
                 assert_eq!(sends(&effects), vec![(1, heartbeat(1, id(1, 1), 1))]);
             }
+
+            #[test]
+            fn tick_while_holding_a_reply_to_the_leader_should_delay_the_election() {
+                // GIVEN
+                let (mut h, _) = holding_follower();
+                h.advance(h.config().election_delay() + Duration::from_millis(1));
+
+                // WHEN
+                let effects = h.step(Input::Tick);
+
+                // THEN
+                assert!(controls(&effects).is_empty());
+                assert_eq!(h.raft.status().leader, Some(0));
+            }
         }
 
         mod answered {
@@ -3680,11 +3701,11 @@ mod tests {
             fn receiving_from_the_leader_should_delay_the_election() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
-                h.advance(h.config().election_delay() - MS);
+                h.advance(h.config().election_delay() - Duration::from_millis(1));
 
                 // WHEN
                 h.step(Input::Receiving { from: 0, term: 1 });
-                h.advance(2 * MS);
+                h.advance(Duration::from_millis(2));
                 let effects = h.step(Input::Tick);
 
                 // THEN
@@ -3700,7 +3721,7 @@ mod tests {
 
                 // WHEN
                 h.step(Input::Receiving { from: 0, term: 1 });
-                h.advance(2 * MS);
+                h.advance(Duration::from_millis(2));
                 h.step(Input::Tick);
 
                 // THEN
@@ -3711,12 +3732,12 @@ mod tests {
             fn receiving_from_another_node_or_term_should_not_delay_the_election() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 2, 1);
-                h.advance(h.config().election_delay() - MS);
+                h.advance(h.config().election_delay() - Duration::from_millis(1));
 
                 // WHEN
                 h.step(Input::Receiving { from: 2, term: 2 });
                 h.step(Input::Receiving { from: 0, term: 1 });
-                h.advance(2 * MS);
+                h.advance(Duration::from_millis(2));
                 let effects = h.step(Input::Tick);
 
                 // THEN
@@ -3733,7 +3754,7 @@ mod tests {
 
                 // WHEN
                 h.step(Input::Receiving { from: 0, term: 1 });
-                h.advance(h.config().election_delay() - MS);
+                h.advance(h.config().election_delay() - Duration::from_millis(1));
                 let effects = h.step(Input::Tick);
 
                 // THEN
@@ -3755,75 +3776,6 @@ mod tests {
                 // THEN
                 assert_eq!(h.raft.status().role, Role::PreCandidate);
                 assert_eq!(h.raft.status().leader, None);
-            }
-        }
-
-        mod holding {
-            use super::*;
-
-            const MS: Duration = Duration::from_millis(1);
-
-            fn holding_follower() -> (Harness, Vec<TestEffect>) {
-                let mut h = Harness::follower(1, 3, 1, 1);
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Append {
-                        prev: id(1, 1),
-                        entries: entries(2, 2, 1),
-                        commit: 0,
-                        outcomes: Outcomes::default(),
-                        view: vec![],
-                    },
-                );
-                assert!(replies(&effects).is_empty());
-                (h, effects)
-            }
-
-            #[test]
-            fn holding_a_reply_to_the_leader_should_delay_the_election() {
-                // GIVEN
-                let (mut h, _) = holding_follower();
-                h.advance(h.config().election_delay() + MS);
-
-                // WHEN
-                let effects = h.step(Input::Tick);
-
-                // THEN
-                assert!(controls(&effects).is_empty());
-                assert_eq!(h.raft.status().leader, Some(0));
-            }
-
-            #[test]
-            fn holding_a_reply_to_the_leader_should_keep_hearing_it() {
-                // GIVEN
-                let (mut h, _) = holding_follower();
-                h.advance(h.config().election_delay() + MS);
-
-                // WHEN
-                let (_, effects) = h.message(2, 2, Body::PreVote { last: id(2, 1) });
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
-            }
-
-            #[test]
-            fn releasing_a_held_reply_should_delay_the_election_from_the_release() {
-                // GIVEN
-                let (mut h, held) = holding_follower();
-                h.advance(h.config().election_delay() + MS);
-                h.step(Input::Tick);
-
-                // WHEN
-                h.persist(&held);
-                h.advance(h.config().election_delay() - MS);
-                let held = h.step(Input::Tick);
-                h.advance(2 * MS);
-                let unheard = h.step(Input::Tick);
-
-                // THEN
-                assert!(controls(&held).is_empty());
-                assert_eq!(controls(&unheard).len(), 2);
             }
         }
 
@@ -3912,6 +3864,19 @@ mod tests {
 
                 // WHEN
                 let (_, effects) = h.message(1, 2, Body::PreVote { last: id(5, 1) });
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+            }
+
+            #[test]
+            fn pre_vote_request_while_holding_a_reply_to_the_leader_should_be_refused() {
+                // GIVEN
+                let (mut h, _) = holding_follower();
+                h.advance(h.config().election_delay() + Duration::from_millis(1));
+
+                // WHEN
+                let (_, effects) = h.message(2, 2, Body::PreVote { last: id(2, 1) });
 
                 // THEN
                 assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
@@ -6904,6 +6869,25 @@ mod tests {
                         .any(|e| matches!(e, Effect::AbandonFaults { .. }))
                 );
                 assert_eq!(h.raft.status().faults, vec![fault(1, 2)]);
+            }
+
+            #[test]
+            fn persisted_of_a_held_reply_should_delay_the_election_from_the_release() {
+                // GIVEN
+                let (mut h, held) = holding_follower();
+                h.advance(h.config().election_delay() + Duration::from_millis(1));
+                h.step(Input::Tick);
+
+                // WHEN
+                h.persist(&held);
+                h.advance(h.config().election_delay() - Duration::from_millis(1));
+                let held = h.step(Input::Tick);
+                h.advance(Duration::from_millis(2));
+                let unheard = h.step(Input::Tick);
+
+                // THEN
+                assert!(controls(&held).is_empty());
+                assert_eq!(controls(&unheard).len(), 2);
             }
         }
 

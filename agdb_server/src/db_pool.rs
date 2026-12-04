@@ -1,3 +1,7 @@
+//! The databases of the users, each stamped with the index of the last log applied to it. A memory
+//! database is durable only in its backup, so a backup stamps it before writing and restores its
+//! stamp if writing fails, while a file database is stamped after its backup.
+
 pub(crate) mod audit;
 pub(crate) mod snapshot;
 pub(crate) mod user_db;
@@ -234,14 +238,28 @@ impl<P: ServerPlatform> DbPool<P> {
         self.fs()
             .create_dir_all(db_backup_dir(owner, &self.config))?;
 
-        self.stamp(owner, db).await?;
-        user_db.0.backup(backup_path.to_string_lossy().as_ref())?;
+        let sync_audit = || {
+            audit::sync(
+                self.fs(),
+                &db_audit_dir(owner, db, &self.config),
+                &db_backup_audit_dir(owner, db, &self.config),
+            )
+        };
+        let backup = || user_db.0.backup(backup_path.to_string_lossy().as_ref());
 
-        audit::sync(
-            self.fs(),
-            &db_audit_dir(owner, db, &self.config),
-            &db_backup_audit_dir(owner, db, &self.config),
-        )?;
+        if user_db.1 == DbKind::Memory {
+            sync_audit()?;
+            let stamp = user_db.stamp()?;
+            self.stamp(owner, db).await?;
+            if let Err(e) = backup() {
+                user_db.set_stamp(stamp)?;
+                return Err(e.into());
+            }
+        } else {
+            backup()?;
+            sync_audit()?;
+            self.stamp(owner, db).await?;
+        }
 
         unix_secs(self.platform.clock())
     }
@@ -1844,6 +1862,30 @@ mod tests {
                     .unwrap();
 
                 pool.backup_db("alice", "db").await.unwrap_err();
+            }
+
+            #[tokio::test]
+            async fn backup_db_failure_of_a_memory_db_should_keep_its_stamp() {
+                // GIVEN
+                let pool = test_pool();
+                pool.at(1)
+                    .add_db("alice", "db", DbKind::Memory)
+                    .await
+                    .unwrap();
+                pool.at(2)
+                    .exec_mut("alice", "db", "bob", insert_node())
+                    .await
+                    .unwrap();
+                fs(&pool)
+                    .write(data_dir().join("alice").join("backups"), "")
+                    .unwrap();
+
+                // WHEN
+                pool.at(3).backup_db("alice", "db").await.unwrap_err();
+
+                // THEN
+                let stamp = pool.db_stamp(&DbName::new("alice", "db")).await.unwrap();
+                assert_eq!(stamp, Some(2));
             }
 
             #[tokio::test]

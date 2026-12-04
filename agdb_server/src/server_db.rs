@@ -2200,6 +2200,7 @@ mod tests {
             assert_eq!(home.unwrap().name, "ops");
 
             // WHEN
+            fail_each_query(&db, || stamped.set_home_dashboard(guest, Some(dashboard))).await;
             fail_each_query(&db, || stamped.set_dashboard_public(dashboard, false)).await;
             fail_each_query(&db, || stamped.remove_dashboard_user(dashboard, member)).await;
             fail_each_query(&db, || {
@@ -2783,28 +2784,34 @@ mod tests {
                 let platform = Arc::new(test_platform());
                 {
                     let db = raw_db(&platform);
-                    db.transaction_mut(|t| -> ServerResult {
-                        t.exec_mut(QueryBuilder::insert().index(LEGACY_COMMITTED).query())?;
-                        t.exec_mut(QueryBuilder::insert().index(LEGACY_EXECUTED).query())?;
-                        let logs = t.exec_mut(
-                            QueryBuilder::insert()
-                                .nodes()
-                                .values([[("index", 1).into()], [("index", 2).into()]])
-                                .query(),
-                        )?;
+                    db.transaction_mut(|t| -> Result<_, agdb::DbError> {
+                        t.exec_mut(QueryBuilder::insert().index(LEGACY_COMMITTED).query())
+                            .unwrap();
+                        t.exec_mut(QueryBuilder::insert().index(LEGACY_EXECUTED).query())
+                            .unwrap();
+                        let logs = t
+                            .exec_mut(
+                                QueryBuilder::insert()
+                                    .nodes()
+                                    .values([[("index", 1).into()], [("index", 2).into()]])
+                                    .query(),
+                            )
+                            .unwrap();
                         t.exec_mut(
                             QueryBuilder::insert()
                                 .nodes()
                                 .aliases(LEGACY_CLUSTER_LOG)
                                 .query(),
-                        )?;
+                        )
+                        .unwrap();
                         t.exec_mut(
                             QueryBuilder::insert()
                                 .edges()
                                 .from(LEGACY_CLUSTER_LOG)
                                 .to(logs)
                                 .query(),
-                        )?;
+                        )
+                        .unwrap();
                         Ok(())
                     })
                     .unwrap();
@@ -2851,8 +2858,10 @@ mod tests {
                 {
                     let db = raw_db(&platform);
                     db.transaction_mut(|t| {
-                        t.exec_mut(QueryBuilder::insert().nodes().aliases(USERS).query())?;
-                        t.exec_mut(QueryBuilder::insert().index(TOKEN).query())?;
+                        t.exec_mut(QueryBuilder::insert().nodes().aliases(USERS).query())
+                            .unwrap();
+                        t.exec_mut(QueryBuilder::insert().index(TOKEN).query())
+                            .unwrap();
                         let admin = t
                             .exec_mut(
                                 QueryBuilder::insert()
@@ -2863,7 +2872,8 @@ mod tests {
                                         (TOKEN, "token0").into(),
                                     ]])
                                     .query(),
-                            )?
+                            )
+                            .unwrap()
                             .ids();
                         let mut users = t
                             .exec_mut(
@@ -2874,7 +2884,8 @@ mod tests {
                                         [(USERNAME, "user2").into(), (TOKEN, "token2").into()],
                                     ])
                                     .query(),
-                            )?
+                            )
+                            .unwrap()
                             .ids();
                         users.extend(admin);
                         t.exec_mut(QueryBuilder::insert().edges().from(USERS).to(users).query())
@@ -2911,13 +2922,14 @@ mod tests {
                     test_user(&db, "user").await;
                     // WHEN a dashboard saved before owners got their role edge.
                     db.db
-                        .transaction_mut(|t| -> ServerResult<()> {
+                        .transaction_mut(|t| -> Result<_, agdb::DbError> {
                             let id = t
                                 .exec_mut(
                                     QueryBuilder::insert()
                                         .element(test_dashboard("user", "old"))
                                         .query(),
-                                )?
+                                )
+                                .unwrap()
                                 .elements[0]
                                 .id;
                             t.exec_mut(
@@ -2926,7 +2938,8 @@ mod tests {
                                     .from(DASHBOARDS)
                                     .to(id)
                                     .query(),
-                            )?;
+                            )
+                            .unwrap();
                             Ok(())
                         })
                         .unwrap();
@@ -2953,27 +2966,30 @@ mod tests {
                 {
                     let db = raw_db(&platform);
                     db.transaction_mut(|t| {
-                        t.exec_mut(QueryBuilder::insert().nodes().aliases(DBS).query())?;
-                        let dbs = t.exec_mut(
-                            QueryBuilder::insert()
-                                .nodes()
-                                .values(vec![
-                                    vec![
-                                        (DB, "db_missing").into(),
-                                        (OWNER, "owner").into(),
-                                        ("db_type", "memory").into(),
-                                        ("backup", 0).into(),
-                                    ],
-                                    vec![
-                                        (DB, "db_existing").into(),
-                                        (OWNER, "owner").into(),
-                                        ("db_type", "memory").into(),
-                                        ("backup", 0).into(),
-                                        (CREATED, existing_created).into(),
-                                    ],
-                                ])
-                                .query(),
-                        )?;
+                        t.exec_mut(QueryBuilder::insert().nodes().aliases(DBS).query())
+                            .unwrap();
+                        let dbs = t
+                            .exec_mut(
+                                QueryBuilder::insert()
+                                    .nodes()
+                                    .values(vec![
+                                        vec![
+                                            (DB, "db_missing").into(),
+                                            (OWNER, "owner").into(),
+                                            ("db_type", "memory").into(),
+                                            ("backup", 0).into(),
+                                        ],
+                                        vec![
+                                            (DB, "db_existing").into(),
+                                            (OWNER, "owner").into(),
+                                            ("db_type", "memory").into(),
+                                            ("backup", 0).into(),
+                                            (CREATED, existing_created).into(),
+                                        ],
+                                    ])
+                                    .query(),
+                            )
+                            .unwrap();
 
                         t.exec_mut(QueryBuilder::insert().edges().from(DBS).to(dbs).query())
                     })
@@ -3593,6 +3609,35 @@ mod tests {
                         .exists(Path::new(FILE).with_extension("replacing"))
                         .unwrap()
                 );
+            }
+
+            #[tokio::test]
+            async fn replace_with_failed_cleanup_should_report_the_storage_error_and_allow_retry() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let file = Path::new(FILE);
+                let source = Path::new("/replacement.agdb");
+                let replacement =
+                    ServerDb::new(platform.clone(), source.to_str().unwrap(), 3600).unwrap();
+                replacement.insert_user(user("bob")).await.unwrap();
+                drop(replacement);
+                let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
+                let replaced = file.with_extension("replaced");
+                platform.fs.set_io_error(
+                    FsOp::Remove,
+                    &replaced,
+                    std::io::ErrorKind::PermissionDenied,
+                );
+
+                // WHEN
+                let error = db.replace(source, file).await.unwrap_err();
+
+                // THEN
+                assert!(!error.is_deterministic());
+                platform.fs.clear_faults();
+                db.replace(source, file).await.unwrap();
+                assert!(db.find_user_id("bob").await.unwrap().is_some());
+                assert!(!platform.fs.exists(replaced).unwrap());
             }
         }
 

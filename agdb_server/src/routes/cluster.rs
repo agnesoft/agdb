@@ -513,6 +513,25 @@ mod tests {
             // THEN
             assert_eq!(error.status, StatusCode::PAYLOAD_TOO_LARGE);
         }
+
+        #[tokio::test]
+        async fn read_of_an_interrupted_body_should_report_a_bad_request() {
+            // GIVEN
+            let platform = test_platform();
+            let body = axum::body::Body::from_stream(futures::stream::iter([
+                Ok(axum::body::Bytes::from_static(b"first")),
+                Err(std::io::Error::other("cluster body interrupted")),
+            ]));
+
+            // WHEN
+            let error = read(body, 1024, &platform.clock, Duration::from_secs(1), || {})
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::BAD_REQUEST);
+            assert!(error.description.contains("cluster body interrupted"));
+        }
     }
 
     mod cluster {
@@ -823,7 +842,12 @@ mod tests {
         async fn status_of_a_follower_without_the_leader_should_report_only_itself() {
             // GIVEN
             let nodes = local_cluster(3).await;
-            let applied = nodes[1].cluster.status().applied;
+            let (index, _) = nodes[0].cluster.exec(user_add("alice")).await.unwrap();
+            until(async || {
+                nodes[0].platform.clock.advance(Duration::from_millis(10));
+                nodes[1].cluster.status().applied == index
+            })
+            .await;
             nodes[0].cluster.shutdown().await;
             until(async || {
                 nodes[0].platform.clock.advance(Duration::from_millis(10));
@@ -839,7 +863,7 @@ mod tests {
                 statuses,
                 [
                     ("http://node0:3000".to_string(), false, false, 0),
-                    ("http://node1:3000".to_string(), true, false, applied),
+                    ("http://node1:3000".to_string(), true, false, index),
                     ("http://node2:3000".to_string(), false, false, 0),
                 ]
             );

@@ -381,11 +381,20 @@ impl TestServerImpl {
     pub fn next_port() -> Result<u16, TestError> {
         static PORTS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 
+        Self::reserve_port(&PORTS, || {
+            Ok(std::net::TcpListener::bind((HOST, 0))?.local_addr()?.port())
+        })
+    }
+
+    fn reserve_port(
+        ports: &Mutex<BTreeSet<u16>>,
+        mut ephemeral_port: impl FnMut() -> std::io::Result<u16>,
+    ) -> Result<u16, TestError> {
         loop {
-            let port = std::net::TcpListener::bind((HOST, 0))?.local_addr()?.port();
+            let port = ephemeral_port()?;
 
             if free_on_loopback(port)
-                && PORTS
+                && ports
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(port)
@@ -583,6 +592,50 @@ mod tests {
     }
 
     mod test_server_impl {
+        mod reserve_port {
+            #[test]
+            fn reserve_port_should_skip_held_and_previously_reserved_ports() {
+                use super::super::super::*;
+
+                // GIVEN
+                let held = std::net::TcpListener::bind((HOST, 0)).unwrap();
+                let held_port = held.local_addr().unwrap().port();
+                let reserved = TestServerImpl::next_port().unwrap();
+                let available = TestServerImpl::next_port().unwrap();
+                let ports = Mutex::new(BTreeSet::from([reserved]));
+                let mut candidates = [held_port, reserved, available].into_iter();
+
+                // WHEN
+                let port = TestServerImpl::reserve_port(&ports, || Ok(candidates.next().unwrap()))
+                    .unwrap();
+
+                // THEN
+                assert_eq!(port, available);
+                assert_eq!(
+                    *ports.lock().unwrap(),
+                    BTreeSet::from([reserved, available])
+                );
+            }
+
+            #[test]
+            fn reserve_port_when_binding_fails_should_report_the_error() {
+                use super::super::super::*;
+
+                // GIVEN
+                let ports = Mutex::new(BTreeSet::new());
+
+                // WHEN
+                let error = TestServerImpl::reserve_port(&ports, || {
+                    Err(std::io::Error::other("no test ports available"))
+                })
+                .unwrap_err();
+
+                // THEN
+                assert!(error.to_string().contains("no test ports available"));
+                assert!(ports.lock().unwrap().is_empty());
+            }
+        }
+
         mod start {
             #[tokio::test]
             async fn start_without_a_status_response_should_stop_the_process_and_remove_its_directory()

@@ -234,10 +234,41 @@ mod tests {
             assert_ne!(optimized.cluster_log.before, 0);
             assert!(optimized.cluster_log.after <= optimized.cluster_log.before);
         }
+
+        #[tokio::test]
+        async fn optimize_when_a_rebuild_file_cannot_be_created_should_report_a_storage_error() {
+            // GIVEN
+            let state = test_state().await;
+            let optimize = || {
+                super::optimize(
+                    AdminId(),
+                    State(state.server_db.clone()),
+                    State(state.cluster.clone()),
+                )
+            };
+
+            for name in [crate::server_db::SERVER_DB_FILE, crate::cluster::LOG_FILE] {
+                let path = format!("{}/{name}.rebuild", state.config.data_dir);
+                state.platform.fs.set_io_error(
+                    FsOp::Open,
+                    &path,
+                    std::io::ErrorKind::PermissionDenied,
+                );
+
+                // WHEN
+                let error = optimize().await.expect_err(&path);
+                state.platform.fs.clear_faults();
+
+                // THEN
+                assert!(!error.is_deterministic(), "{path}: {error:?}");
+                assert_eq!(optimize().await.unwrap().0, StatusCode::OK);
+            }
+        }
     }
 
     mod status {
         use super::*;
+        use crate::server_db::fail_query_after;
 
         async fn admin_status(
             state: &ServerState<agplatform::test_platform::TestPlatform>,
@@ -305,6 +336,29 @@ mod tests {
             assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
             state.platform.fs.clear_faults();
             assert!(admin_status(&state).await.is_ok());
+        }
+
+        #[tokio::test]
+        async fn status_with_failed_catalog_queries_should_report_the_storage_error_and_allow_retry()
+         {
+            // GIVEN
+            let state = test_state().await;
+            let mut query = 0;
+
+            loop {
+                // WHEN
+                let (response, failed) = fail_query_after(query, admin_status(&state)).await;
+
+                // THEN
+                if !failed {
+                    let (_, Json(status)) = response.unwrap();
+                    assert_eq!(status.users, 1);
+                    assert!(query >= 3);
+                    break;
+                }
+                assert!(!response.unwrap_err().is_deterministic());
+                query += 1;
+            }
         }
     }
 }

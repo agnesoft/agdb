@@ -596,7 +596,8 @@ mod tests {
         ) -> (axum::Router, Arc<AtomicUsize>)
         where
             F: Fn() -> R + Clone + Send + Sync + 'static,
-            R: Future<Output = Vec<u8>> + Send,
+            R: Future + Send,
+            R::Output: axum::response::IntoResponse,
         {
             let executed = Arc::new(AtomicUsize::new(0));
             let counter = executed.clone();
@@ -739,6 +740,75 @@ mod tests {
             assert_eq!(executed.load(Ordering::SeqCst), 1);
             assert_eq!(text(first).await.len(), dedup::KEPT_BYTES + 1);
             assert_eq!(again.status(), StatusCode::BAD_GATEWAY);
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_an_interrupted_reply_should_keep_the_same_gateway_error() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let (router, executed) = executing(&state, || async {
+                Response::new(Body::from_stream(futures::stream::iter([Err::<
+                    axum::body::Bytes,
+                    _,
+                >(
+                    std::io::Error::other("reply interrupted"),
+                )])))
+            });
+
+            // WHEN
+            let first = answered(&router, "id", "Bearer a").await;
+            let repeated = answered(&router, "id", "Bearer a").await;
+
+            // THEN
+            assert_eq!(executed.load(Ordering::SeqCst), 1);
+            assert_eq!(first.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(repeated.status(), StatusCode::BAD_GATEWAY);
+            let message = text(first).await;
+            assert!(message.contains("reply interrupted"), "{message}");
+            assert_eq!(text(repeated).await, message);
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_panicking_handler_should_fail_every_waiting_request() {
+            async fn fail_after_release(gate: Arc<tokio::sync::Notify>) {
+                gate.notified().await;
+                panic!("forwarded handler failed");
+            }
+
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let release = Arc::new(tokio::sync::Notify::new());
+            let gate = release.clone();
+            let (router, executed) = executing(&state, move || fail_after_release(gate.clone()));
+            let first = {
+                let router = router.clone();
+                tokio::spawn(async move { answered(&router, "id", "Bearer a").await })
+            };
+            until(async || executed.load(Ordering::SeqCst) == 1).await;
+            let mut repeated = std::pin::pin!(answered(&router, "id", "Bearer a"));
+
+            // WHEN
+            let waiting =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(repeated.as_mut().poll(cx))).await;
+            assert!(waiting.is_pending());
+            release.notify_one();
+            let first = first.await.unwrap();
+            let repeated = repeated.await;
+
+            // THEN
+            assert_eq!(executed.load(Ordering::SeqCst), 1);
+            assert_eq!(first.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(repeated.status(), StatusCode::BAD_GATEWAY);
+            assert!(
+                text(first)
+                    .await
+                    .contains("may or may not have been executed")
+            );
+            assert!(
+                text(repeated)
+                    .await
+                    .contains("may or may not have been executed")
+            );
         }
 
         #[tokio::test]

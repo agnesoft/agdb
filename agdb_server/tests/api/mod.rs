@@ -15,6 +15,7 @@ mod admin_db_rename_test;
 mod admin_db_user_add_test;
 mod admin_db_user_list_test;
 mod admin_db_user_remove_test;
+mod admin_optimize_test;
 mod admin_set_log_level_test;
 mod admin_status_test;
 mod admin_user_add_test;
@@ -66,6 +67,7 @@ pub(super) const TESTS: &[&[crate::runner::Test]] = &[
     admin_db_user_add_test::TESTS,
     admin_db_user_list_test::TESTS,
     admin_db_user_remove_test::TESTS,
+    admin_optimize_test::TESTS,
     admin_set_log_level_test::TESTS,
     admin_status_test::TESTS,
     admin_user_add_test::TESTS,

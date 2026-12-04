@@ -1,3 +1,4 @@
+use crate::AdminOptimize;
 use crate::AdminStatus;
 use crate::ChangePassword;
 use crate::ClusterStatus;
@@ -766,6 +767,21 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             )
             .await?
             .0)
+    }
+
+    /// `POST /admin/optimize`
+    ///
+    /// Optimizes the storage of the server database and of the cluster
+    /// log of the node it is sent to, reclaiming their unused space. Every
+    /// node of a cluster answers it itself.
+    ///
+    /// Returns `(200, AdminOptimize)` with their sizes before and after on success.
+    ///
+    /// Common error responses: `401` unauthorized.
+    pub async fn admin_optimize(&self) -> AgdbApiResult<(u16, AdminOptimize)> {
+        self.client
+            .post::<(), AdminOptimize>(&self.url("/admin/optimize"), None, &self.token)
+            .await
     }
 
     /// `GET /admin/status`

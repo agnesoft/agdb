@@ -1846,6 +1846,48 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(401, $status);
     }
 
+    public function testAdminOptimizeTestOptimize(): void
+    {
+        $server = TestServer::new();
+        $server->api->user_login("admin", "admin");
+        $tuple1 = $server->api->admin_optimize();
+        $status = $tuple1[0];
+        $optimized = $tuple1[1];
+        $this->assertEquals(200, $status);
+        $this->assertNotEquals(0, $optimized->server_db->before);
+        $this->assertTrue(
+            $optimized->server_db->after <= $optimized->server_db->before
+        );
+        $this->assertNotEquals(0, $optimized->cluster_log->before);
+        $this->assertTrue(
+            $optimized->cluster_log->after <= $optimized->cluster_log->before
+        );
+    }
+
+    public function testAdminOptimizeTestNonAdmin(): void
+    {
+        $server = TestServer::new();
+        $user = next_user_name();
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($user, $user);
+        $server->api->user_login($user, $user);
+        $status = unwrap_err(
+            fn() => $server->api->admin_optimize(),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(401, $status);
+    }
+
+    public function testAdminOptimizeTestNoToken(): void
+    {
+        $server = TestServer::new();
+        $status = unwrap_err(
+            fn() => $server->api->admin_optimize(),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(401, $status);
+    }
+
     public function testAdminSetLogLevelTestNonAdmin(): void
     {
         $server = TestServer::new();

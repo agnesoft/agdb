@@ -18,6 +18,7 @@ mod http_client;
 
 pub use api_error::AgdbApiError;
 pub use api_result::AgdbApiResult;
+pub use api_types::AdminOptimize;
 pub use api_types::AdminStatus;
 pub use api_types::ChangePassword;
 pub use api_types::ClusterStatus;
@@ -35,6 +36,7 @@ pub use api_types::Queries;
 pub use api_types::QueriesResults;
 pub use api_types::QueryAudit;
 pub use api_types::ServerDatabase;
+pub use api_types::StorageOptimized;
 pub use api_types::UserCredentials;
 pub use api_types::UserLogin;
 pub use api_types::UserSession;

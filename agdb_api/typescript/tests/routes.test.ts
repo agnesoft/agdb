@@ -1238,6 +1238,37 @@ describe("routes", () => {
         });
     });
 
+    describe("admin_optimize_test", () => {
+        it("optimize", async () => {
+            const server = (await TestServer.new());
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            const tuple1 = (await server.api.admin_optimize());
+            const status = tuple1[0];
+            const optimized = tuple1[1];
+            expect(status).toEqual<number>(200);
+            expect(optimized.server_db.before).not.toEqual<number>(0);
+            expect(optimized.server_db.after <= optimized.server_db.before).toBe(true);
+            expect(optimized.cluster_log.before).not.toEqual<number>(0);
+            expect(optimized.cluster_log.after <= optimized.cluster_log.before).toBe(true);
+        });
+
+        it("non_admin", async () => {
+            const server = (await TestServer.new());
+            const user = next_user_name();
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            (await server.api.admin_user_add({ username: user, password: user }));
+            (await server.api.user_login({ username: user, password: user }));
+            const status = (await unwrap_err<AgdbApiError>(server.api.admin_optimize())).status;
+            expect(status).toEqual<number>(401);
+        });
+
+        it("no_token", async () => {
+            const server = (await TestServer.new());
+            const status = (await unwrap_err<AgdbApiError>(server.api.admin_optimize())).status;
+            expect(status).toEqual<number>(401);
+        });
+    });
+
     describe("admin_set_log_level_test", () => {
         it("non_admin", async () => {
             const server = (await TestServer.new());

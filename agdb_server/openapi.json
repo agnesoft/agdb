@@ -1546,6 +1546,34 @@
         ]
       }
     },
+    "/api/v1/admin/optimize": {
+      "post": {
+        "tags": [
+          "agdb"
+        ],
+        "operationId": "admin_optimize",
+        "responses": {
+          "200": {
+            "description": "server db and cluster log of this node optimized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOptimize"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized"
+          }
+        },
+        "security": [
+          {
+            "Token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/set_log_level": {
       "post": {
         "tags": [
@@ -3826,6 +3854,22 @@
   },
   "components": {
     "schemas": {
+      "AdminOptimize": {
+        "type": "object",
+        "description": "The server database and the cluster log of the node, optimized by the admin optimize endpoint.",
+        "required": [
+          "server_db",
+          "cluster_log"
+        ],
+        "properties": {
+          "cluster_log": {
+            "$ref": "#/components/schemas/StorageOptimized"
+          },
+          "server_db": {
+            "$ref": "#/components/schemas/StorageOptimized"
+          }
+        }
+      },
       "AdminStatus": {
         "type": "object",
         "description": "Server-wide status information returned by the admin status endpoint.",
@@ -5652,6 +5696,26 @@
         "properties": {
           "new_level": {
             "$ref": "#/components/schemas/LogLevelFilter"
+          }
+        }
+      },
+      "StorageOptimized": {
+        "type": "object",
+        "description": "Sizes in bytes of a database file before and after its storage was optimized.",
+        "required": [
+          "before",
+          "after"
+        ],
+        "properties": {
+          "after": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "before": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

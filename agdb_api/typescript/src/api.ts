@@ -2,6 +2,7 @@
 
 import type * as types from "./types.ts";
 
+type AdminOptimize = types.AdminOptimize;
 type AdminStatus = types.AdminStatus;
 type ClusterStatus = types.ClusterStatus;
 type Dashboard = types.Dashboard;
@@ -251,6 +252,10 @@ export class AgdbApi<T extends AgdbApiClient> {
 
     async admin_set_log_level({ level }: { level: LogLevelFilter }): Promise<number> {
         return (await this.client.post<void, void>(`${this._base_url}/admin/set_log_level?new_level=${LogLevelFilter_to_string(level)}`, undefined, this.token))[0];
+    }
+
+    async admin_optimize(): Promise<[number, AdminOptimize]> {
+        return (await this.client.post<void, AdminOptimize>(`${this._base_url}/admin/optimize`, undefined, this.token));
     }
 
     async admin_status(): Promise<[number, AdminStatus]> {

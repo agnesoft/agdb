@@ -1074,6 +1074,42 @@ pub(crate) mod tests {
             }
 
             #[tokio::test]
+            async fn exec_with_a_failed_catalog_query_should_surface_a_storage_fault() {
+                for action in cases() {
+                    // GIVEN
+                    let name = action.name();
+                    let mut query = 0;
+                    loop {
+                        let state = prepared().await;
+
+                        // WHEN
+                        let (result, failed) = crate::server_db::fail_query_after(
+                            query,
+                            action.clone().exec(
+                                INDEX,
+                                state.server_db.clone(),
+                                state.db_pool.clone(),
+                            ),
+                        )
+                        .await;
+
+                        // THEN
+                        if !failed {
+                            result.expect(name);
+                            break;
+                        }
+                        let error = result.err().expect(name);
+                        assert!(
+                            error.description.contains("injected catalog query failure"),
+                            "{name} query {query}: {error:?}"
+                        );
+                        assert!(!error.is_deterministic());
+                        query += 1;
+                    }
+                }
+            }
+
+            #[tokio::test]
             async fn exec_user_add_of_a_user_with_another_password_should_fail_with_user_exists() {
                 // GIVEN
                 let state = prepared().await;
@@ -1131,6 +1167,73 @@ pub(crate) mod tests {
                         .unwrap(),
                     Stamped::None
                 );
+            }
+
+            #[tokio::test]
+            async fn exec_db_copy_to_an_existing_database_of_another_type_should_fail_with_db_exists()
+             {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = DbCopy {
+                    owner: "alice".into(),
+                    db: "mydb".into(),
+                    new_owner: "alice".into(),
+                    new_db: "mydb".into(),
+                    db_type: agdb_api::DbKind::Mapped,
+                }
+                .into();
+                let name = DbName::new("alice", "mydb");
+                let stamp = state.server_db.db_meta_stamp(&name).await.unwrap();
+
+                // WHEN
+                let error = action
+                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
+                assert_eq!(state.server_db.db_meta_stamp(&name).await.unwrap(), stamp);
+            }
+
+            #[tokio::test]
+            async fn exec_legacy_logouts_without_a_user_should_remove_the_tokens_and_stamp_the_barrier()
+             {
+                // GIVEN
+                let state = prepared().await;
+                let db = &state.server_db;
+                let user = db.user_id("alice").await.unwrap();
+                db.save_token(user, "extra", "agent".into(), "extra-session".into())
+                    .await
+                    .unwrap();
+                let user_stamp = db.user_stamp("alice").await.unwrap();
+                let actions: [ClusterAction; 2] = [
+                    RemoveUserToken {
+                        token: "t".into(),
+                        user: String::new(),
+                    }
+                    .into(),
+                    RemoveUserSession {
+                        session: "extra-session".into(),
+                        user: String::new(),
+                    }
+                    .into(),
+                ];
+
+                for (index, action) in (INDEX..).zip(actions) {
+                    // WHEN
+                    action
+                        .exec(index, db.clone(), state.db_pool.clone())
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(db.barrier_stamp().await.unwrap(), index);
+                    assert_eq!(db.user_stamp("alice").await.unwrap(), user_stamp);
+                }
+
+                assert!(db.user_sessions(user).await.unwrap().is_empty());
             }
         }
 

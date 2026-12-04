@@ -408,6 +408,23 @@ mod tests {
         mod sink {
             use super::*;
 
+            mod head {
+                use super::*;
+
+                #[tokio::test]
+                async fn head_should_deliver_only_the_first_response_head() {
+                    let (head, received) = oneshot::channel();
+                    let (body, _receiver) = tokio::sync::mpsc::channel(1);
+                    let mut sink = ForwardSink {
+                        head: Some(head),
+                        body,
+                    };
+                    sink.head(&output(201, "")).await.unwrap();
+                    sink.head(&output(503, "")).await.unwrap();
+                    assert_eq!(received.await.unwrap().unwrap().0, 201);
+                }
+            }
+
             mod write {
                 use super::*;
 

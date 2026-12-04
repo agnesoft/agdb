@@ -167,18 +167,16 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     password::validate_password(&request.new_password)?;
     let pswd = Password::create_async(user.username.clone(), request.new_password.clone()).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(ChangePasswordAction {
-            user: user.username,
-            new_password: pswd.password.to_vec(),
-            new_salt: pswd.user_salt.to_vec(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            ChangePasswordAction {
+                user: user.username,
+                new_password: pswd.password.to_vec(),
+                new_salt: pswd.user_salt.to_vec(),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -246,23 +244,21 @@ pub(crate) async fn home_dashboard_set<P: ServerPlatform>(
     username: UserName,
     State(cluster): State<Cluster<P>>,
     State(server_db): State<ServerDb<P>>,
-    request: Query<HomeDashboardParam>,
+    Query(request): Query<HomeDashboardParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _ = server_db
         .user_dashboard(user.0, &request.owner, &request.name)
         .await?;
 
-    let (commit_index, _result) = cluster
-        .exec(DashboardHomeSet {
-            user: username.0,
-            dashboard: Some((request.owner.clone(), request.name.clone())),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DashboardHomeSet {
+                user: username.0,
+                dashboard: Some((request.owner, request.name)),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(delete,
@@ -279,15 +275,89 @@ pub(crate) async fn home_dashboard_clear<P: ServerPlatform>(
     username: UserName,
     State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
-    let (commit_index, _result) = cluster
-        .exec(DashboardHomeSet {
-            user: username.0,
-            dashboard: None,
-        })
-        .await?;
+    cluster
+        .exec_status(
+            DashboardHomeSet {
+                user: username.0,
+                dashboard: None,
+            },
+            StatusCode::NO_CONTENT,
+        )
+        .await
+}
 
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_db::fail_query_after;
+
+    mod logout {
+        use super::*;
+
+        #[tokio::test]
+        async fn logout_when_the_catalog_query_fails_should_keep_the_current_session() {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let id = state.server_db.user_id("alice").await.unwrap();
+
+            for session in [
+                None,
+                Some(LOGOUT_ALL_SESSIONS),
+                Some(LOGOUT_OTHER_SESSIONS),
+                Some("s"),
+            ] {
+                // WHEN
+                let (result, failed) = fail_query_after(
+                    0,
+                    logout(
+                        UserId(id),
+                        UserToken("t".into()),
+                        Query(LogoutQuery {
+                            session: session.map(str::to_owned),
+                        }),
+                        State(state.server_db.clone()),
+                    ),
+                )
+                .await;
+
+                // THEN
+                assert!(failed, "{session:?}");
+                assert!(!result.unwrap_err().is_deterministic());
+                assert_eq!(state.server_db.user_id_from_token("t").await.unwrap(), id);
+            }
+        }
+    }
+
+    mod login {
+        use super::*;
+
+        #[tokio::test]
+        async fn login_when_the_session_cannot_be_saved_should_report_the_catalog_error() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let user = state.server_db.user(&state.config.admin).await.unwrap();
+            let id = user.db_id.unwrap();
+            let request = UserLogin {
+                username: user.username,
+                password: state.config.admin.clone(),
+            };
+            let before = state.server_db.user_sessions(id).await.unwrap();
+
+            // WHEN
+            let (response, failed) = fail_query_after(
+                1,
+                login(
+                    UserAgent("test".into()),
+                    State(state.server_db.clone()),
+                    Json(request),
+                ),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert!(!response.unwrap_err().is_deterministic());
+            assert_eq!(state.server_db.user_sessions(id).await.unwrap(), before);
+        }
+    }
 }

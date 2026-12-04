@@ -295,6 +295,48 @@ mod tests {
 
                 assert_eq!(slot.get(), Some(id));
             }
+
+            #[tokio::test]
+            async fn from_request_parts_without_a_valid_token_should_leave_the_slot_empty() {
+                // GIVEN
+                let (state, _) = state_with_token().await;
+                let (unknown, unknown_slot) = parts_with_slot("unknown");
+                let (mut missing, missing_slot) = parts_with_slot("token");
+                missing.headers.remove(axum::http::header::AUTHORIZATION);
+
+                // WHEN
+                for (mut parts, slot) in [(unknown, unknown_slot), (missing, missing_slot)] {
+                    let result = UserToken::from_request_parts(&mut parts, &state).await;
+
+                    // THEN
+                    assert_eq!(result.err(), Some(StatusCode::UNAUTHORIZED));
+                    assert_eq!(slot.get(), None);
+                }
+            }
+        }
+    }
+
+    mod cluster_id {
+        use super::*;
+
+        mod from_request_parts {
+            use super::*;
+
+            #[tokio::test]
+            async fn from_request_parts_with_a_different_cluster_token_should_be_unauthorized() {
+                // GIVEN
+                let (state, _) = state_with_token().await;
+                let (mut valid, _) = parts_with_slot(&state.config.cluster_token);
+                let (mut invalid, _) = parts_with_slot("not-the-cluster-token");
+
+                // WHEN
+                let accepted = ClusterId::from_request_parts(&mut valid, &state).await;
+                let rejected = ClusterId::from_request_parts(&mut invalid, &state).await;
+
+                // THEN
+                assert!(accepted.is_ok());
+                assert_eq!(rejected.err(), Some(StatusCode::UNAUTHORIZED));
+            }
         }
     }
 
@@ -332,6 +374,46 @@ mod tests {
                 // THEN
                 assert_eq!(error.status, StatusCode::NOT_FOUND);
                 assert_eq!(slot.get(), None);
+            }
+
+            #[tokio::test]
+            async fn from_request_parts_without_a_bearer_should_return_an_empty_name() {
+                let (state, _) = state_with_token().await;
+                let (mut parts, ()) = Request::new(()).into_parts();
+                let slot = UserSlot::new();
+                parts.extensions.insert(slot.clone());
+                let name = UserName::from_request_parts(&mut parts, &state)
+                    .await
+                    .unwrap();
+                assert!(name.0.is_empty());
+                assert_eq!(slot.get(), None);
+            }
+
+            #[tokio::test]
+            async fn from_request_parts_with_a_missing_username_should_report_the_catalog_error() {
+                // GIVEN
+                let (state, id) = state_with_token().await;
+                state
+                    .server_db
+                    .db
+                    .exec_mut(
+                        agdb::QueryBuilder::remove()
+                            .values("username")
+                            .ids(id)
+                            .query(),
+                    )
+                    .unwrap();
+                let (mut parts, slot) = parts_with_slot("token");
+
+                // WHEN
+                let error = UserName::from_request_parts(&mut parts, &state)
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert!(error.description.contains("username"));
+                assert_eq!(slot.get(), Some(id));
             }
         }
     }

@@ -352,6 +352,20 @@ mod tests {
         use super::*;
 
         #[test]
+        fn encode_should_round_trip_a_snapshot_chunk_and_reject_truncation() {
+            let chunk = Chunk {
+                offset: 7,
+                data: vec![1, 2, 3],
+                crc: 42,
+            };
+            let contents = encode(&chunk.clone());
+            assert_eq!(decode::<Chunk>(&contents), Ok(chunk));
+            for end in 0..contents.len() {
+                assert!(decode::<Chunk>(&contents[..end]).is_err());
+            }
+        }
+
+        #[test]
         fn encode_should_round_trip_every_message() {
             for body in bodies() {
                 // GIVEN

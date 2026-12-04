@@ -60,7 +60,7 @@ pub(super) mod fault {
 
     pub(in crate::server_db) const MESSAGE: &str = "injected catalog query failure";
 
-    pub(in crate::server_db) async fn fail_after<T>(
+    pub(crate) async fn fail_after<T>(
         queries: usize,
         operation: impl Future<Output = T>,
     ) -> (T, bool) {

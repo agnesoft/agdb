@@ -1,6 +1,5 @@
 pub(crate) mod user;
 
-use crate::action::ClusterActionResult;
 use crate::action::db_add::DbAdd;
 use crate::action::db_audit_trim::DbAuditTrim;
 use crate::action::db_backup::DbBackup;
@@ -87,18 +86,16 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbAdd {
-            owner: owner.to_string(),
-            db,
-            db_type: request.db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbAdd {
+                owner: owner.to_string(),
+                db,
+                db_type: request.db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -153,18 +150,19 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(DbAuditTrim {
-            owner,
-            db,
-            first_day: audit::first_kept_day(
-                unix_secs(cluster.platform.clock())?,
-                request.keep_days,
-            ),
-        })
-        .await?;
-
-    Ok((StatusCode::OK, [("commit-index", commit_index.to_string())]))
+    cluster
+        .exec_status(
+            DbAuditTrim {
+                owner,
+                db,
+                first_day: audit::first_kept_day(
+                    unix_secs(cluster.platform.clock())?,
+                    request.keep_days,
+                ),
+            },
+            StatusCode::OK,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -191,12 +189,9 @@ pub(crate) async fn backup<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbBackup { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbBackup { owner, db }, StatusCode::CREATED)
+        .await
 }
 
 #[utoipa::path(post,
@@ -283,18 +278,16 @@ pub(crate) async fn convert<P: ServerPlatform>(
         return Ok((StatusCode::CREATED, [("commit-index", String::new())]));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbConvert {
-            owner,
-            db,
-            db_type: request.db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbConvert {
+                owner,
+                db,
+                db_type: request.db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -334,20 +327,18 @@ pub(crate) async fn copy<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbCopy {
-            owner,
-            db,
-            new_owner: request.new_owner.clone(),
-            new_db: request.new_db.clone(),
-            db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbCopy {
+                owner,
+                db,
+                new_owner: request.new_owner.clone(),
+                new_db: request.new_db.clone(),
+                db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(delete,
@@ -374,12 +365,9 @@ pub(crate) async fn delete<P: ServerPlatform>(
     let user_id = server_db.user_id(&owner).await?;
     let _ = server_db.user_db_id(user_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbDelete { owner, db }).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbDelete { owner, db }, StatusCode::NO_CONTENT)
+        .await
 }
 
 #[utoipa::path(post,
@@ -456,23 +444,16 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
     let (commit_index, results) = if required_role == DbUserRole::Read {
         (0, db_pool.exec(&owner, &db, queries).await?)
     } else {
-        let mut index = 0;
-        let mut results = Vec::new();
-
-        if let (i, ClusterActionResult::QueryResults(r)) = cluster
-            .exec(DbExec {
+        crate::routes::db::execute_mutating_queries(
+            &cluster,
+            DbExec {
                 user: config.admin.clone(),
                 owner,
                 db,
                 queries,
-            })
-            .await?
-        {
-            index = i;
-            results = r;
-        }
-
-        (index, results)
+            },
+        )
+        .await?
     };
 
     Ok((
@@ -590,12 +571,9 @@ pub(crate) async fn remove<P: ServerPlatform>(
     let user_id = server_db.user_id(&owner).await?;
     let _ = server_db.user_db_id(user_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbRemove { owner, db }).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRemove { owner, db }, StatusCode::NO_CONTENT)
+        .await
 }
 
 #[utoipa::path(post,
@@ -639,19 +617,17 @@ pub(crate) async fn rename<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbRename {
-            owner,
-            db,
-            new_owner: request.new_owner.clone(),
-            new_db: request.new_db.clone(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbRename {
+                owner,
+                db,
+                new_owner: request.new_owner.clone(),
+                new_db: request.new_db.clone(),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -678,12 +654,9 @@ pub(crate) async fn restore<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbRestore { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRestore { owner, db }, StatusCode::CREATED)
+        .await
 }
 
 #[utoipa::path(post,
@@ -710,10 +683,7 @@ pub(crate) async fn rollback<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbRollback { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRollback { owner, db }, StatusCode::CREATED)
+        .await
 }

@@ -94,14 +94,14 @@ pub(crate) fn dashboard_response(
     }
 }
 
-/// Adds a dashboard for `owner` (an existing user); returns the commit index.
+/// Adds a dashboard for `owner` (an existing user).
 pub(crate) async fn add_dashboard<P: ServerPlatform>(
     cluster: &Cluster<P>,
     server_db: &ServerDb<P>,
     owner: String,
     name: String,
     config: String,
-) -> ServerResult<u64> {
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
     validate_name(&name)?;
     validate_config(&config)?;
 
@@ -109,35 +109,39 @@ pub(crate) async fn add_dashboard<P: ServerPlatform>(
         return Err(dashboard_exists(&name));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DashboardSave {
-            owner,
-            name,
-            config,
-            create: true,
-            updated: now_secs(cluster.platform.clock()),
-        })
-        .await?;
-    Ok(commit_index)
+    cluster
+        .exec_status(
+            DashboardSave {
+                owner,
+                name,
+                config,
+                create: true,
+                updated: now_secs(cluster.platform.clock()),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
-/// Replaces the config of an existing dashboard; returns the commit index.
+/// Replaces the config of an existing dashboard.
 pub(crate) async fn save_dashboard<P: ServerPlatform>(
     cluster: &Cluster<P>,
     owner: String,
     name: String,
     config: String,
-) -> ServerResult<u64> {
-    let (commit_index, _result) = cluster
-        .exec(DashboardSave {
-            owner,
-            name,
-            config,
-            create: false,
-            updated: now_secs(cluster.platform.clock()),
-        })
-        .await?;
-    Ok(commit_index)
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+    cluster
+        .exec_status(
+            DashboardSave {
+                owner,
+                name,
+                config,
+                create: false,
+                updated: now_secs(cluster.platform.clock()),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 pub(crate) async fn rename_dashboard<P: ServerPlatform>(
@@ -146,31 +150,34 @@ pub(crate) async fn rename_dashboard<P: ServerPlatform>(
     owner: String,
     name: String,
     new_name: String,
-) -> ServerResult<u64> {
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
     validate_name(&new_name)?;
 
     if server_db.dashboard(&owner, &new_name).await.is_ok() {
         return Err(dashboard_exists(&new_name));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DashboardRename {
-            owner,
-            name,
-            new_name,
-            updated: now_secs(cluster.platform.clock()),
-        })
-        .await?;
-    Ok(commit_index)
+    cluster
+        .exec_status(
+            DashboardRename {
+                owner,
+                name,
+                new_name,
+                updated: now_secs(cluster.platform.clock()),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 pub(crate) async fn remove_dashboard<P: ServerPlatform>(
     cluster: &Cluster<P>,
     owner: String,
     name: String,
-) -> ServerResult<u64> {
-    let (commit_index, _result) = cluster.exec(DashboardRemove { owner, name }).await?;
-    Ok(commit_index)
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+    cluster
+        .exec_status(DashboardRemove { owner, name }, StatusCode::NO_CONTENT)
+        .await
 }
 
 pub(crate) async fn set_dashboard_public<P: ServerPlatform>(
@@ -178,15 +185,17 @@ pub(crate) async fn set_dashboard_public<P: ServerPlatform>(
     owner: String,
     name: String,
     public: bool,
-) -> ServerResult<u64> {
-    let (commit_index, _result) = cluster
-        .exec(DashboardPublicSet {
-            owner,
-            name,
-            public,
-        })
-        .await?;
-    Ok(commit_index)
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+    cluster
+        .exec_status(
+            DashboardPublicSet {
+                owner,
+                name,
+                public,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -268,12 +277,7 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(permission_denied("cannot add dashboard to another user"));
     }
 
-    let commit_index = add_dashboard(&cluster, &server_db, owner, name, request.config).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    add_dashboard(&cluster, &server_db, owner, name, request.config).await
 }
 
 #[utoipa::path(put,
@@ -309,12 +313,7 @@ pub(crate) async fn save<P: ServerPlatform>(
         return Err(permission_denied("write rights required"));
     }
 
-    let commit_index = save_dashboard(&cluster, owner, name, request.config).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    save_dashboard(&cluster, owner, name, request.config).await
 }
 
 #[utoipa::path(post,
@@ -350,13 +349,7 @@ pub(crate) async fn rename<P: ServerPlatform>(
         return Err(permission_denied("owner only"));
     }
 
-    let commit_index =
-        rename_dashboard(&cluster, &server_db, owner, name, request.new_name.clone()).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    rename_dashboard(&cluster, &server_db, owner, name, request.new_name.clone()).await
 }
 
 #[utoipa::path(delete,
@@ -388,12 +381,7 @@ pub(crate) async fn remove<P: ServerPlatform>(
         return Err(permission_denied("owner only"));
     }
 
-    let commit_index = remove_dashboard(&cluster, owner, name).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    remove_dashboard(&cluster, owner, name).await
 }
 
 #[utoipa::path(put,
@@ -427,12 +415,7 @@ pub(crate) async fn public<P: ServerPlatform>(
         return Err(permission_denied("owner only"));
     }
 
-    let commit_index = set_dashboard_public(&cluster, owner, name, request.public).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    set_dashboard_public(&cluster, owner, name, request.public).await
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
+use agplatform::CommandExt;
 use agplatform::Env;
 use agplatform::Fs;
 use agplatform::Platform;
@@ -589,6 +590,105 @@ async fn harness_usage() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn failed_start(config: &ConfigImpl, files: &[(&str, &[u8])]) -> Result<String, TestError> {
+    let fixture = TestDir::new()?;
+    let fs = platform().fs();
+    for (name, bytes) in files {
+        let file = fixture.dir.join(name);
+        fs.create_dir_all(file.parent().unwrap())?;
+        fs.write(file, bytes)?;
+    }
+    fs.write(
+        fixture.dir.join(CONFIG_FILE),
+        agdb_api::config_impl::config_to_str(config),
+    )?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agdb_server"));
+    command.current_dir(&fixture.dir);
+    let error = platform()
+        .process()
+        .run_async(command.timeout(std::time::Duration::from_secs(10)))
+        .await
+        .unwrap_err();
+    let output = error.command_output().unwrap();
+    assert_eq!(output.status, Some(1), "{output:?}");
+    Ok(output.stderr_str()?.to_owned())
+}
+
+async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
+-> Result<(), TestError> {
+    let config = default_config();
+    let data = failed_start(&config, &[(SERVER_DATA_DIR, b"not a directory")]).await?;
+    assert!(data.contains(SERVER_DATA_DIR), "{data}");
+
+    let mut corrupt_log = Vec::new();
+    for value in [0_u64, 8, 2, 0, u64::MAX] {
+        corrupt_log.extend(value.to_le_bytes());
+    }
+    let log_file = format!("{SERVER_DATA_DIR}/agdb_server.log");
+    let log = failed_start(&config, &[(&log_file, &corrupt_log)]).await?;
+    assert!(log.contains("storage error"), "{log}");
+
+    let root = failed_start(
+        &ConfigImpl {
+            static_roots: vec!["invalid-root".into()],
+            ..default_config()
+        },
+        &[],
+    )
+    .await?;
+    assert!(root.contains("Invalid static root"), "{root}");
+
+    let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let info = failed_start(
+        &ConfigImpl {
+            bind: held.local_addr()?.to_string(),
+            ..config
+        },
+        &[],
+    )
+    .await?;
+    assert!(info.contains("Error: ServerError"), "{info}");
+    Ok(())
+}
+
+#[cfg(feature = "tls")]
+async fn startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses()
+-> Result<(), TestError> {
+    let mut config = ConfigImpl {
+        bind: "127.0.0.1:0".into(),
+        address: "https://localhost:3000".into(),
+        tls_certificate: "server.pem".into(),
+        tls_key: "server.key".into(),
+        ..default_config()
+    };
+    let info = failed_start(&config, &[]).await?;
+    assert!(info.contains("server.pem"), "{info}");
+
+    let certificate = include_bytes!("../test_cert.pem");
+    let info = failed_start(&config, &[("server.pem", certificate)]).await?;
+    assert!(info.contains("server.key"), "{info}");
+
+    let info = failed_start(
+        &config,
+        &[("server.pem", certificate), ("server.key", b"not a key")],
+    )
+    .await?;
+    assert!(info.contains("key"), "{info}");
+
+    let files: [(&str, &[u8]); 2] = [
+        ("server.pem", certificate),
+        ("server.key", include_bytes!("../test_cert.key.pem")),
+    ];
+    config.bind = "no-port".into();
+    let invalid = failed_start(&config, &files).await?;
+    assert!(invalid.contains("Error: ServerError"), "{invalid}");
+    let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+    config.bind = held.local_addr()?.to_string();
+    let occupied = failed_start(&config, &files).await?;
+    assert!(occupied.contains("Error: ServerError"), "{occupied}");
+    Ok(())
+}
+
 async fn admin_db_missing_owner() -> Result<(), TestError> {
     // GIVEN
     let mut server = TestServer::new().await?;
@@ -655,5 +755,8 @@ pub(super) const TESTS: &[Test] = tests![
     missing,
     openapi,
     harness_usage,
+    startup_rejects_an_invalid_data_directory_cluster_log_or_static_root,
+    #[cfg(feature = "tls")]
+    startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses,
     admin_db_missing_owner,
 ];

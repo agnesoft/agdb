@@ -112,18 +112,16 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbAdd {
-            owner,
-            db,
-            db_type: request.db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbAdd {
+                owner,
+                db,
+                db_type: request.db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -182,18 +180,19 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
         return Err(permission_denied("admin only"));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbAuditTrim {
-            owner,
-            db,
-            first_day: audit::first_kept_day(
-                unix_secs(cluster.platform.clock())?,
-                request.keep_days,
-            ),
-        })
-        .await?;
-
-    Ok((StatusCode::OK, [("commit-index", commit_index.to_string())]))
+    cluster
+        .exec_status(
+            DbAuditTrim {
+                owner,
+                db,
+                first_day: audit::first_kept_day(
+                    unix_secs(cluster.platform.clock())?,
+                    request.keep_days,
+                ),
+            },
+            StatusCode::OK,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -224,12 +223,9 @@ pub(crate) async fn backup<P: ServerPlatform>(
         return Err(permission_denied("admin only"));
     }
 
-    let (commit_index, _result) = cluster.exec(DbBackup { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbBackup { owner, db }, StatusCode::CREATED)
+        .await
 }
 
 #[utoipa::path(post,
@@ -328,18 +324,16 @@ pub(crate) async fn convert<P: ServerPlatform>(
         return Ok((StatusCode::CREATED, [("commit-index", String::new())]));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbConvert {
-            owner,
-            db,
-            db_type: request.db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbConvert {
+                owner,
+                db,
+                db_type: request.db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -378,20 +372,18 @@ pub(crate) async fn copy<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbCopy {
-            owner,
-            db,
-            new_owner: username,
-            new_db: request.new_db.clone(),
-            db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbCopy {
+                owner,
+                db,
+                new_owner: username,
+                new_db: request.new_db.clone(),
+                db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(delete,
@@ -424,12 +416,9 @@ pub(crate) async fn delete<P: ServerPlatform>(
 
     let _ = server_db.user_db_id(user.0, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbDelete { owner, db }).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbDelete { owner, db }, StatusCode::NO_CONTENT)
+        .await
 }
 
 #[utoipa::path(post,
@@ -515,23 +504,16 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
         (0, db_pool.exec(&owner, &db, queries).await?)
     } else {
         let username = server_db.user_name(user.0).await?;
-        let mut index = 0;
-        let mut results = Vec::new();
-
-        if let (i, ClusterActionResult::QueryResults(r)) = cluster
-            .exec(DbExec {
+        execute_mutating_queries(
+            &cluster,
+            DbExec {
                 user: username,
                 owner,
                 db,
                 queries,
-            })
-            .await?
-        {
-            index = i;
-            results = r;
-        }
-
-        (index, results)
+            },
+        )
+        .await?
     };
 
     Ok((
@@ -542,6 +524,20 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
             binary,
         },
     ))
+}
+
+pub(crate) async fn execute_mutating_queries<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    action: DbExec,
+) -> ServerResponse<(u64, Vec<agdb::QueryResult>)> {
+    cluster.exec(action).await.map(query_results)
+}
+
+fn query_results((index, result): (u64, ClusterActionResult)) -> (u64, Vec<agdb::QueryResult>) {
+    match result {
+        ClusterActionResult::QueryResults(results) => (index, results),
+        ClusterActionResult::None => (0, Vec::new()),
+    }
 }
 
 #[utoipa::path(get,
@@ -671,12 +667,9 @@ pub(crate) async fn remove<P: ServerPlatform>(
 
     let _ = server_db.user_db_id(user.0, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbRemove { owner, db }).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRemove { owner, db }, StatusCode::NO_CONTENT)
+        .await
 }
 
 #[utoipa::path(post,
@@ -723,19 +716,17 @@ pub(crate) async fn rename<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbRename {
-            owner,
-            db,
-            new_owner: username,
-            new_db: request.new_db.to_string(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbRename {
+                owner,
+                db,
+                new_owner: username,
+                new_db: request.new_db.to_string(),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -766,12 +757,9 @@ pub(crate) async fn restore<P: ServerPlatform>(
         return Err(permission_denied("admin only"));
     }
 
-    let (commit_index, _result) = cluster.exec(DbRestore { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRestore { owner, db }, StatusCode::CREATED)
+        .await
 }
 
 #[utoipa::path(post,
@@ -802,19 +790,107 @@ pub(crate) async fn rollback<P: ServerPlatform>(
         return Err(permission_denied("admin only"));
     }
 
-    let (commit_index, _result) = cluster.exec(DbRollback { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRollback { owner, db }, StatusCode::CREATED)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::tests::cluster_action::exec::prepared;
+    use crate::server_db::fail_query_after;
     use crate::server_state::test_state;
     use agplatform::test_platform::test_fs::FsOp;
+
+    mod query_results {
+        use super::*;
+
+        #[test]
+        fn query_results_should_use_the_commit_index_only_for_a_query_result() {
+            let results = vec![agdb::QueryResult::default()];
+            assert_eq!(
+                query_results((5, ClusterActionResult::QueryResults(results.clone()))),
+                (5, results)
+            );
+            assert_eq!(
+                query_results((5, ClusterActionResult::None)),
+                (0, Vec::new())
+            );
+        }
+    }
+
+    mod list {
+        use super::*;
+
+        #[tokio::test]
+        async fn list_with_missing_local_storage_should_skip_the_database() {
+            let state = prepared().await;
+            let owner = state.server_db.user_id("alice").await.unwrap();
+            let list = || {
+                super::list(
+                    UserId(owner),
+                    State(state.db_pool.clone()),
+                    State(state.server_db.clone()),
+                )
+            };
+
+            let (_, Json(before)) = list().await.unwrap();
+            let (response, failed) = fail_query_after(0, list()).await;
+            assert!(failed);
+            assert!(!response.unwrap_err().is_deterministic());
+
+            state.db_pool.remove_db("alice", "mydb").await.unwrap();
+            let (_, Json(after)) = list().await.unwrap();
+            assert_eq!(before.len(), 1);
+            assert!(after.is_empty());
+            assert!(
+                state
+                    .server_db
+                    .user_db_id(owner, "alice", "mydb")
+                    .await
+                    .is_ok()
+            );
+        }
+    }
+
+    mod audit {
+        use super::*;
+
+        #[tokio::test]
+        async fn audit_with_unreadable_catalog_or_audit_directory_should_report_the_storage_error()
+        {
+            // GIVEN
+            let state = prepared().await;
+            let owner = state.server_db.user_id("alice").await.unwrap();
+            let audit = || {
+                super::audit(
+                    UserId(owner),
+                    State(state.db_pool.clone()),
+                    State(state.server_db.clone()),
+                    Path(("alice".into(), "mydb".into())),
+                )
+            };
+            let dir = crate::db_pool::db_audit_dir("alice", "mydb", &state.config);
+
+            // WHEN
+            let (response, failed) = fail_query_after(0, audit()).await;
+            assert!(failed);
+            assert!(!response.unwrap_err().is_deterministic());
+            state.platform.fs.set_io_error(
+                FsOp::ReadDir,
+                dir,
+                std::io::ErrorKind::PermissionDenied,
+            );
+            let error = audit().await.unwrap_err();
+            state.platform.fs.clear_faults();
+
+            // THEN
+            assert!(!error.is_deterministic());
+            let (_, Json(entries)) = audit().await.unwrap();
+            assert_eq!(entries.0.len(), 1);
+        }
+    }
 
     mod add {
         use super::*;

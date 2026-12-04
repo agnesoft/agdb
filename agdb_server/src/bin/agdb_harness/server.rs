@@ -298,7 +298,7 @@ impl TestServerImpl {
                 config.address = format!("http://{HOST}:{port}");
             }
 
-            match Self::start(&config).await? {
+            match Self::start(&config, START_TIMEOUT).await? {
                 Start::Running(server) => return Ok(*server),
                 Start::Exited(status) if pick_port => {
                     println!(
@@ -322,7 +322,7 @@ impl TestServerImpl {
 
     /// The status of a server answering on a port that its process does not
     /// hold comes from another server, so the process must still run.
-    async fn start(config: &ConfigImpl) -> Result<Start, TestError> {
+    async fn start(config: &ConfigImpl, timeout: Duration) -> Result<Start, TestError> {
         let dir = server_dir(config.address.split(':').next_back().unwrap())
             .to_string_lossy()
             .to_string();
@@ -342,16 +342,16 @@ impl TestServerImpl {
         let mut process = ServerProcess::spawn(&dir)?;
         let api = api_for_test(&api_address);
 
-        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + timeout;
         let last_status = loop {
-            let status = api.status().await;
+            let status = tokio::time::timeout_at(deadline, api.status()).await;
 
             if let Some(exit) = process.try_wait().await {
                 Self::remove_dir_if_exists(&dir)?;
                 return Ok(Start::Exited(exit));
             }
 
-            if matches!(status, Ok(200)) {
+            if matches!(status, Ok(Ok(200))) {
                 return Ok(Start::Running(Box::new(Self {
                     dir,
                     data_dir,
@@ -363,8 +363,14 @@ impl TestServerImpl {
             if tokio::time::Instant::now() >= deadline {
                 break status;
             }
-            tokio::time::sleep(READY_POLL_INTERVAL).await;
+            tokio::time::sleep_until(
+                (tokio::time::Instant::now() + READY_POLL_INTERVAL).min(deadline),
+            )
+            .await;
         };
+
+        process.kill().await;
+        Self::remove_dir_if_exists(&dir)?;
 
         Err(TestError::new(format!(
             "Server '{api_address}' did not become ready: {last_status:?}"
@@ -391,14 +397,11 @@ impl TestServerImpl {
 
     async fn shutdown_server(
         mut process: ServerProcess,
-        mut address: String,
+        address: String,
+        retry_attempts: u16,
     ) -> Result<(), TestError> {
         if process.try_wait().await.is_some() {
             return Ok(());
-        }
-
-        if !address.starts_with("http") {
-            address = format!("http://{address}");
         }
 
         let mut admin = HashMap::<&str, String>::new();
@@ -421,7 +424,7 @@ impl TestServerImpl {
         // WHY: graceful shutdown waits for connections to close.
         drop(client);
 
-        for _ in 0..SHUTDOWN_RETRY_ATTEMPTS {
+        for _ in 0..retry_attempts {
             if process.try_wait().await.is_some() {
                 return Ok(());
             }
@@ -449,7 +452,7 @@ impl Drop for TestServerImpl {
             let dir = self.dir.clone();
 
             let f = runtime().spawn(async move {
-                let _ = Self::shutdown_server(p, address)
+                let _ = Self::shutdown_server(p, address, SHUTDOWN_RETRY_ATTEMPTS)
                     .await
                     .inspect_err(|e| println!("{e:?}"));
             });
@@ -580,6 +583,84 @@ mod tests {
     }
 
     mod test_server_impl {
+        mod start {
+            #[tokio::test]
+            async fn start_without_a_status_response_should_stop_the_process_and_remove_its_directory()
+             {
+                use super::super::super::*;
+
+                // GIVEN
+                let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+                let status_port = listener.local_addr().unwrap().port();
+                let port = TestServerImpl::next_port().unwrap();
+                let config = ConfigImpl {
+                    bind: format!("{HOST}:{port}"),
+                    address: format!("http://{HOST}:{status_port}"),
+                    ..default_config()
+                };
+
+                // WHEN
+                let result = TestServerImpl::start(&config, Duration::from_millis(100)).await;
+
+                // THEN
+                assert!(
+                    result
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("did not become ready")
+                );
+                assert!(
+                    !platform()
+                        .fs()
+                        .exists(server_dir(&status_port.to_string()))
+                        .unwrap()
+                );
+            }
+        }
+
+        mod shutdown_server {
+            #[tokio::test]
+            async fn shutdown_server_when_the_process_keeps_running_should_cancel_it() {
+                use super::super::super::*;
+                use axum::Router;
+                use axum::routing::post;
+
+                // GIVEN
+                let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+                let address = format!("http://{}", listener.local_addr().unwrap());
+                let accepted = std::sync::Arc::new(tokio::sync::Notify::new());
+                let shutdown = accepted.clone();
+                let router = Router::new()
+                    .route("/api/v1/user/login", post(|| async { "\"token\"" }))
+                    .route(
+                        "/api/v1/admin/shutdown",
+                        post(move || async move {
+                            shutdown.notify_one();
+                        }),
+                    );
+                let http = tokio::spawn(async move { axum::serve(listener, router).await });
+                let run = tokio::spawn(std::future::pending());
+                let task = run.abort_handle();
+                let process = ServerProcess {
+                    run: Some(run),
+                    exit: None,
+                };
+
+                // WHEN
+                TestServerImpl::shutdown_server(process, address, 1)
+                    .await
+                    .unwrap();
+
+                // THEN
+                tokio::time::timeout(Duration::from_secs(1), accepted.notified())
+                    .await
+                    .unwrap();
+                assert!(task.is_finished());
+                http.abort();
+            }
+        }
+
         mod drop {
             #[test]
             fn drop_with_failed_shutdown_and_cleanup_should_return() {

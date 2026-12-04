@@ -1014,16 +1014,14 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn map_error_should_respond_with_bad_request_and_the_error_text() -> anyhow::Result<()>
-        {
+        async fn map_error_should_respond_with_bad_request_and_the_error_text() {
             let error = AxumError::new(anyhow::Error::msg("error"));
 
             let response = map_error(error);
 
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let body = response.into_body().collect().await?.to_bytes();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
             assert_eq!(&body[..], b"error");
-            Ok(())
         }
 
         #[tokio::test]
@@ -1336,6 +1334,17 @@ mod tests {
         use super::*;
 
         #[tokio::test]
+        async fn capture_body_should_exclude_trailers_from_the_logged_body() {
+            let body =
+                Body::new(Body::from("abc").with_trailers(async { Some(Ok(HeaderMap::new())) }));
+            let (body, text) = capture_body(&HeaderMap::new(), body, 16, true)
+                .await
+                .unwrap();
+            assert_eq!(text, "abc");
+            assert_eq!(body.collect().await.unwrap().to_bytes(), "abc");
+        }
+
+        #[tokio::test]
         async fn capture_body_with_an_unknown_binary_size_should_leave_the_stream_unread() {
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_TYPE, agdb_api::BINARY_CONTENT_TYPE.parse().unwrap());
@@ -1353,6 +1362,46 @@ mod tests {
                     .len(),
                 1024
             );
+        }
+    }
+
+    mod inspect_request {
+        use super::*;
+
+        #[tokio::test]
+        async fn inspect_request_for_admin_user_add_should_redact_the_log_and_preserve_the_body() {
+            // GIVEN
+            let uri = "/api/v1/admin/user/alice/add";
+            let body = r#"{"password":"admin-secret"}"#;
+            let request = request("POST", uri, Body::from(body));
+            let uri = request.uri().clone();
+
+            // WHEN
+            let (request, details) = inspect_request(&uri, 128, request).await.unwrap();
+
+            // THEN
+            assert!(!details.body.contains("admin-secret"));
+            assert!(details.body.contains("password"));
+            assert_eq!(
+                request.into_body().collect().await.unwrap().to_bytes(),
+                body
+            );
+        }
+
+        #[tokio::test]
+        async fn inspect_request_with_a_broken_body_should_return_bad_request() {
+            // GIVEN
+            let body = Body::from_stream(futures::stream::iter([Err::<Bytes, _>(
+                std::io::Error::other("body interrupted"),
+            )]));
+            let request = request("POST", "/echo", body);
+            let uri = request.uri().clone();
+
+            // WHEN
+            let result = inspect_request(&uri, 128, request).await;
+
+            // THEN
+            assert_eq!(result.err().unwrap().status(), StatusCode::BAD_REQUEST);
         }
     }
 
@@ -1379,6 +1428,10 @@ mod tests {
         #[test]
         fn palette_terminal_should_use_color_codes() {
             let colors = palette(true);
+            assert_eq!(
+                plain(&format!("{}GET{}", colors.green, colors.reset)),
+                "GET"
+            );
 
             assert_eq!(colors.red, RED);
             assert_eq!(colors.reset, RESET);
@@ -1470,6 +1523,21 @@ mod tests {
             assert!(text.starts_with("first\nline0\nline1\n"));
             assert!(text.contains("3 log lines were dropped"));
             assert!(!text.contains("line2"));
+        }
+
+        mod flush {
+            use super::*;
+
+            #[test]
+            fn flush_after_the_receiver_has_gone_should_return() {
+                let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                let queue = LineQueue {
+                    sender,
+                    dropped: Arc::new(AtomicU64::new(0)),
+                };
+                drop(receiver);
+                queue.flush();
+            }
         }
     }
 

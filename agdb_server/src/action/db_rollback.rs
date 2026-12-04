@@ -23,13 +23,10 @@ impl Action for DbRollback {
         let user = db.user_id(&self.owner).await?;
         let mut database = db.user_db(user, &self.owner, &self.db).await?;
 
-        if let Some(backup) = db_pool
+        database.backup = db_pool
             .rollback_db(&self.owner, &self.db, database.db_type)
-            .await?
-        {
-            database.backup = backup;
-            db.save_db(&database).await?;
-        }
+            .await?;
+        db.save_db(&database).await?;
 
         Ok(ClusterActionResult::None)
     }

@@ -51,7 +51,7 @@ async fn snapshot_transfer() -> Result<(), TestError> {
         .await?;
     leader.db_backup(ADMIN, "snapshot_test").await?;
 
-    for i in 0..10 {
+    for i in 0..9 {
         leader
             .db_exec_mut(
                 ADMIN,
@@ -64,6 +64,27 @@ async fn snapshot_transfer() -> Result<(), TestError> {
             )
             .await?;
     }
+    let queries: [agdb::QueryType; 1] = [QueryBuilder::insert()
+        .values(vec![vec![("key", 9).into()]])
+        .ids("root")
+        .query()
+        .into()];
+    let last_write = send(
+        reqwest_client()
+            .post(format!(
+                "{}/db/{ADMIN}/snapshot_test/exec_mut",
+                leader.base_url()
+            ))
+            .bearer_auth(leader.token.as_deref().unwrap())
+            .json(&queries),
+    )
+    .await?;
+    assert_eq!(last_write.status, 200);
+    let expected_index = last_write.headers["commit-index"]
+        .to_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
 
     // Restart the leader to flush queued messages for downed follower (required on Win)
     leader.admin_shutdown().await?;
@@ -79,31 +100,29 @@ async fn snapshot_transfer() -> Result<(), TestError> {
     servers[2].restart()?;
     wait_for_ready(&follower).await?;
 
-    let mut synced = false;
-
-    for _ in 0..3 {
-        if let Ok(result) = follower
-            .db_exec(
-                ADMIN,
-                "snapshot_test",
-                &[QueryBuilder::select()
-                    .values("key")
-                    .ids("root")
-                    .query()
-                    .into()],
-            )
-            .await
-            && let Ok(value) = result.1[0].elements[0].values[0].value.to_u64()
-        {
-            synced = true;
-            assert_eq!(value, 9, "snapshot must transfer the post backup key value");
-            break;
-        } else {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-    }
-
-    assert!(synced, "follower did not sync post backup changes");
+    let statuses = wait_for_converged_executed_index_at_least(&follower, expected_index).await?;
+    assert!(
+        statuses
+            .iter()
+            .all(|node| node.status && !node.resync && node.executed_index >= expected_index),
+        "nodes did not apply index {expected_index}: {statuses:?}"
+    );
+    let result = follower
+        .db_exec(
+            ADMIN,
+            "snapshot_test",
+            &[QueryBuilder::select()
+                .values("key")
+                .ids("root")
+                .query()
+                .into()],
+        )
+        .await?;
+    assert_eq!(
+        result.1[0].elements[0].values[0].value.to_u64()?,
+        9,
+        "snapshot must transfer the post backup key value"
+    );
 
     follower.db_restore(ADMIN, "snapshot_test").await?;
 
@@ -744,15 +763,23 @@ async fn server_db_resync_after_corruption() -> Result<(), TestError> {
 async fn wait_for_converged_executed_index(
     api: &AgdbApi<ReqwestClient>,
 ) -> Result<Vec<agdb_api::ClusterStatus>, TestError> {
+    wait_for_converged_executed_index_at_least(api, 0).await
+}
+
+async fn wait_for_converged_executed_index_at_least(
+    api: &AgdbApi<ReqwestClient>,
+    minimum: u64,
+) -> Result<Vec<agdb_api::ClusterStatus>, TestError> {
     let mut statuses = Vec::new();
 
     for _ in 0..50 {
         statuses = api.cluster_status().await?.1;
         let first = statuses[0].executed_index;
 
-        if statuses
-            .iter()
-            .all(|s| s.status && !s.resync && s.executed_index == first)
+        if first >= minimum
+            && statuses
+                .iter()
+                .all(|s| s.status && !s.resync && s.executed_index == first)
         {
             break;
         }

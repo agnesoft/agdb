@@ -173,7 +173,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
     async fn snapshot_async(&self, path: &Path) -> ServerResult {
         let fs = self.fs();
         let temp = copy_path(path);
-        let mut out = Writer::new(BufWriter::new(create(fs, path)?))?;
+        let mut out = snapshot_writer(fs, path)?;
 
         for name in self.db_pool.names().await {
             let _guard = self.lock(&name).lock_owned().await;
@@ -209,7 +209,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
     async fn install_from(&self, path: &Path, root: &Path) -> ServerResult {
         let fs = self.fs();
-        let mut input = Reader::new(BufReader::new(fs.open_read(path)?))?;
+        let mut input = snapshot_reader(fs, path)?;
         let server = root.join(SERVER_DB_FILE);
         let mut dbs = vec![];
         let mut has_server = false;
@@ -254,7 +254,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
     async fn snapshot_resource_async(&self, resource: &Resource, path: &Path) -> ServerResult<u64> {
         let stamp = stamp(&self.server_db, &self.db_pool, resource).await?;
-        let mut out = Writer::new(BufWriter::new(create(self.fs(), path)?))?;
+        let mut out = snapshot_writer(self.fs(), path)?;
         out.u64(stamp)?;
 
         match resource {
@@ -285,7 +285,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn install_resource_async(&self, resource: &Resource, path: &Path) -> ServerResult {
-        let mut input = Reader::new(BufReader::new(self.fs().open_read(path)?))?;
+        let mut input = snapshot_reader(self.fs(), path)?;
         let stamp = input.u64()?;
 
         match resource {
@@ -460,6 +460,14 @@ fn create<F: Fs>(fs: &F, path: &Path) -> ServerResult<F::WriteHandle> {
     )?)
 }
 
+fn snapshot_writer<F: Fs>(fs: &F, path: &Path) -> ServerResult<Writer<BufWriter<F::WriteHandle>>> {
+    Writer::new(BufWriter::new(create(fs, path)?))
+}
+
+fn snapshot_reader<F: Fs>(fs: &F, path: &Path) -> ServerResult<Reader<BufReader<F::ReadHandle>>> {
+    Reader::new(BufReader::new(fs.open_read(path)?))
+}
+
 fn finish<W: WriteFile>(out: Writer<BufWriter<W>>) -> ServerResult {
     let (file, _) = out.finish()?.into_parts();
     file.sync_all()?;
@@ -476,6 +484,7 @@ mod tests {
     use crate::action::dashboard_home_set::DashboardHomeSet;
     use crate::action::dashboard_public_set::DashboardPublicSet;
     use crate::action::dashboard_remove::DashboardRemove;
+    use crate::action::dashboard_save::DashboardSave;
     use crate::action::db_add::DbAdd;
     use crate::action::db_delete::DbDelete;
     use crate::action::db_exec::DbExec;
@@ -483,6 +492,7 @@ mod tests {
     use crate::action::tests::cluster_action::exec::cases;
     use crate::action::tests::cluster_action::exec::prepared;
     use crate::action::user_add::UserAdd;
+    use crate::server_db::fail_query_after;
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
     use agdb_api::DbKind;
@@ -689,6 +699,37 @@ mod tests {
             use super::*;
 
             #[tokio::test]
+            async fn snapshot_async_with_failed_catalog_io_should_report_the_error_and_allow_retry()
+            {
+                // GIVEN
+                let state = test_state().await;
+                let machine = machine(&state);
+                let path = Path::new("/snapshot");
+
+                for (operation, file) in [
+                    (FsOp::Open, "/snapshot"),
+                    (FsOp::Metadata, "/snapshot.copy"),
+                    (FsOp::Read, "/snapshot.copy"),
+                    (FsOp::Remove, "/snapshot.copy"),
+                    (FsOp::Write, "/snapshot"),
+                    (FsOp::SyncAll, "/snapshot"),
+                ] {
+                    // WHEN
+                    state
+                        .platform
+                        .fs
+                        .set_io_error(operation, file, ErrorKind::PermissionDenied);
+                    let error = machine.snapshot_async(path).await.unwrap_err();
+                    state.platform.fs.clear_faults();
+
+                    // THEN
+                    assert!(!error.is_deterministic(), "{operation:?} {file}: {error:?}");
+                    machine.snapshot_async(path).await.unwrap();
+                    assert!(!state.platform.fs.exists("/snapshot.copy").unwrap());
+                }
+            }
+
+            #[tokio::test]
             async fn snapshot_async_of_a_db_removed_while_it_waits_should_remove_it_on_install() {
                 // GIVEN
                 let (source, target) = (prepared().await, prepared().await);
@@ -747,6 +788,28 @@ mod tests {
 
             mod apply {
                 use super::*;
+
+                #[tokio::test]
+                async fn apply_with_an_unreadable_stamp_should_fault_the_resource_before_applying()
+                {
+                    // GIVEN
+                    let state = test_state().await;
+                    let machine = machine(&state);
+                    let action = user_add("alice");
+
+                    // WHEN
+                    let ((outcome, error), failed) =
+                        fail_query_after(0, machine.apply_async(42, &action)).await;
+
+                    // THEN
+                    assert!(failed);
+                    assert_eq!(
+                        applied(outcome),
+                        Applied::Fault(vec![Resource::User("alice".into())])
+                    );
+                    assert!(error.unwrap().contains("injected catalog query failure"));
+                    assert_eq!(state.server_db.find_user_id("alice").await.unwrap(), None);
+                }
 
                 #[tokio::test]
                 async fn apply_should_be_done_with_the_result() {
@@ -1137,7 +1200,18 @@ mod tests {
                     let data = source.platform.fs.read("/snapshot").unwrap();
                     let mut unknown = data[..8].to_vec();
                     unknown.extend(7_u64.to_le_bytes());
+                    let db = [&data[..8], DB.to_le_bytes().as_slice()].concat();
+                    let invalid_name = [&db[..], 0_u64.to_le_bytes().as_slice()].concat();
+                    let mut missing_contents = Writer::new(Vec::new()).unwrap();
+                    missing_contents.u64(DB).unwrap();
+                    missing_contents
+                        .bytes(&DbName::new("alice", "mydb").serialize())
+                        .unwrap();
                     let broken = [
+                        data[..8].to_vec(),
+                        db,
+                        invalid_name,
+                        missing_contents.finish().unwrap(),
                         data[..data.len() - 9].to_vec(),
                         unknown,
                         [&data[..8], &END.to_le_bytes()].concat(),
@@ -1158,10 +1232,129 @@ mod tests {
                         assert!(!target.platform.fs.exists("/data/.install").unwrap());
                     }
                 }
+
+                #[tokio::test]
+                async fn install_with_failed_cleanup_or_publication_should_report_the_storage_error()
+                 {
+                    // GIVEN
+                    let source = source().await;
+                    let path = Path::new("/snapshot");
+                    machine(&source).snapshot_async(path).await.unwrap();
+
+                    for (operation, file) in [
+                        (FsOp::Remove, "/data/.install"),
+                        (FsOp::Metadata, "/data/eve/db"),
+                        (FsOp::Open, "/data/agdb_server.replacing"),
+                    ] {
+                        let target = other().await;
+                        transfer(&source, &target, "/snapshot");
+                        let machine = machine(&target);
+
+                        // WHEN
+                        target.platform.fs.set_io_error(
+                            operation,
+                            file,
+                            ErrorKind::PermissionDenied,
+                        );
+                        let error = machine.install_async(path).await.expect_err(file);
+                        target.platform.fs.clear_faults();
+
+                        // THEN
+                        assert!(!error.is_deterministic(), "{operation:?} {file}: {error:?}");
+                        machine.install_async(path).await.unwrap();
+                        assert_eq!(summary(&target).await, summary(&source).await);
+                        assert!(!target.platform.fs.exists("/data/.install").unwrap());
+                    }
+                }
             }
 
             mod snapshot_resource {
                 use super::*;
+
+                #[tokio::test]
+                async fn snapshot_resource_with_failed_catalog_queries_should_allow_retry() {
+                    // GIVEN
+                    let state = prepared().await;
+                    let machine = machine(&state);
+                    let path = Path::new("/resource");
+
+                    for resource in [
+                        Resource::User("alice".into()),
+                        Resource::DbMeta(DbName::new("alice", "mydb")),
+                        Resource::Dashboard("alice".into(), "dash".into()),
+                    ] {
+                        for query in [0, 1] {
+                            // WHEN
+                            let (error, failed) = fail_query_after(
+                                query,
+                                machine.snapshot_resource_async(&resource, path),
+                            )
+                            .await;
+
+                            // THEN
+                            assert!(failed, "{resource:?} query {query}");
+                            assert!(
+                                error
+                                    .unwrap_err()
+                                    .description
+                                    .contains("injected catalog query failure")
+                            );
+                        }
+                        assert!(
+                            machine
+                                .snapshot_resource_async(&resource, path)
+                                .await
+                                .is_ok()
+                        );
+                    }
+                }
+
+                #[tokio::test]
+                async fn snapshot_resource_with_a_large_dashboard_and_a_failed_write_should_allow_retry()
+                 {
+                    // GIVEN
+                    let state = prepared().await;
+                    run(
+                        &state,
+                        42,
+                        vec![
+                            DashboardSave {
+                                owner: "alice".into(),
+                                name: "dash".into(),
+                                config: serde_json::json!({"value": "a".repeat(16_384)})
+                                    .to_string(),
+                                create: false,
+                                updated: 1,
+                            }
+                            .into(),
+                        ],
+                    )
+                    .await;
+                    let resource = Resource::Dashboard("alice".into(), "dash".into());
+                    let path = Path::new("/resource");
+                    let machine = machine(&state);
+                    state
+                        .platform
+                        .fs
+                        .set_io_error(FsOp::Write, path, ErrorKind::StorageFull);
+
+                    // WHEN
+                    let error = machine
+                        .snapshot_resource_async(&resource, path)
+                        .await
+                        .unwrap_err();
+                    state.platform.fs.clear_faults();
+
+                    // THEN
+                    assert!(!error.is_deterministic());
+                    assert_eq!(
+                        machine
+                            .snapshot_resource_async(&resource, path)
+                            .await
+                            .unwrap(),
+                        42
+                    );
+                }
 
                 async fn resync(
                     source: &ServerState<TestPlatform>,

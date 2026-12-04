@@ -63,6 +63,7 @@ use crate::db_pool::DbPool;
 use crate::forward::Forward;
 use crate::server_db::ServerDb;
 use crate::server_db::ServerStorage;
+use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_machine::INSTALL_DIR;
@@ -120,6 +121,16 @@ impl<P: ServerPlatform> ClusterImpl<P> {
                 "the request did not finish in time, it may or may not have been executed",
             )),
         }
+    }
+
+    pub(crate) async fn exec_status(
+        &self,
+        action: impl Into<ClusterAction>,
+        status: StatusCode,
+    ) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+        self.exec(action)
+            .await
+            .map(|(index, _)| (status, [("commit-index", index.to_string())]))
     }
 
     pub(crate) fn status(&self) -> Status<Resource> {
@@ -503,6 +514,43 @@ pub(crate) mod tests {
 
     mod cluster_impl {
         use super::*;
+
+        mod serve {
+            use super::*;
+            use crate::cluster::snapshot::Staging;
+
+            #[tokio::test]
+            async fn serve_should_propagate_missing_and_unreadable_snapshots_to_the_transport() {
+                // GIVEN
+                let state = test_state().await;
+                let transport = LocalTransport(Arc::new(
+                    tokio::sync::watch::channel(Some(vec![state.cluster.clone()])).0,
+                ));
+                let (sink, _frames) = tokio::sync::mpsc::channel(1);
+
+                // WHEN
+                let missing = transport.fetch(0, 7, 0, sink.clone()).await.unwrap_err();
+                let path = state.cluster.staging.create(7).unwrap();
+                state.platform.fs.write(&path, b"snapshot").unwrap();
+                state.platform.fs.set_io_error(
+                    FsOp::Read,
+                    &path,
+                    std::io::ErrorKind::PermissionDenied,
+                );
+                let unreadable = transport.fetch(0, 7, 0, sink).await.unwrap_err();
+                state.platform.fs.clear_faults();
+                let (sink, frames) = tokio::sync::mpsc::channel(1);
+                drop(frames);
+                let closed = transport.fetch(0, 7, 0, sink).await;
+
+                // THEN
+                assert!(matches!(missing, StreamError::Unreachable(_)));
+                assert!(
+                    matches!(unreadable, StreamError::Unreachable(message) if message.contains("simulated Read failure"))
+                );
+                assert!(closed.is_ok());
+            }
+        }
 
         mod exec {
             use super::*;
@@ -936,11 +984,11 @@ pub(crate) mod tests {
         async fn new_with_an_unwritable_log_should_report_the_log_error() {
             // GIVEN
             let platform = Arc::new(test_platform());
-            let file = "/data/.agcluster/log.agdb";
-            platform.fs.create_dir_all("/data/.agcluster").unwrap();
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
             {
                 let db = DbImpl::with_data(
-                    ServerStorage::with_platform(platform.clone(), file).unwrap(),
+                    ServerStorage::with_platform(platform.clone(), &file).unwrap(),
                 )
                 .unwrap();
                 assert_eq!(
@@ -952,7 +1000,7 @@ pub(crate) mod tests {
             }
             platform.fs.set_io_error(
                 FsOp::Write,
-                "/data/.agcluster/.log.agdb",
+                format!("/data/.{LOG_FILE}"),
                 std::io::ErrorKind::StorageFull,
             );
 

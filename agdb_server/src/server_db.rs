@@ -12,6 +12,8 @@ use crate::utilities::remove_file_if_exists;
 use crate::utilities::rename_durable;
 use agdb::AgdbSerialize;
 use agdb::DbElement;
+use agdb::DbErrorCategory;
+use agdb::DbErrorType;
 use agdb::DbId;
 use agdb::DbImpl;
 use agdb::DbType;
@@ -47,6 +49,8 @@ mod records;
 
 use query::ReadQuery;
 use query::WriteQuery;
+#[cfg(test)]
+pub(crate) use query::fault::fail_after as fail_query_after;
 
 #[derive(DbType)]
 pub(crate) struct ServerUser {
@@ -190,8 +194,9 @@ pub(crate) async fn new<P: ServerPlatform>(
         db.insert_user(admin).await?
     };
 
-    db.db
-        .exec_mut(QueryBuilder::insert().aliases(ADMIN).ids(admin).query())?;
+    db.db.transaction_mut(|t| {
+        t.query_mut(QueryBuilder::insert().aliases(ADMIN).ids(admin).query())
+    })?;
 
     let expiry = config.token_expiry_seconds;
 
@@ -247,9 +252,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                 }
             }
 
-            if t.query(QueryBuilder::select().ids(LEGACY_CLUSTER_LOG).query())
-                .is_ok()
-            {
+            if catalog_entry_exists(t, QueryBuilder::select().ids(LEGACY_CLUSTER_LOG).query())? {
                 t.query_mut(
                     QueryBuilder::remove()
                         .search()
@@ -265,7 +268,7 @@ impl<P: ServerPlatform> ServerDb<P> {
             }
 
             for alias in [USERS, DBS, DASHBOARDS, PUBLIC_DASHBOARDS] {
-                if t.query(QueryBuilder::select().ids(alias).query()).is_err() {
+                if !catalog_entry_exists(t, QueryBuilder::select().ids(alias).query())? {
                     t.query_mut(QueryBuilder::insert().nodes().aliases(alias).query())?;
                 }
             }
@@ -326,9 +329,7 @@ impl<P: ServerPlatform> ServerDb<P> {
             }
 
             // Remove all old user tokens still on users from previous db version, remove in later versions
-            if t.query(QueryBuilder::select().values(TOKEN).ids(ADMIN).query())
-                .is_ok()
-            {
+            if catalog_entry_exists(t, QueryBuilder::select().values(TOKEN).ids(ADMIN).query())? {
                 t.query_mut(QueryBuilder::remove().index(TOKEN).query())?;
                 t.query_mut(
                     QueryBuilder::remove()
@@ -455,14 +456,18 @@ impl<P: ServerPlatform> ServerDb<P> {
         let replaced = fs
             .copy(&temp, &live)
             .map_err(ServerError::from)
-            .and_then(|_| Ok(self.db.restore(&live.to_string_lossy())?))
+            .and_then(|_| {
+                self.db
+                    .restore(&live.to_string_lossy())
+                    .map_err(ServerError::from)
+            })
             .and_then(|()| rename_durable(fs, &temp, file));
         let restored = self.db.restore(&file.to_string_lossy());
         for path in [&temp, &live, &wal_file(&temp), &wal_file(&live)] {
             remove_file_if_exists(fs, path)?;
         }
         replaced?;
-        Ok(restored?)
+        restored.map_err(ServerError::from)
     }
 
     /// Records the removal of the resource at `stamp`.
@@ -1661,6 +1666,19 @@ impl<P: ServerPlatform> ServerDb<P> {
     }
 }
 
+fn catalog_entry_exists(t: &impl ReadQuery, query: impl agdb::Query) -> ServerResult<bool> {
+    match t.query(query) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(error.category, DbErrorCategory::Db | DbErrorCategory::Query)
+                && error.ty == DbErrorType::NotFound =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Removes the home edges to a private dashboard of the users without a role on it.
 fn remove_guest_homes<S: agdb::StorageData>(
     t: &mut TransactionMut<S>,
@@ -2045,11 +2063,8 @@ mod tests {
 
     const FILE: &str = "/agdb_server.agdb";
 
-    fn raw_db(platform: &Arc<TestPlatform>) -> ServerResult<DbImpl<ServerStorage<TestPlatform>>> {
-        Ok(DbImpl::with_data(ServerStorage::with_platform(
-            platform.clone(),
-            FILE,
-        )?)?)
+    fn raw_db(platform: &Arc<TestPlatform>) -> DbImpl<ServerStorage<TestPlatform>> {
+        DbImpl::with_data(ServerStorage::with_platform(platform.clone(), FILE).unwrap()).unwrap()
     }
 
     fn test_dashboard(owner: &str, name: &str) -> ServerDashboard {
@@ -2071,16 +2086,12 @@ mod tests {
         }
     }
 
-    async fn test_user(db: &ServerDb<TestPlatform>, username: &str) -> ServerResult<DbId> {
-        db.insert_user(user(username)).await
+    async fn test_user(db: &ServerDb<TestPlatform>, username: &str) -> DbId {
+        db.insert_user(user(username)).await.unwrap()
     }
 
-    async fn dashboard_id(
-        db: &ServerDb<TestPlatform>,
-        owner: &str,
-        name: &str,
-    ) -> ServerResult<DbId> {
-        Ok(db.dashboard(owner, name).await?.0)
+    async fn dashboard_id(db: &ServerDb<TestPlatform>, owner: &str, name: &str) -> DbId {
+        db.dashboard(owner, name).await.unwrap().0
     }
 
     fn names(dashboards: Vec<DashboardSummary>) -> Vec<String> {
@@ -2153,9 +2164,9 @@ mod tests {
         {
             // GIVEN
             let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-            test_user(&db, "owner").await.unwrap();
-            let member = test_user(&db, "member").await.unwrap();
-            let guest = test_user(&db, "guest").await.unwrap();
+            test_user(&db, "owner").await;
+            let member = test_user(&db, "member").await;
+            let guest = test_user(&db, "guest").await;
             let stamped = db.at(42);
 
             // WHEN
@@ -2163,7 +2174,7 @@ mod tests {
                 stamped.save_dashboard(test_dashboard("owner", "ops"), true)
             })
             .await;
-            let dashboard = dashboard_id(&db, "owner", "ops").await.unwrap();
+            let dashboard = dashboard_id(&db, "owner", "ops").await;
             fail_each_query(&db, || {
                 stamped.insert_dashboard_user(dashboard, member, DbUserRole::Read)
             })
@@ -2314,7 +2325,7 @@ mod tests {
         async fn server_db_counts_should_report_missing_catalog_aliases() {
             // GIVEN
             let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-            let owner = test_user(&db, "owner").await.unwrap();
+            let owner = test_user(&db, "owner").await;
             db.insert_db(
                 owner,
                 Database {
@@ -2345,11 +2356,11 @@ mod tests {
         async fn server_db_listing_a_dashboard_with_missing_metadata_should_fail() {
             // GIVEN
             let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-            let owner = test_user(&db, "owner").await.unwrap();
+            let owner = test_user(&db, "owner").await;
             db.save_dashboard(test_dashboard("owner", "ops"), true)
                 .await
                 .unwrap();
-            let dashboard = dashboard_id(&db, "owner", "ops").await.unwrap();
+            let dashboard = dashboard_id(&db, "owner", "ops").await;
             db.db
                 .exec_mut(
                     QueryBuilder::remove()
@@ -2381,11 +2392,11 @@ mod tests {
         async fn server_db_with_a_missing_public_dashboards_alias_should_report_a_catalog_error() {
             // GIVEN
             let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-            let owner = test_user(&db, "owner").await.unwrap();
+            let owner = test_user(&db, "owner").await;
             db.save_dashboard(test_dashboard("owner", "ops"), true)
                 .await
                 .unwrap();
-            let dashboard = dashboard_id(&db, "owner", "ops").await.unwrap();
+            let dashboard = dashboard_id(&db, "owner", "ops").await;
             db.db
                 .exec_mut(QueryBuilder::remove().aliases(PUBLIC_DASHBOARDS).query())
                 .unwrap();
@@ -2414,6 +2425,63 @@ mod tests {
             assert_eq!(db.dashboard_stamp("owner", "ops").await.unwrap(), 0);
         }
 
+        #[tokio::test]
+        async fn server_db_with_malformed_records_should_report_the_conversion_errors() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let db = &state.server_db;
+            let owner = test_user(db, "owner").await;
+            let token = db
+                .save_token(owner, "token", "agent".into(), "session".into())
+                .await
+                .unwrap();
+            db.save_dashboard(test_dashboard("owner", "ops"), true)
+                .await
+                .unwrap();
+            let dashboard = dashboard_id(db, "owner", "ops").await;
+            let database = db
+                .insert_db(
+                    owner,
+                    Database {
+                        owner: "owner".into(),
+                        db: "data".into(),
+                        ..Database::default()
+                    },
+                )
+                .await
+                .unwrap();
+            for (id, property) in [
+                (owner, "password"),
+                (token, CREATED),
+                (dashboard, "updated"),
+                (database, "backup"),
+            ] {
+                db.db
+                    .exec_mut(
+                        QueryBuilder::insert()
+                            .values([[(property, "invalid").into()]])
+                            .ids(id)
+                            .query(),
+                    )
+                    .unwrap();
+            }
+
+            // WHEN
+            let errors = [
+                db.user_by_id(owner).await.err().unwrap(),
+                db.user_sessions(owner).await.unwrap_err(),
+                db.user_statuses().await.unwrap_err(),
+                db.user_dashboards(owner).await.unwrap_err(),
+                db.user_dbs(owner).await.err().unwrap(),
+                db.owned_dbs("owner").await.unwrap_err(),
+            ];
+
+            // THEN
+            for error in errors {
+                assert!(!error.is_deterministic(), "{error:?}");
+            }
+        }
+
         mod insert_db {
             use super::*;
 
@@ -2421,7 +2489,7 @@ mod tests {
             async fn insert_db_with_a_missing_owner_should_roll_back_and_allow_retry() {
                 // GIVEN
                 let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let owner = test_user(&db, "owner").await.unwrap();
+                let owner = test_user(&db, "owner").await;
                 let unknown = DbId(i64::MAX);
                 let database = || Database {
                     owner: "owner".into(),
@@ -2468,8 +2536,8 @@ mod tests {
             async fn rename_db_with_a_missing_new_owner_should_roll_back_and_allow_retry() {
                 // GIVEN
                 let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let owner = test_user(&db, "owner").await.unwrap();
-                let new_owner = test_user(&db, "recipient").await.unwrap();
+                let owner = test_user(&db, "owner").await;
+                let new_owner = test_user(&db, "recipient").await;
                 let old = DbName::new("owner", "data");
                 let new = DbName::new("recipient", "other");
                 let id = db
@@ -2534,16 +2602,109 @@ mod tests {
             use super::*;
 
             #[tokio::test]
+            async fn new_with_a_failed_migration_query_should_keep_the_previous_catalog_and_allow_retry()
+             {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let contents = QueryBuilder::select().search().elements().query();
+                let indexes = QueryBuilder::select().indexes().query();
+                let (old_catalog, old_indexes) = {
+                    let db = raw_db(&platform);
+                    for index in [LEGACY_COMMITTED, LEGACY_EXECUTED, TOKEN] {
+                        db.exec_mut(QueryBuilder::insert().index(index).query())
+                            .unwrap();
+                    }
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .nodes()
+                            .aliases([LEGACY_CLUSTER_LOG, USERS, DBS, DASHBOARDS, ADMIN])
+                            .query(),
+                    )
+                    .unwrap();
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .values([[(USERNAME, "owner").into(), (TOKEN, "legacy").into()]])
+                            .ids(ADMIN)
+                            .query(),
+                    )
+                    .unwrap();
+                    db.exec_mut(QueryBuilder::insert().edges().from(USERS).to(ADMIN).query())
+                        .unwrap();
+                    let dashboard = db
+                        .exec_mut(
+                            QueryBuilder::insert()
+                                .element(test_dashboard("owner", "ops"))
+                                .query(),
+                        )
+                        .unwrap()
+                        .elements[0]
+                        .id;
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .edges()
+                            .from(DASHBOARDS)
+                            .to(dashboard)
+                            .query(),
+                    )
+                    .unwrap();
+                    (db.exec(&contents).unwrap(), db.exec(&indexes).unwrap())
+                };
+
+                let mut ordinal = 0;
+                let db = loop {
+                    // WHEN
+                    let (result, failed) =
+                        crate::server_db::query::fault::fail_after(ordinal, async {
+                            ServerDb::new(platform.clone(), FILE, 3600)
+                        })
+                        .await;
+                    if !failed {
+                        break result.unwrap();
+                    }
+
+                    // THEN
+                    let error = result
+                        .err()
+                        .expect("catalog migration should report the query failure");
+                    assert!(
+                        error
+                            .description
+                            .contains(crate::server_db::query::fault::MESSAGE),
+                        "query {ordinal}: {error:?}"
+                    );
+                    let db = raw_db(&platform);
+                    assert_eq!(db.exec(&contents).unwrap(), old_catalog, "query {ordinal}");
+                    assert_eq!(db.exec(&indexes).unwrap(), old_indexes, "query {ordinal}");
+                    ordinal += 1;
+                };
+
+                assert!(ordinal > 0);
+                let owner = db.user_id("owner").await.unwrap();
+                let dashboard = db.user_dashboard(owner, "owner", "ops").await.unwrap();
+                assert_eq!(dashboard.role, DbUserRole::Admin);
+                assert!(
+                    db.db
+                        .exec(QueryBuilder::select().ids(LEGACY_CLUSTER_LOG).query())
+                        .is_err()
+                );
+                assert!(
+                    db.db
+                        .exec(QueryBuilder::select().values(TOKEN).ids(ADMIN).query())
+                        .is_err()
+                );
+            }
+
+            #[tokio::test]
             async fn new_with_missing_dashboard_metadata_should_roll_back_catalog_setup() {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 let dashboard = {
                     let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                    test_user(&db, "owner").await.unwrap();
+                    test_user(&db, "owner").await;
                     db.save_dashboard(test_dashboard("owner", "ops"), true)
                         .await
                         .unwrap();
-                    let dashboard = dashboard_id(&db, "owner", "ops").await.unwrap();
+                    let dashboard = dashboard_id(&db, "owner", "ops").await;
                     db.db
                         .exec_mut(QueryBuilder::remove().aliases(PUBLIC_DASHBOARDS).query())
                         .unwrap();
@@ -2566,7 +2727,7 @@ mod tests {
                     StatusCode::from(crate::error_code::ErrorCode::StorageError)
                 );
                 {
-                    let db = raw_db(&platform).unwrap();
+                    let db = raw_db(&platform);
                     assert!(
                         db.exec(QueryBuilder::select().ids(PUBLIC_DASHBOARDS).query())
                             .is_err()
@@ -2588,7 +2749,7 @@ mod tests {
                 let db = ServerDb::new(platform, FILE, 3600).unwrap();
 
                 // THEN
-                assert_eq!(dashboard_id(&db, "owner", "ops").await.unwrap(), dashboard);
+                assert_eq!(dashboard_id(&db, "owner", "ops").await, dashboard);
                 assert!(!db.dashboard_public(dashboard).await.unwrap());
                 let indexes = db
                     .db
@@ -2621,7 +2782,7 @@ mod tests {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 {
-                    let db = raw_db(&platform).unwrap();
+                    let db = raw_db(&platform);
                     db.transaction_mut(|t| -> ServerResult {
                         t.exec_mut(QueryBuilder::insert().index(LEGACY_COMMITTED).query())?;
                         t.exec_mut(QueryBuilder::insert().index(LEGACY_EXECUTED).query())?;
@@ -2653,7 +2814,7 @@ mod tests {
                 ServerDb::new(platform.clone(), FILE, 3600).unwrap();
 
                 // THEN
-                let db = raw_db(&platform).unwrap();
+                let db = raw_db(&platform);
                 let indexes: Vec<String> = db
                     .exec(QueryBuilder::select().indexes().query())
                     .unwrap()
@@ -2688,7 +2849,7 @@ mod tests {
                 let platform = Arc::new(test_platform());
 
                 {
-                    let db = raw_db(&platform).unwrap();
+                    let db = raw_db(&platform);
                     db.transaction_mut(|t| {
                         t.exec_mut(QueryBuilder::insert().nodes().aliases(USERS).query())?;
                         t.exec_mut(QueryBuilder::insert().index(TOKEN).query())?;
@@ -2723,7 +2884,7 @@ mod tests {
 
                 ServerDb::new(platform.clone(), FILE, 3600).unwrap();
 
-                let db = raw_db(&platform).unwrap();
+                let db = raw_db(&platform);
                 let indexes = db.exec(QueryBuilder::select().indexes().query()).unwrap();
                 assert_eq!(indexes.elements[0].values[0], (USERNAME, 3_u64).into());
                 assert_eq!(indexes.elements[0].values[1], (SESSION, 0_u64).into());
@@ -2747,7 +2908,7 @@ mod tests {
 
                 {
                     let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                    test_user(&db, "user").await.unwrap();
+                    test_user(&db, "user").await;
                     // WHEN a dashboard saved before owners got their role edge.
                     db.db
                         .transaction_mut(|t| -> ServerResult<()> {
@@ -2780,7 +2941,7 @@ mod tests {
                 drop(db);
                 // AND starting again adds no second role.
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let id = dashboard_id(&db, "user", "old").await.unwrap();
+                let id = dashboard_id(&db, "user", "old").await;
                 assert_eq!(db.dashboard_users(id).await.unwrap().len(), 1);
             }
 
@@ -2790,7 +2951,7 @@ mod tests {
                 let existing_created = 123_u64;
 
                 {
-                    let db = raw_db(&platform).unwrap();
+                    let db = raw_db(&platform);
                     db.transaction_mut(|t| {
                         t.exec_mut(QueryBuilder::insert().nodes().aliases(DBS).query())?;
                         let dbs = t.exec_mut(
@@ -2848,7 +3009,7 @@ mod tests {
             async fn save_dashboard_conflicts_should_be_checked_when_applied() {
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let user = test_user(&db, "user").await.unwrap();
+                let user = test_user(&db, "user").await;
                 db.save_dashboard(test_dashboard("user", "a"), true)
                     .await
                     .unwrap();
@@ -2890,15 +3051,15 @@ mod tests {
             async fn insert_dashboard_user_should_share_roles() {
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let owner = test_user(&db, "owner").await.unwrap();
-                let user = test_user(&db, "user").await.unwrap();
+                let owner = test_user(&db, "owner").await;
+                let user = test_user(&db, "user").await;
                 db.save_dashboard(test_dashboard("owner", "ops"), true)
                     .await
                     .unwrap();
                 db.save_dashboard(test_dashboard("user", "own"), true)
                     .await
                     .unwrap();
-                let ops = dashboard_id(&db, "owner", "ops").await.unwrap();
+                let ops = dashboard_id(&db, "owner", "ops").await;
 
                 assert!(matches!(
                     db.user_dashboard(user, "owner", "ops").await,
@@ -2957,15 +3118,15 @@ mod tests {
              {
                 // GIVEN
                 let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let user = test_user(&db, "owner").await.unwrap();
+                let user = test_user(&db, "owner").await;
                 db.save_dashboard(test_dashboard("owner", "current"), true)
                     .await
                     .unwrap();
                 db.save_dashboard(test_dashboard("owner", "next"), true)
                     .await
                     .unwrap();
-                let current = dashboard_id(&db, "owner", "current").await.unwrap();
-                let next = dashboard_id(&db, "owner", "next").await.unwrap();
+                let current = dashboard_id(&db, "owner", "current").await;
+                let next = dashboard_id(&db, "owner", "next").await;
                 db.at(10)
                     .set_home_dashboard(user, Some(current))
                     .await
@@ -3003,15 +3164,15 @@ mod tests {
             async fn set_home_dashboard_should_follow_rename_and_remove() {
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let user = test_user(&db, "user").await.unwrap();
+                let user = test_user(&db, "user").await;
                 db.save_dashboard(test_dashboard("user", "a"), true)
                     .await
                     .unwrap();
                 db.save_dashboard(test_dashboard("user", "b"), true)
                     .await
                     .unwrap();
-                let a = dashboard_id(&db, "user", "a").await.unwrap();
-                let b = dashboard_id(&db, "user", "b").await.unwrap();
+                let a = dashboard_id(&db, "user", "a").await;
+                let b = dashboard_id(&db, "user", "b").await;
                 let home = |name: &str| {
                     Some(DashboardName {
                         owner: "user".to_string(),
@@ -3048,8 +3209,8 @@ mod tests {
             async fn user_dbs_should_skip_dashboards() {
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let owner = test_user(&db, "owner").await.unwrap();
-                let user = test_user(&db, "user").await.unwrap();
+                let owner = test_user(&db, "owner").await;
+                let user = test_user(&db, "user").await;
                 db.insert_db(
                     user,
                     Database {
@@ -3066,7 +3227,7 @@ mod tests {
                 db.save_dashboard(test_dashboard("owner", "ops"), true)
                     .await
                     .unwrap();
-                let ops = dashboard_id(&db, "owner", "ops").await.unwrap();
+                let ops = dashboard_id(&db, "owner", "ops").await;
                 db.insert_dashboard_user(ops, user, DbUserRole::Read)
                     .await
                     .unwrap();
@@ -3088,16 +3249,16 @@ mod tests {
             async fn set_dashboard_public_should_make_dashboard_visible_to_everyone() {
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                test_user(&db, "owner").await.unwrap();
-                let member = test_user(&db, "member").await.unwrap();
-                let viewer = test_user(&db, "viewer").await.unwrap();
+                test_user(&db, "owner").await;
+                let member = test_user(&db, "member").await;
+                let viewer = test_user(&db, "viewer").await;
                 db.save_dashboard(test_dashboard("owner", "ops"), true)
                     .await
                     .unwrap();
                 db.save_dashboard(test_dashboard("owner", "other"), true)
                     .await
                     .unwrap();
-                let ops = dashboard_id(&db, "owner", "ops").await.unwrap();
+                let ops = dashboard_id(&db, "owner", "ops").await;
                 db.insert_dashboard_user(ops, member, DbUserRole::Write)
                     .await
                     .unwrap();
@@ -3242,7 +3403,7 @@ mod tests {
             async fn user_id_from_token_with_no_expiry_should_report_a_storage_error() {
                 // GIVEN
                 let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let user = test_user(&db, "owner").await.unwrap();
+                let user = test_user(&db, "owner").await;
                 let id = db
                     .save_token(user, "token", "agent".into(), "session".into())
                     .await
@@ -3269,7 +3430,7 @@ mod tests {
             async fn user_id_from_token_without_a_user_should_fail() {
                 // GIVEN
                 let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let alice = test_user(&db, "alice").await.unwrap();
+                let alice = test_user(&db, "alice").await;
                 let token = db
                     .save_token(alice, "orphan", String::new(), String::new())
                     .await
@@ -3301,7 +3462,10 @@ mod tests {
                 // GIVEN a token of a one hour expiry
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let alice = test_user(&db, "alice").await.unwrap();
+                let alice = test_user(&db, "alice").await;
+                db.db
+                    .exec_mut(QueryBuilder::insert().aliases(ADMIN).ids(alice).query())
+                    .unwrap();
                 db.save_token(alice, "token", "agent".to_string(), String::new())
                     .await
                     .unwrap();
@@ -3309,12 +3473,57 @@ mod tests {
                 // WHEN the clock passes the expiry
                 platform.clock.advance(Duration::from_secs(3600));
                 let at_expiry = db.user_id_from_token("token").await;
+                let admin_at_expiry = db.admin_id("token").await.unwrap();
                 platform.clock.advance(Duration::from_secs(1));
                 let after = db.user_id_from_token("token").await;
+                let admin_after = db.admin_id("token").await.unwrap();
 
                 // THEN the token is valid up to it and expired after
                 assert_eq!(at_expiry.unwrap(), alice);
+                assert_eq!(admin_at_expiry, Some(alice));
                 assert_eq!(after.unwrap_err().status, StatusCode::UNAUTHORIZED);
+                assert_eq!(admin_after, None);
+            }
+        }
+
+        mod set_stamp {
+            use super::*;
+
+            #[tokio::test]
+            async fn set_stamp_with_failed_queries_should_keep_the_record_or_tombstone_stamp() {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
+                let present = Resource::User("alice".into());
+                let removed = Resource::User("bob".into());
+                db.at(1).insert_user(user("alice")).await.unwrap();
+                db.set_tombstone(&removed, 2).await.unwrap();
+
+                // WHEN
+                fail_each_query(&db, || db.set_stamp(&present, 3)).await;
+                fail_each_query(&db, || db.set_stamp(&removed, 4)).await;
+
+                // THEN
+                assert_eq!(db.user_stamp("alice").await.unwrap(), 3);
+                assert_eq!(db.user_stamp("bob").await.unwrap(), 4);
+                assert_eq!(db.find_user_id("bob").await.unwrap(), None);
+            }
+        }
+
+        mod tombstone {
+            use super::*;
+
+            #[tokio::test]
+            async fn tombstone_with_an_unreadable_catalog_should_report_the_storage_error() {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
+                let resource = Resource::User("alice".into());
+                db.set_tombstone(&resource, 42).await.unwrap();
+
+                // WHEN
+                let stamp = fail_each_query(&db, || db.tombstone(resource.clone())).await;
+
+                // THEN
+                assert_eq!(stamp, 42);
             }
         }
 
@@ -3419,7 +3628,7 @@ mod tests {
             async fn remove_token_without_an_index_should_keep_the_token_and_barrier_stamp() {
                 // GIVEN
                 let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let user = test_user(&db, "owner").await.unwrap();
+                let user = test_user(&db, "owner").await;
                 let token = db
                     .save_token(user, "token", "agent".into(), "session".into())
                     .await
@@ -3462,8 +3671,8 @@ mod tests {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let alice = test_user(&db, "alice").await.unwrap();
-                let bob = test_user(&db, "bob").await.unwrap();
+                let alice = test_user(&db, "alice").await;
+                let bob = test_user(&db, "bob").await;
                 db.save_token(alice, "token", "agent".to_string(), "session".to_string())
                     .await
                     .unwrap();
@@ -3551,7 +3760,7 @@ mod tests {
                     .insert_db_user(database, bob, DbUserRole::Read)
                     .await
                     .unwrap();
-                let dashboard = dashboard_id(&db, "alice", "dash").await.unwrap();
+                let dashboard = dashboard_id(&db, "alice", "dash").await;
                 db.at(7)
                     .insert_dashboard_user(dashboard, bob, DbUserRole::Read)
                     .await
@@ -3714,8 +3923,8 @@ mod tests {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
-                let zed = test_user(&db, "zed").await.unwrap();
-                let amy = test_user(&db, "amy").await.unwrap();
+                let zed = test_user(&db, "zed").await;
+                let amy = test_user(&db, "amy").await;
                 db.db
                     .exec_mut(QueryBuilder::insert().aliases(ADMIN).ids(amy).query())
                     .unwrap();
@@ -3783,6 +3992,89 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn new_with_failed_admin_queries_should_allow_startup_to_be_retried() {
+            // GIVEN
+            let file = format!("/data/{SERVER_DB_FILE}");
+            let mut query = 0;
+            loop {
+                let platform = Arc::new(test_platform());
+                platform.fs.create_dir_all("/data").unwrap();
+                drop(ServerDb::new(platform.clone(), &file, 3600).unwrap());
+                let (shutdown, _) = broadcast::channel(1);
+
+                // WHEN
+                let (result, failed) = fail_query_after(query, started(&platform, &shutdown)).await;
+
+                // THEN
+                match result {
+                    Ok(_) => {
+                        assert!(failed, "the initial cleanup should also run a query");
+                        assert!(query >= 4, "expected query failures during admin setup");
+                        break;
+                    }
+                    Err(error) => {
+                        assert!(failed);
+                        assert!(
+                            error.description.contains(query::fault::MESSAGE),
+                            "{error:?}"
+                        );
+                    }
+                }
+                let db = started(&platform, &shutdown).await.unwrap();
+                let id = db.user_id("admin").await.unwrap();
+                assert_eq!(
+                    db.db
+                        .exec(QueryBuilder::select().ids(ADMIN).query())
+                        .unwrap()
+                        .ids(),
+                    [id],
+                );
+                assert_eq!(db.user_count().await.unwrap(), 1);
+                shutdown.send(()).unwrap();
+                query += 1;
+            }
+        }
+
+        #[tokio::test]
+        async fn new_with_a_failed_initial_cleanup_should_start_and_leave_the_token_for_retry() {
+            // GIVEN
+            let mut query = 0;
+            loop {
+                let platform = Arc::new(test_platform());
+                platform.fs.create_dir_all("/data").unwrap();
+                let file = format!("/data/{SERVER_DB_FILE}");
+                {
+                    let db = ServerDb::new(platform.clone(), &file, 3600).unwrap();
+                    let admin = test_user(&db, "admin").await;
+                    db.save_token(admin, "expired", "agent".into(), "session".into())
+                        .await
+                        .unwrap();
+                }
+                platform.clock.advance(Duration::from_secs(3601));
+                let (shutdown, _) = tokio::sync::broadcast::channel(1);
+
+                // WHEN
+                let (result, failed) = fail_query_after(query, started(&platform, &shutdown)).await;
+
+                // THEN
+                assert!(failed, "initial cleanup should be able to fail");
+                match result {
+                    Ok(db) => {
+                        assert!(db.find_token_id("expired").await.unwrap().is_some());
+                        db.remove_expired_tokens().await.unwrap();
+                        assert_eq!(db.find_token_id("expired").await.unwrap(), None);
+                        break;
+                    }
+                    Err(error) => assert!(
+                        error.description.contains(query::fault::MESSAGE),
+                        "query {query}: {error:?}"
+                    ),
+                }
+                query += 1;
+            }
+        }
+
+        #[tokio::test]
         async fn new_with_a_blocked_data_directory_should_report_a_storage_error() {
             // GIVEN
             let platform = Arc::new(test_platform());
@@ -3825,7 +4117,7 @@ mod tests {
             let platform = Arc::new(test_platform());
             let (shutdown, _) = broadcast::channel(1);
             let db = started(&platform, &shutdown).await.unwrap();
-            let alice = test_user(&db, "alice").await.unwrap();
+            let alice = test_user(&db, "alice").await;
             db.save_token(alice, "token", "agent".to_string(), String::new())
                 .await
                 .unwrap();
@@ -3850,7 +4142,7 @@ mod tests {
             let platform = Arc::new(test_platform());
             let (shutdown, _) = broadcast::channel(1);
             let db = started(&platform, &shutdown).await.unwrap();
-            let alice = test_user(&db, "alice").await.unwrap();
+            let alice = test_user(&db, "alice").await;
             db.save_token(alice, "token", "agent".to_string(), String::new())
                 .await
                 .unwrap();

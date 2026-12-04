@@ -421,10 +421,86 @@ pub(crate) fn router<P: ServerPlatform>(
 mod tests {
     mod router {
         use super::super::*;
+        use crate::server_db::fail_query_after;
         use axum::body::Body;
         use axum::http::Request;
         use axum::http::StatusCode;
         use tower::ServiceExt as _;
+
+        #[tokio::test]
+        async fn router_for_a_database_reader_should_require_admin_for_backup_restore_and_rollback()
+        {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let reader = state.server_db.user_id("bob").await.unwrap();
+            state
+                .server_db
+                .save_token(
+                    reader,
+                    "reader-token",
+                    "agent".into(),
+                    "reader-session".into(),
+                )
+                .await
+                .unwrap();
+            let app = router(
+                state.cluster.clone(),
+                state.config.clone(),
+                state.db_pool.clone(),
+                state.server_db.clone(),
+                state.shutdown_sender.clone(),
+                state.platform.clone(),
+            )
+            .unwrap();
+
+            for operation in ["backup", "restore", "rollback"] {
+                // WHEN
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::post(format!("/api/v1/db/alice/mydb/{operation}"))
+                            .header("authorization", "Bearer reader-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{operation}");
+            }
+        }
+
+        async fn rejects_failed_writes(
+            app: &Router,
+            method: &str,
+            uri: &str,
+            token: &str,
+            body: &str,
+        ) {
+            let mut query = 0;
+            loop {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_owned()))
+                    .unwrap();
+                let (response, failed) =
+                    fail_query_after(query, app.clone().oneshot(request)).await;
+                let status = response.unwrap().status();
+                if !failed {
+                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {uri}");
+                    return;
+                }
+                assert!(
+                    matches!(status.as_u16(), 401 | 471 | 503),
+                    "{method} {uri} query {query}: {status}"
+                );
+                query += 1;
+            }
+        }
 
         #[tokio::test]
         async fn router_when_replication_stops_should_reject_writes_and_keep_local_reads_available()
@@ -458,12 +534,16 @@ mod tests {
                 ("POST", "backup", ""),
                 ("POST", "clear?resource=all", ""),
                 ("POST", "convert?db_type=file", ""),
+                ("POST", "copy?new_db=copied&new_owner=alice", ""),
                 ("DELETE", "delete", ""),
                 ("POST", "exec_mut", queries.as_str()),
                 ("POST", "optimize", ""),
                 ("DELETE", "remove", ""),
+                ("POST", "rename?new_db=renamed&new_owner=alice", ""),
                 ("POST", "restore", ""),
                 ("POST", "rollback", ""),
+                ("PUT", "user/carol/add?db_role=write", ""),
+                ("DELETE", "user/bob/remove", ""),
             ] {
                 let name = if suffix.starts_with("add?") {
                     "new-db"
@@ -473,27 +553,34 @@ mod tests {
                 for (prefix, token) in [("", "t"), ("/admin", "admin-token")] {
                     // WHEN
                     let uri = format!("/api/v1{prefix}/db/alice/{name}/{suffix}");
-                    let response = app
-                        .clone()
-                        .oneshot(
-                            Request::builder()
-                                .method(method)
-                                .uri(&uri)
-                                .header("authorization", format!("Bearer {token}"))
-                                .header("content-type", "application/json")
-                                .body(Body::from(body.to_owned()))
-                                .unwrap(),
-                        )
-                        .await
-                        .unwrap();
-
-                    // THEN
-                    assert_eq!(
-                        response.status(),
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "{method} {uri}"
-                    );
+                    rejects_failed_writes(&app, method, &uri, token, body).await;
                 }
+            }
+
+            for (method, dashboard, suffix, body) in [
+                ("POST", "other", "/add", r#"{"config":"{}"}"#),
+                ("PUT", "dash", "/save", r#"{"config":"{}"}"#),
+                ("POST", "dash", "/rename?new_name=renamed", ""),
+                ("DELETE", "dash", "/remove", ""),
+                ("PUT", "dash", "/public?public=true", ""),
+                ("PUT", "dash", "/user/carol/add?db_role=write", ""),
+                ("DELETE", "dash", "/user/bob/remove", ""),
+            ] {
+                for (prefix, token) in [("", "t"), ("/admin", "admin-token")] {
+                    let uri = format!("/api/v1{prefix}/dashboard/alice/{dashboard}{suffix}");
+                    rejects_failed_writes(&app, method, &uri, token, body).await;
+                }
+            }
+
+            for (method, uri, body) in [
+                (
+                    "PUT",
+                    "/api/v1/user/home_dashboard?owner=alice&name=dash",
+                    "",
+                ),
+                ("DELETE", "/api/v1/user/home_dashboard", ""),
+            ] {
+                rejects_failed_writes(&app, method, uri, "t", body).await;
             }
 
             // WHEN

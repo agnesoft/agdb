@@ -694,7 +694,7 @@ impl<P: ServerPlatform> DbPool<P> {
         owner: &str,
         db: &str,
         db_type: DbKind,
-    ) -> ServerResult<Option<u64>> {
+    ) -> ServerResult<u64> {
         self.finish_db_swap(owner, db)?;
         let backup_path = db_backup_file(owner, db, &self.config);
 
@@ -749,7 +749,7 @@ impl<P: ServerPlatform> DbPool<P> {
         }
 
         self.stamp(owner, db).await?;
-        Ok(Some(unix_secs(self.platform.clock())?))
+        unix_secs(self.platform.clock())
     }
 
     fn restore_audit_from_backup(&self, owner: &str, db: &str) -> ServerResult {
@@ -3039,11 +3039,14 @@ mod tests {
                 pool.add_db("alice", "db", DbKind::Memory).await.unwrap();
                 fs(&pool).set_io_error(FsOp::CreateDir, "/data/carol", Kind::PermissionDenied);
 
-                pool.rename_db("alice", "db", "carol", "moved")
+                let error = pool
+                    .rename_db("alice", "db", "carol", "moved")
                     .await
                     .unwrap_err();
 
+                assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
                 assert!(pool.db("alice", "db").await.is_ok());
+                assert!(pool.db("carol", "moved").await.is_err());
             }
 
             #[tokio::test]
@@ -3609,7 +3612,7 @@ mod tests {
 
                 let rolled_back = pool.rollback_db("alice", "db", DbKind::File).await.unwrap();
 
-                assert!(rolled_back.is_some());
+                assert_eq!(rolled_back, unix_secs(pool.platform.clock()).unwrap());
                 assert_eq!(count(&pool, "alice", "db").await, 1);
                 assert_eq!(pool.audit("alice", "db").await.unwrap().0.len(), 1);
                 pool.rollback_db("alice", "db", DbKind::File).await.unwrap();

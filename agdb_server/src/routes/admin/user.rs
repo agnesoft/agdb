@@ -55,18 +55,16 @@ pub(crate) async fn add<P: ServerPlatform>(
 
     let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(UserAdd {
-            user: username,
-            password: pswd.password.to_vec(),
-            salt: pswd.user_salt.to_vec(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            UserAdd {
+                user: username,
+                password: pswd.password.to_vec(),
+                salt: pswd.user_salt.to_vec(),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(put,
@@ -94,18 +92,16 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     let _user = server_db.user_id(&username).await?;
     let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(ChangePasswordAction {
-            user: username.to_string(),
-            new_password: pswd.password.to_vec(),
-            new_salt: pswd.user_salt.to_vec(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            ChangePasswordAction {
+                user: username.to_string(),
+                new_password: pswd.password.to_vec(),
+                new_salt: pswd.user_salt.to_vec(),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -149,10 +145,7 @@ pub(crate) async fn logout<P: ServerPlatform>(
     let user_id = server_db.user_id(&username).await?;
 
     match request.session.as_deref() {
-        None => {
-            server_db.remove_tokens(user_id).await?;
-        }
-        Some(LOGOUT_ALL_SESSIONS) | Some(LOGOUT_OTHER_SESSIONS) => {
+        None | Some(LOGOUT_ALL_SESSIONS) | Some(LOGOUT_OTHER_SESSIONS) => {
             server_db.remove_tokens(user_id).await?;
         }
         Some(session) => {
@@ -206,14 +199,12 @@ pub(crate) async fn delete<P: ServerPlatform>(
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     server_db.user_id(&username).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(UserDelete {
-            user: username.to_string(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            UserDelete {
+                user: username.to_string(),
+            },
+            StatusCode::NO_CONTENT,
+        )
+        .await
 }

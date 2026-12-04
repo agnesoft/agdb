@@ -2464,9 +2464,9 @@ impl<T: Data, R: Key> Raft<T, R> {
         let abandons = self.abandons();
         let index = self.append(Payload::Noop, abandons.clone(), out);
 
-        if let RoleState::Leader { abandoning } = &mut self.role {
-            *abandoning = Some((index, abandons));
-        }
+        self.role = RoleState::Leader {
+            abandoning: Some((index, abandons)),
+        };
 
         self.pump_all(now, out);
     }
@@ -4819,6 +4819,35 @@ mod tests {
             }
 
             #[test]
+            fn fetched_resource_with_a_failed_store_should_discard_it_and_restart_from_zero() {
+                // GIVEN
+                let (mut h, fetch) = faulted();
+                let (id, _) = h.fetched(fetch, chunk(0, 1));
+                let meta = resource();
+
+                // WHEN
+                let failed = h.step(Input::ChunkStored {
+                    id,
+                    target: Target::Resource(meta.clone()),
+                    ok: false,
+                });
+                let (_, offered) = h.message(
+                    0,
+                    h.raft.status().term,
+                    Body::Resource { meta: meta.clone() },
+                );
+
+                // THEN
+                assert_eq!(reply_bodies(&failed), vec![ReplyBody::Failed]);
+                assert!(failed.contains(&Effect::RemoveStaged { id: meta.id }));
+                assert!(
+                    offered
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::Fetch { offset: 0, .. }))
+                );
+            }
+
+            #[test]
             fn fetched_resource_no_longer_faulted_should_refuse_and_remove_it() {
                 // GIVEN
                 let (mut h, fetch) = faulted();
@@ -4858,6 +4887,35 @@ mod tests {
                 // THEN
                 assert_eq!(fetches(&resumed)[0].0, 2);
                 assert!(fetches(&offered).is_empty());
+            }
+        }
+
+        mod receives {
+            use super::*;
+
+            #[test]
+            fn receives_should_recognize_an_active_resource_snapshot() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let meta = ResourceMeta {
+                    id: 8,
+                    resource: 2,
+                    stamp: 5,
+                    admitted: 6,
+                    size: 12,
+                };
+                h.raft
+                    .installs
+                    .resources
+                    .insert(2, PartialReceive::new(meta, 0, 1, h.now));
+
+                // WHEN
+                let active = h.raft.receives(8);
+                let unknown = h.raft.receives(9);
+
+                // THEN
+                assert!(active);
+                assert!(!unknown);
             }
         }
 

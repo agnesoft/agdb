@@ -73,7 +73,13 @@ async fn run(config: ConfigImpl, command: &str, args: &[String]) -> Result<ExitC
         .env("AGDB_SERVER_DATA_DIR", &server.data_dir)
         .env("AGDB_CLUSTER_ADDRESSES", addresses.join(","))
         .env("AGDB_CLUSTER_DATA_DIRS", data_dirs.join(","));
-    let status = match platform().process().run_async(command.interactive()).await {
+    command_exit(platform().process().run_async(command.interactive()).await)
+}
+
+fn command_exit(
+    result: agplatform::Result<agplatform::CommandOutput>,
+) -> Result<ExitCode, TestError> {
+    let status = match result {
         Ok(output) => output.status,
         Err(error) => match error.command_output() {
             Some(output) => output.status,
@@ -104,6 +110,28 @@ fn shell(command: &str, args: &[String]) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod command_exit {
+        use super::*;
+
+        #[test]
+        fn command_exit_should_preserve_exit_codes_and_report_launch_failures() {
+            let completed = |status| {
+                Ok(agplatform::CommandOutput {
+                    status,
+                    ..Default::default()
+                })
+            };
+            assert_eq!(command_exit(completed(Some(0))).unwrap(), ExitCode::SUCCESS);
+            assert_eq!(command_exit(completed(None)).unwrap(), ExitCode::FAILURE);
+            assert_eq!(
+                command_exit(completed(Some(256))).unwrap(),
+                ExitCode::FAILURE
+            );
+            let error = command_exit(Err(agplatform::Error::other("launch failed"))).unwrap_err();
+            assert!(error.to_string().contains("launch failed"));
+        }
+    }
 
     mod arguments {
         use super::*;

@@ -384,11 +384,10 @@ mod tests {
                     data,
                     vec![(1, Payload::Noop), (2, Payload::Data(Arc::new(7)))]
                 );
-                let (Payload::Data(first), Payload::Data(second)) = (&first[1].2, &second[0].2)
-                else {
-                    panic!("data expected");
-                };
-                assert!(Arc::ptr_eq(first, second));
+                assert!(matches!(
+                    (&first[1].2, &second[0].2),
+                    (Payload::Data(first), Payload::Data(second)) if Arc::ptr_eq(first, second)
+                ));
             }
 
             #[test]

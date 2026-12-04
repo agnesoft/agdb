@@ -86,7 +86,7 @@ impl<P: ServerPlatform> UserDb<P> {
 
     pub(crate) fn exec_mut(
         &self,
-        mut queries: Queries,
+        queries: Queries,
         username: &str,
         timestamp: u64,
         stamp: u64,
@@ -97,10 +97,7 @@ impl<P: ServerPlatform> UserDb<P> {
             }
             let mut audit = vec![];
             let mut results = vec![];
-            let mut qs = vec![];
-            std::mem::swap(&mut queries.0, &mut qs);
-
-            for q in qs {
+            for q in queries.0 {
                 let result = t_exec_mut(t, q, &results, &mut audit, username, timestamp)?;
                 results.push(result);
             }

@@ -96,16 +96,13 @@ async fn wait_for_statuses_until(
     ))
 }
 
-fn tls_paths(
-    tls: bool,
-    manifest_dir: impl FnOnce() -> Option<String>,
-) -> Result<[String; 3], TestError> {
+fn tls_paths(tls: bool, manifest_dir: Option<String>) -> Result<[String; 3], TestError> {
     if !tls {
         return Ok(Default::default());
     }
 
     let manifest_dir =
-        manifest_dir().ok_or_else(|| TestError::new("CARGO_MANIFEST_DIR is not set"))?;
+        manifest_dir.ok_or_else(|| TestError::new("CARGO_MANIFEST_DIR is not set"))?;
     Ok([
         format!("{manifest_dir}/tests/test_cert.pem"),
         format!("{manifest_dir}/tests/test_cert.key.pem"),
@@ -134,7 +131,7 @@ pub async fn start_cluster(
     let mut cluster = Vec::with_capacity(nodes);
     let mut servers = Vec::with_capacity(nodes);
     let protocol = if tls { "https" } else { "http" };
-    let [tls_cert, tls_key, tls_root] = tls_paths(tls, || env_var("CARGO_MANIFEST_DIR"))?;
+    let [tls_cert, tls_key, tls_root] = tls_paths(tls, env_var("CARGO_MANIFEST_DIR"))?;
 
     for _ in 0..nodes {
         let port = TestServerImpl::next_port()?;
@@ -214,13 +211,13 @@ mod tests {
         fn tls_paths_should_only_require_the_manifest_directory_for_tls() {
             use super::super::*;
 
-            assert_eq!(tls_paths(false, || None).unwrap(), ["", "", ""]);
+            assert_eq!(tls_paths(false, None).unwrap(), ["", "", ""]);
             assert_eq!(
-                tls_paths(true, || None).unwrap_err().to_string(),
+                tls_paths(true, None).unwrap_err().to_string(),
                 "CARGO_MANIFEST_DIR is not set"
             );
             assert_eq!(
-                tls_paths(true, || Some("repo".into())).unwrap(),
+                tls_paths(true, Some("repo".into())).unwrap(),
                 [
                     "repo/tests/test_cert.pem",
                     "repo/tests/test_cert.key.pem",
@@ -318,6 +315,20 @@ mod tests {
                     .contains("leader")
             );
             task.abort();
+        }
+    }
+
+    mod wait_for_leader_until {
+        #[tokio::test]
+        async fn wait_for_leader_until_with_an_unresponsive_endpoint_should_time_out() {
+            use super::super::*;
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let api = api_for_test(&format!("http://{}", listener.local_addr().unwrap()));
+            let error = wait_for_leader_until(&api, Instant::now() + Duration::from_millis(100))
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "Timed out waiting for a cluster leader");
         }
     }
 }

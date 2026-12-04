@@ -510,6 +510,35 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn snapshot_with_a_failed_read_should_surface_a_stream_error() {
+            // GIVEN
+            let state = staged().await;
+            let response = get(
+                &state,
+                &state.config.cluster_token,
+                "/api/v1/cluster/snapshot/9?offset=0",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            state.platform.fs().set_io_error(
+                agplatform::test_platform::test_fs::FsOp::Read,
+                state.cluster.staging.open(9).unwrap(),
+                std::io::ErrorKind::PermissionDenied,
+            );
+
+            // WHEN
+            let error = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert!(
+                error.to_string().contains("simulated Read failure"),
+                "{error}"
+            );
+        }
+
+        #[tokio::test]
         async fn snapshot_should_stream_to_an_http_1_0_request_until_close() {
             // GIVEN
             let state = staged().await;

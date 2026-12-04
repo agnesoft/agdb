@@ -372,17 +372,6 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
     wait_for_ready(&follower_api).await?;
     wait_for_leader(&follower_api).await?;
 
-    follower_api.user_login(ADMIN, ADMIN).await?;
-    let result = follower_api
-        .db_exec(
-            ADMIN,
-            "catchup_test",
-            &[QueryBuilder::select().node_count().query().into()],
-        )
-        .await?;
-
-    assert_eq!(result.1[0].result, 8);
-
     let statuses = wait_for_converged_executed_index(&follower_api).await?;
     assert!(
         statuses.iter().all(|s| s.status && !s.resync),
@@ -394,6 +383,17 @@ async fn lagging_node_catches_up_after_restart() -> Result<(), TestError> {
             .all(|s| s.executed_index == statuses[0].executed_index && s.executed_index > 0),
         "{statuses:?}"
     );
+
+    follower_api.user_login(ADMIN, ADMIN).await?;
+    let result = follower_api
+        .db_exec(
+            ADMIN,
+            "catchup_test",
+            &[QueryBuilder::select().node_count().query().into()],
+        )
+        .await?;
+
+    assert_eq!(result.1[0].result, 8);
 
     follower_api.admin_shutdown().await?;
     servers[2].wait().await?;

@@ -5,6 +5,7 @@ use crate::manifest::manifest_file;
 use crate::manifest::moved;
 use crate::project_type::Details;
 use crate::project_type::pnpm::PackageDetails;
+use crate::project_type::pnpm::PythonPackage;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,6 +23,17 @@ struct PackageJson {
     #[serde(default)]
     scripts: BTreeMap<String, String>,
     agci: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct PyProject {
+    project: Option<PyProjectTable>,
+}
+
+#[derive(Deserialize)]
+struct PyProjectTable {
+    name: Option<String>,
+    version: Option<String>,
 }
 
 /// The tasks of the root package.json `check` script (`turbo run <task>...`), the default checks of
@@ -51,7 +63,13 @@ pub(super) fn root_checks(content: &str) -> Result<Option<Vec<String>>, CIError>
 
 const CHECK_SCRIPT: &str = "check";
 
-pub(super) fn from_package_json(dir: &str, content: &str) -> Result<Manifest, CIError> {
+/// `pyproject` is the content of the `pyproject.toml` next to the package.json, its package is
+/// published to PyPI instead of npm.
+pub(super) fn from_package_json(
+    dir: &str,
+    content: &str,
+    pyproject: Option<&str>,
+) -> Result<Manifest, CIError> {
     let package: PackageJson = serde_json::from_str(content)
         .map_err(|e| format!("'{}': {e}", manifest_file(dir, "package.json")))?;
     let file = manifest_file(dir, "package.json");
@@ -61,9 +79,18 @@ pub(super) fn from_package_json(dir: &str, content: &str) -> Result<Manifest, CI
     }
 
     let name = package.name.ok_or(format!("'{file}' has no name"))?;
+    let python = pyproject
+        .map(|content| python_package(dir, content))
+        .transpose()?;
+    let (version_file, version) = match &python {
+        Some(python) => (&python.file, &python.version),
+        None => (&file, &package.version),
+    };
 
-    if !package.private && package.version.is_none() {
-        return Err(format!("'{file}' is published (not private) but has no version").into());
+    if !package.private && version.is_none() {
+        return Err(
+            format!("'{version_file}' is published (not private) but has no version").into(),
+        );
     }
 
     let mut deps = Vec::new();
@@ -91,7 +118,25 @@ pub(super) fn from_package_json(dir: &str, content: &str) -> Result<Manifest, CI
             file,
             scripts: package.scripts.into_keys().collect(),
             version: package.version,
+            python,
         }),
+    })
+}
+
+fn python_package(dir: &str, content: &str) -> Result<PythonPackage, CIError> {
+    let file = manifest_file(dir, "pyproject.toml");
+    let pyproject: PyProject = toml::from_str(content).map_err(|e| format!("'{file}': {e}"))?;
+    let project = pyproject
+        .project
+        .ok_or(format!("'{file}' has no [project]"))?;
+    let name = project
+        .name
+        .ok_or(format!("'{file}' has no [project] name"))?;
+
+    Ok(PythonPackage {
+        file,
+        name,
+        version: project.version,
     })
 }
 
@@ -135,7 +180,7 @@ mod tests {
             "devDependencies": { "tsconfig": "workspace:^", "eslint": "catalog:" }
         }"#;
 
-        let manifest = from_package_json("examples/client", content).unwrap();
+        let manifest = from_package_json("examples/client", content, None).unwrap();
 
         assert_eq!(manifest.name, "client");
         assert_eq!(
@@ -157,15 +202,58 @@ mod tests {
     #[test]
     fn manifest_published_without_version_fails() {
         assert_eq!(
-            from_package_json("a", r#"{ "name": "a" }"#)
+            from_package_json("a", r#"{ "name": "a" }"#, None)
                 .unwrap_err()
                 .description,
             "'a/package.json' is published (not private) but has no version"
         );
         assert!(
-            !from_package_json("a", r#"{ "name": "a", "private": true }"#)
+            !from_package_json("a", r#"{ "name": "a", "private": true }"#, None)
                 .unwrap()
                 .publish
+        );
+    }
+
+    #[test]
+    fn manifest_with_pyproject_is_a_python_package() {
+        let pyproject = "[project]\nname = \"agdb_api\"\nversion = \"1.2.3\"\n";
+        let manifest =
+            from_package_json("py", r#"{ "name": "agdb_api_python" }"#, Some(pyproject)).unwrap();
+        let python = details(&manifest).python.as_ref().unwrap();
+
+        assert!(manifest.publish);
+        assert_eq!(manifest.name, "agdb_api_python");
+        assert_eq!(python.file, "py/pyproject.toml");
+        assert_eq!(python.name, "agdb_api");
+        assert_eq!(python.version.as_deref(), Some("1.2.3"));
+    }
+
+    #[test]
+    fn manifest_with_invalid_pyproject_fails() {
+        let error = |pyproject: &str| {
+            from_package_json("py", r#"{ "name": "py" }"#, Some(pyproject))
+                .unwrap_err()
+                .description
+        };
+
+        assert_eq!(
+            error("[project]\nname = \"py\"\n"),
+            "'py/pyproject.toml' is published (not private) but has no version"
+        );
+        assert_eq!(error("[tool.x]\n"), "'py/pyproject.toml' has no [project]");
+        assert_eq!(
+            error("[project]\nversion = \"1.0.0\"\n"),
+            "'py/pyproject.toml' has no [project] name"
+        );
+        assert!(error("[project").starts_with("'py/pyproject.toml': "));
+        assert!(
+            !from_package_json(
+                "py",
+                r#"{ "name": "py", "private": true }"#,
+                Some("[project]\nname = \"py\"\n")
+            )
+            .unwrap()
+            .publish
         );
     }
 
@@ -202,7 +290,7 @@ mod tests {
 
     #[test]
     fn manifest_requires_name() {
-        let error = from_package_json("php", r#"{ "private": true }"#).unwrap_err();
+        let error = from_package_json("php", r#"{ "private": true }"#, None).unwrap_err();
 
         assert_eq!(error.description, "'php/package.json' has no name");
     }
@@ -212,7 +300,8 @@ mod tests {
         assert_eq!(
             from_package_json(
                 "a",
-                r#"{ "name": "a", "private": true, "agci": { "checks": [] } }"#
+                r#"{ "name": "a", "private": true, "agci": { "checks": [] } }"#,
+                None
             )
             .unwrap_err()
             .description,

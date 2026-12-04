@@ -20,10 +20,12 @@ describe("LanguageIcons", () => {
     const rust = wrapper.find('a[href="/api-docs/rust"]');
     const ts = wrapper.find('a[href="/api-docs/typescript"]');
     const php = wrapper.find('a[href="/api-docs/php"]');
+    const python = wrapper.find('a[href="/api-docs/python"]');
 
     expect(rust.exists()).toBe(true);
     expect(ts.exists()).toBe(true);
     expect(php.exists()).toBe(true);
+    expect(python.exists()).toBe(true);
 
     const imgs = wrapper.findAll("img");
     expect(imgs.length).toBeGreaterThan(3);

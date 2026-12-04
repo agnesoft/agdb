@@ -354,6 +354,7 @@ impl ProjectType for Cargo {
     fn publish(&self, package: &Package, version: &str) -> Option<Publish> {
         Some(Publish {
             registry: Registry::CratesIo,
+            name: package.name.clone(),
             version: version.to_string(),
             steps: vec![step("cargo", &["publish", "-p", &package.name], "")],
         })

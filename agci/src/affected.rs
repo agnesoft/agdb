@@ -565,7 +565,8 @@ mod tests {
         let mut projects = sample();
         let (bench, client) = (0, 1);
         projects[bench].settings.os = vec![Os::Linux, Os::Windows];
-        projects[client].settings.add_toolchains = vec![Toolchain::Rust, Toolchain::Php];
+        projects[client].settings.add_toolchains =
+            vec![Toolchain::Rust, Toolchain::Php, Toolchain::Python];
 
         let mut jobs = jobs(
             &projects,
@@ -583,7 +584,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_string(&jobs).unwrap(),
-            r#"[{"name":"bench","projects":["bench"],"os":"linux","runs-on":"ubuntu-latest","rust":true,"node":false,"php":false,"coverage":true,"artifact":"bench-linux","paths":"bench/*.log","evidence":""},{"name":"bench","projects":["bench"],"os":"windows","runs-on":"windows-latest","rust":true,"node":false,"php":false,"coverage":true,"artifact":"bench-windows","paths":"bench/*.log","evidence":""},{"name":"client","projects":["client"],"os":"linux","runs-on":"ubuntu-latest","rust":true,"node":true,"php":true,"coverage":false,"artifact":"client-linux","paths":"client/coverage/\nclient/**/playwright-report/\nclient/*.log","evidence":""}]"#
+            r#"[{"name":"bench","projects":["bench"],"os":"linux","runs-on":"ubuntu-latest","rust":true,"node":false,"php":false,"python":false,"coverage":true,"artifact":"bench-linux","paths":"bench/*.log","evidence":""},{"name":"bench","projects":["bench"],"os":"windows","runs-on":"windows-latest","rust":true,"node":false,"php":false,"python":false,"coverage":true,"artifact":"bench-windows","paths":"bench/*.log","evidence":""},{"name":"client","projects":["client"],"os":"linux","runs-on":"ubuntu-latest","rust":true,"node":true,"php":true,"python":true,"coverage":false,"artifact":"client-linux","paths":"client/coverage/\nclient/**/playwright-report/\nclient/*.log","evidence":""}]"#
         );
     }
 

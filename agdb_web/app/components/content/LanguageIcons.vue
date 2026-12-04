@@ -12,7 +12,9 @@
     <NuxtLink to="/api-docs/php">
       <img width="90" height="50" :src="'/images/php.svg'" alt="php" />
     </NuxtLink>
-    <img width="50" height="50" src="/images/python.png" alt="python" />
+    <NuxtLink to="/api-docs/python">
+      <img width="50" height="50" src="/images/python.png" alt="python" />
+    </NuxtLink>
     <img width="50" height="50" src="/images/java.png" alt="java" />
     <img width="50" height="50" src="/images/c.png" alt="c" />
     <img width="50" height="50" src="/images/cpp.png" alt="cpp" />

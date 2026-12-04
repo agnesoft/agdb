@@ -3,28 +3,66 @@
 
 @source "../../../content/**/*";
 
+/*
+ * The look of agdb studio: Red Hat Display, an orange accent and plain
+ * near-white / near-black surfaces (see agdb_studio/app/src/assets/base.css).
+ */
 @theme static {
   --container-8xl: 90rem;
-  --font-sans: "Public Sans", sans-serif;
+  --font-sans: "Red Hat Display", sans-serif;
 
-  --color-green-50: #effdf5;
-  --color-green-100: #d9fbe8;
-  --color-green-200: #b3f5d1;
-  --color-green-300: #75edae;
-  --color-green-400: #00dc82;
-  --color-green-500: #00c16a;
-  --color-green-600: #00a155;
-  --color-green-700: #007f45;
-  --color-green-800: #016538;
-  --color-green-900: #0a5331;
-  --color-green-950: #052e16;
+  /* Studio orange: 300 orange-light, 400 orange-2, 500 orange, 700 orange-text. */
+  --color-agdb-50: #fff8ec;
+  --color-agdb-100: #ffefd3;
+  --color-agdb-200: #ffdba5;
+  --color-agdb-300: #ffc835;
+  --color-agdb-400: #ffa02c;
+  --color-agdb-500: #d88621;
+  --color-agdb-600: #b86e10;
+  --color-agdb-700: #9a5800;
+  --color-agdb-800: #7a4505;
+  --color-agdb-900: #5e3608;
+  --color-agdb-950: #351d02;
 }
 
 :root {
-  --base-font:
-    ui-sans-serif, system-ui, sans-serif, Apple Color Emoji, Segoe UI Emoji,
-    Segoe UI Symbol, Noto Color Emoji;
   --ui-container: var(--container-8xl);
 
-  font-family: var(--base-font);
+  /* Dark enough for text and for white text on it (5.5:1 on white). */
+  --ui-primary: var(--ui-color-primary-700);
+
+  --ui-bg: #ffffff;
+  --ui-bg-muted: #f8f8f8;
+  --ui-bg-elevated: #f2f2f2;
+
+  /* The studio has two text levels: toned and muted share the second, a
+     lighter muted would fall below 4.5:1 on white. */
+  --ui-text-highlighted: #2c3e50;
+  --ui-text: #2c3e50;
+  --ui-text-toned: rgba(60, 60, 60, 0.8);
+  --ui-text-muted: rgba(60, 60, 60, 0.8);
+
+  --ui-border: rgba(60, 60, 60, 0.12);
+  --ui-border-muted: rgba(60, 60, 60, 0.12);
+  --ui-border-accented: rgba(60, 60, 60, 0.29);
+}
+
+.dark {
+  --ui-primary: var(--ui-color-primary-400);
+
+  --ui-bg: #181818;
+  --ui-bg-muted: #222222;
+  --ui-bg-elevated: #282828;
+  --ui-bg-accented: #333333;
+
+  /* A step brighter than the studio's text (0.64) and muted text (0.55):
+     the docs are long-form reading. */
+  --ui-text-highlighted: #ffffff;
+  --ui-text: rgba(235, 235, 235, 0.8);
+  --ui-text-toned: rgba(235, 235, 235, 0.72);
+  --ui-text-muted: rgba(235, 235, 235, 0.64);
+
+  --ui-border: rgba(84, 84, 84, 0.48);
+  --ui-border-muted: rgba(84, 84, 84, 0.48);
+  --ui-border-accented: rgba(84, 84, 84, 0.65);
 }

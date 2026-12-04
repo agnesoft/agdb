@@ -17,6 +17,7 @@
     "format:check": "echo 'No formatting needed for Nuxt project'"
   },
   "dependencies": {
+    "@fontsource/red-hat-display": "catalog:",
     "@iconify-json/lucide": "^1",
     "@iconify-json/simple-icons": "^1",
     "@iconify-json/vscode-icons": "^1",

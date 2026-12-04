@@ -89,6 +89,7 @@ coverage = false
 dependencies = ["agdb_server"]
 
 [projects.agdb_server]
+os = ["linux", "windows"]
 add_toolchains = ["node"]
 checks = ["format", "lint", "testcheck", "examples", "coverage"]
 

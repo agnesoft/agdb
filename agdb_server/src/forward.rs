@@ -268,9 +268,9 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     let status = cluster.status();
     let leader = status.leader.map(|leader| leader as usize);
     let path = request.uri().path();
-let served_locally = path.ends_with("/cluster")
-    || path.ends_with("/cluster/status")
-    || path.contains("/api/v1/cluster/snapshot/");
+    let served_locally = path.ends_with("/cluster")
+        || path.ends_with("/cluster/status")
+        || path.contains("/api/v1/cluster/snapshot/");
 
     if !served_locally
         && repairing(&status)

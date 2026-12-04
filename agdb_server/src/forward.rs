@@ -38,6 +38,17 @@ const FORWARD_ATTEMPTS: u32 = 3;
 const FORWARD_BACKOFF: Duration = Duration::from_millis(200);
 const FORWARD_CHUNKS: usize = 16;
 
+const HOP_BY_HOP_HEADERS: [&str; 8] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 const REDIRECT_PATHS: [&str; 19] = [
     "/add",
     "/backup",
@@ -212,6 +223,10 @@ impl<P: ServerPlatform> Forward<P> {
                 }
             }
         };
+
+        for name in HOP_BY_HOP_HEADERS {
+            response_headers.remove(name);
+        }
 
         let mut response = Response::builder().status(status);
 
@@ -650,6 +665,106 @@ mod tests {
             assert_eq!(again.status(), StatusCode::BAD_GATEWAY);
         }
 
+        fn streaming(
+            state: &ServerState<TestPlatform>,
+            gate: Arc<tokio::sync::Notify>,
+        ) -> axum::Router {
+            axum::Router::new()
+                .route(
+                    "/api/v1/test",
+                    axum::routing::post(move || {
+                        let gate = gate.clone();
+                        async move {
+                            Body::from_stream(futures::stream::unfold(0, move |part| {
+                                let gate = gate.clone();
+                                async move {
+                                    match part {
+                                        0 => Some((Ok::<_, std::io::Error>("head"), 1)),
+                                        1 => {
+                                            gate.notified().await;
+                                            Some((Ok("tail"), 2))
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            }))
+                        }
+                    }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(state.clone())
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_request_under_an_id_should_stream_its_reply() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let router = streaming(&state, gate.clone());
+
+            // WHEN
+            let first = {
+                let router = router.clone();
+                tokio::spawn(async move { answered(&router, "id", "Bearer a").await })
+            };
+            until(async || first.is_finished()).await;
+            let mut body = first.await.unwrap().into_body().into_data_stream();
+            let head = futures::StreamExt::next(&mut body).await.unwrap().unwrap();
+            gate.notify_one();
+            let tail = futures::StreamExt::next(&mut body).await.unwrap().unwrap();
+
+            // THEN
+            assert_eq!((&head[..], &tail[..]), (&b"head"[..], &b"tail"[..]));
+            assert_eq!(
+                text(answered(&router, "id", "Bearer a").await).await,
+                "headtail"
+            );
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_request_under_an_id_should_keep_the_length_of_its_reply() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let (router, _) = executing(&state, || async { b"done".to_vec() });
+
+            // WHEN
+            let first = answered(&router, "id", "Bearer a").await;
+
+            // THEN
+            assert_eq!(first.headers()["content-length"], "4");
+            assert_eq!(text(first).await, "done");
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_request_dropped_during_its_reply_should_answer_it_sent_again()
+         {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let router = streaming(&state, gate.clone());
+            let first = {
+                let router = router.clone();
+                tokio::spawn(async move { answered(&router, "id", "Bearer a").await })
+            };
+            until(async || first.is_finished()).await;
+            let mut body = first.await.unwrap().into_body().into_data_stream();
+            futures::StreamExt::next(&mut body).await.unwrap().unwrap();
+            drop(body);
+
+            // WHEN
+            let again = {
+                let router = router.clone();
+                tokio::spawn(async move { answered(&router, "id", "Bearer a").await })
+            };
+            gate.notify_one();
+
+            // THEN
+            assert_eq!(text(again.await.unwrap()).await, "headtail");
+        }
+
         #[tokio::test]
         async fn forward_to_leader_of_the_admin_optimize_should_serve_it_locally() {
             // GIVEN
@@ -838,6 +953,29 @@ mod tests {
                 assert_eq!(call.headers["authorization"], "Bearer token");
                 assert!(!call.headers.contains_key("x-other"));
                 assert_eq!(call.body, b"body");
+            }
+
+            #[tokio::test]
+            async fn forward_should_drop_the_hop_by_hop_headers_of_the_response() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let mut ok = output(200, "");
+                ok.headers
+                    .insert("transfer-encoding", "chunked".parse().unwrap());
+                ok.headers
+                    .insert("connection", "keep-alive".parse().unwrap());
+                ok.headers
+                    .insert("content-type", "application/json".parse().unwrap());
+                platform.request.set_chunks("", ok, [b"\"token\"".to_vec()]);
+
+                // WHEN
+                let response = forwarded(&platform, Body::empty(), 1024).await;
+
+                // THEN
+                assert!(!response.headers().contains_key("transfer-encoding"));
+                assert!(!response.headers().contains_key("connection"));
+                assert_eq!(response.headers()["content-type"], "application/json");
+                assert_eq!(text(response).await, "\"token\"");
             }
 
             #[tokio::test]

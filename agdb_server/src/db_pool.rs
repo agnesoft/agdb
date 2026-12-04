@@ -234,6 +234,7 @@ impl<P: ServerPlatform> DbPool<P> {
         self.fs()
             .create_dir_all(db_backup_dir(owner, &self.config))?;
 
+        self.stamp(owner, db).await?;
         user_db.0.backup(backup_path.to_string_lossy().as_ref())?;
 
         audit::sync(
@@ -241,7 +242,6 @@ impl<P: ServerPlatform> DbPool<P> {
             &db_audit_dir(owner, db, &self.config),
             &db_backup_audit_dir(owner, db, &self.config),
         )?;
-        self.stamp(owner, db).await?;
 
         unix_secs(self.platform.clock())
     }
@@ -1253,6 +1253,44 @@ mod tests {
                         .exists(data_dir().join("admin").join("db"))
                         .unwrap()
                 );
+            }
+
+            #[tokio::test]
+            async fn reload_memory_db_should_keep_the_stamp_of_its_backup() {
+                // GIVEN
+                let server_db = server_db().await;
+                let owner = server_db.find_user_id("admin").await.unwrap().unwrap();
+                server_db
+                    .insert_db(
+                        owner,
+                        Database {
+                            db_id: None,
+                            db: "db".to_string(),
+                            owner: "admin".to_string(),
+                            db_type: DbKind::Memory,
+                            backup: 0,
+                            created: 0,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let pool = test_pool();
+                pool.at(1)
+                    .add_db("admin", "db", DbKind::Memory)
+                    .await
+                    .unwrap();
+                pool.at(2)
+                    .exec_mut("admin", "db", "admin", insert_node())
+                    .await
+                    .unwrap();
+                pool.at(3).backup_db("admin", "db").await.unwrap();
+
+                // WHEN
+                pool.reload(&server_db).await.unwrap();
+
+                // THEN
+                let stamp = pool.db_stamp(&DbName::new("admin", "db")).await.unwrap();
+                assert_eq!(stamp, Some(3));
             }
 
             #[tokio::test]

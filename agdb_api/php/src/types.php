@@ -107,6 +107,32 @@ function json_variant(mixed $json): array
     );
 }
 
+/** The server database and the cluster log of the node, optimized by the admin optimize endpoint. */
+class AdminOptimize implements \JsonSerializable
+{
+    public function __construct(
+        public StorageOptimized $server_db,
+        public StorageOptimized $cluster_log
+    ) {}
+
+    public function jsonSerialize(): mixed
+    {
+        return [
+            "server_db" => $this->server_db,
+            "cluster_log" => $this->cluster_log,
+        ];
+    }
+
+    public static function fromJson(mixed $json): self
+    {
+        $a = json_array($json);
+        return new self(
+            server_db: StorageOptimized::fromJson($a["server_db"] ?? null),
+            cluster_log: StorageOptimized::fromJson($a["cluster_log"] ?? null)
+        );
+    }
+}
+
 /** Server-wide status information returned by the admin status endpoint. */
 class AdminStatus implements \JsonSerializable
 {
@@ -2869,6 +2895,29 @@ class ServerDatabase implements \JsonSerializable
             size: json_int($a["size"] ?? null),
             backup: json_int($a["backup"] ?? null),
             created: json_int($a["created"] ?? null)
+        );
+    }
+}
+
+/** Sizes in bytes of a database file before and after its storage was optimized. */
+class StorageOptimized implements \JsonSerializable
+{
+    public function __construct(public int $before, public int $after) {}
+
+    public function jsonSerialize(): mixed
+    {
+        return [
+            "before" => $this->before,
+            "after" => $this->after,
+        ];
+    }
+
+    public static function fromJson(mixed $json): self
+    {
+        $a = json_array($json);
+        return new self(
+            before: json_int($a["before"] ?? null),
+            after: json_int($a["after"] ?? null)
         );
     }
 }

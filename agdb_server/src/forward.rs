@@ -1,8 +1,12 @@
 //! Forwarding to the leader. The leader serves the writes, a follower passes them on and answers
 //! with the reply of the leader once it applied the write itself, so a client reads its writes on
 //! any node. A node repairing its state, i.e. installing a snapshot or with faulted resources,
-//! passes on the reads too. A request is sent again only if it could not connect, and fails with
-//! 503 if it never reached the leader and 502 if it may have.
+//! passes on the reads too. A request is sent again if it could not connect, and a write, which
+//! the leader executes once per its id, also if it failed before the reply but did not time out.
+//! It fails with 503 if it never reached the leader and 502 if it may have. The admin optimize of
+//! the storage of the node itself is served by every node.
+
+mod dedup;
 
 use crate::cluster::base_url;
 use crate::cluster::repairing;
@@ -30,8 +34,8 @@ use tokio::sync::oneshot;
 
 const APPLIED_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(60);
-const FORWARD_CONNECT_ATTEMPTS: u32 = 3;
-const FORWARD_CONNECT_BACKOFF: Duration = Duration::from_millis(200);
+const FORWARD_ATTEMPTS: u32 = 3;
+const FORWARD_BACKOFF: Duration = Duration::from_millis(200);
 const FORWARD_CHUNKS: usize = 16;
 
 const REDIRECT_PATHS: [&str; 19] = [
@@ -59,6 +63,7 @@ const REDIRECT_PATHS: [&str; 19] = [
 type Chunks = tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>;
 
 pub(crate) struct Forward<P> {
+    pub(crate) dedup: dedup::Dedup<P>,
     platform: Arc<P>,
     base_urls: Vec<String>,
     base_path: String,
@@ -98,6 +103,7 @@ impl Sink<agplatform::HttpRequest> for ForwardSink {
 impl<P: ServerPlatform> Forward<P> {
     pub(crate) fn new(platform: Arc<P>, config: &Config) -> Self {
         Self {
+            dedup: dedup::Dedup::new(platform.clone()),
             platform,
             base_urls: config.cluster.iter().map(|a| base_url(a)).collect(),
             base_path: config.basepath.clone(),
@@ -116,6 +122,7 @@ impl<P: ServerPlatform> Forward<P> {
         request: Request,
         local_index: usize,
         body_limit: usize,
+        id: Option<&str>,
     ) -> Result<Response, Response> {
         let (parts, body) = request.into_parts();
         let path_query = parts
@@ -127,6 +134,12 @@ impl<P: ServerPlatform> Forward<P> {
         let url = format!("{}{path}", self.base_url(node));
         let mut headers = HeaderMap::new();
         headers.insert("forwarded-by", local_index.into());
+
+        if let Some(id) = id
+            && let Ok(id) = id.parse()
+        {
+            headers.insert(dedup::FORWARD_ID, id);
+        }
 
         for name in ["authorization", "content-type", "user-agent"] {
             if let Some(value) = parts.headers.get(name) {
@@ -173,19 +186,17 @@ impl<P: ServerPlatform> Forward<P> {
                         );
                     }
 
-                    let connect = e
-                        .source_as::<TransportError>()
-                        .is_some_and(|e| e.kind() == TransportErrorKind::Connect);
+                    let kind = e.source_as::<TransportError>().map(TransportError::kind);
+                    let connect = kind == Some(TransportErrorKind::Connect);
+                    let again =
+                        connect || (id.is_some() && kind == Some(TransportErrorKind::Other));
 
-                    if connect && attempt < FORWARD_CONNECT_ATTEMPTS {
+                    if again && attempt < FORWARD_ATTEMPTS {
                         crate::warn!(
-                            "[{local_index}] Forward to the leader failed to connect (attempt {attempt}/{FORWARD_CONNECT_ATTEMPTS}): {}",
+                            "[{local_index}] Forward to the leader failed (attempt {attempt}/{FORWARD_ATTEMPTS}): {}",
                             error_chain(&e)
                         );
-                        self.platform
-                            .clock()
-                            .sleep(FORWARD_CONNECT_BACKOFF * attempt)
-                            .await;
+                        self.platform.clock().sleep(FORWARD_BACKOFF * attempt).await;
                         attempt += 1;
                     } else if connect {
                         return Err(error_response(
@@ -252,7 +263,8 @@ impl<P: ServerPlatform> Forward<P> {
 fn is_redirect_path(request: &Request) -> bool {
     let path = request.uri().path();
 
-    REDIRECT_PATHS.iter().any(|pattern| path.ends_with(pattern))
+    !path.ends_with("/admin/optimize")
+        && REDIRECT_PATHS.iter().any(|pattern| path.ends_with(pattern))
         || (path.ends_with("/logout") && path.contains("/cluster/admin/user/"))
         // Setting and clearing it are writes, getting it is not.
         || (path.ends_with("/user/home_dashboard") && request.method() != Method::GET)
@@ -279,7 +291,7 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     {
         return cluster
             .forward
-            .forward(leader, request, cluster.index, body_limit)
+            .forward(leader, request, cluster.index, body_limit, None)
             .await
             .unwrap_or_else(|r| r);
     }
@@ -287,9 +299,10 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     if is_redirect_path(&request) {
         match leader {
             Some(leader) if leader != cluster.index => {
+                let id = uuid::Uuid::new_v4().to_string();
                 let mut response = cluster
                     .forward
-                    .forward(leader, request, cluster.index, body_limit)
+                    .forward(leader, request, cluster.index, body_limit, Some(&id))
                     .await
                     .unwrap_or_else(|r| r);
 
@@ -315,7 +328,20 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
         }
     }
 
-    next.run(request).await
+    match request
+        .headers()
+        .get(dedup::FORWARD_ID)
+        .and_then(|id| id.to_str().ok())
+    {
+        Some(id) => {
+            cluster
+                .forward
+                .dedup
+                .run(id.to_string(), request, next)
+                .await
+        }
+        None => next.run(request).await,
+    }
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response {
@@ -357,6 +383,8 @@ mod tests {
     use agdb_api::config_impl::ConfigImpl;
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_platform;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     const URL: &str = "http://localhost:3001/api/v1/db/alice/db/add?db_type=memory";
 
@@ -390,9 +418,30 @@ mod tests {
 
     async fn forwarded(platform: &Arc<TestPlatform>, body: Body, limit: usize) -> Response {
         forwarder(platform)
-            .forward(1, request(body), 0, limit)
+            .forward(1, request(body), 0, limit, None)
             .await
             .unwrap_or_else(|r| r)
+    }
+
+    async fn forwarded_write(platform: &Arc<TestPlatform>) -> Response {
+        let pending = {
+            let platform = platform.clone();
+            tokio::spawn(async move {
+                forwarder(&platform)
+                    .forward(1, request(Body::empty()), 0, 1024, Some("id"))
+                    .await
+                    .unwrap_or_else(|r| r)
+            })
+        };
+
+        while !pending.is_finished() {
+            if platform.clock.sleepers() > 0 {
+                platform.clock.advance(FORWARD_BACKOFF * FORWARD_ATTEMPTS);
+            }
+            tokio::task::yield_now().await;
+        }
+
+        pending.await.unwrap()
     }
 
     async fn text(response: Response) -> String {
@@ -541,6 +590,194 @@ mod tests {
             assert_eq!(text(response).await, "local");
         }
 
+        fn executing<F, R>(
+            state: &ServerState<TestPlatform>,
+            reply: F,
+        ) -> (axum::Router, Arc<AtomicUsize>)
+        where
+            F: Fn() -> R + Clone + Send + Sync + 'static,
+            R: Future<Output = Vec<u8>> + Send,
+        {
+            let executed = Arc::new(AtomicUsize::new(0));
+            let counter = executed.clone();
+            let router = axum::Router::new()
+                .route(
+                    "/api/v1/test",
+                    axum::routing::post(move || {
+                        let counter = counter.clone();
+                        let reply = reply.clone();
+                        async move {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            reply().await
+                        }
+                    }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(state.clone());
+            (router, executed)
+        }
+
+        fn sent(id: &str, token: &str) -> Request {
+            Request::post("/api/v1/test")
+                .header(dedup::FORWARD_ID, id)
+                .header("authorization", token)
+                .body(Body::empty())
+                .unwrap()
+        }
+
+        async fn answered(router: &axum::Router, id: &str, token: &str) -> Response {
+            router.clone().oneshot(sent(id, token)).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_request_sent_again_under_its_id_should_execute_it_once() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let (router, executed) = executing(&state, || async { b"done".to_vec() });
+
+            // WHEN
+            let first = answered(&router, "id", "Bearer a").await;
+            let again = answered(&router, "id", "Bearer a").await;
+
+            // THEN
+            assert_eq!(executed.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                (first.status(), again.status()),
+                (StatusCode::OK, StatusCode::OK)
+            );
+            assert_eq!(
+                (text(first).await, text(again).await),
+                ("done".into(), "done".into())
+            );
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_request_dropped_before_its_reply_should_answer_it_sent_again()
+         {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let release = Arc::new(tokio::sync::Notify::new());
+            let gate = release.clone();
+            let (router, executed) = executing(&state, move || {
+                let gate = gate.clone();
+                async move {
+                    gate.notified().await;
+                    b"done".to_vec()
+                }
+            });
+            let dropped = {
+                let router = router.clone();
+                tokio::spawn(async move { answered(&router, "id", "Bearer a").await })
+            };
+            until(async || executed.load(Ordering::SeqCst) == 1).await;
+            dropped.abort();
+
+            // WHEN
+            let again = {
+                let router = router.clone();
+                tokio::spawn(async move { answered(&router, "id", "Bearer a").await })
+            };
+            release.notify_one();
+            let again = again.await.unwrap();
+
+            // THEN
+            assert_eq!(executed.load(Ordering::SeqCst), 1);
+            assert_eq!(again.status(), StatusCode::OK);
+            assert_eq!(text(again).await, "done");
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_request_sent_again_after_the_retention_should_execute_it_again()
+         {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let (router, executed) = executing(&state, || async { b"done".to_vec() });
+            answered(&router, "id", "Bearer a").await;
+
+            // WHEN
+            state
+                .platform
+                .clock
+                .advance(dedup::RETENTION + Duration::from_millis(1));
+            answered(&router, "id", "Bearer a").await;
+
+            // THEN
+            assert_eq!(executed.load(Ordering::SeqCst), 2);
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_an_id_sent_with_another_authorization_should_execute_it_again()
+         {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let (router, executed) = executing(&state, || async { b"done".to_vec() });
+            answered(&router, "id", "Bearer a").await;
+
+            // WHEN
+            answered(&router, "id", "Bearer b").await;
+
+            // THEN
+            assert_eq!(executed.load(Ordering::SeqCst), 2);
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_reply_over_the_kept_size_sent_again_should_be_a_bad_gateway()
+         {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let (router, executed) =
+                executing(&state, || async { vec![b'a'; dedup::KEPT_BYTES + 1] });
+            let first = answered(&router, "id", "Bearer a").await;
+
+            // WHEN
+            let again = answered(&router, "id", "Bearer a").await;
+
+            // THEN
+            assert_eq!(executed.load(Ordering::SeqCst), 1);
+            assert_eq!(text(first).await.len(), dedup::KEPT_BYTES + 1);
+            assert_eq!(again.status(), StatusCode::BAD_GATEWAY);
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_the_admin_optimize_should_serve_it_locally() {
+            // GIVEN
+            let state = crate::server_state::test_state_with(ConfigImpl {
+                data_dir: "/data".to_string(),
+                cluster: ["localhost:3000", "localhost:3001", "localhost:3002"]
+                    .map(str::to_string)
+                    .to_vec(),
+                ..crate::config::default_config()
+            })
+            .await;
+            let router = axum::Router::new()
+                .route(
+                    "/api/v1/admin/optimize",
+                    axum::routing::post(|| async { "served" }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(state);
+
+            // WHEN
+            let response = router
+                .oneshot(
+                    Request::post("/api/v1/admin/optimize")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(text(response).await, "served");
+        }
+
         async fn repairing_follower() -> ServerState<TestPlatform> {
             let nodes = local_cluster(3).await;
             nodes[0]
@@ -658,7 +895,7 @@ mod tests {
                     .unwrap();
 
                 let response = forwarder(&platform)
-                    .forward(1, request, 0, 1024)
+                    .forward(1, request, 0, 1024, None)
                     .await
                     .unwrap_err();
 
@@ -731,20 +968,15 @@ mod tests {
                 };
 
                 // WHEN
-                for _ in 1..FORWARD_CONNECT_ATTEMPTS {
+                for _ in 1..FORWARD_ATTEMPTS {
                     until(async || platform.clock.sleepers() > 0).await;
-                    platform
-                        .clock
-                        .advance(FORWARD_CONNECT_BACKOFF * FORWARD_CONNECT_ATTEMPTS);
+                    platform.clock.advance(FORWARD_BACKOFF * FORWARD_ATTEMPTS);
                 }
                 let response = pending.await.unwrap();
 
                 // THEN
                 assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(
-                    platform.request.calls().len(),
-                    FORWARD_CONNECT_ATTEMPTS as usize
-                );
+                assert_eq!(platform.request.calls().len(), FORWARD_ATTEMPTS as usize);
                 assert!(
                     text(response)
                         .await
@@ -770,6 +1002,94 @@ mod tests {
                     text(response)
                         .await
                         .starts_with("forward to leader failed: ")
+                );
+            }
+
+            #[tokio::test]
+            async fn forward_of_a_write_failing_before_its_reply_should_send_it_again_under_its_id()
+            {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let calls = AtomicUsize::new(0);
+                platform
+                    .request
+                    .set_transport_error("", TransportErrorKind::Other);
+                platform.request.set_response_if(
+                    move |_| calls.fetch_add(1, Ordering::SeqCst) > 0,
+                    output(201, "done"),
+                );
+
+                // WHEN
+                let response = forwarded_write(&platform).await;
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::CREATED);
+                assert_eq!(text(response).await, "done");
+                let ids: Vec<_> = platform
+                    .request
+                    .call_details()
+                    .iter()
+                    .map(|call| call.headers[dedup::FORWARD_ID].clone())
+                    .collect();
+                assert_eq!(ids, vec!["id", "id"]);
+            }
+
+            #[tokio::test]
+            async fn forward_of_a_write_failing_before_its_reply_every_time_should_be_a_bad_gateway()
+             {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform
+                    .request
+                    .set_transport_error("", TransportErrorKind::Other);
+
+                // WHEN
+                let response = forwarded_write(&platform).await;
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(platform.request.calls().len(), FORWARD_ATTEMPTS as usize);
+                assert!(
+                    text(response)
+                        .await
+                        .starts_with("forward to leader failed: ")
+                );
+            }
+
+            #[tokio::test]
+            async fn forward_of_a_write_timing_out_should_be_a_bad_gateway() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform
+                    .request
+                    .set_transport_error("", TransportErrorKind::Timeout);
+
+                // WHEN
+                let response = forwarded_write(&platform).await;
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(platform.request.calls().len(), 1);
+            }
+
+            #[tokio::test]
+            async fn forward_of_a_read_failing_before_its_reply_should_be_a_bad_gateway() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform
+                    .request
+                    .set_transport_error("", TransportErrorKind::Other);
+
+                // WHEN
+                let response = forwarded(&platform, Body::empty(), 1024).await;
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(platform.request.calls().len(), 1);
+                assert!(
+                    !platform.request.call_details()[0]
+                        .headers
+                        .contains_key(dedup::FORWARD_ID)
                 );
             }
 

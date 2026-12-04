@@ -15,7 +15,8 @@
 //!   this node: it was skipped by its stamp, faulted here and was resynced, or arrived with an
 //!   installed snapshot.
 //! - `handle` is the cluster route of the host: it takes a message of a peer and gives the reply,
-//!   nothing once the node stopped.
+//!   nothing once the node stopped. `receiving` tells it a message of `from` in `term` is still
+//!   arriving, so a follower keeps hearing its leader during a long append.
 //! - `status` watches the role, term, leader, commit and applied index of the node and, on the
 //!   leader, the progress of every follower, e.g. to forward requests to the leader.
 //!
@@ -122,6 +123,10 @@ enum Event<T, R, O> {
         message: Message<T, R>,
         reply: oneshot::Sender<Reply<R>>,
     },
+    Receiving {
+        from: u64,
+        term: u64,
+    },
     Written(Written),
     Replied {
         peer: u64,
@@ -214,6 +219,10 @@ impl<T: Data, R: crate::cluster::log_store::Key, O: Send + 'static> Node<T, R, O
         }
 
         result.await.unwrap_or(Err(ClusterError::Shutdown))
+    }
+
+    pub fn receiving(&self, from: u64, term: u64) {
+        let _ = self.inbox.send(Event::Receiving { from, term });
     }
 
     pub async fn handle(&self, message: Message<T, R>) -> Option<Reply<R>> {
@@ -608,6 +617,7 @@ where
                 self.incoming.insert(id, reply);
                 self.step(Input::Message { id, message });
             }
+            Event::Receiving { from, term } => self.step(Input::Receiving { from, term }),
             Event::Written(Written::Persisted { job }) => self.step(Input::Persisted { job }),
             Event::Written(Written::Failed {
                 epoch, recovered, ..
@@ -2179,6 +2189,30 @@ mod tests {
                 assert_eq!(proposal.await.unwrap(), Err(ClusterError::LeadershipLost));
                 cluster.converge().await;
                 assert_eq!(cluster.applied(leader), 0);
+            }
+        }
+
+        mod receiving {
+            use super::*;
+
+            #[tokio::test]
+            async fn receiving_from_the_leader_should_keep_the_follower_following_it() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let leader = cluster.elect().await;
+                let follower = (leader + 1) % 3;
+                let term = cluster.status(follower).term;
+                cluster.cut(leader, follower);
+
+                // WHEN
+                for _ in 0..20 {
+                    cluster.node(follower).receiving(leader, term);
+                    cluster.advance(50 * MS).await;
+                }
+
+                // THEN
+                assert_eq!(cluster.status(follower).leader, Some(leader));
+                assert_eq!(cluster.status(follower).term, term);
             }
         }
 

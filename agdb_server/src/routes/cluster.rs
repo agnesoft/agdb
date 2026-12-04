@@ -1,5 +1,6 @@
 //! The cluster routes. `/cluster` is the route of the agcluster transport: a message of a peer in
-//! and the reply of this node out, in the binary format of agcluster, and
+//! and the reply of this node out, in the binary format of agcluster. While a message arrives it
+//! tells the node its sender is heard, at once and then at most once per heartbeat interval, and
 //! `/cluster/snapshot/{id}?offset=` the stream of a staged snapshot it fetches, 404 for one not
 //! staged or an offset past its end. `/cluster/status` reports this node and the others as the
 //! leader last told it, unknown without a recent word of the leader. The user routes run their
@@ -13,7 +14,10 @@ use crate::action::remove_user_tokens_except::RemoveUserTokensExcept;
 use crate::action::save_user_token::SaveUserToken;
 use crate::cluster::Cluster;
 use crate::cluster::repairing;
+use crate::cluster::transport::FROM_HEADER;
+use crate::cluster::transport::TERM_HEADER;
 use crate::config::Config;
+use crate::config::cluster_config;
 use crate::routes::user::LOGOUT_ALL_SESSIONS;
 use crate::routes::user::LOGOUT_OTHER_SESSIONS;
 use crate::routes::user::LogoutQuery;
@@ -31,23 +35,41 @@ use crate::user_id::UserName;
 use crate::user_id::UserToken;
 use agdb_api::ClusterStatus;
 use agdb_api::UserLogin;
+use agplatform::Clock;
+use agplatform::Platform;
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::IntoResponse;
 use futures::StreamExt;
+use std::time::Duration;
 
 pub(crate) const CONTENT_TYPE: &str = "application/octet-stream";
 
 pub(crate) async fn cluster<P: ServerPlatform>(
     _cluster_id: ClusterId,
     State(cluster): State<Cluster<P>>,
-    body: Bytes,
+    State(config): State<Config>,
+    headers: HeaderMap,
+    body: axum::body::Body,
 ) -> ServerResult<axum::response::Response> {
+    let sender = header_u64(&headers, FROM_HEADER).zip(header_u64(&headers, TERM_HEADER));
+    let body = read(
+        body,
+        config.request_body_limit as usize,
+        cluster.platform.clock(),
+        cluster_config(&config).heartbeat_interval,
+        || {
+            if let Some((from, term)) = sender {
+                cluster.node.receiving(from, term);
+            }
+        },
+    )
+    .await?;
     let message = crate::cluster::message::decode(&body)
         .map_err(|e| ServerError::new(StatusCode::BAD_REQUEST, &e.0))?;
     let reply = cluster.node.handle(message).await.ok_or_else(|| {
@@ -62,6 +84,44 @@ pub(crate) async fn cluster<P: ServerPlatform>(
         crate::cluster::message::encode(&reply),
     )
         .into_response())
+}
+
+fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+async fn read(
+    body: axum::body::Body,
+    limit: usize,
+    clock: &impl Clock,
+    interval: Duration,
+    mut heard: impl FnMut(),
+) -> ServerResult<Vec<u8>> {
+    let mut stream = body.into_data_stream();
+    let mut read = Vec::new();
+    let mut last = clock.instant();
+    heard();
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ServerError::new(StatusCode::BAD_REQUEST, &e.to_string()))?;
+
+        if read.len() + chunk.len() > limit {
+            return Err(ServerError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the message is over the request body limit",
+            ));
+        }
+
+        read.extend_from_slice(&chunk);
+        let now = clock.instant();
+
+        if now >= last + interval {
+            last = now;
+            heard();
+        }
+    }
+
+    Ok(read)
 }
 
 #[derive(serde::Deserialize)]
@@ -397,6 +457,62 @@ mod tests {
             .into_iter()
             .map(|s| (s.address, s.status, s.leader, s.executed_index))
             .collect()
+    }
+
+    mod read {
+        use super::*;
+        use crate::routes::cluster::read;
+        use agplatform::test_platform::test_platform;
+        use futures::StreamExt;
+        use std::sync::Arc;
+
+        fn chunks(platform: &Arc<TestPlatform>, step: Duration, count: usize) -> axum::body::Body {
+            let platform = platform.clone();
+            axum::body::Body::from_stream(futures::stream::iter(0..count).then(move |_| {
+                platform.clock.advance(step);
+                async { Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"ab")) }
+            }))
+        }
+
+        #[tokio::test]
+        async fn read_should_hear_the_sender_at_once_and_then_once_per_interval() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let body = chunks(&platform, Duration::from_millis(30), 10);
+            let mut heard = 0;
+
+            // WHEN
+            let read = read(
+                body,
+                1024,
+                &platform.clock,
+                Duration::from_millis(100),
+                || {
+                    heard += 1;
+                },
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            assert_eq!(read, b"ab".repeat(10));
+            assert_eq!(heard, 3);
+        }
+
+        #[tokio::test]
+        async fn read_over_the_limit_should_be_too_large() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let body = chunks(&platform, Duration::ZERO, 3);
+
+            // WHEN
+            let error = read(body, 5, &platform.clock, Duration::from_millis(100), || {})
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::PAYLOAD_TOO_LARGE);
+        }
     }
 
     mod cluster {

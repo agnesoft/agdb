@@ -2,9 +2,10 @@
 //! as an `Input` through `Raft::step(now, input, out)` and carries out the `Effect`s it pushes:
 //! writes to the log writer, requests to peers, replies, commits to apply, staging and installs.
 //! It does no I/O and reads no clock; the runtime ticks it at `next_deadline` and publishes
-//! `status` to readers. Every effect that expects an answer comes back as a matching input. The
-//! status of a follower holds the view of every node its leader sent with the last append, until
-//! a term timeout passes without one.
+//! `status` to readers. Every effect that expects an answer comes back as a matching input. A
+//! follower hears its leader also while a message of it in its term is still arriving, so a long
+//! append does not look like silence. The status of a follower holds the view of every node its
+//! leader sent with the last append, until a term timeout passes without hearing it.
 //!
 //! Invariants:
 //! - The log has two positions. Accepted entries were handed to the writer and are used for log
@@ -149,6 +150,10 @@ pub enum Input<T, R> {
     Message {
         id: u64,
         message: Message<T, R>,
+    },
+    Receiving {
+        from: u64,
+        term: u64,
     },
     Replied {
         peer: u64,
@@ -925,6 +930,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             Input::Tick => self.tick(now, out),
             Input::Propose { id, data } => self.propose(now, id, data, out),
             Input::Message { id, message } => self.receive(now, id, message, out),
+            Input::Receiving { from, term } => self.receiving(now, from, term),
             Input::Replied { peer, result } => self.replied(now, peer, result, out),
             Input::Answered {
                 peer,
@@ -1467,6 +1473,19 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.timers.election_at = now + self.config.election_delay();
         self.timers.uninformed_until = None;
         true
+    }
+
+    fn receiving(&mut self, now: Instant, from: u64, term: u64) {
+        if term != self.hard.term || !self.is_follower() || self.leader != Some(from) {
+            return;
+        }
+
+        self.timers.heard = Some(now);
+        self.timers.election_at = now + self.config.election_delay();
+
+        if let Some(view) = &mut self.view {
+            view.until = now + self.config.term_timeout;
+        }
     }
 
     fn append_request(
@@ -3583,6 +3602,92 @@ mod tests {
                 // THEN
                 assert!(stale.is_empty() && failed.is_empty() && foreign.is_empty());
                 assert_eq!(h.raft.status().role, Role::PreCandidate);
+            }
+        }
+
+        mod receiving {
+            use super::*;
+
+            const MS: Duration = Duration::from_millis(1);
+
+            fn viewed_follower() -> Harness {
+                let mut h = Harness::new(1, 3);
+                let (_, effects) = h.message(
+                    0,
+                    1,
+                    Body::Append {
+                        prev: LogId::default(),
+                        entries: entries(1, 1, 1),
+                        commit: 0,
+                        outcomes: Outcomes::default(),
+                        view: vec![node(1, true, false); 3],
+                    },
+                );
+                h.persist(&effects);
+                h
+            }
+
+            #[test]
+            fn receiving_from_the_leader_should_keep_hearing_it() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.advance(h.config().term_timeout);
+
+                // WHEN
+                h.step(Input::Receiving { from: 0, term: 1 });
+                h.advance(h.config().term_timeout - MS);
+                let (_, effects) = h.message(2, 2, Body::PreVote { last: id(1, 1) });
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+            }
+
+            #[test]
+            fn receiving_from_the_leader_should_delay_the_election() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.advance(h.config().election_delay() - MS);
+
+                // WHEN
+                h.step(Input::Receiving { from: 0, term: 1 });
+                h.advance(2 * MS);
+                let effects = h.step(Input::Tick);
+
+                // THEN
+                assert!(controls(&effects).is_empty());
+                assert_eq!(h.raft.status().leader, Some(0));
+            }
+
+            #[test]
+            fn receiving_from_the_leader_should_keep_its_view() {
+                // GIVEN
+                let mut h = viewed_follower();
+                h.advance(h.config().term_timeout - MS);
+
+                // WHEN
+                h.step(Input::Receiving { from: 0, term: 1 });
+                h.advance(2 * MS);
+                h.step(Input::Tick);
+
+                // THEN
+                assert_eq!(h.raft.status().view, vec![node(1, true, false); 3]);
+            }
+
+            #[test]
+            fn receiving_from_another_node_or_term_should_not_delay_the_election() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 2, 1);
+                h.advance(h.config().election_delay() - MS);
+
+                // WHEN
+                h.step(Input::Receiving { from: 2, term: 2 });
+                h.step(Input::Receiving { from: 0, term: 1 });
+                h.advance(2 * MS);
+                let effects = h.step(Input::Tick);
+
+                // THEN
+                assert_eq!(controls(&effects).len(), 2);
+                assert_eq!(h.raft.status().leader, None);
             }
         }
 

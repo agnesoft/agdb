@@ -928,6 +928,10 @@ mod tests {
             .route("/take", post(take_three))
             .route("/stream", get(stream))
             .route("/binary", get(binary))
+            .route(
+                "/error",
+                axum::routing::delete(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
             .layer(middleware::from_fn_with_state(
                 state.clone(),
                 logger::<TestPlatform>,
@@ -953,6 +957,15 @@ mod tests {
 
     mod level {
         use super::*;
+
+        #[test]
+        fn level_should_decode_every_stored_value_and_default_to_info() {
+            assert!(Level::from(1) == Level::Error);
+            assert!(Level::from(2) == Level::Warn);
+            assert!(Level::from(3) == Level::Info);
+            assert!(Level::from(4) == Level::Debug);
+            assert!(Level::from(0) == Level::Info);
+        }
 
         #[test]
         fn level_should_order_by_verbosity() {
@@ -1142,6 +1155,39 @@ mod tests {
         use super::*;
 
         #[tokio::test]
+        async fn logger_off_should_let_the_request_through_without_logging() {
+            let _guard = LEVEL_LOCK.lock().await;
+            let mut app = app(16).await;
+            set_level(LogLevelFilter::Off);
+            capture_start();
+            let response = call(&mut app, request("GET", "/public", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(capture_take().is_empty());
+        }
+
+        #[tokio::test]
+        async fn logger_error_should_log_a_server_error() {
+            let _guard = LEVEL_LOCK.lock().await;
+            // GIVEN a request whose handler fails inside the logging layer.
+            let mut app = app(16).await;
+            set_level(LogLevelFilter::Error);
+            capture_start();
+
+            // WHEN
+            let level = current_level();
+            let response = call(&mut app, request("DELETE", "/error", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            // THEN
+            assert_eq!(level, LogLevelFilter::Error);
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).contains("500 DELETE /error"));
+        }
+
+        #[tokio::test]
         async fn logger_without_user_extractor_should_not_look_up_the_user() {
             let _guard = LEVEL_LOCK.lock().await;
             set_level(LogLevelFilter::Info);
@@ -1286,6 +1332,47 @@ mod tests {
         }
     }
 
+    mod capture_body {
+        use super::*;
+
+        #[tokio::test]
+        async fn capture_body_with_an_unknown_binary_size_should_leave_the_stream_unread() {
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, agdb_api::BINARY_CONTENT_TYPE.parse().unwrap());
+            let (mut body, text) = capture_body(&headers, endless_body(), 16, true)
+                .await
+                .unwrap();
+            assert_eq!(text, "<binary message>");
+            assert_eq!(
+                body.frame()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_data()
+                    .unwrap()
+                    .len(),
+                1024
+            );
+        }
+    }
+
+    mod inspect_response {
+        use super::*;
+
+        #[tokio::test]
+        async fn inspect_response_above_the_limit_should_keep_the_original_body_and_content_length()
+        {
+            let response = Response::new(Body::from("abcdef"));
+            let (response, details) = inspect_response(2, response).await.unwrap();
+            assert_eq!(details.body, "ab");
+            assert_eq!(response.headers()[CONTENT_LENGTH], "6");
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                "abcdef"
+            );
+        }
+    }
+
     mod palette {
         use super::*;
 
@@ -1396,6 +1483,13 @@ mod tests {
             mask_password(&mut body);
 
             assert_eq!(body, r#"{ "username": "user", "password": "***" }"#);
+        }
+
+        #[test]
+        fn mask_password_should_hide_escaped_quotes_and_backslashes() {
+            let mut body = r#"{"password":"a\"b\\c","user":"alice"}"#.to_owned();
+            mask_password(&mut body);
+            assert_eq!(body, r#"{"password":"***","user":"alice"}"#);
         }
 
         #[test]

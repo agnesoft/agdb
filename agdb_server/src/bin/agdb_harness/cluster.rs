@@ -4,7 +4,6 @@ use super::server::SERVER_DATA_DIR;
 use super::server::TestServerImpl;
 use super::server::api_for_test;
 use super::server::env_var;
-use super::server::platform;
 use super::test_error::TestError;
 use agdb_api::AgdbApi;
 use agdb_api::ClusterStatus;
@@ -16,40 +15,39 @@ use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_CHUNK_SIZE;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
-use agplatform::Clock;
-use agplatform::Platform;
+use std::time::Duration;
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
-const POLL_INTERVAL: u64 = 100;
-const TEST_TIMEOUT: u128 = 30000;
-
-fn elapsed_millis(start: std::time::Instant) -> u128 {
-    platform()
-        .clock()
-        .instant()
-        .duration_since(start)
-        .as_millis()
-}
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 static STARTING: Semaphore = Semaphore::const_new(4);
 
+#[cfg(test)]
 pub async fn wait_for_leader(
     api: &AgdbApi<ReqwestClient>,
 ) -> Result<Vec<ClusterStatus>, TestError> {
-    let start = platform().clock().instant();
+    wait_for_leader_until(api, Instant::now() + TEST_TIMEOUT).await
+}
 
-    while elapsed_millis(start) < TEST_TIMEOUT {
-        let status = api.cluster_status().await?;
+async fn wait_for_leader_until(
+    api: &AgdbApi<ReqwestClient>,
+    deadline: Instant,
+) -> Result<Vec<ClusterStatus>, TestError> {
+    while Instant::now() < deadline {
+        let Ok(status) = tokio::time::timeout_at(deadline, api.cluster_status()).await else {
+            break;
+        };
+        let (_, status) = status?;
 
-        if status.1.iter().any(|s| s.leader) {
-            return Ok(status.1);
+        if status.iter().any(|s| s.leader) {
+            return Ok(status);
         }
 
-        tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL)).await;
+        tokio::time::sleep_until((Instant::now() + POLL_INTERVAL).min(deadline)).await;
     }
 
-    Err(TestError::new(format!(
-        "Leader not found within {TEST_TIMEOUT}seconds"
-    )))
+    Err(TestError::new("Timed out waiting for a cluster leader"))
 }
 
 /// Every node reports all nodes up and the same leader. Right after the start the
@@ -64,13 +62,23 @@ pub async fn wait_for_statuses(
     apis: &[&AgdbApi<ReqwestClient>],
     settled: impl Fn(&[ClusterStatus]) -> bool,
 ) -> Result<Vec<ClusterStatus>, TestError> {
-    let start = platform().clock().instant();
+    wait_for_statuses_until(apis, settled, Instant::now() + TEST_TIMEOUT).await
+}
 
-    while elapsed_millis(start) < TEST_TIMEOUT {
+async fn wait_for_statuses_until(
+    apis: &[&AgdbApi<ReqwestClient>],
+    settled: impl Fn(&[ClusterStatus]) -> bool,
+    deadline: Instant,
+) -> Result<Vec<ClusterStatus>, TestError> {
+    if apis.is_empty() {
+        return Err(TestError::new("No cluster nodes to query"));
+    }
+
+    while Instant::now() < deadline {
         let mut statuses = Vec::with_capacity(apis.len());
 
         for api in apis {
-            statuses.push(wait_for_leader(api).await?);
+            statuses.push(wait_for_leader_until(api, deadline).await?);
         }
 
         if statuses
@@ -80,12 +88,41 @@ pub async fn wait_for_statuses(
             return Ok(statuses.swap_remove(0));
         }
 
-        tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL)).await;
+        tokio::time::sleep_until((Instant::now() + POLL_INTERVAL).min(deadline)).await;
     }
 
-    Err(TestError::new(format!(
-        "Cluster nodes did not agree within {TEST_TIMEOUT} ms"
-    )))
+    Err(TestError::new(
+        "Timed out waiting for cluster nodes to agree",
+    ))
+}
+
+fn tls_paths(
+    tls: bool,
+    manifest_dir: impl FnOnce() -> Option<String>,
+) -> Result<[String; 3], TestError> {
+    if !tls {
+        return Ok(Default::default());
+    }
+
+    let manifest_dir =
+        manifest_dir().ok_or_else(|| TestError::new("CARGO_MANIFEST_DIR is not set"))?;
+    Ok([
+        format!("{manifest_dir}/tests/test_cert.pem"),
+        format!("{manifest_dir}/tests/test_cert.key.pem"),
+        format!("{manifest_dir}/tests/test_root_ca.pem"),
+    ])
+}
+
+fn leader_index<'a>(
+    statuses: &[ClusterStatus],
+    addresses: impl Iterator<Item = &'a str>,
+) -> Result<usize, TestError> {
+    let mut addresses = addresses;
+    statuses
+        .iter()
+        .find(|status| status.leader)
+        .and_then(|status| addresses.position(|address| address == status.address))
+        .ok_or_else(|| TestError::new(format!("Leader is not a started node: {statuses:?}")))
 }
 
 pub async fn start_cluster(
@@ -97,23 +134,7 @@ pub async fn start_cluster(
     let mut cluster = Vec::with_capacity(nodes);
     let mut servers = Vec::with_capacity(nodes);
     let protocol = if tls { "https" } else { "http" };
-    let manifest_dir = env_var("CARGO_MANIFEST_DIR")
-        .ok_or_else(|| TestError::new("CARGO_MANIFEST_DIR is not set"))?;
-    let tls_cert = if tls {
-        format!("{manifest_dir}/tests/test_cert.pem")
-    } else {
-        String::new()
-    };
-    let tls_key = if tls {
-        format!("{manifest_dir}/tests/test_cert.key.pem")
-    } else {
-        String::new()
-    };
-    let tls_root = if tls {
-        format!("{manifest_dir}/tests/test_root_ca.pem")
-    } else {
-        String::new()
-    };
+    let [tls_cert, tls_key, tls_root] = tls_paths(tls, || env_var("CARGO_MANIFEST_DIR"))?;
 
     for _ in 0..nodes {
         let port = TestServerImpl::next_port()?;
@@ -164,7 +185,7 @@ pub async fn start_cluster(
     let _starting = STARTING
         .acquire()
         .await
-        .map_err(|e| TestError::new(e.to_string()))?;
+        .expect("cluster startup semaphore stays open");
 
     let started = futures::future::join_all(configs.into_iter().map(TestServerImpl::with_config));
     for server in started.await {
@@ -176,16 +197,126 @@ pub async fn start_cluster(
     let apis: Vec<&AgdbApi<ReqwestClient>> = servers.iter().map(|server| &server.1).collect();
     // The statuses are sorted by address, not in the order of the nodes.
     let statuses = wait_for_agreement(&apis).await?;
-    let leader = statuses
-        .iter()
-        .find(|status| status.leader)
-        .and_then(|status| {
-            servers
-                .iter()
-                .position(|server| server.0.address == status.address)
-        })
-        .ok_or_else(|| TestError::new(format!("Leader is not a started node: {statuses:?}")))?;
+    let leader = leader_index(
+        &statuses,
+        servers.iter().map(|server| server.0.address.as_str()),
+    )?;
     servers.swap(0, leader);
 
     Ok(servers.into_iter().map(|x| x.0).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    mod tls_paths {
+        #[test]
+        fn tls_paths_should_only_require_the_manifest_directory_for_tls() {
+            use super::super::*;
+
+            assert_eq!(tls_paths(false, || None).unwrap(), ["", "", ""]);
+            assert_eq!(
+                tls_paths(true, || None).unwrap_err().to_string(),
+                "CARGO_MANIFEST_DIR is not set"
+            );
+            assert_eq!(
+                tls_paths(true, || Some("repo".into())).unwrap(),
+                [
+                    "repo/tests/test_cert.pem",
+                    "repo/tests/test_cert.key.pem",
+                    "repo/tests/test_root_ca.pem"
+                ]
+            );
+        }
+    }
+
+    mod leader_index {
+        #[test]
+        fn leader_index_should_find_the_leader_in_startup_order_or_report_a_missing_node() {
+            use super::super::*;
+
+            let statuses = [ClusterStatus {
+                address: "leader".into(),
+                leader: true,
+                ..Default::default()
+            }];
+            assert_eq!(
+                leader_index(&statuses, ["follower", "leader"].into_iter()).unwrap(),
+                1
+            );
+            assert!(
+                leader_index(&statuses, ["follower"].into_iter())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Leader is not a started node")
+            );
+        }
+    }
+
+    mod wait_for_statuses_until {
+        #[tokio::test]
+        async fn wait_for_statuses_until_should_retry_unsettled_nodes_and_respect_its_deadline() {
+            use super::super::*;
+
+            // GIVEN
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let api = api_for_test(&format!("http://{}", listener.local_addr().unwrap()));
+            let task = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    axum::Router::new().route(
+                        "/api/v1/cluster/status",
+                        axum::routing::get(|| async {
+                            axum::Json(vec![ClusterStatus {
+                                leader: true,
+                                ..Default::default()
+                            }])
+                        }),
+                    ),
+                )
+                .await
+                .unwrap();
+            });
+            let polls = std::cell::Cell::new(0);
+
+            // WHEN
+            let leader = wait_for_leader(&api).await.unwrap();
+            let agreed = wait_for_statuses_until(
+                &[&api],
+                |_| {
+                    let count = polls.get() + 1;
+                    polls.set(count);
+                    count == 2
+                },
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            assert_eq!(polls.get(), 2);
+            assert_eq!(agreed, leader);
+            assert!(
+                wait_for_statuses_until(&[&api], |_| false, Instant::now())
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("agree")
+            );
+            assert!(
+                wait_for_statuses_until(&[], |_| true, Instant::now())
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("No cluster nodes")
+            );
+            assert!(
+                wait_for_leader_until(&api, Instant::now())
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("leader")
+            );
+            task.abort();
+        }
+    }
 }

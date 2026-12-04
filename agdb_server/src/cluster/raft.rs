@@ -2993,12 +2993,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert!(
-                    !effects
-                        .iter()
-                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
-                );
-                assert_eq!(sends(&effects), vec![]);
+                assert!(effects.is_empty());
                 assert_eq!(
                     h.raft.peers[1].retry_at,
                     Some(h.now + h.config().backoff_min)
@@ -5685,12 +5680,7 @@ mod tests {
                 let reset = h.raft.peers[1].retry_at;
 
                 // THEN
-                assert!(sends(&effects).is_empty());
-                assert!(
-                    !effects
-                        .iter()
-                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
-                );
+                assert!(effects.is_empty());
                 assert_eq!(first, Some(h.now + min));
                 assert_eq!(second, Some(h.now + min * 2));
                 assert_eq!(reset, Some(h.now + min));
@@ -6405,11 +6395,7 @@ mod tests {
                 let effects = h.persist(&faulted);
 
                 // THEN
-                assert!(
-                    !effects
-                        .iter()
-                        .any(|e| matches!(e, Effect::AbandonFaults { .. }))
-                );
+                assert!(effects.is_empty());
                 assert_eq!(h.raft.status().faults, vec![fault(1, 2)]);
             }
         }

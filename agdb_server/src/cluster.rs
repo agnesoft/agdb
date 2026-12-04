@@ -753,6 +753,7 @@ pub(crate) mod tests {
         use super::*;
 
         async fn started(platform: Arc<TestPlatform>, config: ConfigImpl) -> ServerResult {
+            crate::password::init(None);
             let config: Config = Arc::new(ConfigImpl {
                 data_dir: "/data".to_string(),
                 ..config
@@ -847,6 +848,41 @@ pub(crate) mod tests {
                 );
                 assert!(!platform.fs.exists("/data/.agcluster/log.agdb").unwrap());
             }
+        }
+
+        #[tokio::test]
+        async fn new_with_an_unwritable_log_should_report_the_log_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = "/data/.agcluster/log.agdb";
+            platform.fs.create_dir_all("/data/.agcluster").unwrap();
+            {
+                let db = DbImpl::with_data(
+                    ServerStorage::with_platform(platform.clone(), file).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    db.exec(QueryBuilder::select().node_count().query())
+                        .unwrap()
+                        .result,
+                    0
+                );
+            }
+            platform.fs.set_io_error(
+                FsOp::Write,
+                "/data/.agcluster/.log.agdb",
+                std::io::ErrorKind::StorageFull,
+            );
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+            platform.fs.clear_faults();
+
+            // THEN
+            assert!(error.description.starts_with("cluster log: "), "{error:?}");
+            assert!(!error.is_deterministic());
         }
 
         #[tokio::test]

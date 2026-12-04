@@ -412,3 +412,107 @@ pub(crate) fn router<P: ServerPlatform>(
     ))
     .layer(cors))
 }
+
+#[cfg(test)]
+mod tests {
+    mod router {
+        use super::super::*;
+        use axum::body::Body;
+        use axum::http::Request;
+        use axum::http::StatusCode;
+        use tower::ServiceExt as _;
+
+        #[tokio::test]
+        async fn router_when_replication_stops_should_reject_writes_and_keep_local_reads_available()
+        {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let admin = state.server_db.user_id(&state.config.admin).await.unwrap();
+            state
+                .server_db
+                .save_token(admin, "admin-token", "agent".into(), "admin-session".into())
+                .await
+                .unwrap();
+            let app = router(
+                state.cluster.clone(),
+                state.config.clone(),
+                state.db_pool.clone(),
+                state.server_db.clone(),
+                state.shutdown_sender.clone(),
+                state.platform.clone(),
+            )
+            .unwrap();
+            state.cluster.shutdown().await;
+            let queries = serde_json::to_string(&agdb_api::Queries(vec![
+                agdb::QueryBuilder::insert().nodes().count(1).query().into(),
+            ]))
+            .unwrap();
+
+            for (method, suffix, body) in [
+                ("POST", "add?db_type=memory", ""),
+                ("POST", "audit/trim?keep_days=1", ""),
+                ("POST", "backup", ""),
+                ("POST", "clear?resource=all", ""),
+                ("POST", "convert?db_type=file", ""),
+                ("DELETE", "delete", ""),
+                ("POST", "exec_mut", queries.as_str()),
+                ("POST", "optimize", ""),
+                ("DELETE", "remove", ""),
+                ("POST", "restore", ""),
+                ("POST", "rollback", ""),
+            ] {
+                let name = if suffix.starts_with("add?") {
+                    "new-db"
+                } else {
+                    "mydb"
+                };
+                for (prefix, token) in [("", "t"), ("/admin", "admin-token")] {
+                    // WHEN
+                    let uri = format!("/api/v1{prefix}/db/alice/{name}/{suffix}");
+                    let response = app
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(method)
+                                .uri(&uri)
+                                .header("authorization", format!("Bearer {token}"))
+                                .header("content-type", "application/json")
+                                .body(Body::from(body.to_owned()))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(
+                        response.status(),
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "{method} {uri}"
+                    );
+                }
+            }
+
+            // WHEN
+            let query = serde_json::to_vec(&agdb_api::Queries(vec![
+                agdb::QueryBuilder::select().node_count().query().into(),
+            ]))
+            .unwrap();
+            let read = app
+                .oneshot(
+                    Request::post("/api/v1/db/alice/mydb/exec")
+                        .header("authorization", "Bearer t")
+                        .header("content-type", "application/json")
+                        .body(Body::from(query))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(read.status(), StatusCode::OK);
+            let response = axum::body::to_bytes(read.into_body(), 4096).await.unwrap();
+            let results = serde_json::from_slice::<Vec<agdb::QueryResult>>(&response).unwrap();
+            assert_eq!(results[0].result, 1);
+        }
+    }
+}

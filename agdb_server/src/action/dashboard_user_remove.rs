@@ -2,7 +2,6 @@ use super::DbPool;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
-use crate::server_db::dashboard_not_found;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
@@ -22,15 +21,9 @@ impl Action for DashboardUserRemove {
         db: ServerDb<P>,
         _db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
-        let dashboard = db.dashboard(&self.owner, &self.name).await?;
+        let (dashboard, _) = db.dashboard(&self.owner, &self.name).await?;
         let user_id = db.user_id(&self.user).await?;
-        db.remove_dashboard_user(
-            dashboard
-                .db_id
-                .ok_or_else(|| dashboard_not_found(&self.name))?,
-            user_id,
-        )
-        .await?;
+        db.remove_dashboard_user(dashboard, user_id).await?;
 
         Ok(ClusterActionResult::None)
     }

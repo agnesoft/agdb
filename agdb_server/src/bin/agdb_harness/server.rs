@@ -63,15 +63,15 @@ pub fn env_var(key: &str) -> Option<String> {
         .and_then(|value| value.into_string().ok())
 }
 
-fn server_bin() -> Result<PathBuf, TestError> {
+fn server_bin(platform: &impl Platform) -> Result<PathBuf, TestError> {
     // test executables are in `<profile>/deps` or, since Rust 1.100, `<profile>/build/<package>/<hash>/out`
-    let exe = platform().env().current_exe();
+    let exe = platform.env().current_exe();
     let name = format!("{BINARY}{}", std::env::consts::EXE_SUFFIX);
     exe.ancestors()
         .skip(1)
         .map(|dir| dir.join(&name))
         .find(|path| {
-            platform()
+            platform
                 .fs()
                 .metadata(path)
                 .is_ok_and(|metadata| metadata.file_type.is_file())
@@ -102,7 +102,7 @@ pub struct ServerProcess {
 impl ServerProcess {
     /// Starts the server binary in `dir`, the server reads its config from there.
     pub fn spawn(dir: &str) -> Result<Self, TestError> {
-        let mut command = Command::new(server_bin()?);
+        let mut command = Command::new(server_bin(platform())?);
         command.current_dir(dir);
         let run = command.timeout(Duration::MAX);
 
@@ -183,13 +183,16 @@ pub fn server_dir(port: &str) -> PathBuf {
 }
 
 pub fn test_agent_name() -> String {
-    env_var("NEXTEST_TEST_NAME")
+    agent_name(env_var("NEXTEST_TEST_NAME"), std::thread::current().name())
+}
+
+fn agent_name(test_name: Option<String>, thread_name: Option<&str>) -> String {
+    test_name
         .filter(|name| !name.is_empty())
         .or_else(|| {
-            std::thread::current()
-                .name()
-                .map(std::string::ToString::to_string)
+            thread_name
                 .filter(|name| !name.is_empty())
+                .map(str::to_owned)
         })
         .unwrap_or_else(|| "agdb_api_test".to_string())
 }
@@ -478,7 +481,83 @@ fn free_on_loopback(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod agent_name {
+        #[test]
+        fn agent_name_should_prefer_the_test_name_and_fall_back_to_the_thread_or_default() {
+            use super::super::agent_name;
+            assert_eq!(agent_name(Some("test".into()), Some("thread")), "test");
+            assert_eq!(agent_name(Some(String::new()), Some("thread")), "thread");
+            assert_eq!(agent_name(None, Some("")), "agdb_api_test");
+            assert_eq!(agent_name(None, None), "agdb_api_test");
+        }
+    }
+
+    mod exit_description {
+        #[test]
+        fn exit_description_without_an_exit_code_should_show_the_signal_when_available() {
+            use super::super::*;
+            let mut output = CommandOutput {
+                status: None,
+                signal: Some(9),
+                ..CommandOutput::default()
+            };
+            assert_eq!(exit_description(&output), "signal: 9");
+            output.signal = None;
+            assert_eq!(exit_description(&output), "no exit status");
+        }
+    }
+
+    mod server_bin {
+        #[test]
+        fn server_bin_without_a_built_server_should_name_the_executable_and_search_origin() {
+            use super::super::*;
+            let platform = agplatform::test_platform::test_platform();
+            let error = server_bin(&platform).unwrap_err().to_string();
+            assert!(error.contains(&format!(
+                "{BINARY}{} not found above",
+                std::env::consts::EXE_SUFFIX
+            )));
+            assert!(error.contains(&platform.env().current_exe().display().to_string()));
+        }
+    }
+
     mod server_process {
+        mod wait {
+            #[tokio::test]
+            async fn wait_after_a_spawn_failure_should_report_the_cause() {
+                use super::super::super::*;
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let directory = server_dir(&port.to_string());
+                assert!(!platform().fs().exists(&directory).unwrap());
+
+                // WHEN
+                let mut process = ServerProcess::spawn(directory.to_str().unwrap()).unwrap();
+                let exit = process.wait().await;
+
+                // THEN
+                assert!(exit.contains(BINARY), "{exit}");
+                assert_eq!(process.try_wait().await.as_deref(), Some(exit.as_str()));
+            }
+
+            #[tokio::test]
+            async fn wait_after_a_task_panic_should_report_the_join_error() {
+                use super::super::super::*;
+                // GIVEN
+                let run = tokio::spawn(async { panic!("process task failed") });
+                let mut process = ServerProcess {
+                    run: Some(run),
+                    exit: None,
+                };
+
+                // WHEN
+                let exit = process.wait().await;
+
+                // THEN
+                assert!(exit.contains("process task failed"), "{exit}");
+            }
+        }
+
         mod kill {
             #[tokio::test]
             async fn kill_should_wait_for_the_process_and_remember_its_exit() {
@@ -500,6 +579,34 @@ mod tests {
     }
 
     mod test_server_impl {
+        mod drop {
+            #[test]
+            fn drop_with_failed_shutdown_and_cleanup_should_return() {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let path = server_dir(&port.to_string());
+                platform().fs().write(&path, "keep this file").unwrap();
+                let server = TestServerImpl {
+                    dir: path.to_str().unwrap().into(),
+                    data_dir: String::new(),
+                    address: "http://[".into(),
+                    process: Some(ServerProcess {
+                        run: Some(runtime().spawn(std::future::pending())),
+                        exit: None,
+                    }),
+                };
+
+                // WHEN
+                drop(server);
+
+                // THEN
+                assert_eq!(platform().fs().read(&path).unwrap(), b"keep this file");
+                platform().fs().remove_file(&path).unwrap();
+            }
+        }
+
         mod with_config {
             #[tokio::test]
             async fn with_config_with_an_invalid_config_should_fail_after_retrying_ports() {

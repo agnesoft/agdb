@@ -3,7 +3,6 @@ use crate::routes::dashboard::user::add_dashboard_user;
 use crate::routes::dashboard::user::remove_dashboard_user;
 use crate::routes::db::user::DbUserRoleParam;
 use crate::server_db::ServerDb;
-use crate::server_db::dashboard_not_found;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_error::permission_denied;
@@ -75,10 +74,8 @@ pub(crate) async fn list<P: ServerPlatform>(
     State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<Vec<DbUser>>)> {
-    let dashboard = server_db.dashboard(&owner, &name).await?;
-    let users = server_db
-        .dashboard_users(dashboard.db_id.ok_or_else(|| dashboard_not_found(&name))?)
-        .await?;
+    let (dashboard, _) = server_db.dashboard(&owner, &name).await?;
+    let users = server_db.dashboard_users(dashboard).await?;
 
     Ok((StatusCode::OK, Json(users)))
 }

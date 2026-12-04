@@ -25,17 +25,18 @@ const DEFAULT_PORT: u16 = 3000;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = platform()
-        .env()
-        .args()
-        .skip(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+    let args = arguments(platform().env().args());
 
     let mut config = server::default_config();
     config.bind = format!("{HOST}:{DEFAULT_PORT}");
     config.address = format!("http://{}", config.bind);
     run_args(config, &args).await
+}
+
+fn arguments<'a>(args: impl Iterator<Item = &'a std::ffi::OsString>) -> Vec<String> {
+    args.skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 async fn run_args(config: ConfigImpl, args: &[String]) -> ExitCode {
@@ -103,6 +104,16 @@ fn shell(command: &str, args: &[String]) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod arguments {
+        use super::*;
+
+        #[test]
+        fn arguments_should_skip_the_program_and_preserve_arguments() {
+            let args = ["agdb_harness", "command", "an argument", ""].map(std::ffi::OsString::from);
+            assert_eq!(arguments(args.iter()), ["command", "an argument", ""]);
+        }
+    }
 
     fn config() -> ConfigImpl {
         let port = TestServerImpl::next_port().unwrap();

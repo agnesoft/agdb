@@ -18,6 +18,8 @@ use super::ServerStorage;
 use super::USERNAME;
 use super::USERS;
 use super::public_edge_query;
+use super::query::ReadQuery;
+use super::query::WriteQuery;
 use super::remove_guest_homes;
 use super::set_tombstone;
 use crate::action::Resource;
@@ -63,15 +65,15 @@ impl<P: ServerPlatform> ServerDb<P> {
                 return Ok(None);
             };
             let tokens = t
-                .exec(QueryBuilder::select().ids(tokens_query(user.id)).query())?
+                .query(QueryBuilder::select().ids(tokens_query(user.id)).query())?
                 .elements
                 .into_iter()
                 .map(|token| token.values)
                 .collect();
-            let home = match t.exec(home_query(user.id))?.elements.first() {
+            let home = match t.query(home_query(user.id))?.elements.first() {
                 Some(edge) => {
                     let dashboard = &t
-                        .exec(
+                        .query(
                             QueryBuilder::select()
                                 .values([OWNER, NAME])
                                 .ids(edge.to)
@@ -117,7 +119,7 @@ impl<P: ServerPlatform> ServerDb<P> {
             };
             Ok(Some(DashboardRecord {
                 roles: roles(t, dashboard.id)?,
-                public: t.exec(public_edge_query(dashboard.id))?.result != 0,
+                public: t.query(public_edge_query(dashboard.id))?.result != 0,
                 values: unstamped(dashboard),
             }))
         })
@@ -133,26 +135,26 @@ impl<P: ServerPlatform> ServerDb<P> {
             let existing = id(t, user_query(username))?;
             let Some(record) = record else {
                 if let Some(user) = existing {
-                    t.exec_mut(QueryBuilder::remove().ids(tokens_query(user)).query())?;
-                    t.exec_mut(QueryBuilder::remove().ids(user).query())?;
+                    t.query_mut(QueryBuilder::remove().ids(tokens_query(user)).query())?;
+                    t.query_mut(QueryBuilder::remove().ids(user).query())?;
                 }
                 return set_tombstone(t, &Resource::User(username.to_string()), stamp);
             };
 
             let user = upsert(t, existing, USERS, record.values, stamp)?;
-            t.exec_mut(QueryBuilder::remove().ids(tokens_query(user)).query())?;
+            t.query_mut(QueryBuilder::remove().ids(tokens_query(user)).query())?;
             if !record.tokens.is_empty() {
                 let tokens = t
-                    .exec_mut(QueryBuilder::insert().nodes().values(record.tokens).query())?
+                    .query_mut(QueryBuilder::insert().nodes().values(record.tokens).query())?
                     .ids();
-                t.exec_mut(QueryBuilder::insert().edges().from(tokens).to(user).query())?;
+                t.query_mut(QueryBuilder::insert().edges().from(tokens).to(user).query())?;
             }
 
-            t.exec_mut(QueryBuilder::remove().ids(home_query(user)).query())?;
+            t.query_mut(QueryBuilder::remove().ids(home_query(user)).query())?;
             if let Some((owner, name)) = record.home
                 && let Some(dashboard) = id(t, dashboard_query(&owner, &name))?
             {
-                t.exec_mut(
+                t.query_mut(
                     QueryBuilder::insert()
                         .edges()
                         .from(user)
@@ -200,13 +202,13 @@ impl<P: ServerPlatform> ServerDb<P> {
 
             let dashboard = upsert(t, existing, DASHBOARDS, record.values, stamp)?;
             set_roles(t, dashboard, record.roles)?;
-            t.exec_mut(
+            t.query_mut(
                 QueryBuilder::remove()
                     .ids(public_edge_query(dashboard))
                     .query(),
             )?;
             if record.public {
-                t.exec_mut(
+                t.query_mut(
                     QueryBuilder::insert()
                         .edges()
                         .from(PUBLIC_DASHBOARDS)
@@ -288,14 +290,14 @@ fn role_edges_query(to: DbId) -> SearchQuery {
 }
 
 fn node<P: ServerPlatform>(t: &Read<P>, query: SearchQuery) -> ServerResult<Option<DbElement>> {
-    Ok(t.exec(QueryBuilder::select().ids(query).query())?
+    Ok(t.query(QueryBuilder::select().ids(query).query())?
         .elements
         .into_iter()
         .next())
 }
 
 fn id<P: ServerPlatform>(t: &Write<P>, query: SearchQuery) -> ServerResult<Option<DbId>> {
-    Ok(t.exec(query)?.elements.first().map(|e| e.id))
+    Ok(t.query(query)?.elements.first().map(|e| e.id))
 }
 
 fn unstamped(element: DbElement) -> Vec<DbKeyValue> {
@@ -313,14 +315,14 @@ fn roles<P: ServerPlatform>(
 ) -> ServerResult<Vec<(String, Vec<DbKeyValue>)>> {
     let mut roles = vec![];
     for edge in t
-        .exec(
+        .query(
             QueryBuilder::select()
                 .ids(role_edges_query(resource))
                 .query(),
         )?
         .elements
     {
-        let user = t.exec(
+        let user = t.query(
             QueryBuilder::select()
                 .values([USERNAME])
                 .ids(edge.from)
@@ -337,14 +339,14 @@ fn set_roles<P: ServerPlatform>(
     resource: DbId,
     roles: Vec<(String, Vec<DbKeyValue>)>,
 ) -> ServerResult<()> {
-    t.exec_mut(
+    t.query_mut(
         QueryBuilder::remove()
             .ids(role_edges_query(resource))
             .query(),
     )?;
     for (username, values) in roles {
         if let Some(user) = id(t, user_query(&username))? {
-            t.exec_mut(
+            t.query_mut(
                 QueryBuilder::insert()
                     .edges()
                     .from(user)
@@ -367,21 +369,21 @@ fn upsert<P: ServerPlatform>(
 ) -> ServerResult<DbId> {
     values.push((STAMP, stamp).into());
     if let Some(id) = existing {
-        t.exec_mut(QueryBuilder::insert().values([values]).ids(id).query())?;
+        t.query_mut(QueryBuilder::insert().values([values]).ids(id).query())?;
         return Ok(id);
     }
 
     let id = t
-        .exec_mut(QueryBuilder::insert().nodes().values([values]).query())?
+        .query_mut(QueryBuilder::insert().nodes().values([values]).query())?
         .elements[0]
         .id;
-    t.exec_mut(QueryBuilder::insert().edges().from(parent).to(id).query())?;
+    t.query_mut(QueryBuilder::insert().edges().from(parent).to(id).query())?;
     Ok(id)
 }
 
 fn remove<P: ServerPlatform>(t: &mut Write<P>, existing: Option<DbId>) -> ServerResult<()> {
     if let Some(id) = existing {
-        t.exec_mut(QueryBuilder::remove().ids(id).query())?;
+        t.query_mut(QueryBuilder::remove().ids(id).query())?;
     }
     Ok(())
 }
@@ -393,6 +395,7 @@ mod tests {
     use crate::action::dashboard_home_set::DashboardHomeSet;
     use crate::action::dashboard_public_set::DashboardPublicSet;
     use crate::action::tests::cluster_action::exec::prepared;
+    use crate::server_db::tests::fail_each_query;
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
     use crate::wire::decode;
@@ -451,32 +454,50 @@ mod tests {
 
     async fn install_users(from: &State, to: &State, stamp: u64) {
         for user in USERS {
-            let record = from.server_db.user_record(user).await.unwrap();
-            to.server_db
-                .install_user(user, record, stamp)
-                .await
-                .unwrap();
+            let record =
+                fail_each_query(&from.server_db, || from.server_db.user_record(user)).await;
+            let bytes = record.as_ref().map(encode);
+            fail_each_query(&to.server_db, || {
+                to.server_db.install_user(
+                    user,
+                    bytes.as_deref().map(|bytes| decode(bytes).unwrap()),
+                    stamp,
+                )
+            })
+            .await;
         }
     }
 
     async fn install_db_meta(from: &State, to: &State, stamp: u64) {
-        let record = from.server_db.db_meta_record(&meta()).await.unwrap();
-        to.server_db
-            .install_db_meta(&meta(), record, stamp)
-            .await
-            .unwrap();
+        let name = meta();
+        let record =
+            fail_each_query(&from.server_db, || from.server_db.db_meta_record(&name)).await;
+        let bytes = record.as_ref().map(encode);
+        fail_each_query(&to.server_db, || {
+            to.server_db.install_db_meta(
+                &name,
+                bytes.as_deref().map(|bytes| decode(bytes).unwrap()),
+                stamp,
+            )
+        })
+        .await;
     }
 
     async fn install_dashboard(from: &State, to: &State, stamp: u64) {
-        let record = from
-            .server_db
-            .dashboard_record("alice", "dash")
-            .await
-            .unwrap();
-        to.server_db
-            .install_dashboard("alice", "dash", record, stamp)
-            .await
-            .unwrap();
+        let record = fail_each_query(&from.server_db, || {
+            from.server_db.dashboard_record("alice", "dash")
+        })
+        .await;
+        let bytes = record.as_ref().map(encode);
+        fail_each_query(&to.server_db, || {
+            to.server_db.install_dashboard(
+                "alice",
+                "dash",
+                bytes.as_deref().map(|bytes| decode(bytes).unwrap()),
+                stamp,
+            )
+        })
+        .await;
     }
 
     async fn homes(state: &State) -> Vec<Option<(String, String)>> {
@@ -552,7 +573,11 @@ mod tests {
                 .unwrap();
             for user in USERS {
                 let record = transfer(from.user_record(user).await.unwrap());
-                to.install_user(user, record, 33).await.unwrap();
+                let bytes = encode(&record.unwrap());
+                fail_each_query(to, || {
+                    to.install_user(user, Some(decode(&bytes).unwrap()), 33)
+                })
+                .await;
             }
 
             // THEN

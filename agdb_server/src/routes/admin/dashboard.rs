@@ -11,7 +11,6 @@ use crate::routes::dashboard::save_dashboard;
 use crate::routes::dashboard::set_dashboard_public;
 use crate::routes::dashboard::validate_config;
 use crate::server_db::ServerDb;
-use crate::server_db::dashboard_not_found;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_state::ServerPlatform;
@@ -63,10 +62,8 @@ pub(crate) async fn get<P: ServerPlatform>(
     State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<Dashboard>)> {
-    let dashboard = server_db.dashboard(&owner, &name).await?;
-    let public = server_db
-        .dashboard_public(dashboard.db_id.ok_or_else(|| dashboard_not_found(&name))?)
-        .await?;
+    let (id, dashboard) = server_db.dashboard(&owner, &name).await?;
+    let public = server_db.dashboard_public(id).await?;
     Ok((
         StatusCode::OK,
         Json(dashboard_response(dashboard, DbUserRole::Admin, public)),

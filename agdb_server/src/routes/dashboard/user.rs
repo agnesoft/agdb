@@ -3,7 +3,6 @@ use crate::action::dashboard_user_remove::DashboardUserRemove;
 use crate::cluster::Cluster;
 use crate::routes::db::user::DbUserRoleParam;
 use crate::server_db::ServerDb;
-use crate::server_db::dashboard_not_found;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_error::ServerResult;
@@ -129,14 +128,7 @@ pub(crate) async fn list<P: ServerPlatform>(
         return Err(permission_denied("dashboard users only"));
     }
 
-    let users = server_db
-        .dashboard_users(
-            access
-                .dashboard
-                .db_id
-                .ok_or_else(|| dashboard_not_found(&name))?,
-        )
-        .await?;
+    let users = server_db.dashboard_users(access.id).await?;
 
     Ok((StatusCode::OK, Json(users)))
 }

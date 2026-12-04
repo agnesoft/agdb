@@ -1004,6 +1004,41 @@ mod tests {
                 use super::*;
 
                 #[tokio::test]
+                async fn snapshot_with_failed_io_should_report_the_failure_and_allow_retry() {
+                    // GIVEN
+                    let state = source().await;
+                    let machine = machine(&state);
+                    let before = summary(&state).await;
+                    let path = Path::new("/snapshot");
+                    let faults = [
+                        (FsOp::Open, "/snapshot"),
+                        (FsOp::Open, "/snapshot.copy"),
+                        (FsOp::Metadata, "/snapshot.copy"),
+                        (FsOp::Read, "/snapshot.copy"),
+                        (FsOp::Remove, "/snapshot.copy"),
+                        (FsOp::Write, "/snapshot"),
+                        (FsOp::SyncAll, "/snapshot"),
+                    ];
+
+                    for (operation, file) in faults {
+                        // WHEN
+                        state.platform.fs.set_io_error(
+                            operation,
+                            file,
+                            ErrorKind::PermissionDenied,
+                        );
+                        let error = machine.snapshot_async(path).await.unwrap_err();
+                        state.platform.fs.clear_faults();
+
+                        // THEN
+                        assert!(!error.is_deterministic(), "{operation:?} {file}: {error:?}");
+                        assert_eq!(summary(&state).await, before);
+                        machine.snapshot_async(path).await.unwrap();
+                        assert!(!state.platform.fs.exists("/snapshot.copy").unwrap());
+                    }
+                }
+
+                #[tokio::test]
                 async fn snapshot_should_install_the_same_state_on_another_node() {
                     // GIVEN
                     let (source, target) = (source().await, other().await);
@@ -1053,6 +1088,44 @@ mod tests {
 
             mod install {
                 use super::*;
+
+                #[tokio::test]
+                async fn install_with_failed_staging_io_should_keep_the_state_and_allow_retry() {
+                    // GIVEN
+                    let (source, target) = (source().await, other().await);
+                    let path = Path::new("/snapshot");
+                    machine(&source).snapshot_async(path).await.unwrap();
+                    transfer(&source, &target, "/snapshot");
+                    let machine = machine(&target);
+                    let before = summary(&target).await;
+
+                    for (operation, file) in [
+                        (FsOp::CreateDir, "/data/.install"),
+                        (FsOp::Open, "/snapshot"),
+                        (FsOp::Open, "/data/.install/agdb_server.agdb"),
+                        (FsOp::SyncAll, "/data/.install/agdb_server.agdb"),
+                    ] {
+                        // WHEN
+                        target.platform.fs.set_io_error(
+                            operation,
+                            file,
+                            ErrorKind::PermissionDenied,
+                        );
+                        let error = machine.install_async(path).await.unwrap_err();
+                        target.platform.fs.clear_faults();
+
+                        // THEN
+                        assert!(!error.is_deterministic(), "{operation:?} {file}: {error:?}");
+                        assert_eq!(summary(&target).await, before);
+                        assert!(!target.platform.fs.exists("/data/.install").unwrap());
+                    }
+
+                    // WHEN
+                    machine.install_async(path).await.unwrap();
+
+                    // THEN
+                    assert_eq!(summary(&target).await, summary(&source).await);
+                }
 
                 #[tokio::test]
                 async fn install_of_a_broken_snapshot_should_keep_the_state() {
@@ -1193,6 +1266,40 @@ mod tests {
 
             mod install_resource {
                 use super::*;
+
+                #[tokio::test]
+                async fn install_resource_with_truncated_or_undecodable_metadata_should_keep_the_state()
+                 {
+                    // GIVEN
+                    let state = source().await;
+                    let machine = machine(&state);
+                    let before = summary(&state).await;
+                    let path = Path::new("/resource");
+                    let mut archive = Writer::new(Vec::new()).unwrap();
+                    archive.u64(42).unwrap();
+                    let header = archive.finish().unwrap();
+                    let mut undecodable = header.clone();
+                    undecodable.extend_from_slice(&0_u64.to_le_bytes());
+
+                    for resource in [
+                        Resource::User("alice".into()),
+                        Resource::DbMeta(DbName::new("alice", "mydb")),
+                        Resource::Dashboard("alice".into(), "dash".into()),
+                    ] {
+                        for data in [&header[..], &undecodable[..]] {
+                            // WHEN
+                            state.platform.fs.write(path, data).unwrap();
+                            let error = machine
+                                .install_resource_async(&resource, path)
+                                .await
+                                .unwrap_err();
+
+                            // THEN
+                            assert!(!error.is_deterministic(), "{resource:?}: {error:?}");
+                            assert_eq!(summary(&state).await, before);
+                        }
+                    }
+                }
 
                 #[tokio::test]
                 async fn install_resource_of_a_broken_file_should_fail() {

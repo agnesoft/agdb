@@ -1592,6 +1592,7 @@ mod tests {
             async fn add_db_file_failing_fs_should_fail_at_every_call() {
                 assert!(
                     sweep!(seeded_file, |pool, _e| pool
+                        .at(7)
                         .add_db("alice", "db2", DbKind::File)
                         .await)
                         > 0
@@ -1839,7 +1840,13 @@ mod tests {
 
             #[tokio::test]
             async fn backup_db_failing_fs_should_fail_at_every_call() {
-                assert!(sweep!(seeded_file, |pool, _e| pool.backup_db("alice", "db").await) > 0);
+                assert!(
+                    sweep!(seeded_file, |pool, _e| pool
+                        .at(7)
+                        .backup_db("alice", "db")
+                        .await)
+                        > 0
+                );
             }
 
             #[tokio::test]
@@ -3035,18 +3042,28 @@ mod tests {
 
             #[tokio::test]
             async fn rename_db_create_dir_failure_should_fail_and_keep_the_db() {
+                // GIVEN
                 let pool = fake();
                 pool.add_db("alice", "db", DbKind::Memory).await.unwrap();
-                fs(&pool).set_io_error(FsOp::CreateDir, "/data/carol", Kind::PermissionDenied);
 
-                let error = pool
-                    .rename_db("alice", "db", "carol", "moved")
-                    .await
-                    .unwrap_err();
+                for (error, code) in [
+                    (Kind::PermissionDenied, ErrorCode::StorageError),
+                    (Kind::AlreadyExists, ErrorCode::DbInvalid),
+                    (Kind::NotADirectory, ErrorCode::DbInvalid),
+                ] {
+                    fs(&pool).set_io_error(FsOp::CreateDir, "/data/carol", error);
 
-                assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
-                assert!(pool.db("alice", "db").await.is_ok());
-                assert!(pool.db("carol", "moved").await.is_err());
+                    // WHEN
+                    let error = pool
+                        .rename_db("alice", "db", "carol", "moved")
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert_eq!(error.status, StatusCode::from(code));
+                    assert!(pool.db("alice", "db").await.is_ok());
+                    assert!(pool.db("carol", "moved").await.is_err());
+                }
             }
 
             #[tokio::test]
@@ -3886,6 +3903,7 @@ mod tests {
             async fn rollback_db_file_failing_fs_should_fail_at_every_call() {
                 assert!(
                     sweep!(seeded_file, |pool, _e| pool
+                        .at(7)
                         .rollback_db("alice", "db", DbKind::File)
                         .await)
                         > 0

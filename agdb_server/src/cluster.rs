@@ -356,13 +356,21 @@ fn set_tls_root(platform: &impl Platform, config: &Config) -> ServerResult {
             config.tls_root
         ))
     })?;
+    let certificates = agplatform::reqwest::Certificate::from_pem_bundle(&cert)?;
+    if certificates.is_empty() {
+        return Err(ServerError::from(format!(
+            "root certificate '{}' contains no certificates",
+            config.tls_root
+        )));
+    }
+
     let request = platform.request();
-    request.set_client(
-        request
-            .client_builder()
-            .add_root_certificate(agplatform::reqwest::Certificate::from_pem(&cert)?)
-            .use_rustls_tls(),
-    );
+    let mut client = request.client_builder().use_rustls_tls();
+    for certificate in certificates {
+        client = client.add_root_certificate(certificate);
+    }
+    request.set_client(client);
+    request.client()?;
 
     Ok(())
 }
@@ -955,14 +963,20 @@ pub(crate) mod tests {
         async fn new_with_a_failed_log_path_operation_should_report_the_storage_error() {
             for (operation, path) in [
                 (FsOp::Remove, "/data/agdb_server.log"),
+                (FsOp::Remove, "/data/.agdb_server.log"),
                 (FsOp::Open, "/data/agdb_server.log"),
+                (FsOp::Read, "/data/agdb_server.log"),
             ] {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 platform.fs.create_dir_all("/data").unwrap();
                 platform
                     .fs
-                    .write("/data/agdb_server.log", b"old log")
+                    .write("/data/agdb_server.log", words(&[0, 8, 1]))
+                    .unwrap();
+                platform
+                    .fs
+                    .write("/data/.agdb_server.log", b"old log journal")
                     .unwrap();
                 platform
                     .fs
@@ -980,6 +994,40 @@ pub(crate) mod tests {
                     "{error:?}"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn new_with_an_unremovable_install_directory_should_report_the_storage_error() {
+            // GIVEN
+            crate::password::init(None);
+            let platform = Arc::new(test_platform());
+            let config = Arc::new(ConfigImpl {
+                data_dir: "/data".into(),
+                ..crate::config::default_config()
+            });
+            let (_shutdown, receiver) = tokio::sync::broadcast::channel(1);
+            let server_db = crate::server_db::new(platform.clone(), &config, receiver)
+                .await
+                .unwrap();
+            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+                .await
+                .unwrap();
+            let install = Path::new(&config.data_dir).join(INSTALL_DIR);
+            platform.fs.create_dir_all(&install).unwrap();
+            platform
+                .fs
+                .set_io_error(FsOp::Remove, &install, std::io::ErrorKind::PermissionDenied);
+
+            // WHEN
+            let error = new(&config, &server_db, &db_pool).await.err().unwrap();
+
+            // THEN
+            assert!(!error.is_deterministic());
+            assert!(platform.fs.exists(&install).unwrap());
+            platform.fs.clear_faults();
+            let cluster = new(&config, &server_db, &db_pool).await.unwrap();
+            assert!(!platform.fs.exists(&install).unwrap());
+            cluster.shutdown().await;
         }
 
         #[tokio::test]
@@ -1096,6 +1144,42 @@ pub(crate) mod tests {
 
     fn words(words: &[u64]) -> Vec<u8> {
         words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    #[cfg(feature = "tls")]
+    mod set_tls_root {
+        use super::*;
+
+        #[test]
+        fn set_tls_root_should_reject_a_malformed_certificate_and_accept_a_valid_one() {
+            // GIVEN
+            let platform = test_platform();
+            let config = Arc::new(ConfigImpl {
+                tls_root: "/root.pem".into(),
+                ..crate::config::default_config()
+            });
+            for certificate in [
+                b"not a certificate".as_slice(),
+                b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+                b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+            ] {
+                platform.fs.write(&config.tls_root, certificate).unwrap();
+
+                // WHEN
+                let result = set_tls_root(&platform, &config);
+
+                // THEN
+                assert!(result.is_err());
+            }
+            platform
+                .fs
+                .write(
+                    &config.tls_root,
+                    include_bytes!("../tests/test_root_ca.pem"),
+                )
+                .unwrap();
+            assert!(set_tls_root(&platform, &config).is_ok());
+        }
     }
 
     mod is_legacy_log {

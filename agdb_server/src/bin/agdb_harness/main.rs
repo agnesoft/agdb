@@ -45,7 +45,7 @@ async fn run_args(config: ConfigImpl, args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    match run(config, command, args).await {
+    match run(config, command, args, 3).await {
         Ok(code) => code,
         Err(e) => {
             eprintln!("agdb_harness: {e}");
@@ -54,7 +54,12 @@ async fn run_args(config: ConfigImpl, args: &[String]) -> ExitCode {
     }
 }
 
-async fn run(config: ConfigImpl, command: &str, args: &[String]) -> Result<ExitCode, TestError> {
+async fn run(
+    config: ConfigImpl,
+    command: &str,
+    args: &[String],
+    cluster_nodes: usize,
+) -> Result<ExitCode, TestError> {
     if server::api_for_test(&config.address).status().await.is_ok() {
         return Err(TestError::new(format!(
             "{} is already in use",
@@ -63,7 +68,8 @@ async fn run(config: ConfigImpl, command: &str, args: &[String]) -> Result<ExitC
     }
 
     let server = TestServerImpl::with_config(config).await?;
-    let cluster = cluster::start_cluster(3, false, DEFAULT_CLUSTER_MAX_LOG_ENTRIES).await?;
+    let cluster =
+        cluster::start_cluster(cluster_nodes, false, DEFAULT_CLUSTER_MAX_LOG_ENTRIES).await?;
     let addresses: Vec<&str> = cluster.iter().map(|node| node.address.as_str()).collect();
     let data_dirs: Vec<&str> = cluster.iter().map(|node| node.data_dir.as_str()).collect();
 
@@ -149,6 +155,44 @@ mod tests {
         config.bind = format!("{HOST}:{port}");
         config.address = format!("http://{}", config.bind);
         config
+    }
+
+    mod run {
+        use super::*;
+        use agplatform::Fs;
+
+        #[tokio::test]
+        async fn run_when_the_standalone_server_exits_should_report_the_startup_error() {
+            // GIVEN
+            let config = ConfigImpl {
+                token_expiry_seconds: 0,
+                ..config()
+            };
+
+            // WHEN
+            let error = run(config, "unused", &[], 3).await.unwrap_err();
+
+            // THEN
+            assert!(
+                error
+                    .to_string()
+                    .contains("exited (exit status: 1) before it answered")
+            );
+        }
+
+        #[tokio::test]
+        async fn run_when_the_cluster_cannot_start_should_remove_the_standalone_server_directory() {
+            // GIVEN
+            let config = config();
+            let dir = server::server_dir(config.bind.rsplit(':').next().unwrap());
+
+            // WHEN
+            let error = run(config, "unused", &[], 0).await.unwrap_err();
+
+            // THEN
+            assert_eq!(error.to_string(), "No cluster nodes to query");
+            assert!(!platform().fs().exists(dir).unwrap());
+        }
     }
 
     mod run_args {

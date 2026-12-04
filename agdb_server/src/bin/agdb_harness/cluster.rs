@@ -195,13 +195,14 @@ pub async fn start_cluster(
     let apis: Vec<&AgdbApi<ReqwestClient>> = servers.iter().map(|server| &server.1).collect();
     // The statuses are sorted by address, not in the order of the nodes.
     let statuses = wait_for_agreement(&apis).await?;
-    let leader = leader_index(
+    leader_index(
         &statuses,
         servers.iter().map(|server| server.0.address.as_str()),
-    )?;
-    servers.swap(0, leader);
-
-    Ok(servers.into_iter().map(|x| x.0).collect())
+    )
+    .map(|leader| {
+        servers.swap(0, leader);
+        servers.into_iter().map(|server| server.0).collect()
+    })
 }
 
 #[cfg(test)]
@@ -254,54 +255,66 @@ mod tests {
         #[tokio::test]
         async fn wait_for_statuses_until_should_retry_unsettled_nodes_and_respect_its_deadline() {
             use super::super::*;
+            use axum::http::StatusCode;
+            use axum::response::IntoResponse;
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, Ordering};
 
             // GIVEN
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let api = api_for_test(&format!("http://{}", listener.local_addr().unwrap()));
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let fail = Arc::new(AtomicBool::new(false));
+            let unavailable = fail.clone();
             let task = tokio::spawn(async move {
-                axum::serve(
-                    listener,
-                    axum::Router::new().route(
-                        "/api/v1/cluster/status",
-                        axum::routing::get(|| async {
+                let queried = Arc::new(AtomicBool::new(false));
+                let router = axum::Router::new().route(
+                    "/api/v1/cluster/status",
+                    axum::routing::get(move || {
+                        let queried = queried.clone();
+                        let unavailable = unavailable.clone();
+                        async move {
+                            if unavailable.load(Ordering::Relaxed) {
+                                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                            }
                             axum::Json(vec![ClusterStatus {
-                                leader: true,
+                                leader: queried.swap(true, Ordering::Relaxed),
                                 ..Default::default()
                             }])
-                        }),
-                    ),
-                )
-                .await
-                .unwrap();
+                            .into_response()
+                        }
+                    }),
+                );
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(async { stopped.await.unwrap() })
+                    .await
             });
             let polls = std::cell::Cell::new(0);
+            let settled = |_: &[ClusterStatus]| {
+                let count = polls.get() + 1;
+                polls.set(count);
+                count == 2
+            };
 
             // WHEN
             let leader = wait_for_leader(&api).await.unwrap();
-            let agreed = wait_for_statuses_until(
-                &[&api],
-                |_| {
-                    let count = polls.get() + 1;
-                    polls.set(count);
-                    count == 2
-                },
-                Instant::now() + Duration::from_secs(5),
-            )
-            .await
-            .unwrap();
+            let agreed =
+                wait_for_statuses_until(&[&api], settled, Instant::now() + Duration::from_secs(5))
+                    .await
+                    .unwrap();
 
             // THEN
             assert_eq!(polls.get(), 2);
             assert_eq!(agreed, leader);
             assert!(
-                wait_for_statuses_until(&[&api], |_| false, Instant::now())
+                wait_for_statuses_until(&[&api], settled, Instant::now())
                     .await
                     .unwrap_err()
                     .to_string()
                     .contains("agree")
             );
             assert!(
-                wait_for_statuses_until(&[], |_| true, Instant::now())
+                wait_for_statuses_until(&[], settled, Instant::now())
                     .await
                     .unwrap_err()
                     .to_string()
@@ -314,7 +327,14 @@ mod tests {
                     .to_string()
                     .contains("leader")
             );
-            task.abort();
+            fail.store(true, Ordering::Relaxed);
+            let unavailable =
+                wait_for_statuses_until(&[&api], settled, Instant::now() + Duration::from_secs(5))
+                    .await
+                    .unwrap_err();
+            assert!(unavailable.to_string().contains("503"));
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
         }
     }
 
@@ -329,6 +349,30 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.to_string(), "Timed out waiting for a cluster leader");
+        }
+    }
+
+    mod start_cluster {
+        #[tokio::test]
+        async fn start_cluster_without_any_nodes_should_report_the_missing_nodes() {
+            use super::super::*;
+
+            let error = start_cluster(0, false, 1000).await.err().unwrap();
+
+            assert_eq!(error.to_string(), "No cluster nodes to query");
+        }
+
+        #[cfg(feature = "tls")]
+        #[tokio::test]
+        async fn start_cluster_with_a_tls_node_should_find_its_leader() {
+            use super::super::*;
+
+            let servers = start_cluster(1, true, 1000).await.unwrap();
+
+            assert!(servers[0].address.starts_with("https://"));
+            let api = api_for_test(&servers[0].address);
+            let (_, statuses) = api.cluster_status().await.unwrap();
+            assert!(statuses[0].status && statuses[0].leader);
         }
     }
 }

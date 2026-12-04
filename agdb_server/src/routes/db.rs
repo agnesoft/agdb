@@ -15,9 +15,11 @@ use crate::action::db_rename::DbRename;
 use crate::action::db_restore::DbRestore;
 use crate::action::db_rollback::DbRollback;
 use crate::cluster::Cluster;
+use crate::db_pool::DbName;
 use crate::db_pool::DbPool;
 use crate::db_pool::audit;
 use crate::error_code::ErrorCode;
+use crate::server_db::Database;
 use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
@@ -28,6 +30,7 @@ use crate::user_id::UserId;
 use crate::utilities::required_role;
 use crate::utilities::unix_secs;
 use crate::wire::Negotiated;
+use agdb::DbId;
 use agdb_api::DbAudit;
 use agdb_api::DbKind;
 use agdb_api::DbResource;
@@ -68,6 +71,69 @@ pub struct ServerDatabaseResource {
 pub struct AuditTrimParam {
     /// Number of UTC days to keep before today, the audit of the older days is removed.
     pub keep_days: u64,
+}
+
+pub(crate) async fn clear_database<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    server_db: &ServerDb<P>,
+    db_pool: &DbPool<P>,
+    user: DbId,
+    name: DbName,
+    role: DbUserRole,
+    resource: DbResource,
+) -> ServerResponse<(StatusCode, CommitIndexHeader, Json<ServerDatabase>)> {
+    let (index, _) = cluster
+        .exec(DbClear {
+            owner: name.owner.clone(),
+            db: name.db.clone(),
+            resource,
+        })
+        .await?;
+    let size = db_pool
+        .db_size(&name.owner, &name.db)
+        .await
+        .unwrap_or_default();
+    let database = server_db.user_db(user, &name.owner, &name.db).await?;
+    Ok(database_response(index, name, database, role, size))
+}
+
+pub(crate) async fn optimize_database<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    db_pool: &DbPool<P>,
+    name: DbName,
+    database: Database,
+    role: DbUserRole,
+) -> ServerResponse<(StatusCode, CommitIndexHeader, Json<ServerDatabase>)> {
+    let (index, _) = cluster
+        .exec(DbOptimize {
+            owner: name.owner.clone(),
+            db: name.db.clone(),
+        })
+        .await?;
+    let size = db_pool.db_size(&name.owner, &name.db).await?;
+    Ok(database_response(index, name, database, role, size))
+}
+
+fn database_response(
+    index: u64,
+    name: DbName,
+    database: Database,
+    role: DbUserRole,
+    size: u64,
+) -> (StatusCode, CommitIndexHeader, Json<ServerDatabase>) {
+    (
+        StatusCode::OK,
+        [("commit-index", index.to_string())],
+        Json(ServerDatabase {
+            db: name.db,
+            owner: name.owner,
+            db_type: database.db_type,
+            role,
+            backup: database.backup,
+            size,
+            created: database.created,
+        }),
+    )
 }
 
 #[utoipa::path(post,
@@ -260,31 +326,16 @@ pub(crate) async fn clear<P: ServerPlatform>(
         return Err(permission_denied("admin only"));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbClear {
-            owner: owner.clone(),
-            db: db.clone(),
-            resource: request.resource,
-        })
-        .await?;
-
-    let size = db_pool.db_size(&owner, &db).await.unwrap_or(0);
-    let database = server_db.user_db(user.0, &owner, &db).await?;
-    let db = ServerDatabase {
-        db,
-        owner,
-        db_type: database.db_type,
+    clear_database(
+        &cluster,
+        &server_db,
+        &db_pool,
+        user.0,
+        DbName { owner, db },
         role,
-        backup: database.backup,
-        size,
-        created: database.created,
-    };
-
-    Ok((
-        StatusCode::OK,
-        [("commit-index", commit_index.to_string())],
-        Json(db),
-    ))
+        request.resource,
+    )
+    .await
 }
 
 #[utoipa::path(post,
@@ -614,27 +665,7 @@ pub(crate) async fn optimize<P: ServerPlatform>(
         return Err(permission_denied("write rights required"));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbOptimize {
-            owner: owner.clone(),
-            db: db.clone(),
-        })
-        .await?;
-    let size = db_pool.db_size(&owner, &db).await?;
-
-    Ok((
-        StatusCode::OK,
-        [("commit-index", commit_index.to_string())],
-        Json(ServerDatabase {
-            db: db.to_string(),
-            owner,
-            db_type: database.db_type,
-            role,
-            backup: database.backup,
-            size,
-            created: database.created,
-        }),
-    ))
+    optimize_database(&cluster, &db_pool, DbName { owner, db }, database, role).await
 }
 
 #[utoipa::path(delete,

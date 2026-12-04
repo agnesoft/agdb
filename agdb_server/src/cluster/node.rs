@@ -2254,9 +2254,7 @@ mod tests {
 
         async fn scripted(frames: Vec<Vec<u8>>, hang: bool, sink: mpsc::Sender<Vec<u8>>) {
             for frame in frames {
-                if sink.send(frame).await.is_err() {
-                    return;
-                }
+                sink.send(frame).await.unwrap();
             }
 
             if hang {
@@ -2367,6 +2365,43 @@ mod tests {
 
             // THEN
             assert!(matches!(error, StreamError::Unreachable(_)));
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_when_a_link_is_cut_midstream_should_stop_before_delivering_another_frame() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            cluster.throttle(1, 1000);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let id = 9;
+            cluster.stagings[0].receive(id, 0, &[1; 128]).unwrap();
+            let (sink, mut receiver) = mpsc::channel(1);
+            let task = tokio::spawn(async move { transport.fetch(0, id, 0, sink).await });
+            crate::utilities::until(async || {
+                assert!(
+                    !task.is_finished(),
+                    "the first frame should be delivered before the transfer ends"
+                );
+                cluster.clock.advance(5 * MS);
+                receiver.try_recv().is_ok()
+            })
+            .await;
+
+            // WHEN
+            cluster.cut(0, 1);
+            crate::utilities::until(async || {
+                cluster.clock.advance(5 * MS);
+                task.is_finished()
+            })
+            .await;
+
+            // THEN
+            let result = task.await.unwrap();
+            assert!(matches!(result, Err(StreamError::Unreachable(_))));
             assert!(receiver.recv().await.is_none());
         }
 

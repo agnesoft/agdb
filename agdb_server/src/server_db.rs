@@ -3612,7 +3612,8 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn replace_with_failed_cleanup_should_report_the_storage_error_and_allow_retry() {
+            async fn replace_with_failed_copy_or_cleanup_should_report_the_storage_error_and_allow_retry()
+             {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 let file = Path::new(FILE);
@@ -3622,7 +3623,16 @@ mod tests {
                 replacement.insert_user(user("bob")).await.unwrap();
                 drop(replacement);
                 let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
+                db.insert_user(user("alice")).await.unwrap();
                 let replaced = file.with_extension("replaced");
+                platform
+                    .fs
+                    .set_io_error(FsOp::Open, source, std::io::ErrorKind::PermissionDenied);
+                let error = db.replace(source, file).await.unwrap_err();
+                assert!(!error.is_deterministic());
+                assert!(db.find_user_id("alice").await.unwrap().is_some());
+                platform.fs.clear_faults();
+
                 platform.fs.set_io_error(
                     FsOp::Remove,
                     &replaced,

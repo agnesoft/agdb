@@ -680,12 +680,9 @@ pub(crate) mod tests {
                 format!("{server}\n{dbs}")
             }
 
-            pub(crate) async fn prepared()
-            -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
-            {
-                let state = crate::server_state::test_state().await;
+            pub(crate) fn setup_actions() -> Vec<ClusterAction> {
                 let (o, n) = ("alice".to_string(), "mydb".to_string());
-                let setup: Vec<ClusterAction> = vec![
+                vec![
                     UserAdd {
                         user: o.clone(),
                         password: vec![1],
@@ -753,9 +750,14 @@ pub(crate) mod tests {
                         db: n.clone(),
                     }
                     .into(),
-                ];
+                ]
+            }
 
-                for (index, action) in (1..).zip(setup) {
+            pub(crate) async fn prepared()
+            -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
+            {
+                let state = crate::server_state::test_state().await;
+                for (index, action) in (1..).zip(setup_actions()) {
                     let name = action.name();
                     action
                         .exec(index, state.server_db.clone(), state.db_pool.clone())
@@ -1123,11 +1125,7 @@ pub(crate) mod tests {
                 let action_copy = action.clone();
 
                 // WHEN
-                let error = action
-                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
-                    .await
-                    .err()
-                    .unwrap();
+                let error = reject_after_catalog_faults(&state, &action).await;
 
                 // THEN
                 assert_eq!(error.status, StatusCode::from(ErrorCode::UserExists));
@@ -1153,11 +1151,7 @@ pub(crate) mod tests {
                 let action_copy = action.clone();
 
                 // WHEN
-                let error = action
-                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
-                    .await
-                    .err()
-                    .unwrap();
+                let error = reject_after_catalog_faults(&state, &action).await;
 
                 // THEN
                 assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
@@ -1186,15 +1180,129 @@ pub(crate) mod tests {
                 let stamp = state.server_db.db_meta_stamp(&name).await.unwrap();
 
                 // WHEN
-                let error = action
-                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
-                    .await
-                    .err()
-                    .unwrap();
+                let error = reject_after_catalog_faults(&state, &action).await;
 
                 // THEN
                 assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
                 assert_eq!(state.server_db.db_meta_stamp(&name).await.unwrap(), stamp);
+            }
+
+            async fn reject_after_catalog_faults(
+                state: &crate::server_state::ServerState<agplatform::test_platform::TestPlatform>,
+                action: &ClusterAction,
+            ) -> crate::server_error::ServerError {
+                let name = action.name();
+                let mut query = 0;
+                loop {
+                    let (result, failed) = crate::server_db::fail_query_after(
+                        query,
+                        action
+                            .clone()
+                            .exec(INDEX, state.server_db.clone(), state.db_pool.clone()),
+                    )
+                    .await;
+                    let error = result.err().expect(name);
+                    if !failed {
+                        assert!(query > 0);
+                        return error;
+                    }
+                    assert!(!error.is_deterministic(), "{error:?}");
+                    assert!(error.description.contains("injected catalog query failure"));
+                    query += 1;
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_with_failed_database_file_operations_should_report_the_storage_fault() {
+                // GIVEN
+                let (owner, db) = ("alice".to_string(), "mydb".to_string());
+                let cases: [(ClusterAction, FsOp, &str); 5] = [
+                    (
+                        DbBackup {
+                            owner: owner.clone(),
+                            db: db.clone(),
+                        }
+                        .into(),
+                        FsOp::Open,
+                        "/data/alice/backups/mydb.bak",
+                    ),
+                    (
+                        DbClear {
+                            owner: owner.clone(),
+                            db: db.clone(),
+                            resource: agdb_api::DbResource::Audit,
+                        }
+                        .into(),
+                        FsOp::Remove,
+                        "/data/alice/audit/mydb",
+                    ),
+                    (
+                        DbConvert {
+                            owner: owner.clone(),
+                            db: db.clone(),
+                            db_type: agdb_api::DbKind::File,
+                        }
+                        .into(),
+                        FsOp::Open,
+                        "/data/alice/mydb",
+                    ),
+                    (
+                        DbDelete {
+                            owner: owner.clone(),
+                            db: db.clone(),
+                        }
+                        .into(),
+                        FsOp::Remove,
+                        "/data/alice/backups/mydb.bak",
+                    ),
+                    (
+                        UserDelete { user: owner }.into(),
+                        FsOp::Remove,
+                        "/data/alice",
+                    ),
+                ];
+
+                for (action, operation, path) in cases {
+                    let state = prepared().await;
+                    state.platform.fs.set_io_error(
+                        operation,
+                        path,
+                        std::io::ErrorKind::PermissionDenied,
+                    );
+                    let name = action.name();
+
+                    // WHEN
+                    let error = action
+                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .err()
+                        .expect(name);
+
+                    // THEN
+                    assert!(!error.is_deterministic(), "{name}: {error:?}");
+                    assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_db_remove_of_a_database_missing_from_the_pool_should_report_not_found() {
+                // GIVEN
+                let state = prepared().await;
+                state.db_pool.remove_db("alice", "mydb").await.unwrap();
+
+                // WHEN
+                let error = ClusterAction::from(DbRemove {
+                    owner: "alice".into(),
+                    db: "mydb".into(),
+                })
+                .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                .await
+                .err()
+                .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::NOT_FOUND);
+                assert!(error.description.contains("cannot remove 'alice/mydb'"));
             }
 
             #[tokio::test]

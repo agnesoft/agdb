@@ -331,11 +331,7 @@ impl TestServerImpl {
             .to_string_lossy()
             .to_string();
 
-        Self::remove_dir_if_exists(&dir)?;
-        platform().fs().create_dir(&dir)?;
-        platform()
-            .fs()
-            .write(Path::new(&dir).join(CONFIG_FILE), config_to_str(config))?;
+        Self::prepare_directory(platform().fs(), Path::new(&dir), config)?;
 
         let api_address = config.server_url();
 
@@ -347,7 +343,7 @@ impl TestServerImpl {
             let status = tokio::time::timeout_at(deadline, api.status()).await;
 
             if let Some(exit) = process.try_wait().await {
-                Self::remove_dir_if_exists(&dir)?;
+                Self::remove_dir_if_exists(platform().fs(), Path::new(&dir))?;
                 return Ok(Start::Exited(exit));
             }
 
@@ -370,7 +366,7 @@ impl TestServerImpl {
         };
 
         process.kill().await;
-        Self::remove_dir_if_exists(&dir)?;
+        Self::remove_dir_if_exists(platform().fs(), Path::new(&dir))?;
 
         Err(TestError::new(format!(
             "Server '{api_address}' did not become ready: {last_status:?}"
@@ -445,9 +441,16 @@ impl TestServerImpl {
         Ok(())
     }
 
-    fn remove_dir_if_exists(dir: &str) -> Result<(), TestError> {
-        if platform().fs().exists(dir)? {
-            platform().fs().remove_dir_all(dir)?;
+    fn prepare_directory(fs: &impl Fs, dir: &Path, config: &ConfigImpl) -> Result<(), TestError> {
+        Self::remove_dir_if_exists(fs, dir)?;
+        fs.create_dir(dir)?;
+        fs.write(dir.join(CONFIG_FILE), config_to_str(config))?;
+        Ok(())
+    }
+
+    fn remove_dir_if_exists(fs: &impl Fs, dir: &Path) -> Result<(), TestError> {
+        if fs.exists(dir)? {
+            fs.remove_dir_all(dir)?;
         }
 
         Ok(())
@@ -474,7 +477,8 @@ impl Drop for TestServerImpl {
                 std::thread::sleep(SHUTDOWN_RETRY_TIMEOUT);
             }
 
-            let _ = Self::remove_dir_if_exists(&dir).inspect_err(|e| println!("{e:?}"));
+            let _ = Self::remove_dir_if_exists(platform().fs(), Path::new(&dir))
+                .inspect_err(|e| println!("{e:?}"));
         }
     }
 }
@@ -592,6 +596,51 @@ mod tests {
     }
 
     mod test_server_impl {
+        mod prepare_directory {
+            #[test]
+            fn prepare_directory_with_failed_io_should_report_the_error_and_allow_retry() {
+                use super::super::super::*;
+                use agplatform::test_platform::test_fs::FsOp;
+
+                // GIVEN
+                let dir = Path::new("/server");
+                let config = default_config();
+                for (operation, path) in [
+                    (FsOp::Metadata, dir.to_path_buf()),
+                    (FsOp::Remove, dir.to_path_buf()),
+                    (FsOp::CreateDir, dir.to_path_buf()),
+                    (FsOp::Open, dir.join(CONFIG_FILE)),
+                ] {
+                    let platform = agplatform::test_platform::test_platform();
+                    platform.fs.create_dir(dir).unwrap();
+                    let old = dir.join("old");
+                    platform.fs.write(&old, "old server").unwrap();
+                    platform.fs.set_io_error(
+                        operation,
+                        &path,
+                        std::io::ErrorKind::PermissionDenied,
+                    );
+
+                    // WHEN
+                    let error =
+                        TestServerImpl::prepare_directory(&platform.fs, dir, &config).unwrap_err();
+
+                    // THEN
+                    assert!(
+                        error.to_string().contains("failure"),
+                        "{operation:?}: {error}"
+                    );
+                    platform.fs.clear_faults();
+                    TestServerImpl::prepare_directory(&platform.fs, dir, &config).unwrap();
+                    assert!(!platform.fs.exists(old).unwrap());
+                    assert_eq!(
+                        platform.fs.read_to_string(dir.join(CONFIG_FILE)).unwrap(),
+                        config_to_str(&config),
+                    );
+                }
+            }
+        }
+
         mod reserve_port {
             #[test]
             fn reserve_port_should_skip_held_and_previously_reserved_ports() {
@@ -692,7 +741,9 @@ mod tests {
                             shutdown.notify_one();
                         }),
                     );
-                let http = tokio::spawn(async move { axum::serve(listener, router).await });
+                let http = tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+                    listener, router,
+                )));
                 let run = tokio::spawn(std::future::pending());
                 let task = run.abort_handle();
                 let process = ServerProcess {
@@ -712,9 +763,78 @@ mod tests {
                 assert!(task.is_finished());
                 http.abort();
             }
+
+            #[tokio::test]
+            async fn shutdown_server_with_an_invalid_login_or_refused_shutdown_should_stop_its_process()
+             {
+                use super::super::super::*;
+                use axum::Router;
+                use axum::http::StatusCode;
+                use axum::routing::post;
+
+                for (login, expected) in [("invalid", "expected value"), ("\"token\"", "502")] {
+                    // GIVEN
+                    let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+                    let address = format!("http://{}", listener.local_addr().unwrap());
+                    let router = Router::new()
+                        .route("/api/v1/user/login", post(move || async move { login }))
+                        .route(
+                            "/api/v1/admin/shutdown",
+                            post(|| async { StatusCode::BAD_GATEWAY }),
+                        );
+                    let http = tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+                        listener, router,
+                    )));
+                    let run = tokio::spawn(std::future::pending());
+                    let task = run.abort_handle();
+                    let process = ServerProcess {
+                        run: Some(run),
+                        exit: None,
+                    };
+
+                    // WHEN
+                    let error = TestServerImpl::shutdown_server(process, address, 1)
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert!(error.to_string().contains(expected), "{login}: {error}");
+                    tokio::time::timeout(Duration::from_secs(1), async {
+                        while !task.is_finished() {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    http.abort();
+                }
+            }
         }
 
         mod drop {
+            #[test]
+            fn drop_without_a_process_should_keep_the_directory() {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let directory = server_dir(&port.to_string());
+                platform().fs().create_dir(&directory).unwrap();
+                let server = TestServerImpl {
+                    dir: directory.to_str().unwrap().into(),
+                    data_dir: String::new(),
+                    address: String::new(),
+                    process: None,
+                };
+
+                // WHEN
+                drop(server);
+
+                // THEN
+                assert!(platform().fs().exists(&directory).unwrap());
+                platform().fs().remove_dir(&directory).unwrap();
+            }
+
             #[test]
             fn drop_with_failed_shutdown_and_cleanup_should_return() {
                 use super::super::super::*;
@@ -798,27 +918,18 @@ mod tests {
     mod free_on_loopback {
 
         #[test]
-        fn free_on_loopback_with_the_port_held_on_ipv4_should_be_false() {
+        fn free_on_loopback_should_reject_the_port_held_on_either_ip_family() {
             // GIVEN
-            let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-            let port = held.local_addr().unwrap().port();
-            // WHEN
-            let free = super::super::free_on_loopback(port);
-            // THEN
-            assert!(!free);
-        }
+            let ipv4 = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let ipv6 = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0));
 
-        #[test]
-        fn free_on_loopback_with_the_port_held_on_ipv6_should_be_false() {
-            // GIVEN
-            let Ok(held) = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) else {
-                return;
-            };
-            let port = held.local_addr().unwrap().port();
-            // WHEN
-            let free = super::super::free_on_loopback(port);
-            // THEN
-            assert!(!free);
+            for held in std::iter::once(ipv4).chain(ipv6) {
+                // WHEN
+                let free = super::super::free_on_loopback(held.local_addr().unwrap().port());
+
+                // THEN
+                assert!(!free);
+            }
         }
 
         #[test]

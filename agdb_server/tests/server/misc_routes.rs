@@ -651,6 +651,51 @@ async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
     Ok(())
 }
 
+async fn startup_rejects_an_unopenable_database_in_the_catalog() -> Result<(), TestError> {
+    // GIVEN
+    let fixture = TestDir::new()?;
+    let catalog = fixture.dir.join("catalog.agdb");
+    let db = agdb::DbFile::new(&catalog.to_string_lossy())?;
+    db.exec_mut(QueryBuilder::insert().nodes().aliases("dbs").query())?;
+    let database = db.exec_mut(
+        QueryBuilder::insert()
+            .nodes()
+            .values([[
+                ("owner", "alice").into(),
+                ("db", "blocked").into(),
+                ("db_type", "file").into(),
+                ("backup", 0).into(),
+                ("created", 1).into(),
+            ]])
+            .query(),
+    )?;
+    db.exec_mut(
+        QueryBuilder::insert()
+            .edges()
+            .from("dbs")
+            .to(database)
+            .query(),
+    )?;
+    drop(db);
+    let catalog = platform().fs().read(&catalog)?;
+    let catalog_file = format!("{SERVER_DATA_DIR}/agdb_server.agdb");
+    let blocked = format!("{SERVER_DATA_DIR}/alice/blocked/file");
+
+    // WHEN
+    let error = failed_start(
+        &default_config(),
+        &[(&catalog_file, &catalog), (&blocked, b"")],
+    )
+    .await?;
+
+    // THEN
+    assert!(
+        error.contains("Failed to create database") && error.contains("blocked"),
+        "{error}"
+    );
+    Ok(())
+}
+
 #[cfg(feature = "tls")]
 async fn startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses()
 -> Result<(), TestError> {
@@ -659,6 +704,7 @@ async fn startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_add
         address: "https://localhost:3000".into(),
         tls_certificate: "server.pem".into(),
         tls_key: "server.key".into(),
+        log_level: LogLevelFilter::Debug,
         ..default_config()
     };
     let info = failed_start(&config, &[]).await?;
@@ -756,6 +802,7 @@ pub(super) const TESTS: &[Test] = tests![
     openapi,
     harness_usage,
     startup_rejects_an_invalid_data_directory_cluster_log_or_static_root,
+    startup_rejects_an_unopenable_database_in_the_catalog,
     #[cfg(feature = "tls")]
     startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses,
     admin_db_missing_owner,

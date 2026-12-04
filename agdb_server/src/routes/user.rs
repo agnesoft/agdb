@@ -6,6 +6,7 @@ use crate::password;
 use crate::password::Password;
 use crate::routes::ServerResult;
 use crate::server_db::ServerDb;
+use crate::server_db::ServerUser;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResponse;
@@ -44,6 +45,19 @@ pub struct HomeDashboardParam {
     pub name: String,
 }
 
+async fn verify_password(
+    user: &ServerUser,
+    password: String,
+    rejected: (StatusCode, &str),
+) -> ServerResult {
+    let stored = Password::new(&user.username, &user.password, &user.salt)?;
+    if stored.verify_password_async(password).await? {
+        Ok(())
+    } else {
+        Err(ServerError::new(rejected.0, rejected.1))
+    }
+}
+
 pub(crate) async fn do_login<P: ServerPlatform>(
     server_db: &ServerDb<P>,
     username: &str,
@@ -53,11 +67,12 @@ pub(crate) async fn do_login<P: ServerPlatform>(
         .user(username)
         .await
         .map_err(|_| ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized"))?;
-    let pswd = Password::new(&user.username, &user.password, &user.salt)?;
-
-    if !pswd.verify_password_async(password.to_string()).await? {
-        return Err(ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized"));
-    }
+    verify_password(
+        &user,
+        password.to_string(),
+        (StatusCode::UNAUTHORIZED, "unauthorized"),
+    )
+    .await?;
 
     Ok((
         user.db_id.unwrap_or_default(),
@@ -152,20 +167,15 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     Json(request): Json<ChangePassword>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let user = server_db.user_by_id(user.0).await?;
-    let old_pswd = Password::new(&user.username, &user.password, &user.salt)?;
-
-    if !old_pswd
-        .verify_password_async(request.password.clone())
-        .await?
-    {
-        return Err(ServerError::new(
-            StatusCode::FORBIDDEN,
-            "invalid credentials",
-        ));
-    }
+    verify_password(
+        &user,
+        request.password,
+        (StatusCode::FORBIDDEN, "invalid credentials"),
+    )
+    .await?;
 
     password::validate_password(&request.new_password)?;
-    let pswd = Password::create_async(user.username.clone(), request.new_password.clone()).await?;
+    let pswd = Password::create_async(user.username.clone(), request.new_password).await?;
 
     cluster
         .exec_status(
@@ -289,7 +299,32 @@ pub(crate) async fn home_dashboard_clear<P: ServerPlatform>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::tests::cluster_action::exec::prepared;
     use crate::server_db::fail_query_after;
+
+    mod verify_password {
+        use super::*;
+
+        #[tokio::test]
+        async fn verify_password_with_an_invalid_stored_hash_should_report_the_catalog_error() {
+            // GIVEN
+            let state = prepared().await;
+            let user = state.server_db.user("alice").await.unwrap();
+
+            // WHEN
+            let error = verify_password(
+                &user,
+                "password".into(),
+                (StatusCode::UNAUTHORIZED, "unauthorized"),
+            )
+            .await
+            .unwrap_err();
+
+            // THEN
+            assert!(!error.is_deterministic());
+            assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
 
     mod logout {
         use super::*;
@@ -297,7 +332,7 @@ mod tests {
         #[tokio::test]
         async fn logout_when_the_catalog_query_fails_should_keep_the_current_session() {
             // GIVEN
-            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let state = prepared().await;
             let id = state.server_db.user_id("alice").await.unwrap();
 
             for session in [
@@ -325,6 +360,17 @@ mod tests {
                 assert!(!result.unwrap_err().is_deterministic());
                 assert_eq!(state.server_db.user_id_from_token("t").await.unwrap(), id);
             }
+
+            let retry = logout(
+                UserId(id),
+                UserToken("t".into()),
+                Query(LogoutQuery { session: None }),
+                State(state.server_db.clone()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(retry, StatusCode::CREATED);
+            assert!(state.server_db.user_id_from_token("t").await.is_err());
         }
     }
 
@@ -358,6 +404,56 @@ mod tests {
             assert!(failed);
             assert!(!response.unwrap_err().is_deterministic());
             assert_eq!(state.server_db.user_sessions(id).await.unwrap(), before);
+        }
+    }
+
+    mod status {
+        use super::*;
+
+        #[tokio::test]
+        async fn status_with_unreadable_sessions_should_report_a_storage_error() {
+            // GIVEN
+            let state = prepared().await;
+            let id = state.server_db.user_id("alice").await.unwrap();
+            let status = || {
+                super::status(
+                    UserId(id),
+                    UserName("alice".into()),
+                    State(state.server_db.clone()),
+                    State(state.config.clone()),
+                )
+            };
+
+            // WHEN
+            let (response, failed) = fail_query_after(0, status()).await;
+
+            // THEN
+            assert!(failed);
+            assert!(!response.unwrap_err().is_deterministic());
+            let (_, Json(status)) = status().await.unwrap();
+            assert_eq!(status.sessions.len(), 1);
+        }
+    }
+
+    mod home_dashboard {
+        use super::*;
+
+        #[tokio::test]
+        async fn home_dashboard_with_an_unreadable_catalog_should_report_a_storage_error() {
+            // GIVEN
+            let state = prepared().await;
+            let id = state.server_db.user_id("alice").await.unwrap();
+            let home_dashboard =
+                || super::home_dashboard(UserId(id), State(state.server_db.clone()));
+
+            // WHEN
+            let (response, failed) = fail_query_after(0, home_dashboard()).await;
+
+            // THEN
+            assert!(failed);
+            assert!(!response.unwrap_err().is_deterministic());
+            let (_, Json(home)) = home_dashboard().await.unwrap();
+            assert!(home.is_none());
         }
     }
 }

@@ -675,6 +675,10 @@ mod tests {
             };
             until(async || executed.load(Ordering::SeqCst) == 1).await;
             dropped.abort();
+            state
+                .platform
+                .clock
+                .advance(dedup::RETENTION + Duration::from_millis(1));
 
             // WHEN
             let again = {

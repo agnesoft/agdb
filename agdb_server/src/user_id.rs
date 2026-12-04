@@ -167,11 +167,9 @@ where
         let bearer: TypedHeader<Authorization<Bearer>> =
             parts.extract().await.map_err(unauthorized)?;
 
-        if expected_token != utilities::unquote(bearer.token()) {
-            return Err(unauthorized(()));
-        }
-
-        Ok(Self())
+        (expected_token == utilities::unquote(bearer.token()))
+            .then_some(Self())
+            .ok_or(StatusCode::UNAUTHORIZED)
     }
 }
 

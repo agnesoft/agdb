@@ -45,13 +45,7 @@ pub(crate) async fn add<P: ServerPlatform>(
     }
 
     let _ = server_db.dashboard(&owner, &name).await?;
-    let commit_index =
-        add_dashboard_user(&cluster, &server_db, owner, name, username, request.db_role).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    add_dashboard_user(&cluster, &server_db, owner, name, username, request.db_role).await
 }
 
 #[utoipa::path(get,
@@ -109,10 +103,5 @@ pub(crate) async fn remove<P: ServerPlatform>(
 
     let _ = server_db.dashboard(&owner, &name).await?;
     let _ = server_db.user_id(&username).await?;
-    let commit_index = remove_dashboard_user(&cluster, owner, name, username).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    remove_dashboard_user(&cluster, owner, name, username).await
 }

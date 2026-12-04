@@ -380,25 +380,36 @@ fn format_line(line: &mut String, level: Level, body: impl FnOnce(&mut String, &
     output(line);
 }
 
-#[cfg(not(test))]
-fn output(line: &str) {
-    match queue() {
-        Some(queue) => queue.send(line.to_owned()),
-        None => print!("{line}"),
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     static CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
 fn output(line: &str) {
-    CAPTURE.with_borrow_mut(|capture| match capture {
-        Some(lines) => lines.push(line.to_owned()),
+    #[cfg(test)]
+    if CAPTURE.with_borrow_mut(|capture| {
+        let Some(lines) = capture else {
+            return false;
+        };
+        lines.push(line.to_owned());
+        true
+    }) {
+        return;
+    }
+
+    #[cfg(test)]
+    let active_queue: Option<&LineQueue> = None;
+    #[cfg(not(test))]
+    let active_queue = queue();
+
+    write_output(active_queue, line);
+}
+
+fn write_output(queue: Option<&LineQueue>, line: &str) {
+    match queue {
+        Some(queue) => queue.send(line.to_owned()),
         None => print!("{line}"),
-    });
+    }
 }
 
 #[cfg(test)]
@@ -928,6 +939,7 @@ mod tests {
             .route("/take", post(take_three))
             .route("/stream", get(stream))
             .route("/binary", get(binary))
+            .route("/broken", get(|| async { limited_response() }))
             .route(
                 "/error",
                 axum::routing::delete(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
@@ -946,6 +958,13 @@ mod tests {
             .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
             .body(body)
             .unwrap()
+    }
+
+    fn limited_response() -> Response {
+        Response::new(Body::new(http_body_util::Limited::new(
+            Body::from("abcdef"),
+            2,
+        )))
     }
 
     async fn call(app: &mut Router, request: Request) -> Response {
@@ -1151,6 +1170,21 @@ mod tests {
 
     mod logger {
         use super::*;
+
+        #[tokio::test]
+        async fn logger_with_a_response_body_over_its_limit_should_report_the_body_error() {
+            // GIVEN
+            let _guard = LEVEL_LOCK.lock().await;
+            let mut app = app(16).await;
+            set_level(LogLevelFilter::Debug);
+
+            // WHEN
+            let response = call(&mut app, request("GET", "/broken", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
 
         #[tokio::test]
         async fn logger_off_should_let_the_request_through_without_logging() {
@@ -1490,8 +1524,8 @@ mod tests {
             let written = Arc::new(Mutex::new(Vec::new()));
             let queue = LineQueue::new(8, SharedSink(written.clone())).unwrap();
 
-            queue.send("one\n".to_string());
-            queue.send("two\n".to_string());
+            write_output(Some(&queue), "one\n");
+            write_output(Some(&queue), "two\n");
             queue.flush();
 
             assert_eq!(&written.lock().unwrap()[..], b"one\ntwo\n");

@@ -556,41 +556,58 @@ mod tests {
             }
 
             #[test]
-            fn exec_mut_and_exec_should_count_all_edges_without_auditing_the_count() {
+            fn exec_mut_with_read_queries_should_match_read_transactions_and_skip_audit() {
                 // GIVEN
                 let db = db();
-                let edge_count = QueryBuilder::select().edge_count().query();
+                let inserts = Queries(vec![
+                    QueryBuilder::insert()
+                        .nodes()
+                        .aliases(["from", "to"])
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .edges()
+                        .from("from")
+                        .to("to")
+                        .query()
+                        .into(),
+                ]);
+                db.exec_mut(inserts, "alice", 9, 1).unwrap();
+                let reads = Queries(vec![
+                    QueryBuilder::search()
+                        .from("from")
+                        .where_()
+                        .ids("to")
+                        .query()
+                        .into(),
+                    QueryBuilder::select().aliases().ids("from").query().into(),
+                    QueryBuilder::select().aliases().query().into(),
+                    QueryBuilder::select().edge_count().query().into(),
+                    QueryBuilder::select()
+                        .edge_count()
+                        .ids("from")
+                        .query()
+                        .into(),
+                    QueryBuilder::select().indexes().query().into(),
+                    QueryBuilder::select().keys().ids("from").query().into(),
+                    QueryBuilder::select()
+                        .key_count()
+                        .ids("from")
+                        .query()
+                        .into(),
+                    QueryBuilder::select().ids("from").query().into(),
+                    QueryBuilder::select().node_count().query().into(),
+                ]);
 
                 // WHEN
-                let (results, audit) = db
-                    .exec_mut(
-                        Queries(vec![
-                            QueryBuilder::insert()
-                                .nodes()
-                                .aliases(["from", "to"])
-                                .query()
-                                .into(),
-                            QueryBuilder::insert()
-                                .edges()
-                                .from("from")
-                                .to("to")
-                                .query()
-                                .into(),
-                            edge_count.clone().into(),
-                        ]),
-                        "alice",
-                        9,
-                        1,
-                    )
-                    .unwrap();
+                let (results, audit) = db.exec_mut(reads.clone(), "alice", 9, 0).unwrap();
 
                 // THEN
-                assert_eq!(results[2].result, 1);
-                assert_eq!(audit.len(), 2);
-                assert_eq!(
-                    db.exec(Queries(vec![edge_count.into()])).unwrap(),
-                    [results[2].clone()]
-                );
+                assert_eq!(results, db.exec(reads).unwrap());
+                assert_eq!(results[3].result, 1);
+                assert_eq!(results[4].result, 1);
+                assert_eq!(results[9].result, 2);
+                assert!(audit.is_empty());
             }
         }
     }

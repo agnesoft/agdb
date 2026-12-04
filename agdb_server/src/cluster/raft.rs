@@ -4953,6 +4953,37 @@ mod tests {
             }
 
             #[test]
+            fn fetched_duplicate_store_completion_should_keep_the_resource_transfer() {
+                // GIVEN
+                let (mut h, fetch) = faulted();
+                let (first, _) = h.fetched(fetch, chunk(0, 1));
+                let meta = resource();
+                let stored = || Input::ChunkStored {
+                    id: first,
+                    target: Target::Resource(meta.clone()),
+                    ok: true,
+                };
+                assert_eq!(
+                    reply_bodies(&h.step(stored())),
+                    vec![ReplyBody::Received { offset: 1 }],
+                );
+
+                // WHEN
+                let duplicate = h.step(stored());
+                let (last, _) = h.fetched(fetch, chunk(1, 1));
+                let complete = h.step(Input::ChunkStored {
+                    id: last,
+                    target: Target::Resource(meta.clone()),
+                    ok: true,
+                });
+
+                // THEN
+                assert_eq!(reply_bodies(&duplicate), vec![ReplyBody::Failed]);
+                assert!(!duplicate.contains(&Effect::RemoveStaged { id: meta.id }));
+                assert!(complete.contains(&Effect::InstallResource { meta }));
+            }
+
+            #[test]
             fn fetched_resource_no_longer_faulted_should_refuse_and_remove_it() {
                 // GIVEN
                 let (mut h, fetch) = faulted();
@@ -6591,6 +6622,7 @@ mod tests {
                 all.extend(h.answer(1, ControlKind::PreVote, 1, ReplyBody::Granted));
                 let persisted = h.persist(&all);
                 all.extend(persisted);
+                assert!(abandons(&all).is_empty());
 
                 // WHEN
                 let effects = h.answer(1, ControlKind::Vote, 1, ReplyBody::Granted);

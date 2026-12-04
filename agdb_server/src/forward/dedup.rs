@@ -33,23 +33,18 @@ struct Reply {
     body: Option<bytes::Bytes>,
 }
 
-struct Execution {
-    reply: watch::Receiver<Option<Reply>>,
-    completed: Option<Instant>,
-}
-
-type Executions = Arc<Mutex<HashMap<(String, String), Execution>>>;
+type KeptReply = watch::Receiver<Option<(Instant, Reply)>>;
 
 pub(crate) struct Dedup<P> {
     platform: Arc<P>,
-    executions: Executions,
+    executions: Mutex<HashMap<(String, String), KeptReply>>,
 }
 
 impl<P: ServerPlatform> Dedup<P> {
     pub(crate) fn new(platform: Arc<P>) -> Self {
         Self {
             platform,
-            executions: Arc::default(),
+            executions: Mutex::default(),
         }
     }
 
@@ -63,7 +58,9 @@ impl<P: ServerPlatform> Dedup<P> {
         match self.start((id, authorization), request, next) {
             Ok(first) => first.await.map_or_else(|_| failed(), response),
             Err(mut kept) => match kept.wait_for(Option::is_some).await {
-                Ok(reply) => reply.clone().map_or_else(failed, response),
+                Ok(reply) => reply
+                    .as_ref()
+                    .map_or_else(failed, |(_, reply)| response(reply.clone())),
                 Err(_) => failed(),
             },
         }
@@ -74,29 +71,25 @@ impl<P: ServerPlatform> Dedup<P> {
         key: (String, String),
         request: Request,
         next: Next,
-    ) -> Result<oneshot::Receiver<Reply>, watch::Receiver<Option<Reply>>> {
+    ) -> Result<oneshot::Receiver<Reply>, KeptReply> {
         let now = self.platform.clock().instant();
         let mut executions = lock(&self.executions);
-        executions.retain(|_, e| match e.completed {
-            Some(at) => now < at + RETENTION,
-            None => e.reply.has_changed().is_ok(),
+        executions.retain(|_, kept| {
+            let completed = kept.borrow().as_ref().map(|(at, _)| *at);
+            match completed {
+                Some(at) => now < at + RETENTION,
+                None => kept.has_changed().is_ok(),
+            }
         });
 
-        if let Some(execution) = executions.get(&key) {
-            return Err(execution.reply.clone());
+        if let Some(kept) = executions.get(&key) {
+            return Err(kept.clone());
         }
 
         let (kept_sender, kept) = watch::channel(None);
         let (first_sender, first) = oneshot::channel();
-        executions.insert(
-            key.clone(),
-            Execution {
-                reply: kept,
-                completed: None,
-            },
-        );
+        executions.insert(key, kept);
         drop(executions);
-        let executions = self.executions.clone();
         let platform = self.platform.clone();
 
         tokio::spawn(async move {
@@ -118,11 +111,7 @@ impl<P: ServerPlatform> Dedup<P> {
                 ..reply.clone()
             };
 
-            if let Some(execution) = lock(&executions).get_mut(&key) {
-                execution.completed = Some(platform.clock().instant());
-            }
-
-            let _ = kept_sender.send(Some(kept));
+            let _ = kept_sender.send(Some((platform.clock().instant(), kept)));
             let _ = first_sender.send(reply);
         });
 

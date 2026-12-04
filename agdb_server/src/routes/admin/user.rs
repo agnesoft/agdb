@@ -144,18 +144,18 @@ pub(crate) async fn logout<P: ServerPlatform>(
 ) -> ServerResponse {
     let user_id = server_db.user_id(&username).await?;
 
-    match request.session.as_deref() {
+    let removed = match request.session.as_deref() {
         None | Some(LOGOUT_ALL_SESSIONS) | Some(LOGOUT_OTHER_SESSIONS) => {
-            server_db.remove_tokens(user_id).await?;
+            server_db.remove_tokens(user_id).await
         }
         Some(session) => {
             server_db
                 .remove_session(Some(user_id), session.to_string())
-                .await?;
+                .await
         }
-    }
+    };
 
-    Ok(StatusCode::CREATED)
+    removed.map(|()| StatusCode::CREATED)
 }
 
 #[utoipa::path(post,
@@ -172,9 +172,10 @@ pub(crate) async fn logout_all<P: ServerPlatform>(
     _admin: AdminId,
     State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse {
-    server_db.remove_all_tokens().await?;
-
-    Ok(StatusCode::CREATED)
+    server_db
+        .remove_all_tokens()
+        .await
+        .map(|()| StatusCode::CREATED)
 }
 
 #[utoipa::path(delete,

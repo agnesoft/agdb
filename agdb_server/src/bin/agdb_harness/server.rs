@@ -478,6 +478,81 @@ fn free_on_loopback(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod server_process {
+        mod kill {
+            #[tokio::test]
+            async fn kill_should_wait_for_the_process_and_remember_its_exit() {
+                use super::super::super::*;
+
+                // GIVEN
+                let mut server = TestServerImpl::with_config(default_config()).await.unwrap();
+                let process = server.process.as_mut().unwrap();
+
+                // WHEN
+                let exit = process.kill().await;
+
+                // THEN
+                assert_eq!(exit, "killed");
+                assert_eq!(process.try_wait().await.as_deref(), Some("killed"));
+                assert_eq!(process.kill().await, exit);
+            }
+        }
+    }
+
+    mod test_server_impl {
+        mod with_config {
+            #[tokio::test]
+            async fn with_config_with_an_invalid_config_should_fail_after_retrying_ports() {
+                use super::super::super::*;
+
+                // GIVEN
+                let config = ConfigImpl {
+                    token_expiry_seconds: 0,
+                    ..default_config()
+                };
+
+                // WHEN
+                let error = TestServerImpl::with_config(config).await.err().unwrap();
+
+                // THEN
+                assert_eq!(
+                    error.to_string(),
+                    format!("Server exited {START_ATTEMPTS} times before it answered")
+                );
+            }
+
+            #[tokio::test]
+            async fn with_config_with_an_invalid_config_and_explicit_port_should_report_the_exit() {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let config = ConfigImpl {
+                    bind: format!("{HOST}:{port}"),
+                    address: format!("http://{HOST}:{port}"),
+                    token_expiry_seconds: 0,
+                    ..default_config()
+                };
+
+                // WHEN
+                let error = TestServerImpl::with_config(config).await.err().unwrap();
+
+                // THEN
+                assert!(
+                    error
+                        .to_string()
+                        .contains("exited (exit status: 1) before it answered")
+                );
+                assert!(
+                    !platform()
+                        .fs()
+                        .exists(server_dir(&port.to_string()))
+                        .unwrap()
+                );
+            }
+        }
+    }
+
     mod free_on_loopback {
 
         #[test]

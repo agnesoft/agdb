@@ -5,7 +5,9 @@ use crate::test_server::CONFIG_FILE;
 use crate::test_server::SERVER_DATA_DIR;
 use crate::test_server::TestServer;
 use crate::test_server::TestServerImpl;
+use crate::test_server::default_config;
 use crate::test_server::next_db_name;
+use crate::test_server::next_user_name;
 use crate::test_server::platform;
 use crate::test_server::reqwest_client;
 use crate::test_server::send;
@@ -15,6 +17,7 @@ use crate::test_server::wait_for_ready;
 use agdb::QueryBuilder;
 use agdb_api::AgdbApi;
 use agdb_api::DbKind;
+use agdb_api::DbResource;
 use agdb_api::LogLevelFilter;
 use agdb_api::ReqwestClient;
 use agdb_api::config_impl::ConfigImpl;
@@ -24,9 +27,12 @@ use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
+use agplatform::Env;
 use agplatform::Fs;
 use agplatform::Platform;
+use agplatform::Process;
 use std::path::Path;
+use std::process::Command;
 
 async fn shutdown_bad_token() -> anyhow::Result<()> {
     let server = TestServer::new().await?;
@@ -43,16 +49,50 @@ async fn shutdown_bad_token() -> anyhow::Result<()> {
 }
 
 async fn config_reuse() -> anyhow::Result<()> {
-    let mut server = TestServerImpl::new().await?;
+    // GIVEN
+    let fixture = TestDir::new()?;
+    let pepper = platform()
+        .env()
+        .current_dir()
+        .join(&fixture.dir)
+        .join("pepper");
+    platform().fs().write(&pepper, b"test-pepper-key!")?;
+    let mut server = TestServerImpl::with_config(ConfigImpl {
+        pepper_path: pepper.to_string_lossy().into_owned(),
+        log_level: LogLevelFilter::Debug,
+        ..default_config()
+    })
+    .await?;
     let mut client = AgdbApi::new(
         ReqwestClient::with_client(reqwest_client()),
         &server.address,
     );
     client.user_login(ADMIN, ADMIN).await?;
+    client.db_add(ADMIN, "data", DbKind::File).await?;
+    client
+        .db_exec_mut(
+            ADMIN,
+            "data",
+            &[QueryBuilder::insert().nodes().count(1).query().into()],
+        )
+        .await?;
     client.admin_shutdown().await?;
     server.wait().await?;
+
+    // WHEN
     server.restart()?;
     wait_for_ready(&client).await?;
+
+    // THEN
+    assert_eq!(client.user_login(ADMIN, ADMIN).await?, 200);
+    let (_, counts) = client
+        .db_exec(
+            ADMIN,
+            "data",
+            &[QueryBuilder::select().node_count().query().into()],
+        )
+        .await?;
+    assert_eq!(counts[0].result, 1);
     Ok(())
 }
 
@@ -532,6 +572,72 @@ async fn openapi() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn harness_usage() -> Result<(), TestError> {
+    // GIVEN
+    let command = Command::new(env!("CARGO_BIN_EXE_agdb_harness"));
+
+    // WHEN
+    let error = platform().process().run_async(&command).await.unwrap_err();
+
+    // THEN
+    let output = error.command_output().unwrap();
+    assert_eq!(output.status, Some(2));
+    assert!(output.stderr_str()?.contains("Usage: agdb_harness"));
+    Ok(())
+}
+
+async fn admin_db_missing_owner() -> Result<(), TestError> {
+    // GIVEN
+    let mut server = TestServer::new().await?;
+    let owner = &next_user_name();
+    let db = &next_db_name();
+    let api = &mut server.api;
+    api.user_login(ADMIN, ADMIN).await?;
+
+    // WHEN
+    let errors = [
+        ("audit", api.admin_db_audit(owner, db).await.unwrap_err()),
+        (
+            "trim",
+            api.admin_db_audit_trim(owner, db, 1).await.unwrap_err(),
+        ),
+        ("backup", api.admin_db_backup(owner, db).await.unwrap_err()),
+        (
+            "clear",
+            api.admin_db_clear(owner, db, DbResource::All)
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "convert",
+            api.admin_db_convert(owner, db, DbKind::Memory)
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "copy",
+            api.admin_db_copy(owner, db, ADMIN, "copy")
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "restore",
+            api.admin_db_restore(owner, db).await.unwrap_err(),
+        ),
+        (
+            "rollback",
+            api.admin_db_rollback(owner, db).await.unwrap_err(),
+        ),
+    ];
+
+    // THEN
+    for (operation, error) in errors {
+        assert_eq!(error.status, 404, "{operation}: {error}");
+        assert!(error.description.contains(owner), "{operation}: {error}");
+    }
+    Ok(())
+}
+
 pub(super) const TESTS: &[Test] = tests![
     shutdown_bad_token,
     config_reuse,
@@ -545,4 +651,6 @@ pub(super) const TESTS: &[Test] = tests![
     static_files_with_basepath,
     missing,
     openapi,
+    harness_usage,
+    admin_db_missing_owner,
 ];

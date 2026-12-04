@@ -134,3 +134,26 @@ pub(crate) async fn studio(Path(file): Path<String>) -> ServerResult<impl IntoRe
 
     serve_index()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod init {
+        use super::*;
+
+        #[test]
+        fn init_should_reject_a_second_initialization() {
+            // GIVEN
+            let config = std::sync::Arc::new(crate::config::default_config());
+            init(&config).unwrap();
+
+            // WHEN
+            let error = init(&config).unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(error.description, "STUDIO_FILES already initialized");
+        }
+    }
+}

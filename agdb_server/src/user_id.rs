@@ -316,6 +316,23 @@ mod tests {
                 assert_eq!(name.0, "alice");
                 assert_eq!(slot.get(), Some(id));
             }
+
+            #[tokio::test]
+            async fn from_request_parts_unknown_token_should_leave_the_slot_empty() {
+                // GIVEN
+                let (state, _) = state_with_token().await;
+                let (mut parts, slot) = parts_with_slot("unknown");
+
+                // WHEN
+                let error = UserName::from_request_parts(&mut parts, &state)
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::NOT_FOUND);
+                assert_eq!(slot.get(), None);
+            }
         }
     }
 

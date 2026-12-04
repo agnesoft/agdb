@@ -540,7 +540,30 @@ impl<'de> Deserialize<'de> for ClusterAction {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use agdb::AgdbSerialize;
+    use agdb::QueryBuilder;
     use agdb_api::DbUserRole;
+
+    mod resource {
+        use super::*;
+
+        #[test]
+        fn resource_wire_format_should_roundtrip_and_reject_truncation() {
+            for resource in [
+                Resource::User("alice".into()),
+                Resource::Db(DbName::new("alice", "data")),
+                Resource::DbMeta(DbName::new("alice", "data")),
+                Resource::Dashboard("alice".into(), "ops".into()),
+            ] {
+                let bytes = resource.serialize();
+                assert_eq!(Resource::deserialize(&bytes).unwrap(), resource);
+                for end in 0..bytes.len() {
+                    assert!(Resource::deserialize(&bytes[..end]).is_err());
+                }
+            }
+            assert!(Resource::deserialize(&[255]).is_err());
+        }
+    }
 
     pub(crate) mod cluster_action {
         use super::*;
@@ -590,12 +613,26 @@ pub(crate) mod tests {
             }
         }
 
+        fn actions_for_encoding() -> impl Iterator<Item = ClusterAction> {
+            exec::cases().into_iter().chain([DbExec {
+                owner: "alice".into(),
+                db: "data".into(),
+                user: "alice".into(),
+                queries: agdb_api::Queries(vec![
+                    QueryBuilder::insert().nodes().count(1).query().into(),
+                    QueryBuilder::select().node_count().query().into(),
+                ]),
+            }
+            .into()])
+        }
+
         pub(crate) mod exec {
             use super::*;
             use crate::error_code::ErrorCode;
             use crate::stamp::Stamped;
             use crate::stamp::stamped;
             use agdb::QueryBuilder;
+            use agplatform::test_platform::test_fs::FsOp;
             use axum::http::StatusCode;
 
             const INDEX: u64 = 100;
@@ -607,8 +644,8 @@ pub(crate) mod tests {
                     .server_db
                     .db
                     .exec(QueryBuilder::select().search().elements().query())
-                    .map(|r| format!("{:?}", r.elements))
-                    .unwrap_or_else(|e| format!("{e:?}"));
+                    .expect("server database must be readable");
+                let server = format!("{:?}", server.elements);
                 let mut dbs = String::new();
 
                 for db in state.server_db.dbs().await.unwrap() {
@@ -622,8 +659,8 @@ pub(crate) mod tests {
                             ]),
                         )
                         .await
-                        .map(|r| format!("{:?}", r[0].elements))
-                        .unwrap_or_else(|e| format!("{e:?}"));
+                        .expect("user database must be readable");
+                    let content = format!("{:?}", content[0].elements);
                     dbs.push_str(&format!("{}/{}: {content}\n", db.owner, db.db));
                 }
 
@@ -723,7 +760,7 @@ pub(crate) mod tests {
                     action
                         .exec(index, state.server_db.clone(), state.db_pool.clone())
                         .await
-                        .unwrap_or_else(|e| panic!("setup {name}: {e:?}"));
+                        .expect(name);
                 }
 
                 state
@@ -961,13 +998,78 @@ pub(crate) mod tests {
                         .clone()
                         .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
                         .await
-                        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                        .expect(name);
 
                     // THEN
                     let stamped = stamped(&state.server_db, &state.db_pool, INDEX, &action)
                         .await
                         .unwrap();
                     assert_eq!(stamped, expected, "{name}");
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_metadata_write_failure_should_keep_the_state_and_allow_retry() {
+                let actions = cases().into_iter().filter(|action| {
+                    matches!(
+                        action,
+                        ClusterAction::ChangePassword(_)
+                            | ClusterAction::DashboardHomeSet(_)
+                            | ClusterAction::DashboardPublicSet(_)
+                            | ClusterAction::DashboardRemove(_)
+                            | ClusterAction::DashboardRename(_)
+                            | ClusterAction::DashboardSave(_)
+                            | ClusterAction::DashboardUserAdd(_)
+                            | ClusterAction::DashboardUserRemove(_)
+                            | ClusterAction::RemoveAllTokens(_)
+                            | ClusterAction::RemoveUserSession(_)
+                            | ClusterAction::RemoveUserToken(_)
+                            | ClusterAction::RemoveUserTokens(_)
+                            | ClusterAction::RemoveUserTokensExcept(_)
+                            | ClusterAction::SaveUserToken(_)
+                            | ClusterAction::UserAdd(_)
+                    )
+                });
+
+                for action in actions {
+                    // GIVEN
+                    let state = prepared().await;
+                    let before = fingerprint(&state).await;
+                    let name = action.name();
+                    state.platform.fs.set_io_errors(
+                        FsOp::Write,
+                        "/data",
+                        [Some(std::io::ErrorKind::StorageFull), None],
+                    );
+
+                    // WHEN
+                    let result = action
+                        .clone()
+                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .await;
+
+                    // THEN
+                    assert!(
+                        matches!(result, Err(ref e) if !e.is_deterministic()),
+                        "{name}: expected a storage fault"
+                    );
+                    assert_eq!(fingerprint(&state).await, before, "{name}");
+                    assert_eq!(
+                        stamped(&state.server_db, &state.db_pool, INDEX, &action)
+                            .await
+                            .unwrap(),
+                        Stamped::None,
+                        "{name}"
+                    );
+
+                    // AND
+                    assert!(
+                        action
+                            .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                            .await
+                            .is_ok(),
+                        "{name}: retry failed"
+                    );
                 }
             }
 
@@ -1373,7 +1475,7 @@ pub(crate) mod tests {
 
             #[test]
             fn serialize_json_should_use_the_binary_action_as_a_byte_array() {
-                for action in exec::cases() {
+                for action in actions_for_encoding() {
                     let json = serde_json::to_vec(&action).unwrap();
                     let bytes: Vec<u8> = serde_json::from_slice(&json).unwrap();
 
@@ -1453,7 +1555,7 @@ pub(crate) mod tests {
 
             #[test]
             fn deserialize_json_should_restore_each_action() {
-                for action in exec::cases() {
+                for action in actions_for_encoding() {
                     let serialized = serde_json::to_vec(&action).unwrap();
 
                     let decoded: ClusterAction = serde_json::from_slice(&serialized).unwrap();
@@ -1471,16 +1573,30 @@ pub(crate) mod tests {
             }
 
             #[test]
-            fn deserialize_with_a_missing_payload_should_fail() {
-                for action in exec::cases() {
-                    let bytes = agdb::AgdbSerialize::serialize(&action);
-                    if bytes.len() > 1 {
-                        assert!(
-                            <ClusterAction as agdb::AgdbSerialize>::deserialize(&bytes[..1])
-                                .is_err(),
-                            "{}",
-                            action.name()
-                        );
+            fn deserialize_with_a_truncated_payload_should_reject_nonlegacy_prefixes() {
+                // GIVEN
+                for action in actions_for_encoding() {
+                    let bytes = AgdbSerialize::serialize(&action);
+                    let legacy_size = match &action {
+                        ClusterAction::RemoveUserToken(action) => {
+                            Some(1 + action.token.serialized_size() as usize)
+                        }
+                        ClusterAction::RemoveUserSession(action) => {
+                            Some(1 + action.session.serialized_size() as usize)
+                        }
+                        _ => None,
+                    };
+
+                    for end in 0..bytes.len() {
+                        // WHEN
+                        let decoded = <ClusterAction as AgdbSerialize>::deserialize(&bytes[..end]);
+
+                        // THEN
+                        if legacy_size == Some(end) {
+                            assert_eq!(decoded.unwrap().name(), action.name());
+                        } else {
+                            assert!(decoded.is_err(), "{} at byte {end}", action.name());
+                        }
                     }
                 }
             }

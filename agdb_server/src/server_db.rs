@@ -528,10 +528,7 @@ impl<P: ServerPlatform> ServerDb<P> {
         Ok(self
             .db
             .exec(QueryBuilder::select().edge_count_from().ids(DBS).query())?
-            .elements[0]
-            .values[0]
-            .value
-            .to_u64()?)
+            .result)
     }
 
     pub(crate) async fn db_users(&self, db: DbId) -> ServerResult<Vec<DbUser>> {
@@ -1468,10 +1465,7 @@ impl<P: ServerPlatform> ServerDb<P> {
         Ok(self
             .db
             .exec(QueryBuilder::select().edge_count_from().ids(USERS).query())?
-            .elements[0]
-            .values[0]
-            .value
-            .to_u64()?)
+            .result)
     }
 
     pub(crate) async fn user_id(&self, username: &str) -> ServerResult<DbId> {
@@ -2106,8 +2100,83 @@ mod tests {
     mod server_db {
         use super::*;
 
+        #[tokio::test]
+        async fn server_db_counts_should_report_missing_catalog_aliases() -> ServerResult<()> {
+            // GIVEN
+            let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+            let owner = test_user(&db, "owner").await?;
+            db.insert_db(
+                owner,
+                Database {
+                    owner: "owner".into(),
+                    db: "data".into(),
+                    db_type: DbKind::Memory,
+                    ..Database::default()
+                },
+            )
+            .await?;
+            assert_eq!(db.db_count().await?, 1);
+            assert_eq!(db.user_count().await?, 1);
+
+            // WHEN
+            db.db
+                .exec_mut(QueryBuilder::remove().aliases([DBS, USERS]).query())?;
+            let databases = db.db_count().await.unwrap_err();
+            let users = db.user_count().await.unwrap_err();
+
+            // THEN
+            assert!(databases.description.contains(DBS));
+            assert!(users.description.contains(USERS));
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn server_db_listing_a_dashboard_with_missing_metadata_should_fail()
+        -> ServerResult<()> {
+            // GIVEN
+            let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+            let owner = test_user(&db, "owner").await?;
+            db.save_dashboard(test_dashboard("owner", "ops"), true)
+                .await?;
+            let dashboard = dashboard_id(&db, "owner", "ops").await?;
+            db.db.exec_mut(
+                QueryBuilder::remove()
+                    .values("updated")
+                    .ids(dashboard)
+                    .query(),
+            )?;
+
+            // WHEN
+            let admin_error = db.dashboards().await.unwrap_err();
+            let user_error = db.user_dashboards(owner).await.unwrap_err();
+
+            // THEN
+            assert!(admin_error.description.contains("updated"));
+            assert_eq!(user_error.status, admin_error.status);
+            assert!(user_error.description.contains("updated"));
+            Ok(())
+        }
+
         mod new {
             use super::*;
+
+            #[test]
+            fn new_with_invalid_storage_contents_should_report_a_storage_error() -> ServerResult<()>
+            {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform.fs.write(FILE, "invalid database contents")?;
+
+                // WHEN
+                let error = ServerDb::new(platform, FILE, 3600).err().unwrap();
+
+                // THEN
+                assert_eq!(
+                    error.status,
+                    StatusCode::from(crate::error_code::ErrorCode::StorageError)
+                );
+                Ok(())
+            }
 
             #[test]
             fn new_legacy_cluster_log_should_be_removed() -> ServerResult<()> {
@@ -2652,6 +2721,35 @@ mod tests {
             use super::*;
 
             #[tokio::test]
+            async fn user_id_from_token_without_a_user_should_fail() -> ServerResult<()> {
+                // GIVEN
+                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600)?;
+                let alice = test_user(&db, "alice").await?;
+                let token = db
+                    .save_token(alice, "orphan", String::new(), String::new())
+                    .await?;
+                db.db.exec_mut(
+                    QueryBuilder::remove()
+                        .search()
+                        .from(token)
+                        .where_()
+                        .edge()
+                        .and()
+                        .distance(1)
+                        .query(),
+                )?;
+                assert!(db.find_token_id("orphan").await?.is_some());
+
+                // WHEN
+                let error = db.user_id_from_token("orphan").await.unwrap_err();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::NOT_FOUND);
+                assert_eq!(error.description, "token not found: orphan");
+                Ok(())
+            }
+
+            #[tokio::test]
             async fn user_id_from_token_should_expire_with_the_clock() -> ServerResult<()> {
                 // GIVEN a token of a one hour expiry
                 let platform = Arc::new(test_platform());
@@ -2676,6 +2774,45 @@ mod tests {
 
         mod replace {
             use super::*;
+            use agplatform::test_platform::test_fs::FsOp;
+
+            #[tokio::test]
+            async fn replace_after_a_failed_rename_should_keep_the_original_and_allow_retry()
+            -> ServerResult<()> {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let file = Path::new(FILE);
+                let source = Path::new("/replacement.agdb");
+                let replacement = ServerDb::new(platform.clone(), source.to_str().unwrap(), 3600)?;
+                replacement.insert_user(user("bob")).await?;
+                drop(replacement);
+                let db = ServerDb::new(platform.clone(), FILE, 3600)?;
+                db.insert_user(user("alice")).await?;
+                platform.fs.set_io_errors(
+                    FsOp::Rename,
+                    file.with_extension("replacing"),
+                    [Some(std::io::ErrorKind::PermissionDenied), None],
+                );
+
+                // WHEN
+                let error = db.replace(source, file).await.unwrap_err();
+
+                // THEN
+                assert_eq!(
+                    error.status,
+                    StatusCode::from(crate::error_code::ErrorCode::StorageError)
+                );
+                assert!(db.find_user_id("alice").await?.is_some());
+                assert!(db.find_user_id("bob").await?.is_none());
+                assert!(!platform.fs.exists(file.with_extension("replacing"))?);
+                assert!(!platform.fs.exists(file.with_extension("replaced"))?);
+
+                // AND
+                db.replace(source, file).await?;
+                assert!(db.find_user_id("alice").await?.is_none());
+                assert!(db.find_user_id("bob").await?.is_some());
+                Ok(())
+            }
 
             #[tokio::test]
             async fn replace_with_an_invalid_db_should_fail_and_keep_the_content()
@@ -2999,6 +3136,7 @@ mod tests {
     mod new {
         use super::*;
         use crate::utilities::until;
+        use agplatform::test_platform::test_fs::FsOp;
 
         async fn started(
             platform: &Arc<TestPlatform>,
@@ -3015,6 +3153,46 @@ mod tests {
 
         async fn cleanup_sleeping(platform: &TestPlatform) {
             until(async || platform.clock.sleepers() == 1).await;
+        }
+
+        #[tokio::test]
+        async fn new_with_a_blocked_data_directory_should_report_a_storage_error()
+        -> ServerResult<()> {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let (shutdown, _) = broadcast::channel(1);
+            platform.fs.write("/data", "")?;
+
+            // WHEN
+            let error = started(&platform, &shutdown).await.err().unwrap();
+
+            // THEN
+            assert_eq!(
+                error.status,
+                StatusCode::from(crate::error_code::ErrorCode::StorageError)
+            );
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn new_with_a_directory_at_the_database_path_should_report_a_storage_error()
+        -> ServerResult<()> {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let (shutdown, _) = broadcast::channel(1);
+            platform
+                .fs
+                .create_dir_all(format!("/data/{SERVER_DB_FILE}"))?;
+
+            // WHEN
+            let error = started(&platform, &shutdown).await.err().unwrap();
+
+            // THEN
+            assert_eq!(
+                error.status,
+                StatusCode::from(crate::error_code::ErrorCode::StorageError)
+            );
+            Ok(())
         }
 
         #[tokio::test]
@@ -3039,6 +3217,36 @@ mod tests {
             // THEN the token is kept up to its expiry and removed after it
             assert_eq!(at_expiry, 1);
             assert_eq!(after, 0);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn new_should_retry_token_cleanup_after_a_failed_write() -> ServerResult<()> {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let (shutdown, _) = broadcast::channel(1);
+            let db = started(&platform, &shutdown).await?;
+            let alice = test_user(&db, "alice").await?;
+            db.save_token(alice, "token", "agent".to_string(), String::new())
+                .await?;
+            cleanup_sleeping(&platform).await;
+            platform.fs.set_io_errors(
+                FsOp::Write,
+                "/data",
+                [Some(std::io::ErrorKind::StorageFull), None],
+            );
+
+            // WHEN
+            platform.clock.advance(Duration::from_secs(3601));
+            cleanup_sleeping(&platform).await;
+
+            // THEN
+            assert!(db.find_token_id("token").await?.is_some());
+
+            // AND
+            platform.clock.advance(Duration::from_secs(3600));
+            cleanup_sleeping(&platform).await;
+            assert!(db.find_token_id("token").await?.is_none());
             Ok(())
         }
 

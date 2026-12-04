@@ -8,6 +8,7 @@ mod cluster;
 mod server;
 mod test_error;
 
+use agdb_api::config_impl::ConfigImpl;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 use agplatform::CommandExt;
 use agplatform::Env;
@@ -31,12 +32,19 @@ async fn main() -> ExitCode {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
 
+    let mut config = server::default_config();
+    config.bind = format!("{HOST}:{DEFAULT_PORT}");
+    config.address = format!("http://{}", config.bind);
+    run_args(config, &args).await
+}
+
+async fn run_args(config: ConfigImpl, args: &[String]) -> ExitCode {
     let Some((command, args)) = args.split_first() else {
         eprintln!("Usage: agdb_harness <command> [args...]");
         return ExitCode::from(2);
     };
 
-    match run(command, args).await {
+    match run(config, command, args).await {
         Ok(code) => code,
         Err(e) => {
             eprintln!("agdb_harness: {e}");
@@ -45,11 +53,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(command: &str, args: &[String]) -> Result<ExitCode, TestError> {
-    let mut config = server::default_config();
-    config.bind = format!("{HOST}:{DEFAULT_PORT}");
-    config.address = format!("http://{}", config.bind);
-
+async fn run(config: ConfigImpl, command: &str, args: &[String]) -> Result<ExitCode, TestError> {
     if server::api_for_test(&config.address).status().await.is_ok() {
         return Err(TestError::new(format!(
             "{} is already in use",
@@ -82,14 +86,72 @@ async fn run(command: &str, args: &[String]) -> Result<ExitCode, TestError> {
 }
 
 /// Windows resolves only `.exe` files without the shell, the package manager shims are `.cmd`.
+#[cfg(windows)]
 fn shell(command: &str, args: &[String]) -> Command {
-    if cfg!(windows) {
-        let mut shell = Command::new("cmd");
-        shell.arg("/C").arg(command).args(args);
-        shell
-    } else {
-        let mut shell = Command::new(command);
-        shell.args(args);
-        shell
+    let mut shell = Command::new("cmd");
+    shell.arg("/C").arg(command).args(args);
+    shell
+}
+
+#[cfg(not(windows))]
+fn shell(command: &str, args: &[String]) -> Command {
+    let mut shell = Command::new(command);
+    shell.args(args);
+    shell
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> ConfigImpl {
+        let port = TestServerImpl::next_port().unwrap();
+        let mut config = server::default_config();
+        config.bind = format!("{HOST}:{port}");
+        config.address = format!("http://{}", config.bind);
+        config
+    }
+
+    mod run_args {
+        use super::*;
+
+        #[tokio::test]
+        async fn run_args_without_a_command_should_return_usage_status() {
+            assert_eq!(
+                run_args(server::default_config(), &[]).await,
+                ExitCode::from(2)
+            );
+        }
+
+        #[tokio::test]
+        async fn run_args_with_a_command_should_return_its_exit_status() {
+            // GIVEN
+            #[cfg(windows)]
+            let args = ["exit", "/b", "17"].map(str::to_string);
+            #[cfg(not(windows))]
+            let args = ["sh", "-c", "exit 17"].map(str::to_string);
+
+            // WHEN
+            let status = run_args(config(), &args).await;
+
+            // THEN
+            assert_eq!(status, ExitCode::from(17));
+        }
+
+        #[tokio::test]
+        async fn run_args_with_an_occupied_address_should_fail() {
+            // GIVEN
+            let server = TestServerImpl::with_config(config()).await.unwrap();
+            let config = ConfigImpl {
+                address: server.address.clone(),
+                ..server::default_config()
+            };
+
+            // WHEN
+            let status = run_args(config, &["unused".into()]).await;
+
+            // THEN
+            assert_eq!(status, ExitCode::FAILURE);
+        }
     }
 }

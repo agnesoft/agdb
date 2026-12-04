@@ -1024,6 +1024,68 @@ mod tests {
         }
     }
 
+    mod dropped_lines {
+        use super::*;
+
+        #[test]
+        fn dropped_lines_before_the_writer_starts_should_be_zero() {
+            assert_eq!(dropped_lines(), 0);
+        }
+    }
+
+    mod debug_args {
+        use super::*;
+
+        #[test]
+        fn debug_args_should_format_the_message_at_debug_level() {
+            capture_start();
+            debug_args(format_args!("{} rows", 2));
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).ends_with("DEBUG 2 rows\n"));
+        }
+    }
+
+    mod emit {
+        use super::*;
+
+        #[test]
+        fn emit_reentrant_should_preserve_each_message() {
+            // GIVEN
+            struct Nested;
+            impl std::fmt::Display for Nested {
+                fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    debug_args(format_args!("inner"));
+                    out.write_str("outer")
+                }
+            }
+            capture_start();
+
+            // WHEN
+            debug_args(format_args!("{Nested}"));
+
+            // THEN
+            let lines = capture_take();
+            assert_eq!(lines.len(), 2);
+            assert!(plain(&lines[0]).ends_with("DEBUG inner\n"));
+            assert!(plain(&lines[1]).ends_with("DEBUG outer\n"));
+        }
+
+        #[test]
+        fn emit_with_an_oversized_message_should_release_the_buffer() {
+            // GIVEN
+            let text = "a".repeat(KEPT_LINE_CAPACITY);
+            capture_start();
+
+            // WHEN
+            debug_args(format_args!("{text}"));
+
+            // THEN
+            assert!(capture_take()[0].ends_with(&format!("{text}\n")));
+            LINE.with_borrow(|buffer| assert_eq!(buffer.capacity(), 0));
+        }
+    }
+
     mod truncate {
         use super::*;
 

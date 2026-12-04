@@ -400,6 +400,32 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    mod forward_sink {
+        use super::*;
+
+        mod sink {
+            use super::*;
+
+            mod write {
+                use super::*;
+
+                #[tokio::test]
+                async fn write_after_the_response_is_dropped_should_fail() {
+                    // GIVEN
+                    let (body, receiver) = tokio::sync::mpsc::channel(1);
+                    let mut sink = ForwardSink { head: None, body };
+                    drop(receiver);
+
+                    // WHEN
+                    let error = sink.write((), b"chunk").await.unwrap_err();
+
+                    // THEN
+                    assert_eq!(error.description(), "forwarded response dropped");
+                }
+            }
+        }
+    }
+
     mod forward_to_leader {
         use super::*;
         use crate::action::db_add::DbAdd;
@@ -410,6 +436,49 @@ mod tests {
         use agdb_api::Queries;
         use agplatform::test_platform::test_fs::FsOp;
         use tower::ServiceExt;
+
+        async fn local() -> &'static str {
+            "local"
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_unapplied_commit_should_release_the_response_on_timeout() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let follower = &nodes[1];
+            let mut committed = output(201, "committed");
+            committed.headers.insert("commit-index", u64::MAX.into());
+            follower.platform.request.set_response("", committed);
+            let router = axum::Router::new()
+                .route("/api/v1/db/{owner}/{db}/add", axum::routing::post(local))
+                .layer(axum::middleware::from_fn_with_state(
+                    follower.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(follower.clone());
+
+            // WHEN
+            let response = tokio::spawn(
+                router.oneshot(
+                    Request::post("/api/v1/db/alice/db/add")
+                        .body(Body::empty())
+                        .unwrap(),
+                ),
+            );
+            until(async || !follower.platform.request.call_details().is_empty()).await;
+            assert!(!response.is_finished());
+            until(async || {
+                follower.platform.clock.advance(APPLIED_WAIT_TIMEOUT);
+                response.is_finished()
+            })
+            .await;
+            let response = response.await.unwrap().unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::CREATED);
+            assert!(!response.headers().contains_key("commit-index"));
+            assert_eq!(text(response).await, "committed");
+        }
 
         #[tokio::test]
         async fn forward_to_leader_of_a_write_without_a_leader_should_be_unavailable() {
@@ -423,10 +492,8 @@ mod tests {
             })
             .await;
             let router = axum::Router::new()
-                .route(
-                    "/api/v1/db/{owner}/{db}/add",
-                    axum::routing::post(|| async { "served" }),
-                )
+                .route("/api/v1/db/{owner}/{db}/add", axum::routing::post(local))
+                .route("/api/v1/status", axum::routing::get(local))
                 .layer(axum::middleware::from_fn_with_state(
                     state.clone(),
                     forward_to_leader::<TestPlatform>,
@@ -435,6 +502,7 @@ mod tests {
 
             // WHEN
             let response = router
+                .clone()
                 .oneshot(
                     Request::post("/api/v1/db/alice/db/add")
                         .body(Body::empty())
@@ -446,6 +514,12 @@ mod tests {
             // THEN
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(text(response).await, "cluster is not ready yet");
+            let response = router
+                .oneshot(Request::get("/api/v1/status").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(text(response).await, "local");
         }
 
         #[tokio::test]
@@ -483,10 +557,7 @@ mod tests {
                 .request
                 .set_response("", output(200, "leader"));
             let router = axum::Router::new()
-                .route(
-                    "/api/v1/db/list",
-                    axum::routing::get(|| async { "follower" }),
-                )
+                .route("/api/v1/db/list", axum::routing::get(local))
                 .layer(axum::middleware::from_fn_with_state(
                     follower.clone(),
                     forward_to_leader::<TestPlatform>,

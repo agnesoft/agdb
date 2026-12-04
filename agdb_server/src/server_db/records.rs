@@ -395,7 +395,11 @@ mod tests {
     use crate::action::tests::cluster_action::exec::prepared;
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
+    use crate::wire::decode;
+    use crate::wire::encode;
+    use agdb::AgdbSerialize;
     use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_fs::FsOp;
 
     type State = ServerState<TestPlatform>;
 
@@ -403,6 +407,20 @@ mod tests {
 
     fn meta() -> DbName {
         DbName::new("alice", "mydb")
+    }
+
+    fn transfer<T: AgdbSerialize + PartialEq + std::fmt::Debug>(record: Option<T>) -> Option<T> {
+        let record = record.unwrap();
+        let bytes = encode(&record);
+        for end in 0..bytes.len() {
+            assert!(
+                decode::<T>(&bytes[..end]).is_err(),
+                "truncated at byte {end}"
+            );
+        }
+        let received = decode(&bytes).unwrap();
+        assert_eq!(record, received);
+        Some(received)
     }
 
     async fn run(state: &State, index: u64, actions: Vec<ClusterAction>) {
@@ -481,6 +499,42 @@ mod tests {
         use super::*;
 
         #[tokio::test]
+        async fn server_db_install_failed_write_should_keep_the_record_and_its_stamp() {
+            // GIVEN
+            let target = prepared().await;
+            let source = prepared().await;
+            run(&source, 20, vec![public(true)]).await;
+            let db = &target.server_db;
+            let original = db.dashboard_record("alice", "dash").await.unwrap();
+            let stamp = db.dashboard_stamp("alice", "dash").await.unwrap();
+            target.platform.fs.set_io_errors(
+                FsOp::Write,
+                "/data",
+                [Some(std::io::ErrorKind::StorageFull), None],
+            );
+
+            // WHEN
+            let incoming = source
+                .server_db
+                .dashboard_record("alice", "dash")
+                .await
+                .unwrap();
+            let result = db.install_dashboard("alice", "dash", incoming, 30).await;
+
+            // THEN
+            assert!(result.is_err());
+            assert_eq!(
+                db.dashboard_record("alice", "dash").await.unwrap(),
+                original
+            );
+            assert_eq!(db.dashboard_stamp("alice", "dash").await.unwrap(), stamp);
+
+            // AND
+            install_dashboard(&source, &target, 30).await;
+            assert_eq!(db.dashboard_stamp("alice", "dash").await.unwrap(), 30);
+        }
+
+        #[tokio::test]
         async fn server_db_install_should_make_the_same_records_on_another_node() {
             // GIVEN
             let source = prepared().await;
@@ -488,13 +542,20 @@ mod tests {
             let target = test_state().await;
 
             // WHEN
+            let (from, to) = (&source.server_db, &target.server_db);
             install_users(&source, &target, 30).await;
-            install_db_meta(&source, &target, 31).await;
-            install_dashboard(&source, &target, 32).await;
-            install_users(&source, &target, 33).await;
+            let db = transfer(from.db_meta_record(&meta()).await.unwrap());
+            to.install_db_meta(&meta(), db, 31).await.unwrap();
+            let dashboard = transfer(from.dashboard_record("alice", "dash").await.unwrap());
+            to.install_dashboard("alice", "dash", dashboard, 32)
+                .await
+                .unwrap();
+            for user in USERS {
+                let record = transfer(from.user_record(user).await.unwrap());
+                to.install_user(user, record, 33).await.unwrap();
+            }
 
             // THEN
-            let (from, to) = (&source.server_db, &target.server_db);
             for user in USERS {
                 assert_eq!(
                     to.user_record(user).await.unwrap(),

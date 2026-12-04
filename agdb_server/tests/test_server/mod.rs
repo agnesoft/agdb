@@ -12,6 +12,8 @@ pub use server::CONFIG_FILE;
 pub use server::SERVER_DATA_DIR;
 pub use server::TestServerImpl;
 pub use server::api_for_test;
+#[cfg(feature = "studio")]
+pub use server::default_config;
 pub use server::env_var;
 pub use server::platform;
 pub use server::reqwest_client;
@@ -26,15 +28,14 @@ use agplatform::Fs;
 use agplatform::Platform;
 use agplatform::Request;
 use agplatform::RequestOutput;
+use server::READY_POLL_INTERVAL;
+use server::START_TIMEOUT;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU16;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 use test_error::TestError;
 
-const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
-const RETRY_ATTEMPS: u16 = 10;
 static COUNTER: AtomicU16 = AtomicU16::new(1);
 static SHARED: OnceLock<Shared> = OnceLock::new();
 
@@ -212,12 +213,16 @@ pub fn write_audit_entry(dir: &str, day: &str, timestamp: u64) -> Result<(), Tes
 }
 
 pub async fn wait_for_ready(api: &AgdbApi<ReqwestClient>) -> Result<(), TestError> {
-    for _ in 0..RETRY_ATTEMPS {
+    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    loop {
         if api.status().await.is_ok() {
             return Ok(());
         }
 
-        std::thread::sleep(RETRY_TIMEOUT);
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(READY_POLL_INTERVAL).await;
     }
 
     Err(TestError::new("Server not ready"))

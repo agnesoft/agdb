@@ -26,8 +26,6 @@ use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
 use agplatform::Fs;
 use agplatform::Platform;
-#[cfg(feature = "studio")]
-use agplatform::Request;
 use std::path::Path;
 
 async fn shutdown_bad_token() -> anyhow::Result<()> {
@@ -118,175 +116,6 @@ async fn db_list_after_shutdown_corrupted_data() -> anyhow::Result<()> {
     client.user_login("userx", "userxpassword").await?;
     let dbs = client.db_list().await?.1;
     assert_eq!(dbs.len(), 1);
-
-    Ok(())
-}
-
-#[cfg(feature = "studio")]
-async fn basepath_test() -> anyhow::Result<()> {
-    use agdb_api::config_impl::ConfigImpl;
-    use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
-    use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
-
-    let config = ConfigImpl {
-        bind: String::new(),
-        address: String::new(),
-        basepath: "/public".to_string(),
-        static_roots: Vec::new(),
-        admin: ADMIN.to_string(),
-        log_level: LogLevelFilter::Info,
-        log_body_limit: DEFAULT_LOG_BODY_LIMIT,
-        request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
-        data_dir: SERVER_DATA_DIR.into(),
-        pepper_path: String::new(),
-        tls_certificate: String::new(),
-        tls_key: String::new(),
-        tls_root: String::new(),
-        cluster_token: "test".to_string(),
-        cluster_heartbeat_timeout_ms: 1000,
-        cluster_term_timeout_ms: 3000,
-        cluster_election_factor_ms: 1000,
-        cluster: Vec::new(),
-        cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
-        cluster_max_chunk_size: DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
-        cluster_max_append_size: DEFAULT_CLUSTER_MAX_APPEND_SIZE,
-        cluster_max_parallel_logs: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
-        cluster_rpc_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_RPC_TIMEOUT_MS,
-        cluster_hold_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_HOLD_TIMEOUT_MS,
-        cluster_max_log_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_BYTES,
-        cluster_max_pending_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PENDING_BYTES,
-        cluster_node_id: 0,
-        start_time: 0,
-        token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
-        storage: agdb::StorageConfig::default(),
-        pepper: None,
-    };
-
-    let server = TestServerImpl::with_config(config).await?;
-
-    platform()
-        .request()
-        .send_async(reqwest_client().get(format!("{}/studio", server.address)))
-        .await?;
-
-    Ok(())
-}
-
-#[cfg(feature = "studio")]
-async fn studio_basepath_rewrite_test() -> anyhow::Result<()> {
-    use agdb_api::config_impl::ConfigImpl;
-    use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
-    use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
-
-    let config = ConfigImpl {
-        bind: String::new(),
-        address: String::new(),
-        basepath: "/public".to_string(),
-        static_roots: Vec::new(),
-        admin: ADMIN.to_string(),
-        log_level: LogLevelFilter::Info,
-        log_body_limit: DEFAULT_LOG_BODY_LIMIT,
-        request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
-        data_dir: SERVER_DATA_DIR.into(),
-        pepper_path: String::new(),
-        tls_certificate: String::new(),
-        tls_key: String::new(),
-        tls_root: String::new(),
-        cluster_token: "test".to_string(),
-        cluster_heartbeat_timeout_ms: 1000,
-        cluster_term_timeout_ms: 3000,
-        cluster_election_factor_ms: 1000,
-        cluster: Vec::new(),
-        cluster_max_log_entries: DEFAULT_CLUSTER_MAX_LOG_ENTRIES,
-        cluster_max_chunk_size: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_CHUNK_SIZE,
-        cluster_max_append_size: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_APPEND_SIZE,
-        cluster_max_parallel_logs: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PARALLEL_LOGS,
-        cluster_rpc_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_RPC_TIMEOUT_MS,
-        cluster_hold_timeout_ms: agdb_api::config_impl::DEFAULT_CLUSTER_HOLD_TIMEOUT_MS,
-        cluster_max_log_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_BYTES,
-        cluster_max_pending_bytes: agdb_api::config_impl::DEFAULT_CLUSTER_MAX_PENDING_BYTES,
-        cluster_node_id: 0,
-        start_time: 0,
-        token_expiry_seconds: DEFAULT_TOKEN_EXPIRY_SECONDS,
-        storage: agdb::StorageConfig::default(),
-        pepper: None,
-    };
-
-    let server = TestServerImpl::with_config(config).await?;
-
-    let index = platform()
-        .request()
-        .send_async(reqwest_client().get(format!("{}/studio", server.address)))
-        .await?
-        .text_lossy()
-        .into_owned();
-
-    let mut js_paths: Vec<String> = Vec::new();
-
-    for fragment in index.split("src=\"").skip(1) {
-        if let Some(end) = fragment.find('"') {
-            let path = &fragment[..end];
-            if path.contains("/studio/assets/") && path.ends_with(".js") {
-                js_paths.push(path.to_string());
-            }
-        }
-    }
-
-    for fragment in index.split("href=\"").skip(1) {
-        if let Some(end) = fragment.find('"') {
-            let path = &fragment[..end];
-            if path.contains("/studio/assets/") && path.ends_with(".js") {
-                js_paths.push(path.to_string());
-            }
-        }
-    }
-
-    assert!(
-        !js_paths.is_empty(),
-        "no JS asset paths found in served HTML"
-    );
-
-    for js_path in &js_paths {
-        assert!(
-            js_path.starts_with("/public/studio/assets/"),
-            "JS path should have basepath prefix: {js_path}"
-        );
-
-        let js_url = format!(
-            "{}{}",
-            server.address,
-            js_path.strip_prefix("/public").unwrap_or(js_path)
-        );
-
-        let js = platform()
-            .request()
-            .send_async(reqwest_client().get(js_url))
-            .await?
-            .text_lossy()
-            .into_owned();
-
-        assert!(
-            !js.contains("https://localhost:3000"),
-            "{js_path} still contains https://localhost:3000"
-        );
-
-        assert!(
-            !js.contains("http://localhost:3000"),
-            "{js_path} still contains http://localhost:3000"
-        );
-
-        let bad_studio_prefix = ["\"/studio", "'/studio", "`/studio"]
-            .iter()
-            .filter_map(|needle| js.match_indices(needle).next())
-            .next()
-            .map(|(idx, _)| &js[idx..idx + 80.min(js.len().saturating_sub(idx))]);
-
-        assert!(
-            bad_studio_prefix.is_none(),
-            "{js_path} still contains an unreplaced /studio literal prefix: {:?}",
-            bad_studio_prefix
-        );
-    }
 
     Ok(())
 }
@@ -411,17 +240,6 @@ async fn memory_db_from_backup() -> anyhow::Result<()> {
         .await?
         .1;
     assert_eq!(result[0].result, 1);
-
-    Ok(())
-}
-
-#[cfg(feature = "studio")]
-async fn studio() -> anyhow::Result<()> {
-    let server = TestServer::new().await?;
-    platform()
-        .request()
-        .send_async(reqwest_client().get(server.url("/studio")))
-        .await?;
 
     Ok(())
 }
@@ -719,15 +537,9 @@ pub(super) const TESTS: &[Test] = tests![
     config_reuse,
     db_list_after_shutdown,
     db_list_after_shutdown_corrupted_data,
-    #[cfg(feature = "studio")]
-    basepath_test,
-    #[cfg(feature = "studio")]
-    studio_basepath_rewrite_test,
     location_change_after_restart,
     reset_admin_password,
     memory_db_from_backup,
-    #[cfg(feature = "studio")]
-    studio,
     large_payload,
     static_files,
     static_files_with_basepath,

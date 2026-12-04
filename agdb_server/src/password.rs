@@ -154,24 +154,49 @@ fn hash_failed(e: tokio::task::JoinError) -> ServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::Ordering;
 
-    fn ticker() -> (Arc<AtomicU64>, tokio::task::JoinHandle<()>) {
-        let ticks = Arc::new(AtomicU64::new(0));
-        let counter = ticks.clone();
-        let handle = tokio::spawn(async move {
-            loop {
-                counter.fetch_add(1, Ordering::Relaxed);
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        });
-        (ticks, handle)
+    fn blocking_hash<T>(hash: impl Future<Output = ServerResult<T>>) -> ServerResult<T> {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (release, wait) = std::sync::mpsc::channel::<()>();
+                let worker = tokio::task::spawn_blocking(move || {
+                    let _ = wait.recv();
+                });
+                let mut hash = std::pin::pin!(hash);
+                let first_poll =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(hash.as_mut().poll(cx))).await;
+                assert!(first_poll.is_pending());
+                drop(release);
+                worker.await.unwrap();
+                hash.await
+            })
     }
 
     mod password {
         use super::*;
+
+        mod new {
+            use super::*;
+
+            #[test]
+            fn new_with_a_malformed_hash_or_salt_should_fail() {
+                let hash = [0; PASSWORD_LEN];
+                let salt = [0; SALT_LEN];
+
+                for (hash, salt) in [
+                    (&hash[..PASSWORD_LEN - 1], &salt[..]),
+                    (&hash[..], &salt[..SALT_LEN - 1]),
+                ] {
+                    let error = Password::new("alice", hash, salt).err().unwrap();
+
+                    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+                    assert!(!error.is_deterministic());
+                }
+            }
+        }
 
         mod create {
             use super::*;
@@ -190,23 +215,18 @@ mod tests {
         mod create_async {
             use super::*;
 
-            #[tokio::test(flavor = "current_thread")]
-            async fn create_async_should_let_other_tasks_run_while_hashing() -> ServerResult {
-                // GIVEN a task ticking on the same runtime
+            #[test]
+            fn create_async_should_run_the_hash_on_a_blocking_worker() -> ServerResult {
+                // GIVEN
                 init(None);
-                let (ticks, ticker) = ticker();
-                tokio::task::yield_now().await;
-                let before = ticks.load(Ordering::Relaxed);
 
-                // WHEN a password is created
-                let password =
-                    Password::create_async("alice".to_string(), "MyPassword123".to_string())
-                        .await?;
+                // WHEN
+                let password = blocking_hash(Password::create_async(
+                    "alice".to_string(),
+                    "MyPassword123".to_string(),
+                ))?;
 
-                // THEN the other task ran during the hash
-                ticker.abort();
-                assert!(ticks.load(Ordering::Relaxed) > before);
-                // AND the password is hashed
+                // THEN
                 assert!(password.verify_password("MyPassword123"));
                 Ok(())
             }
@@ -215,32 +235,24 @@ mod tests {
         mod verify_password_async {
             use super::*;
 
-            #[tokio::test(flavor = "current_thread")]
-            async fn verify_password_async_should_let_other_tasks_run_while_hashing() -> ServerResult
-            {
-                // GIVEN a stored password and a task ticking on the same runtime
+            #[test]
+            fn verify_password_async_should_run_the_hash_on_a_blocking_worker() -> ServerResult {
+                // GIVEN
                 init(None);
                 let password = Password::create("alice", "MyPassword123");
-                let (ticks, ticker) = ticker();
-                tokio::task::yield_now().await;
-                let before = ticks.load(Ordering::Relaxed);
 
-                // WHEN the password is verified
-                let verified = password
-                    .clone()
-                    .verify_password_async("MyPassword123".to_string())
-                    .await?;
+                // WHEN
+                let verified = blocking_hash(
+                    password
+                        .clone()
+                        .verify_password_async("MyPassword123".to_string()),
+                )?;
+                let rejected =
+                    blocking_hash(password.verify_password_async("MyPassword".to_string()))?;
 
-                // THEN the other task ran during the hash
-                ticker.abort();
-                assert!(ticks.load(Ordering::Relaxed) > before);
-                // AND only the matching password is accepted
+                // THEN
                 assert!(verified);
-                assert!(
-                    !password
-                        .verify_password_async("MyPassword".to_string())
-                        .await?
-                );
+                assert!(!rejected);
                 Ok(())
             }
         }
@@ -269,6 +281,25 @@ mod tests {
                 assert!(!other.verify_password("MyPassword"));
                 Ok(())
             }
+        }
+    }
+
+    mod hash_failed {
+        use super::*;
+
+        #[tokio::test]
+        async fn hash_failed_after_task_cancellation_should_return_service_unavailable() {
+            let task = tokio::spawn(std::future::pending::<()>());
+            task.abort();
+
+            let error = hash_failed(task.await.unwrap_err());
+
+            assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(
+                error
+                    .description
+                    .starts_with("the password hash did not complete: ")
+            );
         }
     }
 

@@ -4326,6 +4326,20 @@ mod tests {
             }
 
             #[test]
+            fn resource_request_from_a_stale_term_should_be_rejected() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 2, 1);
+                h.step(Input::Faulted { fault: fault(7, 5) });
+
+                // WHEN
+                let (_, effects) = request(&mut h, 0, 2);
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::StaleTerm]);
+                assert_eq!(h.raft.status().faults, vec![fault(7, 5)]);
+            }
+
+            #[test]
             fn resource_request_while_installing_a_snapshot_should_answer_installing() {
                 // GIVEN
                 let mut h = faulted();
@@ -6260,6 +6274,41 @@ mod tests {
                 // THEN
                 assert!(!within);
                 assert!(h.raft.status().needs_snapshot);
+            }
+        }
+
+        mod abandons {
+            use super::*;
+
+            #[test]
+            fn abandons_should_group_resources_by_the_index_that_faulted() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                for fault in [fault(7, 5), fault(8, 3), fault(9, 5)] {
+                    h.step(Input::Faulted { fault });
+                }
+
+                // WHEN
+                let abandons = h.raft.abandons();
+
+                // THEN
+                assert_eq!(
+                    abandons,
+                    vec![
+                        Abandon {
+                            index: 3,
+                            origin: 1,
+                            resources: vec![8],
+                            snapshot: false,
+                        },
+                        Abandon {
+                            index: 5,
+                            origin: 1,
+                            resources: vec![7, 9],
+                            snapshot: false,
+                        },
+                    ]
+                );
             }
         }
 

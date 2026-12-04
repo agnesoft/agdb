@@ -685,6 +685,38 @@ mod tests {
     mod server_machine {
         use super::*;
 
+        mod snapshot_async {
+            use super::*;
+
+            #[tokio::test]
+            async fn snapshot_async_of_a_db_removed_while_it_waits_should_remove_it_on_install() {
+                // GIVEN
+                let (source, target) = (prepared().await, prepared().await);
+                let name = DbName::new("alice", "mydb");
+                let machine = machine(&source);
+                let guard = machine.lock(&name).lock_owned().await;
+                let mut pending = std::pin::pin!(machine.snapshot_async(Path::new("/snapshot")));
+                let first_poll =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx)))
+                        .await;
+                assert!(first_poll.is_pending());
+                source.db_pool.purge_db(&name).await.unwrap();
+                drop(guard);
+                pending.await.unwrap();
+                transfer(&source, &target, "/snapshot");
+
+                // WHEN
+                let installed = blocking(&super::machine(&target), |m| {
+                    m.install(Path::new("/snapshot"))
+                })
+                .await;
+
+                // THEN
+                assert_eq!(installed, Ok(()));
+                assert!(target.db_pool.names().await.is_empty());
+            }
+        }
+
         mod state_machine {
             use super::*;
 
@@ -992,36 +1024,6 @@ mod tests {
                     assert!(!target.platform.fs.exists("/data/.install").unwrap());
                     assert!(!target.platform.fs.exists("/data/eve/db").unwrap());
                     assert!(!source.platform.fs.exists("/snapshot.copy").unwrap());
-                }
-
-                #[tokio::test]
-                async fn snapshot_of_a_db_removed_while_it_waits_should_remove_it_on_install() {
-                    // GIVEN
-                    let (source, target) = (prepared().await, prepared().await);
-                    let name = DbName::new("alice", "mydb");
-                    let machine = machine(&source);
-                    let guard = machine.lock(&name).lock_owned().await;
-                    let pending = {
-                        let machine = machine.clone();
-                        tokio::task::spawn_blocking(move || {
-                            machine.snapshot(Path::new("/snapshot"))
-                        })
-                    };
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    source.db_pool.purge_db(&name).await.unwrap();
-                    drop(guard);
-                    pending.await.unwrap().unwrap();
-                    transfer(&source, &target, "/snapshot");
-
-                    // WHEN
-                    let installed = blocking(&super::machine(&target), |m| {
-                        m.install(Path::new("/snapshot"))
-                    })
-                    .await;
-
-                    // THEN
-                    assert_eq!(installed, Ok(()));
-                    assert_eq!(target.db_pool.names().await, vec![]);
                 }
 
                 #[tokio::test]

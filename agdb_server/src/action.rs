@@ -545,6 +545,22 @@ pub(crate) mod tests {
     pub(crate) mod cluster_action {
         use super::*;
 
+        #[test]
+        fn cluster_action_noop_should_have_a_stable_discriminant_and_touch_nothing() {
+            // GIVEN
+            let noop = ClusterAction::Noop;
+
+            // WHEN
+            let bytes = agdb::AgdbSerialize::serialize(&noop);
+            let decoded = <ClusterAction as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
+
+            // THEN
+            assert_eq!(bytes, vec![31]);
+            assert!(matches!(decoded, ClusterAction::Noop));
+            assert_eq!(decoded.name(), "Noop");
+            assert_eq!(decoded.access(), resources(&[], &[]));
+        }
+
         mod std_fmt_debug {
             use super::*;
 
@@ -892,6 +908,7 @@ pub(crate) mod tests {
                     .into(),
                     RemoveAllTokens {}.into(),
                     UserDelete { user: "bob".into() }.into(),
+                    ClusterAction::Noop,
                 ]
             }
 
@@ -1345,22 +1362,6 @@ pub(crate) mod tests {
             }
         }
 
-        #[test]
-        fn noop_is_the_last_variant_and_touches_nothing() {
-            // GIVEN
-            let noop = ClusterAction::Noop;
-
-            // WHEN
-            let bytes = agdb::AgdbSerialize::serialize(&noop);
-            let decoded = <ClusterAction as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
-
-            // THEN
-            assert_eq!(bytes, vec![31]);
-            assert!(matches!(decoded, ClusterAction::Noop));
-            assert_eq!(decoded.name(), "Noop");
-            assert_eq!(decoded.access(), resources(&[], &[]));
-        }
-
         mod serialize {
             use super::*;
 
@@ -1368,6 +1369,21 @@ pub(crate) mod tests {
                 let mut bytes = vec![variant];
                 bytes.extend(agdb::AgdbSerialize::serialize(&value.to_string()));
                 bytes
+            }
+
+            #[test]
+            fn serialize_json_should_use_the_binary_action_as_a_byte_array() {
+                for action in exec::cases() {
+                    let json = serde_json::to_vec(&action).unwrap();
+                    let bytes: Vec<u8> = serde_json::from_slice(&json).unwrap();
+
+                    assert_eq!(
+                        bytes,
+                        agdb::AgdbSerialize::serialize(&action),
+                        "{}",
+                        action.name()
+                    );
+                }
             }
 
             #[test]
@@ -1429,6 +1445,44 @@ pub(crate) mod tests {
                     bytes.len() as u64,
                     agdb::AgdbSerialize::serialized_size(&actions)
                 );
+            }
+        }
+
+        mod deserialize {
+            use super::*;
+
+            #[test]
+            fn deserialize_json_should_restore_each_action() {
+                for action in exec::cases() {
+                    let serialized = serde_json::to_vec(&action).unwrap();
+
+                    let decoded: ClusterAction = serde_json::from_slice(&serialized).unwrap();
+
+                    assert_eq!(decoded.name(), action.name());
+                    assert_eq!(serde_json::to_vec(&decoded).unwrap(), serialized);
+                }
+            }
+
+            #[test]
+            fn deserialize_json_with_an_invalid_byte_array_should_fail() {
+                for json in [&b"{}"[..], b"[]", b"[255]"] {
+                    assert!(serde_json::from_slice::<ClusterAction>(json).is_err());
+                }
+            }
+
+            #[test]
+            fn deserialize_with_a_missing_payload_should_fail() {
+                for action in exec::cases() {
+                    let bytes = agdb::AgdbSerialize::serialize(&action);
+                    if bytes.len() > 1 {
+                        assert!(
+                            <ClusterAction as agdb::AgdbSerialize>::deserialize(&bytes[..1])
+                                .is_err(),
+                            "{}",
+                            action.name()
+                        );
+                    }
+                }
             }
         }
     }

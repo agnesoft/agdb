@@ -693,7 +693,7 @@ mod tests {
 
                 #[test]
                 fn entries_of_a_corrupted_log_should_fail() {
-                    let corruptions: [Corruption; 8] = [
+                    let corruptions: [Corruption; 11] = [
                         without_the_log_node,
                         without_an_entry,
                         without_a_size,
@@ -730,6 +730,33 @@ mod tests {
                                 log,
                                 QueryBuilder::insert()
                                     .values([[(ENTRY_PAYLOAD, vec![9_u8; 3]).into()]])
+                                    .ids("e3")
+                                    .query(),
+                            )
+                        },
+                        |log| {
+                            exec_mut(
+                                log,
+                                QueryBuilder::remove()
+                                    .values([ENTRY_ABANDONS])
+                                    .ids("e3")
+                                    .query(),
+                            )
+                        },
+                        |log| {
+                            exec_mut(
+                                log,
+                                QueryBuilder::insert()
+                                    .values([[(ENTRY_ABANDONS, 1_u64).into()]])
+                                    .ids("e3")
+                                    .query(),
+                            )
+                        },
+                        |log| {
+                            exec_mut(
+                                log,
+                                QueryBuilder::insert()
+                                    .values([[(ENTRY_ABANDONS, vec![9_u8; 3]).into()]])
                                     .ids("e3")
                                     .query(),
                             )

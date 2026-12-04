@@ -402,6 +402,13 @@ mod tests {
 
     mod forward_to_leader {
         use super::*;
+        use crate::action::db_add::DbAdd;
+        use crate::action::db_exec::DbExec;
+        use crate::cluster::tests::local_cluster;
+        use agdb::QueryBuilder;
+        use agdb_api::DbKind;
+        use agdb_api::Queries;
+        use agplatform::test_platform::test_fs::FsOp;
         use tower::ServiceExt;
 
         #[tokio::test]
@@ -440,6 +447,65 @@ mod tests {
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(text(response).await, "cluster is not ready yet");
         }
+
+        #[tokio::test]
+        async fn forward_to_leader_reads_while_repairing_should_use_the_leader() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            nodes[0]
+                .cluster
+                .exec(DbAdd {
+                    owner: "admin".into(),
+                    db: "db".into(),
+                    db_type: DbKind::Mapped,
+                })
+                .await
+                .unwrap();
+            let follower = &nodes[1];
+            follower.platform.fs.set_io_error(
+                FsOp::Write,
+                "/data/admin",
+                std::io::ErrorKind::Other,
+            );
+            nodes[0]
+                .cluster
+                .exec(DbExec {
+                    user: "admin".into(),
+                    owner: "admin".into(),
+                    db: "db".into(),
+                    queries: Queries(vec![QueryBuilder::insert().nodes().count(1).query().into()]),
+                })
+                .await
+                .unwrap();
+            until(async || repairing(&follower.cluster.status())).await;
+            follower
+                .platform
+                .request
+                .set_response("", output(200, "leader"));
+            let router = axum::Router::new()
+                .route(
+                    "/api/v1/db/list",
+                    axum::routing::get(|| async { "follower" }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    follower.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(follower.clone());
+
+            // WHEN
+            let response = router
+                .oneshot(Request::get("/api/v1/db/list").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(text(response).await, "leader");
+            let call = &follower.platform.request.call_details()[0];
+            assert_eq!(call.url, "http://node0:3000/api/v1/db/list");
+            assert_eq!(call.headers["forwarded-by"], "1");
+        }
     }
 
     mod forward {
@@ -448,6 +514,24 @@ mod tests {
         #[allow(clippy::module_inception)]
         mod forward {
             use super::*;
+
+            #[tokio::test]
+            async fn forward_with_an_authority_only_uri_should_be_bad_request() {
+                let platform = Arc::new(test_platform());
+                let request = Request::builder()
+                    .method(Method::CONNECT)
+                    .uri("localhost:3001")
+                    .body(Body::empty())
+                    .unwrap();
+
+                let response = forwarder(&platform)
+                    .forward(1, request, 0, 1024)
+                    .await
+                    .unwrap_err();
+
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                assert!(platform.request.call_details().is_empty());
+            }
 
             #[tokio::test]
             async fn forward_should_stream_the_response_of_the_node() {

@@ -44,7 +44,7 @@ pub async fn wait_for_leader(
             return Ok(status.1);
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(POLL_INTERVAL));
+        tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL)).await;
     }
 
     Err(TestError::new(format!(
@@ -80,7 +80,7 @@ pub async fn wait_for_statuses(
             return Ok(statuses.swap_remove(0));
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(POLL_INTERVAL));
+        tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL)).await;
     }
 
     Err(TestError::new(format!(
@@ -166,11 +166,9 @@ pub async fn start_cluster(
         .await
         .map_err(|e| TestError::new(e.to_string()))?;
 
-    for server in configs
-        .into_iter()
-        .map(|c| tokio::spawn(async move { TestServerImpl::with_config(c).await }))
-    {
-        let server = server.await??;
+    let started = futures::future::join_all(configs.into_iter().map(TestServerImpl::with_config));
+    for server in started.await {
+        let server = server?;
         let api = api_for_test(&server.address);
         servers.push((server, api));
     }

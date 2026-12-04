@@ -4,7 +4,42 @@
 namespace Agnesoft\AgdbApi;
 
 require_once __DIR__ . "/../src/query_builder.php";
-require_once __DIR__ . "/query_builder_derived.php";
+
+final class _E_DbType implements DbType
+{
+    /**
+     * @return array<DbValue>
+     */
+    public function db_keys(): array
+    {
+        return [DbValue::String("value")];
+    }
+
+    public function db_element_id(): DbValue|null
+    {
+        return DbValue::String("E");
+    }
+}
+
+const E_DbType = new _E_DbType();
+
+final class _T_DbType implements DbType
+{
+    /**
+     * @return array<DbValue>
+     */
+    public function db_keys(): array
+    {
+        return [DbValue::String("value1"), DbValue::String("value2")];
+    }
+
+    public function db_element_id(): DbValue|null
+    {
+        return null;
+    }
+}
+
+const T_DbType = new _T_DbType();
 
 final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
 {

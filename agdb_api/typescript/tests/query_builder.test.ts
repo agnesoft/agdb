@@ -3,9 +3,26 @@
 import type * as types from "../src/types.ts";
 import { describe, expect, it } from "vitest";
 import { Comparison, CountComparison, DbKeyOrder, DbValue, QueryBuilder, QueryId, QueryIds, into_DbKeyValue } from "../src/query_builder.ts";
-import { E_DbType, T_DbType } from "./query_builder_derived.ts";
 
 type QueryType = types.QueryType;
+
+const E_DbType = {
+    db_keys(): DbValue[] {
+        return [DbValue.String("value")];
+    },
+    db_element_id(): DbValue | undefined {
+        return DbValue.String("E");
+    },
+};
+
+const T_DbType = {
+    db_keys(): DbValue[] {
+        return [DbValue.String("value1"), DbValue.String("value2")];
+    },
+    db_element_id(): DbValue | undefined {
+        return undefined;
+    },
+};
 
 describe("query_builder_test", () => {
     describe("insert_aliases::ids", () => {

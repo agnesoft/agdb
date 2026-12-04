@@ -54,6 +54,7 @@ add_toolchains = ["node", "php", "python"]
 dependencies = [
     "agdb/tests/query_builder_test.rs",
     "agdb_api/python/src/agdb_api/__init__.py",
+    "agdb_api/python/src/agdb_api/_runtime.py",
     "agdb_api/python/src/agdb_api/api.py",
     "agdb_api/python/src/agdb_api/query_builder.py",
     "agdb_api/python/src/agdb_api/types.py",

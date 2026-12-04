@@ -242,9 +242,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// The tests as the PHPUnit test class `name`, requiring `module` and
-    /// the PHP files of the glue modules (paths relative to the tests).
+    /// the PHP files of the glue modules (paths relative to the tests),
+    /// after the dictionaries of the [test types](Module::test_types).
     pub fn tests(mut self, name: &str, module: &str, glue: &[(&str, &str)]) -> Php {
         let m = self.m;
+        self.test_dicts();
         self.line(
             0,
             &format!("final class {name} extends \\PHPUnit\\Framework\\TestCase {{"),
@@ -940,6 +942,7 @@ impl<'a> Emitter<'a> {
             Intrinsic::SortByKey => format!("usort({r}, fn($a, $b) => ({a})($a) <=> ({a})($b))"),
             Intrinsic::Remove => format!("array_splice({r}, {a}, 1)[0]"),
             Intrinsic::Repeat => format!("str_repeat({r}, {a})"),
+            Intrinsic::PercentEncode => format!("rawurlencode({a})"),
             Intrinsic::Assert => format!("$this->assertTrue({a})"),
             Intrinsic::Map | Intrinsic::IterForEach => format!("array_map({a}, {r})"),
             Intrinsic::MapOk => format!("({a})({r})"),
@@ -1510,10 +1513,12 @@ impl<'a> Emitter<'a> {
         self.line(0, "}\n");
     }
 
+    /// The dictionaries of the trait implementations of the types other than
+    /// the [test types](Module::test_types), classes of static methods.
     fn dicts(&mut self) {
         let m = self.m;
 
-        for (tr, of) in &m.dicts {
+        for (tr, of) in m.dicts.iter().filter(|(_, of)| !m.test_types.contains(of)) {
             let Some(impls) = m.classes.get(of).and_then(|c| c.trait_impls.get(tr)) else {
                 continue;
             };
@@ -1536,6 +1541,34 @@ impl<'a> Emitter<'a> {
 
             self.this = "$this";
             self.line(0, "}\n");
+        }
+    }
+
+    /// The dictionaries of the trait implementations of the
+    /// [test types](Module::test_types): constants of an instance of a class
+    /// implementing the trait's interface.
+    fn test_dicts(&mut self) {
+        let m = self.m;
+
+        for (tr, of, impls) in m.test_dicts() {
+            let name = dict_global(of, tr);
+            self.line(0, &format!("final class _{name} implements {tr} {{"));
+
+            for (i, f) in impls.iter().enumerate() {
+                if i > 0 {
+                    self.line(0, "");
+                }
+
+                if f.recv.is_some() {
+                    self.current = name.clone();
+                    self.unsupported(&format!("the method `{}` with a receiver", f.name));
+                }
+
+                self.func(f, 1, "public ");
+            }
+
+            self.line(0, "}\n");
+            self.line(0, &format!("const {name} = new _{name}();\n"));
         }
     }
 
@@ -2247,6 +2280,7 @@ fn checks() {
     assert!(v.iter().all(|x| *x > 0));
     v.sort_by_key(|x| *x);
     let r = v.remove(0);
+    let u = percent_encoding::utf8_percent_encode("a b", percent_encoding::NON_ALPHANUMERIC).to_string();
     assert_ne!(1, 2);
 }"#,
                     &[],
@@ -2254,7 +2288,7 @@ fn checks() {
 
                 assert_eq!(
                     php.code,
-                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testChecks(): void {\n        $o = 1;\n        $v = [2, 1];\n        $a = ($o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        $this->assertTrue(($o !== null));\n        $this->assertTrue(!($o === null));\n        $d = (fn($some) => $some === null ? null : (fn($x) => $x + 1)($some))($o);\n        $f = (array_values(array_filter($v, fn($x) => $x === 1))[0] ?? null);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x === 1)) > 0);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x > 0)) === count($v));\n        usort($v, fn($a, $b) => (fn($x) => $x)($a) <=> (fn($x) => $x)($b));\n        $r = array_splice($v, 0, 1)[0];\n        $this->assertNotEquals(2, 1);\n    }\n}\n"
+                    "<?php\n// header\n\nnamespace Test;\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testChecks(): void {\n        $o = 1;\n        $v = [2, 1];\n        $a = ($o ?? throw new \\RuntimeException('called `Option::unwrap()` on a `None` value'));\n        $this->assertTrue(($o !== null));\n        $this->assertTrue(!($o === null));\n        $d = (fn($some) => $some === null ? null : (fn($x) => $x + 1)($some))($o);\n        $f = (array_values(array_filter($v, fn($x) => $x === 1))[0] ?? null);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x === 1)) > 0);\n        $this->assertTrue(count(array_filter($v, fn($x) => $x > 0)) === count($v));\n        usort($v, fn($a, $b) => (fn($x) => $x)($a) <=> (fn($x) => $x)($b));\n        $r = array_splice($v, 0, 1)[0];\n        $u = rawurlencode('a b');\n        $this->assertNotEquals(2, 1);\n    }\n}\n"
                 );
                 assert_eq!(php.unsupported, Vec::<String>::new());
             }
@@ -2308,6 +2342,83 @@ fn checks() {
                     php.code,
                     "<?php\n// header\n\nnamespace Test;\n\nrequire_once __DIR__ . '/m.php';\nrequire_once __DIR__ . '/g.php';\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testT(): void {\n        $this->expectNotToPerformAssertions();\n    }\n}\n"
                 );
+            }
+
+            #[test]
+            fn tests_should_emit_the_dictionaries_of_the_test_types_as_constants_before_the_class()
+            {
+                let (tests, module) = with_test_dict(Vec::new());
+
+                assert_eq!(
+                    tests.code,
+                    "<?php\n// header\n\nnamespace Test;\n\nfinal class _S_Refl implements Refl {\n    public function s(): int {\n        return 2;\n    }\n}\n\nconst S_Refl = new _S_Refl();\n\nfinal class Suite extends \\PHPUnit\\Framework\\TestCase {\n    public function testT(): void {\n        $this->assertEquals(2, Root::new()->stat(S_Refl));\n    }\n}\n"
+                );
+                assert_eq!(tests.unsupported, Vec::<String>::new());
+                assert!(!module.code.contains("S_Refl"));
+            }
+
+            #[test]
+            fn tests_should_report_a_method_of_a_test_type_dictionary_with_a_receiver() {
+                let mut r = Func::new("r", Vec::new(), Ty::Int("u8"), vec![int(1)]);
+                r.recv = Some(Recv::Ref);
+
+                let (tests, _) = with_test_dict(vec![r]);
+
+                assert_eq!(
+                    tests.unsupported,
+                    ["S_Refl: `the method `r` with a receiver`"]
+                );
+            }
+
+            /// The tests and the module of a builder passing the dictionary of
+            /// the test type `S` implementing `s` and the `extra` methods.
+            fn with_test_dict(extra: Vec<Func>) -> (Php, Php) {
+                let (mut m, errors) = tested(
+                    r#"
+                    pub trait Refl {
+                        fn r(&self) -> u8;
+                        fn s() -> u8;
+                    }
+                    pub struct F(Vec<(u8, u8)>);
+                    impl Refl for F {
+                        fn r(&self) -> u8 {
+                            1
+                        }
+                        fn s() -> u8 {
+                            2
+                        }
+                    }
+                    pub struct Root;
+                    impl Root {
+                        pub fn new() -> Root {
+                            Root {}
+                        }
+                        pub fn both<R: Refl>(self, r: R) -> u8 {
+                            r.r() + R::s()
+                        }
+                        pub fn stat<R: Refl>(self) -> u8 {
+                            R::s()
+                        }
+                    }
+                    "#,
+                    &["Refl"],
+                    "use c::Root;\nstruct S;\n#[test]\nfn t() { assert_eq!(Root::new().stat::<S>(), 2); }",
+                    &[],
+                );
+                assert_eq!(errors, Vec::<String>::new());
+                let mut impls = vec![Func::new("s", Vec::new(), Ty::Int("u8"), vec![int(2)])];
+                impls.extend(extra);
+                m.classes
+                    .get_mut("S")
+                    .unwrap()
+                    .trait_impls
+                    .insert("Refl".into(), impls);
+                passes(&mut m);
+
+                (
+                    Emitter::new(&m, &config()).tests("Suite", "", &[]),
+                    Emitter::new(&m, &config()).module(),
+                )
             }
 
             #[test]

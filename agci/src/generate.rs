@@ -13,7 +13,6 @@ use agsource::SourceCrate;
 use agsource::TargetKind;
 use agsource::codegen::lower::Roots;
 use agsource::codegen::lowered::Module;
-use agsource::codegen::pass::DERIVED;
 use agsource::codegen::pass::EraseNewtypes;
 use agsource::codegen::pass::EraseOwnership;
 use agsource::codegen::pass::ExplicitReturns;
@@ -32,6 +31,7 @@ use agsource::codegen::print;
 use agsource::codegen::python::Emitter as PythonEmitter;
 use agsource::codegen::python::PythonConfig;
 use agsource::codegen::python::dunder_all;
+use agsource::codegen::python::runtime as python_runtime;
 use agsource::codegen::python::sorted_imports;
 use agsource::codegen::python::sorted_names;
 use agsource::codegen::routes;
@@ -46,6 +46,8 @@ use agsource::codegen::ts::TsConfig;
 use agsource::codegen::ts::UnescapeIdentifiers;
 use std::path::Path;
 use std::process::Command;
+
+mod derive;
 
 /// Where `agci generate` dumps the module after each pass.
 pub(crate) const DUMP_DIR: &str = "target/agci/generate";
@@ -86,9 +88,6 @@ const TS_TESTS: &str = "agdb_api/typescript/tests/query_builder.test.ts";
 
 /// The import of [`TS`] in [`TS_TESTS`].
 const TS_MODULE: &str = "../src/query_builder.ts";
-
-/// The handwritten TS of the trait impls the types of [`TESTS`] derive, relative to [`TS_TESTS`].
-const TS_DERIVED: &str = "./query_builder_derived.ts";
 
 /// The package with the tests of the routes the client calls.
 const SERVER: &str = "agdb_server";
@@ -136,10 +135,6 @@ const PHP_TESTS: &str = "agdb_api/php/tests/QueryBuilderTest.php";
 /// The require of [`PHP`] in [`PHP_TESTS`].
 const PHP_MODULE: &str = "../src/query_builder.php";
 
-/// The handwritten PHP of the trait impls the types of [`TESTS`] derive, relative to
-/// [`PHP_TESTS`].
-const PHP_DERIVED: &str = "query_builder_derived.php";
-
 /// The handwritten PHP of [`GLUE`], relative to [`PHP_ROUTES`].
 const PHP_GLUE: &str = "test_server.php";
 
@@ -162,15 +157,17 @@ const PYTHON_INIT: &str = "agdb_api/python/src/agdb_api/__init__.py";
 /// The handwritten transport of [`PYTHON_API`] the Python package provides: its module and class.
 const PYTHON_TRANSPORT: (&str, &str) = ("urllib_client", "UrllibClient");
 
+/// The helpers of the generated Python modules, relative to the repository root.
+const PYTHON_RUNTIME: &str = "agdb_api/python/src/agdb_api/_runtime.py";
+
+/// The helper [`PYTHON_TRANSPORT`] encodes the bodies with.
+const PYTHON_TRANSPORT_HELPERS: &[&str] = &["json_value"];
+
 /// The pytest tests of the builder API, relative to the repository root.
 const PYTHON_TESTS: &str = "agdb_api/python/tests/test_query_builder.py";
 
 /// The pytest tests of the routes, relative to the repository root.
 const PYTHON_ROUTES: &str = "agdb_api/python/tests/test_api.py";
-
-/// The handwritten Python of the trait impls the types of [`TESTS`] derive, a module of the
-/// directory of [`PYTHON_TESTS`].
-const PYTHON_DERIVED: &str = "query_builder_derived";
 
 /// The handwritten Python of [`GLUE`], a module of the directory of [`PYTHON_ROUTES`].
 const PYTHON_GLUE: &str = "test_server";
@@ -215,6 +212,7 @@ pub(crate) fn generate(platform: &impl Platform, root: &str, dump: &Path) -> Res
     // Lower the builder module and run the shared passes.
     let (mut m, mut errors) = c.lower(&roots);
     errors.extend(tests.lower_tests(&c, SOURCE, &mut m));
+    errors.extend(derive::derive_db_types(&tests, &mut m));
     errors.extend(api.lower_exported(&c, SOURCE, &mut m));
     // The TS type declarations read the wire types before the passes erase newtypes.
     let declarations = Emitter::new(&m, &ts_config("")).types();
@@ -351,11 +349,7 @@ fn emit_ts(
     checked: &routes::Checked,
 ) -> Result<(), CIError> {
     let ts = Emitter::new(m, &ts_config("./types.ts")).module();
-    let tests = Emitter::new(m, &ts_config("../src/types.ts")).tests(
-        TESTS_NAME,
-        TS_MODULE,
-        &[(DERIVED, TS_DERIVED)],
-    );
+    let tests = Emitter::new(m, &ts_config("../src/types.ts")).tests(TESTS_NAME, TS_MODULE, &[]);
     let route_tests = Emitter::new(routes, &ts_config("../src/types.ts")).tests(
         ROUTES,
         TS_MODULE,
@@ -458,11 +452,7 @@ fn emit_php(
     let php_types = PhpEmitter::new(m, &php_config("")).types();
     let php_builder = PhpEmitter::new(m, &php_config("types")).module();
     let php_client = php_client(platform, client_m, m, &dump.join("php_client"), errors)?;
-    let php_tests = PhpEmitter::new(m, &php_config("")).tests(
-        "QueryBuilderTest",
-        PHP_MODULE,
-        &[(DERIVED, PHP_DERIVED)],
-    );
+    let php_tests = PhpEmitter::new(m, &php_config("")).tests("QueryBuilderTest", PHP_MODULE, &[]);
     let php_route_tests =
         PhpEmitter::new(routes, &php_config("")).tests("ApiTest", "", &[(GLUE, PHP_GLUE)]);
 
@@ -561,7 +551,7 @@ fn emit_python(
 ) -> Result<(), CIError> {
     let types = python_config("._runtime", &[]);
     let package = python_config("._runtime", &[".types"]);
-    let tests = python_config("agdb_api._runtime", &["agdb_api", PYTHON_DERIVED]);
+    let tests = python_config("agdb_api._runtime", &["agdb_api"]);
     let route_tests = python_config("agdb_api._runtime", &["agdb_api", PYTHON_GLUE]);
     let python_types = PythonEmitter::new(m, &types).types();
     let python_builder = PythonEmitter::new(m, &package).module();
@@ -578,9 +568,22 @@ fn emit_python(
         ("api", &python_client.exported),
         (PYTHON_TRANSPORT.0, &[PYTHON_TRANSPORT.1.to_owned()]),
     ]);
+    let used = [
+        &python_types,
+        &python_builder,
+        &python_client,
+        &python_tests,
+        &python_route_tests,
+    ]
+    .into_iter()
+    .flat_map(|p| p.helpers.iter().copied())
+    .chain(PYTHON_TRANSPORT_HELPERS.iter().copied())
+    .collect::<Vec<_>>();
+    let (runtime, unknown) = python_runtime(&types.header, &used);
 
     let fs = platform.fs();
     fs.write(Path::new(root).join(PYTHON_INIT), init)?;
+    fs.write(Path::new(root).join(PYTHON_RUNTIME), runtime)?;
     fs.write(Path::new(root).join(PYTHON_TYPES), python_types.code)?;
     fs.write(Path::new(root).join(PYTHON), python_builder.code)?;
     fs.write(Path::new(root).join(PYTHON_API), python_client.code)?;
@@ -602,6 +605,11 @@ fn emit_python(
         .chain(python_client.unsupported)
         .chain(python_tests.unsupported)
         .chain(python_route_tests.unsupported)
+        .chain(
+            unknown
+                .into_iter()
+                .map(|h| format!("{PYTHON_RUNTIME}: no helper `{h}`")),
+        )
         .collect();
 
     if !unsupported.is_empty() {

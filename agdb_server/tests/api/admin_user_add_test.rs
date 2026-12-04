@@ -47,7 +47,7 @@ async fn name_outside_its_own_dir() -> Result<(), TestError> {
     server.api.user_login(ADMIN, ADMIN).await?;
     let status = server
         .api
-        .admin_user_add("..%2Fx", "password123")
+        .admin_user_add("../x", "password123")
         .await
         .unwrap_err()
         .status;

@@ -4,9 +4,7 @@ library."""
 from __future__ import annotations
 
 import json
-import re
 import urllib.error
-import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -14,8 +12,6 @@ from ._runtime import json_value
 from .api import AgdbApiError, HttpClient
 
 __all__ = ["UrllibClient"]
-
-_UNSAFE = re.compile(r"[^\x21-\x7e]+")
 
 
 class UrllibClient(HttpClient):
@@ -44,9 +40,6 @@ class UrllibClient(HttpClient):
     def _send(
         self, method: str, uri: str, body: Any, token: str | None
     ) -> tuple[int, Any]:
-        # The path segments are the raw values of the caller, `urllib` takes
-        # neither the spaces nor the control bytes.
-        url = _UNSAFE.sub(lambda m: urllib.parse.quote(m.group(0)), uri)
         headers = {"User-Agent": self.user_agent}
         data = None
 
@@ -57,7 +50,7 @@ class UrllibClient(HttpClient):
             data = json.dumps(json_value(body)).encode()
             headers["Content-Type"] = "application/json"
 
-        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        request = urllib.request.Request(uri, data=data, headers=headers, method=method)
 
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:

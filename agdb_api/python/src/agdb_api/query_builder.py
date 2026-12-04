@@ -46,34 +46,87 @@ class DbFields_DbType:
         return values
 
 
-def into_Comparison(v: Comparison | DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> Comparison:
+def into_Comparison(
+    v: Comparison
+    | DbValue
+    | float
+    | str
+    | bool
+    | QueryId
+    | Sequence[int]
+    | Sequence[float]
+    | Sequence[str]
+    | Sequence[bool],
+) -> Comparison:
     if isinstance(v, Comparison):
         return v
-    value1: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool] = cast(Any, v)
+    value1: (
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool]
+    ) = cast(Any, v)
     return Comparison.Equal(into_DbValue(value1))
 
 
 def into_CountComparison(v: CountComparison | int) -> CountComparison:
-    if (isinstance(v, int) and not isinstance(v, bool)):
+    if isinstance(v, int) and not isinstance(v, bool):
         return CountComparison.Equal(v)
     value1: CountComparison = cast(Any, v)
     return value1
 
 
 def into_DbKeyOrders(v: Sequence[DbKeyOrder] | DbKeyOrder) -> list[DbKeyOrder]:
-    if (isinstance(v, list) and all(isinstance(x, DbKeyOrder) for x in v)):
+    if isinstance(v, list) and all(isinstance(x, DbKeyOrder) for x in v):
         value0: list[DbKeyOrder] = cast(Any, v)
         return value0
     value1: DbKeyOrder = cast(Any, v)
     return [value1]
 
 
-def is_into_DbValue(v: object) -> TypeGuard[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]]:
-    return ((isinstance(v, int) and not isinstance(v, bool))) or isinstance(v, (bool, float, str, DbValue, QueryId)) or ((isinstance(v, list) and all((isinstance(x, int) and not isinstance(x, bool)) for x in v))) or ((isinstance(v, list) and all(isinstance(x, float) for x in v))) or ((isinstance(v, list) and all(isinstance(x, str) for x in v))) or ((isinstance(v, list) and all(isinstance(x, bool) for x in v)))
+def is_into_DbValue(
+    v: object,
+) -> TypeGuard[
+    DbValue
+    | float
+    | str
+    | bool
+    | QueryId
+    | Sequence[int]
+    | Sequence[float]
+    | Sequence[str]
+    | Sequence[bool]
+]:
+    return (
+        (isinstance(v, int) and not isinstance(v, bool))
+        or isinstance(v, (bool, float, str, DbValue, QueryId))
+        or (
+            isinstance(v, list)
+            and all((isinstance(x, int) and not isinstance(x, bool)) for x in v)
+        )
+        or (isinstance(v, list) and all(isinstance(x, float) for x in v))
+        or (isinstance(v, list) and all(isinstance(x, str) for x in v))
+        or (isinstance(v, list) and all(isinstance(x, bool) for x in v))
+    )
 
 
-def into_DbValue(v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> DbValue:
-    if (isinstance(v, int) and not isinstance(v, bool)):
+def into_DbValue(
+    v: DbValue
+    | float
+    | str
+    | bool
+    | QueryId
+    | Sequence[int]
+    | Sequence[float]
+    | Sequence[str]
+    | Sequence[bool],
+) -> DbValue:
+    if isinstance(v, int) and not isinstance(v, bool):
         return DbValue.I64(v)
     if isinstance(v, bool):
         return DbValue.U64(1 if v else 0)
@@ -81,16 +134,18 @@ def into_DbValue(v: DbValue | float | str | bool | QueryId | Sequence[int] | Seq
         return DbValue.F64(v)
     if isinstance(v, str):
         return DbValue.String(v)
-    if (isinstance(v, list) and all((isinstance(x, int) and not isinstance(x, bool)) for x in v)):
+    if isinstance(v, list) and all(
+        (isinstance(x, int) and not isinstance(x, bool)) for x in v
+    ):
         value4: list[int] = cast(Any, v)
         return DbValue.VecI64(value4)
-    if (isinstance(v, list) and all(isinstance(x, float) for x in v)):
+    if isinstance(v, list) and all(isinstance(x, float) for x in v):
         value5: list[float] = cast(Any, v)
         return DbValue.VecF64(value5)
-    if (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+    if isinstance(v, list) and all(isinstance(x, str) for x in v):
         value6: list[str] = cast(Any, v)
         return DbValue.VecString(value6)
-    if (isinstance(v, list) and all(isinstance(x, bool) for x in v)):
+    if isinstance(v, list) and all(isinstance(x, bool) for x in v):
         value7: list[bool] = cast(Any, v)
         return DbValue.VecU64([(1 if b else 0) for b in value7])
     if isinstance(v, DbValue):
@@ -111,45 +166,235 @@ def try_into_DbValue(v: object) -> DbValue:
     raise TypeError("no DbValue of " + type(v).__name__)
 
 
-def into_DbValues(v: Sequence[DbValue] | Sequence[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | float | str) -> list[DbValue]:
-    if (isinstance(v, int) and not isinstance(v, bool)):
+def into_DbValues(
+    v: Sequence[DbValue]
+    | Sequence[
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool]
+    ]
+    | float
+    | str,
+) -> list[DbValue]:
+    if isinstance(v, int) and not isinstance(v, bool):
         return [DbValue.I64(v)]
     if isinstance(v, float):
         return [DbValue.F64(v)]
     if isinstance(v, str):
         return [DbValue.String(v)]
-    if (isinstance(v, list) and all(isinstance(x, DbValue) for x in v)):
+    if isinstance(v, list) and all(isinstance(x, DbValue) for x in v):
         value3: list[DbValue] = cast(Any, v)
         return value3
-    value4: list[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] = cast(Any, v)
+    value4: list[
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool]
+    ] = cast(Any, v)
     return [into_DbValue(x) for x in value4]
 
 
 def into_MultiValues(v: object) -> list[list[DbKeyValue]]:
-    if (isinstance(v, list) and all((isinstance(x, list) and all(isinstance(x, DbKeyValue) for x in x)) for x in v)):
+    if isinstance(v, list) and all(
+        (isinstance(x, list) and all(isinstance(x, DbKeyValue) for x in x)) for x in v
+    ):
         value0: list[list[DbKeyValue]] = cast(Any, v)
         return value0
-    if (isinstance(v, list) and all((isinstance(x, list) and all(is_into_DbKeyValue(x) for x in x)) for x in v)):
-        value1: list[list[DbKeyValue | tuple[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool], DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]]] = cast(Any, v)
+    if isinstance(v, list) and all(
+        (isinstance(x, list) and all(is_into_DbKeyValue(x) for x in x)) for x in v
+    ):
+        value1: list[
+            list[
+                DbKeyValue
+                | tuple[
+                    DbValue
+                    | float
+                    | str
+                    | bool
+                    | QueryId
+                    | Sequence[int]
+                    | Sequence[float]
+                    | Sequence[str]
+                    | Sequence[bool],
+                    DbValue
+                    | float
+                    | str
+                    | bool
+                    | QueryId
+                    | Sequence[int]
+                    | Sequence[float]
+                    | Sequence[str]
+                    | Sequence[bool],
+                ]
+                | DbValue
+                | float
+                | str
+                | bool
+                | QueryId
+                | Sequence[int]
+                | Sequence[float]
+                | Sequence[str]
+                | Sequence[bool]
+            ]
+        ] = cast(Any, v)
         return [[into_DbKeyValue(x1) for x1 in x0] for x0 in value1]
-    if (isinstance(v, list) and all(is_record(x) for x in v)):
+    if isinstance(v, list) and all(is_record(x) for x in v):
         value2: list[object] = cast(Any, v)
-        return [DbFields_DbType.to_db_values([(try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1]))) for e in entries(x)]) for x in value2]
+        return [
+            DbFields_DbType.to_db_values(
+                [
+                    (
+                        try_into_DbValue(e[0]),
+                        (None if e[1] is None else try_into_DbValue(e[1])),
+                    )
+                    for e in entries(x)
+                ]
+            )
+            for x in value2
+        ]
     value3: object = cast(Any, v)
-    return [DbFields_DbType.to_db_values([(try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1]))) for e in entries(value3)])]
+    return [
+        DbFields_DbType.to_db_values(
+            [
+                (
+                    try_into_DbValue(e[0]),
+                    (None if e[1] is None else try_into_DbValue(e[1])),
+                )
+                for e in entries(value3)
+            ]
+        )
+    ]
 
 
-def is_into_DbKeyValue(v: object) -> TypeGuard[DbKeyValue | tuple[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool], DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]]:
-    return ((isinstance(v, tuple) and len(v) == 2 and is_into_DbValue(v[0]) and is_into_DbValue(v[1]))) or (isinstance(v, DbKeyValue)) or (is_into_DbValue(v))
+def is_into_DbKeyValue(
+    v: object,
+) -> TypeGuard[
+    DbKeyValue
+    | tuple[
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ]
+    | DbValue
+    | float
+    | str
+    | bool
+    | QueryId
+    | Sequence[int]
+    | Sequence[float]
+    | Sequence[str]
+    | Sequence[bool]
+]:
+    return (
+        (
+            isinstance(v, tuple)
+            and len(v) == 2
+            and is_into_DbValue(v[0])
+            and is_into_DbValue(v[1])
+        )
+        or (isinstance(v, DbKeyValue))
+        or (is_into_DbValue(v))
+    )
 
 
-def into_DbKeyValue(v: DbKeyValue | tuple[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool], DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> DbKeyValue:
-    if (isinstance(v, tuple) and len(v) == 2 and is_into_DbValue(v[0]) and is_into_DbValue(v[1])):
-        value0: tuple[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool], DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] = cast(Any, v)
+def into_DbKeyValue(
+    v: DbKeyValue
+    | tuple[
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ]
+    | DbValue
+    | float
+    | str
+    | bool
+    | QueryId
+    | Sequence[int]
+    | Sequence[float]
+    | Sequence[str]
+    | Sequence[bool],
+) -> DbKeyValue:
+    if (
+        isinstance(v, tuple)
+        and len(v) == 2
+        and is_into_DbValue(v[0])
+        and is_into_DbValue(v[1])
+    ):
+        value0: tuple[
+            DbValue
+            | float
+            | str
+            | bool
+            | QueryId
+            | Sequence[int]
+            | Sequence[float]
+            | Sequence[str]
+            | Sequence[bool],
+            DbValue
+            | float
+            | str
+            | bool
+            | QueryId
+            | Sequence[int]
+            | Sequence[float]
+            | Sequence[str]
+            | Sequence[bool],
+        ] = cast(Any, v)
         return DbKeyValue(key=into_DbValue(value0[0]), value=into_DbValue(value0[1]))
     if isinstance(v, DbKeyValue):
         return v
-    value2: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool] = cast(Any, v)
+    value2: (
+        DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool]
+    ) = cast(Any, v)
     return DbKeyValue(key=into_DbValue(value2), value=DbValue.None_())
 
 
@@ -161,11 +406,13 @@ def into_QueryAliases(v: Sequence[str] | str) -> list[str]:
 
 
 def is_into_QueryId(v: object) -> TypeGuard[QueryId | str | int]:
-    return ((isinstance(v, int) and not isinstance(v, bool))) or isinstance(v, (str, QueryId))
+    return (isinstance(v, int) and not isinstance(v, bool)) or isinstance(
+        v, (str, QueryId)
+    )
 
 
 def into_QueryId(v: QueryId | str | int) -> QueryId:
-    if (isinstance(v, int) and not isinstance(v, bool)):
+    if isinstance(v, int) and not isinstance(v, bool):
         return QueryId.Id(v)
     if isinstance(v, str):
         return QueryId.Alias(v)
@@ -173,8 +420,16 @@ def into_QueryId(v: QueryId | str | int) -> QueryId:
     return value2
 
 
-def into_QueryIds(v: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> QueryIds:
-    if (isinstance(v, list) and all(is_into_QueryId(x) for x in v)):
+def into_QueryIds(
+    v: QueryIds
+    | Sequence[QueryId | str | int]
+    | QueryId
+    | str
+    | int
+    | QueryResult
+    | QueryType,
+) -> QueryIds:
+    if isinstance(v, list) and all(is_into_QueryId(x) for x in v):
         value0: list[QueryId | str | int] = cast(Any, v)
         return QueryIds.Ids([into_QueryId(x) for x in value0])
     if isinstance(v, QueryIds):
@@ -188,14 +443,50 @@ def into_QueryIds(v: QueryIds | Sequence[QueryId | str | int] | QueryId | str | 
 
 
 def into_SingleValues(v: object) -> list[DbKeyValue]:
-    if (isinstance(v, list) and all(isinstance(x, DbKeyValue) for x in v)):
+    if isinstance(v, list) and all(isinstance(x, DbKeyValue) for x in v):
         value0: list[DbKeyValue] = cast(Any, v)
         return value0
-    if (isinstance(v, list) and all(is_into_DbKeyValue(x) for x in v)):
-        value1: list[DbKeyValue | tuple[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool], DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] = cast(Any, v)
+    if isinstance(v, list) and all(is_into_DbKeyValue(x) for x in v):
+        value1: list[
+            DbKeyValue
+            | tuple[
+                DbValue
+                | float
+                | str
+                | bool
+                | QueryId
+                | Sequence[int]
+                | Sequence[float]
+                | Sequence[str]
+                | Sequence[bool],
+                DbValue
+                | float
+                | str
+                | bool
+                | QueryId
+                | Sequence[int]
+                | Sequence[float]
+                | Sequence[str]
+                | Sequence[bool],
+            ]
+            | DbValue
+            | float
+            | str
+            | bool
+            | QueryId
+            | Sequence[int]
+            | Sequence[float]
+            | Sequence[str]
+            | Sequence[bool]
+        ] = cast(Any, v)
         return [into_DbKeyValue(x0) for x0 in value1]
     value2: object = cast(Any, v)
-    return DbFields_DbType.to_db_values([(try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1]))) for e in entries(value2)])
+    return DbFields_DbType.to_db_values(
+        [
+            (try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1])))
+            for e in entries(value2)
+        ]
+    )
 
 
 def QueryIds_get_ids(self: QueryIds) -> list[QueryId]:
@@ -235,8 +526,21 @@ class QueryBuilder:
 
     @staticmethod
     def search() -> Search:
-        search_query = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
-        return Search(SearchQueryBuilder(search_mut=search_query, into_query_type=QueryType.Search(search_query)))
+        search_query = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search_query, into_query_type=QueryType.Search(search_query)
+            )
+        )
 
     @staticmethod
     def select() -> Select:
@@ -248,21 +552,44 @@ class Select:
         return SelectAliases(QueryIds.Ids([]))
 
     def edge_count(self) -> SelectEdgeCount:
-        return SelectEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Ids([]), from_=True, to=True))
+        return SelectEdgeCount(
+            SelectEdgeCountQuery(ids=QueryIds.Ids([]), from_=True, to=True)
+        )
 
     def edge_count_from(self) -> SelectDirectedEdgeCount:
-        return SelectDirectedEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Ids([]), from_=True, to=False))
+        return SelectDirectedEdgeCount(
+            SelectEdgeCountQuery(ids=QueryIds.Ids([]), from_=True, to=False)
+        )
 
     def edge_count_to(self) -> SelectDirectedEdgeCount:
-        return SelectDirectedEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Ids([]), from_=False, to=True))
+        return SelectDirectedEdgeCount(
+            SelectEdgeCountQuery(ids=QueryIds.Ids([]), from_=False, to=True)
+        )
 
     def element(self, T_DbType: DbType) -> SelectValues:
-        return SelectValues(SelectValuesQuery(keys=T_DbType.db_keys(), ids=QueryIds.Ids([])), T_DbType.db_element_id(), 1)
+        return SelectValues(
+            SelectValuesQuery(keys=T_DbType.db_keys(), ids=QueryIds.Ids([])),
+            T_DbType.db_element_id(),
+            1,
+        )
 
     def elements(self, T_DbType: DbType) -> SelectValues:
-        return SelectValues(SelectValuesQuery(keys=T_DbType.db_keys(), ids=QueryIds.Ids([])), T_DbType.db_element_id(), 0)
+        return SelectValues(
+            SelectValuesQuery(keys=T_DbType.db_keys(), ids=QueryIds.Ids([])),
+            T_DbType.db_element_id(),
+            0,
+        )
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> SelectIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> SelectIds:
         return SelectIds(SelectValuesQuery(keys=[], ids=into_QueryIds(ids)))
 
     def indexes(self) -> SelectIndexes:
@@ -278,31 +605,100 @@ class Select:
         return SelectNodeCount()
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(search)))))
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search,
+                into_query_type=QueryType.SelectValues(
+                    SelectValuesQuery(keys=[], ids=QueryIds.Search(search))
+                ),
+            )
+        )
 
-    def values(self, keys: Sequence[DbValue] | Sequence[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | float | str) -> SelectValues:
-        return SelectValues(SelectValuesQuery(keys=into_DbValues(keys), ids=QueryIds.Ids([])), None, 0)
+    def values(
+        self,
+        keys: Sequence[DbValue]
+        | Sequence[
+            DbValue
+            | float
+            | str
+            | bool
+            | QueryId
+            | Sequence[int]
+            | Sequence[float]
+            | Sequence[str]
+            | Sequence[bool]
+        ]
+        | float
+        | str,
+    ) -> SelectValues:
+        return SelectValues(
+            SelectValuesQuery(keys=into_DbValues(keys), ids=QueryIds.Ids([])), None, 0
+        )
 
 
 class SelectValues:
-    def __init__(self, query: SelectValuesQuery, element_id: DbValue | None, limit: int) -> None:
+    def __init__(
+        self, query: SelectValuesQuery, element_id: DbValue | None, limit: int
+    ) -> None:
         self.query = query
         self.element_id = element_id
         self.limit = limit
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> SelectValuesIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> SelectValuesIds:
         self.query.ids = into_QueryIds(ids)
         return SelectValuesIds(self.query)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
         search.limit = self.limit
         if self.element_id is not None:
             element_id = self.element_id
-            search.conditions.append(QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("db_element_id"), value=Comparison.Equal(element_id)))))
+            search.conditions.append(
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("db_element_id"),
+                            value=Comparison.Equal(element_id),
+                        )
+                    ),
+                )
+            )
         self.query.ids = QueryIds.Search(search)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.SelectValues(self.query)))
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search, into_query_type=QueryType.SelectValues(self.query)
+            )
+        )
 
 
 class Search:
@@ -321,7 +717,18 @@ class Search:
         self._0.search_mut.algorithm = SearchQueryAlgorithm.Elements
         return SearchTo(self._0)
 
-    def index(self, key: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> SearchIndex:
+    def index(
+        self,
+        key: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> SearchIndex:
         return SearchIndex(into_DbValue(key), self._0)
 
     def from_(self, id: QueryId | str | int) -> SearchFrom:
@@ -358,11 +765,19 @@ class SearchTo:
         return self._0.into_query_type
 
     def where(self) -> Where:
-        return Where(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return Where(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class Where:
-    def __init__(self, logic: QueryConditionLogic, modifier: QueryConditionModifier, conditions: list[list[QueryCondition]], query: SearchQueryBuilder) -> None:
+    def __init__(
+        self,
+        logic: QueryConditionLogic,
+        modifier: QueryConditionModifier,
+        conditions: list[list[QueryCondition]],
+        query: SearchQueryBuilder,
+    ) -> None:
         self.logic = logic
         self.modifier = modifier
         self.conditions = conditions
@@ -373,23 +788,51 @@ class Where:
         return self
 
     def distance(self, comparison: CountComparison | int) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Distance(into_CountComparison(comparison))))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.Distance(into_CountComparison(comparison)),
+            )
+        )
         return WhereLogicOperator(self)
 
     def edge(self) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Edge()))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic, modifier=self.modifier, data=QueryConditionData.Edge()
+            )
+        )
         return WhereLogicOperator(self)
 
     def edge_count(self, comparison: CountComparison | int) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.EdgeCount(into_CountComparison(comparison))))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.EdgeCount(into_CountComparison(comparison)),
+            )
+        )
         return WhereLogicOperator(self)
 
     def edge_count_from(self, comparison: CountComparison | int) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.EdgeCountFrom(into_CountComparison(comparison))))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.EdgeCountFrom(into_CountComparison(comparison)),
+            )
+        )
         return WhereLogicOperator(self)
 
     def edge_count_to(self, comparison: CountComparison | int) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.EdgeCountTo(into_CountComparison(comparison))))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.EdgeCountTo(into_CountComparison(comparison)),
+            )
+        )
         return WhereLogicOperator(self)
 
     def element(self, E_DbType: DbType) -> WhereLogicOperator:
@@ -400,15 +843,63 @@ class Where:
         else:
             return self.keys(E_DbType.db_keys())
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Ids(QueryIds_get_ids(into_QueryIds(ids)))))
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> WhereLogicOperator:
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.Ids(QueryIds_get_ids(into_QueryIds(ids))),
+            )
+        )
         return WhereLogicOperator(self)
 
-    def key(self, key: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereKey:
+    def key(
+        self,
+        key: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereKey:
         return WhereKey(into_DbValue(key), self)
 
-    def keys(self, keys: Sequence[DbValue] | Sequence[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | float | str) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Keys(into_DbValues(keys))))
+    def keys(
+        self,
+        keys: Sequence[DbValue]
+        | Sequence[
+            DbValue
+            | float
+            | str
+            | bool
+            | QueryId
+            | Sequence[int]
+            | Sequence[float]
+            | Sequence[str]
+            | Sequence[bool]
+        ]
+        | float
+        | str,
+    ) -> WhereLogicOperator:
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.Keys(into_DbValues(keys)),
+            )
+        )
         return WhereLogicOperator(self)
 
     def neighbor(self) -> WhereLogicOperator:
@@ -475,7 +966,11 @@ class Where:
         return self.edge_count_to(CountComparison.NotEqual(v))
 
     def node(self) -> WhereLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Node()))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic, modifier=self.modifier, data=QueryConditionData.Node()
+            )
+        )
         return WhereLogicOperator(self)
 
     def not_(self) -> Where:
@@ -487,14 +982,27 @@ class Where:
         return self
 
     def where(self) -> Where:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Where([])))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.Where([]),
+            )
+        )
         self.conditions.append([])
-        return Where(QueryConditionLogic.And, QueryConditionModifier.None_, self.conditions, self.query)
+        return Where(
+            QueryConditionLogic.And,
+            QueryConditionModifier.None_,
+            self.conditions,
+            self.query,
+        )
 
     def collapse_conditions(self) -> bool:
         if len(self.conditions) > 1:
             last_conditions = unwrap_or(pop(self.conditions), [])
-            current_conditions = expect(last(self.conditions), "Expected conditions of length of at least 2")
+            current_conditions = expect(
+                last(self.conditions), "Expected conditions of length of at least 2"
+            )
             m2 = last(current_conditions)
             if m2 is not None and isinstance(m2.data, QueryConditionData_Where):
                 m2.data.value = last_conditions
@@ -507,14 +1015,24 @@ class WhereLogicOperator:
         self._0 = _0
 
     def and_(self) -> Where:
-        return Where(QueryConditionLogic.And, QueryConditionModifier.None_, self._0.conditions, self._0.query)
+        return Where(
+            QueryConditionLogic.And,
+            QueryConditionModifier.None_,
+            self._0.conditions,
+            self._0.query,
+        )
 
     def end_where(self) -> WhereLogicOperator:
         self._0.collapse_conditions()
         return WhereLogicOperator(self._0)
 
     def or_(self) -> Where:
-        return Where(QueryConditionLogic.Or, QueryConditionModifier.None_, self._0.conditions, self._0.query)
+        return Where(
+            QueryConditionLogic.Or,
+            QueryConditionModifier.None_,
+            self._0.conditions,
+            self._0.query,
+        )
 
     def query(self) -> QueryType:
         while self._0.collapse_conditions():
@@ -534,39 +1052,169 @@ class WhereKey:
         self.key = key
         self.where_ = where_
 
-    def value(self, comparison: Comparison | DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
-        condition = QueryCondition(logic=self.where_.logic, modifier=self.where_.modifier, data=QueryConditionData.KeyValue(KeyValueComparison(key=self.key, value=into_Comparison(comparison))))
-        expect(last(self.where_.conditions), "Conditions should not be empty").append(condition)
+    def value(
+        self,
+        comparison: Comparison
+        | DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
+        condition = QueryCondition(
+            logic=self.where_.logic,
+            modifier=self.where_.modifier,
+            data=QueryConditionData.KeyValue(
+                KeyValueComparison(key=self.key, value=into_Comparison(comparison))
+            ),
+        )
+        expect(last(self.where_.conditions), "Conditions should not be empty").append(
+            condition
+        )
         return WhereLogicOperator(self.where_)
 
-    def greater_than(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def greater_than(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.GreaterThan(into_DbValue(v)))
 
-    def greater_than_or_equal(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def greater_than_or_equal(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.GreaterThanOrEqual(into_DbValue(v)))
 
-    def less_than(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def less_than(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.LessThan(into_DbValue(v)))
 
-    def less_than_or_equal(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def less_than_or_equal(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.LessThanOrEqual(into_DbValue(v)))
 
-    def not_equal(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def not_equal(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.NotEqual(into_DbValue(v)))
 
-    def contains(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def contains(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.Contains(into_DbValue(v)))
 
-    def starts_with(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def starts_with(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.StartsWith(into_DbValue(v)))
 
-    def ends_with(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def ends_with(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.EndsWith(into_DbValue(v)))
 
-    def any(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def any(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.Any(into_DbValue(v)))
 
-    def regex(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereLogicOperator:
+    def regex(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereLogicOperator:
         return self.value(Comparison.Regex(into_DbValue(v)))
 
 
@@ -586,7 +1234,9 @@ class SearchOrderBy:
         return self._0.into_query_type
 
     def where(self) -> Where:
-        return Where(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return Where(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class SelectOffset:
@@ -601,7 +1251,9 @@ class SelectOffset:
         return self._0.into_query_type
 
     def where(self) -> Where:
-        return Where(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return Where(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class SelectLimit:
@@ -612,7 +1264,9 @@ class SelectLimit:
         return self._0.into_query_type
 
     def where(self) -> Where:
-        return Where(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return Where(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class SearchFrom:
@@ -639,7 +1293,9 @@ class SearchFrom:
         return SearchTo(self._0)
 
     def where(self) -> Where:
-        return Where(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return Where(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class SearchIndex:
@@ -647,9 +1303,30 @@ class SearchIndex:
         self.index = index
         self.query = query
 
-    def value(self, value: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> SearchIndexValue:
+    def value(
+        self,
+        value: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> SearchIndexValue:
         self.query.search_mut.algorithm = SearchQueryAlgorithm.Index
-        self.query.search_mut.conditions.append(QueryCondition(data=QueryConditionData.KeyValue(KeyValueComparison(key=self.index, value=Comparison.Equal(into_DbValue(value)))), logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_))
+        self.query.search_mut.conditions.append(
+            QueryCondition(
+                data=QueryConditionData.KeyValue(
+                    KeyValueComparison(
+                        key=self.index, value=Comparison.Equal(into_DbValue(value))
+                    )
+                ),
+                logic=QueryConditionLogic.And,
+                modifier=QueryConditionModifier.None_,
+            )
+        )
         return SearchIndexValue(self.query)
 
 
@@ -673,30 +1350,64 @@ class SearchIndexValue:
         return self._0.into_query_type
 
     def where(self) -> WhereFilter:
-        return WhereFilter(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return WhereFilter(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class WhereFilter:
-    def __init__(self, logic: QueryConditionLogic, modifier: QueryConditionModifier, conditions: list[list[QueryCondition]], query: SearchQueryBuilder) -> None:
+    def __init__(
+        self,
+        logic: QueryConditionLogic,
+        modifier: QueryConditionModifier,
+        conditions: list[list[QueryCondition]],
+        query: SearchQueryBuilder,
+    ) -> None:
         self.logic = logic
         self.modifier = modifier
         self.conditions = conditions
         self.query = query
 
     def edge(self) -> WhereFilterLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Edge()))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic, modifier=self.modifier, data=QueryConditionData.Edge()
+            )
+        )
         return WhereFilterLogicOperator(self)
 
     def edge_count(self, comparison: CountComparison | int) -> WhereFilterLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.EdgeCount(into_CountComparison(comparison))))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.EdgeCount(into_CountComparison(comparison)),
+            )
+        )
         return WhereFilterLogicOperator(self)
 
-    def edge_count_from(self, comparison: CountComparison | int) -> WhereFilterLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.EdgeCountFrom(into_CountComparison(comparison))))
+    def edge_count_from(
+        self, comparison: CountComparison | int
+    ) -> WhereFilterLogicOperator:
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.EdgeCountFrom(into_CountComparison(comparison)),
+            )
+        )
         return WhereFilterLogicOperator(self)
 
-    def edge_count_to(self, comparison: CountComparison | int) -> WhereFilterLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.EdgeCountTo(into_CountComparison(comparison))))
+    def edge_count_to(
+        self, comparison: CountComparison | int
+    ) -> WhereFilterLogicOperator:
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.EdgeCountTo(into_CountComparison(comparison)),
+            )
+        )
         return WhereFilterLogicOperator(self)
 
     def element(self, E_DbType: DbType) -> WhereFilterLogicOperator:
@@ -707,19 +1418,71 @@ class WhereFilter:
         else:
             return self.keys(E_DbType.db_keys())
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> WhereFilterLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Ids(QueryIds_get_ids(into_QueryIds(ids)))))
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> WhereFilterLogicOperator:
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.Ids(QueryIds_get_ids(into_QueryIds(ids))),
+            )
+        )
         return WhereFilterLogicOperator(self)
 
-    def key(self, key: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterKey:
+    def key(
+        self,
+        key: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterKey:
         return WhereFilterKey(into_DbValue(key), self)
 
-    def keys(self, keys: Sequence[DbValue] | Sequence[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | float | str) -> WhereFilterLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Keys(into_DbValues(keys))))
+    def keys(
+        self,
+        keys: Sequence[DbValue]
+        | Sequence[
+            DbValue
+            | float
+            | str
+            | bool
+            | QueryId
+            | Sequence[int]
+            | Sequence[float]
+            | Sequence[str]
+            | Sequence[bool]
+        ]
+        | float
+        | str,
+    ) -> WhereFilterLogicOperator:
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.Keys(into_DbValues(keys)),
+            )
+        )
         return WhereFilterLogicOperator(self)
 
     def node(self) -> WhereFilterLogicOperator:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Node()))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic, modifier=self.modifier, data=QueryConditionData.Node()
+            )
+        )
         return WhereFilterLogicOperator(self)
 
     def not_(self) -> WhereFilter:
@@ -727,9 +1490,20 @@ class WhereFilter:
         return self
 
     def where(self) -> WhereFilter:
-        expect(last(self.conditions), "Conditions should not be empty").append(QueryCondition(logic=self.logic, modifier=self.modifier, data=QueryConditionData.Where([])))
+        expect(last(self.conditions), "Conditions should not be empty").append(
+            QueryCondition(
+                logic=self.logic,
+                modifier=self.modifier,
+                data=QueryConditionData.Where([]),
+            )
+        )
         self.conditions.append([])
-        return WhereFilter(QueryConditionLogic.And, QueryConditionModifier.None_, self.conditions, self.query)
+        return WhereFilter(
+            QueryConditionLogic.And,
+            QueryConditionModifier.None_,
+            self.conditions,
+            self.query,
+        )
 
     def edge_count_greater_than(self, v: int) -> WhereFilterLogicOperator:
         return self.edge_count(CountComparison.GreaterThan(v))
@@ -779,7 +1553,9 @@ class WhereFilter:
     def collapse_conditions(self) -> bool:
         if len(self.conditions) > 1:
             last_conditions = unwrap_or(pop(self.conditions), [])
-            current_conditions = expect(last(self.conditions), "Expected conditions of length of at least 2")
+            current_conditions = expect(
+                last(self.conditions), "Expected conditions of length of at least 2"
+            )
             m4 = last(current_conditions)
             if m4 is not None and isinstance(m4.data, QueryConditionData_Where):
                 m4.data.value = last_conditions
@@ -792,14 +1568,24 @@ class WhereFilterLogicOperator:
         self._0 = _0
 
     def and_(self) -> WhereFilter:
-        return WhereFilter(QueryConditionLogic.And, QueryConditionModifier.None_, self._0.conditions, self._0.query)
+        return WhereFilter(
+            QueryConditionLogic.And,
+            QueryConditionModifier.None_,
+            self._0.conditions,
+            self._0.query,
+        )
 
     def end_where(self) -> WhereFilterLogicOperator:
         self._0.collapse_conditions()
         return WhereFilterLogicOperator(self._0)
 
     def or_(self) -> WhereFilter:
-        return WhereFilter(QueryConditionLogic.Or, QueryConditionModifier.None_, self._0.conditions, self._0.query)
+        return WhereFilter(
+            QueryConditionLogic.Or,
+            QueryConditionModifier.None_,
+            self._0.conditions,
+            self._0.query,
+        )
 
     def query(self) -> QueryType:
         while self._0.collapse_conditions():
@@ -813,39 +1599,169 @@ class WhereFilterKey:
         self.key = key
         self.where_ = where_
 
-    def value(self, comparison: Comparison | DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
-        condition = QueryCondition(logic=self.where_.logic, modifier=self.where_.modifier, data=QueryConditionData.KeyValue(KeyValueComparison(key=self.key, value=into_Comparison(comparison))))
-        expect(last(self.where_.conditions), "Conditions should not be empty").append(condition)
+    def value(
+        self,
+        comparison: Comparison
+        | DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
+        condition = QueryCondition(
+            logic=self.where_.logic,
+            modifier=self.where_.modifier,
+            data=QueryConditionData.KeyValue(
+                KeyValueComparison(key=self.key, value=into_Comparison(comparison))
+            ),
+        )
+        expect(last(self.where_.conditions), "Conditions should not be empty").append(
+            condition
+        )
         return WhereFilterLogicOperator(self.where_)
 
-    def greater_than(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def greater_than(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.GreaterThan(into_DbValue(v)))
 
-    def greater_than_or_equal(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def greater_than_or_equal(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.GreaterThanOrEqual(into_DbValue(v)))
 
-    def less_than(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def less_than(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.LessThan(into_DbValue(v)))
 
-    def less_than_or_equal(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def less_than_or_equal(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.LessThanOrEqual(into_DbValue(v)))
 
-    def not_equal(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def not_equal(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.NotEqual(into_DbValue(v)))
 
-    def contains(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def contains(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.Contains(into_DbValue(v)))
 
-    def starts_with(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def starts_with(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.StartsWith(into_DbValue(v)))
 
-    def ends_with(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def ends_with(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.EndsWith(into_DbValue(v)))
 
-    def any(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def any(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.Any(into_DbValue(v)))
 
-    def regex(self, v: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> WhereFilterLogicOperator:
+    def regex(
+        self,
+        v: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> WhereFilterLogicOperator:
         return self.value(Comparison.Regex(into_DbValue(v)))
 
 
@@ -865,7 +1781,9 @@ class SearchIndexOrderBy:
         return self._0.into_query_type
 
     def where(self) -> WhereFilter:
-        return WhereFilter(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return WhereFilter(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class SelectIndexOffset:
@@ -880,7 +1798,9 @@ class SelectIndexOffset:
         return self._0.into_query_type
 
     def where(self) -> WhereFilter:
-        return WhereFilter(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return WhereFilter(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class SelectIndexLimit:
@@ -891,7 +1811,9 @@ class SelectIndexLimit:
         return self._0.into_query_type
 
     def where(self) -> WhereFilter:
-        return WhereFilter(QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0)
+        return WhereFilter(
+            QueryConditionLogic.And, QueryConditionModifier.None_, [[]], self._0
+        )
 
 
 class SearchAlgorithm:
@@ -924,13 +1846,36 @@ class SelectKeyCount:
     def __init__(self, _0: QueryIds) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> SelectKeyCountIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> SelectKeyCountIds:
         self._0 = into_QueryIds(ids)
         return SelectKeyCountIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.SelectKeyCount(QueryIds.Search(search))))
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search,
+                into_query_type=QueryType.SelectKeyCount(QueryIds.Search(search)),
+            )
+        )
 
 
 class SelectKeyCountIds:
@@ -945,13 +1890,36 @@ class SelectKeys:
     def __init__(self, _0: QueryIds) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> SelectKeysIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> SelectKeysIds:
         self._0 = into_QueryIds(ids)
         return SelectKeysIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.SelectKeys(QueryIds.Search(search))))
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search,
+                into_query_type=QueryType.SelectKeys(QueryIds.Search(search)),
+            )
+        )
 
 
 class SelectKeysIds:
@@ -979,14 +1947,36 @@ class SelectDirectedEdgeCount:
     def __init__(self, _0: SelectEdgeCountQuery) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> SelectEdgeCountIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> SelectEdgeCountIds:
         self._0.ids = into_QueryIds(ids)
         return SelectEdgeCountIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
         self._0.ids = QueryIds.Search(search)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.SelectEdgeCount(self._0)))
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search, into_query_type=QueryType.SelectEdgeCount(self._0)
+            )
+        )
 
 
 class SelectEdgeCountIds:
@@ -1001,14 +1991,36 @@ class SelectEdgeCount:
     def __init__(self, _0: SelectEdgeCountQuery) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> SelectEdgeCountIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> SelectEdgeCountIds:
         self._0.ids = into_QueryIds(ids)
         return SelectEdgeCountIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
         self._0.ids = QueryIds.Search(search)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.SelectEdgeCount(self._0)))
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search, into_query_type=QueryType.SelectEdgeCount(self._0)
+            )
+        )
 
     def query(self) -> QueryType:
         return QueryType.SelectAllEdgeCount(SelectAllEdgeCountQuery())
@@ -1018,14 +2030,36 @@ class SelectAliases:
     def __init__(self, _0: QueryIds) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> SelectAliasesIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> SelectAliasesIds:
         self._0 = into_QueryIds(ids)
         return SelectAliasesIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
         self._0 = QueryIds.Search(search)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.SelectAliases(self._0)))
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search, into_query_type=QueryType.SelectAliases(self._0)
+            )
+        )
 
     def query(self) -> QueryType:
         return QueryType.SelectAllAliases(SelectAllAliasesQuery())
@@ -1043,56 +2077,178 @@ class Remove:
     def aliases(self, names: Sequence[str] | str) -> RemoveAliases:
         return RemoveAliases(into_QueryAliases(names))
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> RemoveIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> RemoveIds:
         return RemoveIds(into_QueryIds(ids))
 
-    def index(self, key: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> RemoveIndex:
+    def index(
+        self,
+        key: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> RemoveIndex:
         return RemoveIndex(into_DbValue(key))
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.Remove(QueryIds.Search(search))))
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search,
+                into_query_type=QueryType.Remove(QueryIds.Search(search)),
+            )
+        )
 
-    def values(self, keys: Sequence[DbValue] | Sequence[DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]] | float | str) -> RemoveValues:
-        return RemoveValues(SelectValuesQuery(keys=into_DbValues(keys), ids=QueryIds.Ids([])))
+    def values(
+        self,
+        keys: Sequence[DbValue]
+        | Sequence[
+            DbValue
+            | float
+            | str
+            | bool
+            | QueryId
+            | Sequence[int]
+            | Sequence[float]
+            | Sequence[str]
+            | Sequence[bool]
+        ]
+        | float
+        | str,
+    ) -> RemoveValues:
+        return RemoveValues(
+            SelectValuesQuery(keys=into_DbValues(keys), ids=QueryIds.Ids([]))
+        )
 
     def amend(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.Remove()))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.Remove(),
+            )
+        )
 
     def amend_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.Remove()))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.Remove(),
+            )
+        )
 
     def amend_or(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.RemoveBitwise(BitwiseOp.Or)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.RemoveBitwise(BitwiseOp.Or),
+            )
+        )
 
     def amend_or_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.RemoveBitwise(BitwiseOp.Or)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.RemoveBitwise(BitwiseOp.Or),
+            )
+        )
 
     def amend_and(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.RemoveBitwise(BitwiseOp.And)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.RemoveBitwise(BitwiseOp.And),
+            )
+        )
 
     def amend_and_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.RemoveBitwise(BitwiseOp.And)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.RemoveBitwise(BitwiseOp.And),
+            )
+        )
 
     def amend_xor(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.RemoveBitwise(BitwiseOp.Xor)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.RemoveBitwise(BitwiseOp.Xor),
+            )
+        )
 
     def amend_xor_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.RemoveBitwise(BitwiseOp.Xor)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.RemoveBitwise(BitwiseOp.Xor),
+            )
+        )
 
 
 class InsertValues:
     def __init__(self, _0: InsertValuesQuery) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> InsertValuesIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> InsertValuesIds:
         self._0.ids = into_QueryIds(ids)
         return InsertValuesIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
         self._0.ids = QueryIds.Search(search)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.InsertValues(self._0)))
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search, into_query_type=QueryType.InsertValues(self._0)
+            )
+        )
 
 
 class InsertValuesIds:
@@ -1107,14 +2263,36 @@ class RemoveValues:
     def __init__(self, _0: SelectValuesQuery) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> RemoveValuesIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> RemoveValuesIds:
         self._0.ids = into_QueryIds(ids)
         return RemoveValuesIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
         self._0.ids = QueryIds.Search(search)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.RemoveValues(self._0)))
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search, into_query_type=QueryType.RemoveValues(self._0)
+            )
+        )
 
 
 class RemoveValuesIds:
@@ -1151,57 +2329,201 @@ class RemoveAliases:
 
 class Insert:
     def aliases(self, names: Sequence[str] | str) -> InsertAliases:
-        return InsertAliases(InsertAliasesQuery(ids=QueryIds.Ids([]), aliases=into_QueryAliases(names)))
+        return InsertAliases(
+            InsertAliasesQuery(ids=QueryIds.Ids([]), aliases=into_QueryAliases(names))
+        )
 
     def edges(self) -> InsertEdges:
-        return InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([]), to=QueryIds.Ids([]), ids=QueryIds.Ids([]), values=QueryValues.Single([]), each=False))
+        return InsertEdges(
+            InsertEdgesQuery(
+                from_=QueryIds.Ids([]),
+                to=QueryIds.Ids([]),
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single([]),
+                each=False,
+            )
+        )
 
     def element(self, elem: object) -> InsertValuesIds:
-        return InsertValuesIds(InsertValuesQuery(ids=QueryIds.Ids([unwrap_or(DbFields_DbType.db_id([(try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1]))) for e in entries(elem)]), QueryId.Id(0))]), values=QueryValues.Multi([DbFields_DbType.to_db_values([(try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1]))) for e in entries(elem)])])))
+        return InsertValuesIds(
+            InsertValuesQuery(
+                ids=QueryIds.Ids(
+                    [
+                        unwrap_or(
+                            DbFields_DbType.db_id(
+                                [
+                                    (
+                                        try_into_DbValue(e[0]),
+                                        (
+                                            None
+                                            if e[1] is None
+                                            else try_into_DbValue(e[1])
+                                        ),
+                                    )
+                                    for e in entries(elem)
+                                ]
+                            ),
+                            QueryId.Id(0),
+                        )
+                    ]
+                ),
+                values=QueryValues.Multi(
+                    [
+                        DbFields_DbType.to_db_values(
+                            [
+                                (
+                                    try_into_DbValue(e[0]),
+                                    (None if e[1] is None else try_into_DbValue(e[1])),
+                                )
+                                for e in entries(elem)
+                            ]
+                        )
+                    ]
+                ),
+            )
+        )
 
     def elements(self, elems: list[object]) -> InsertValuesIds:
         ids: list[QueryId] = []
         values: list[list[DbKeyValue]] = []
         for v in elems:
-            ids.append(unwrap_or(DbFields_DbType.db_id([(try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1]))) for e in entries(v)]), QueryId.Id(0)))
-            values.append(DbFields_DbType.to_db_values([(try_into_DbValue(e[0]), (None if e[1] is None else try_into_DbValue(e[1]))) for e in entries(v)]))
-        return InsertValuesIds(InsertValuesQuery(ids=QueryIds.Ids(ids), values=QueryValues.Multi(values)))
+            ids.append(
+                unwrap_or(
+                    DbFields_DbType.db_id(
+                        [
+                            (
+                                try_into_DbValue(e[0]),
+                                (None if e[1] is None else try_into_DbValue(e[1])),
+                            )
+                            for e in entries(v)
+                        ]
+                    ),
+                    QueryId.Id(0),
+                )
+            )
+            values.append(
+                DbFields_DbType.to_db_values(
+                    [
+                        (
+                            try_into_DbValue(e[0]),
+                            (None if e[1] is None else try_into_DbValue(e[1])),
+                        )
+                        for e in entries(v)
+                    ]
+                )
+            )
+        return InsertValuesIds(
+            InsertValuesQuery(ids=QueryIds.Ids(ids), values=QueryValues.Multi(values))
+        )
 
-    def index(self, key: DbValue | float | str | bool | QueryId | Sequence[int] | Sequence[float] | Sequence[str] | Sequence[bool]) -> InsertIndex:
+    def index(
+        self,
+        key: DbValue
+        | float
+        | str
+        | bool
+        | QueryId
+        | Sequence[int]
+        | Sequence[float]
+        | Sequence[str]
+        | Sequence[bool],
+    ) -> InsertIndex:
         return InsertIndex(into_DbValue(key))
 
     def nodes(self) -> InsertNodes:
-        return InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([])))
+        return InsertNodes(
+            InsertNodesQuery(
+                count=0, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([])
+            )
+        )
 
     def values(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values))))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+            )
+        )
 
     def values_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values))))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+            )
+        )
 
     def amend(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.Add()))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.Add(),
+            )
+        )
 
     def amend_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.Add()))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.Add(),
+            )
+        )
 
     def amend_and(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.AddBitwise(BitwiseOp.And)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.AddBitwise(BitwiseOp.And),
+            )
+        )
 
     def amend_and_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.AddBitwise(BitwiseOp.And)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.AddBitwise(BitwiseOp.And),
+            )
+        )
 
     def amend_or(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.AddBitwise(BitwiseOp.Or)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.AddBitwise(BitwiseOp.Or),
+            )
+        )
 
     def amend_or_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.AddBitwise(BitwiseOp.Or)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.AddBitwise(BitwiseOp.Or),
+            )
+        )
 
     def amend_xor(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Multi(into_MultiValues(key_values)), amend=Amend.AddBitwise(BitwiseOp.Xor)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Multi(into_MultiValues(key_values)),
+                amend=Amend.AddBitwise(BitwiseOp.Xor),
+            )
+        )
 
     def amend_xor_uniform(self, key_values: object) -> InsertValues:
-        return InsertValues(InsertValuesQuery(ids=QueryIds.Ids([]), values=QueryValues.Single(into_SingleValues(key_values)), amend=Amend.AddBitwise(BitwiseOp.Xor)))
+        return InsertValues(
+            InsertValuesQuery(
+                ids=QueryIds.Ids([]),
+                values=QueryValues.Single(into_SingleValues(key_values)),
+                amend=Amend.AddBitwise(BitwiseOp.Xor),
+            )
+        )
 
 
 class InsertNodes:
@@ -1216,7 +2538,16 @@ class InsertNodes:
         self._0.count = num
         return InsertNodesCount(self._0)
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> InsertNodesIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> InsertNodesIds:
         self._0.ids = into_QueryIds(ids)
         return InsertNodesIds(self._0)
 
@@ -1294,11 +2625,29 @@ class InsertEdges:
     def __init__(self, _0: InsertEdgesQuery) -> None:
         self._0 = _0
 
-    def from_(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> InsertEdgesFrom:
+    def from_(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> InsertEdgesFrom:
         self._0.from_ = into_QueryIds(ids)
         return InsertEdgesFrom(self._0)
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> InsertEdgesIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> InsertEdgesIds:
         self._0.ids = into_QueryIds(ids)
         return InsertEdgesIds(self._0)
 
@@ -1307,7 +2656,16 @@ class InsertEdgesIds:
     def __init__(self, _0: InsertEdgesQuery) -> None:
         self._0 = _0
 
-    def from_(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> InsertEdgesFrom:
+    def from_(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> InsertEdgesFrom:
         self._0.from_ = into_QueryIds(ids)
         return InsertEdgesFrom(self._0)
 
@@ -1316,7 +2674,16 @@ class InsertEdgesFrom:
     def __init__(self, _0: InsertEdgesQuery) -> None:
         self._0 = _0
 
-    def to(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> InsertEdgesFromTo:
+    def to(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> InsertEdgesFromTo:
         self._0.to = into_QueryIds(ids)
         return InsertEdgesFromTo(self._0)
 
@@ -1369,14 +2736,36 @@ class InsertAliases:
     def __init__(self, _0: InsertAliasesQuery) -> None:
         self._0 = _0
 
-    def ids(self, ids: QueryIds | Sequence[QueryId | str | int] | QueryId | str | int | QueryResult | QueryType) -> InsertAliasesIds:
+    def ids(
+        self,
+        ids: QueryIds
+        | Sequence[QueryId | str | int]
+        | QueryId
+        | str
+        | int
+        | QueryResult
+        | QueryType,
+    ) -> InsertAliasesIds:
         self._0.ids = into_QueryIds(ids)
         return InsertAliasesIds(self._0)
 
     def search(self) -> Search:
-        search = SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)
+        search = SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
         self._0.ids = QueryIds.Search(search)
-        return Search(SearchQueryBuilder(search_mut=search, into_query_type=QueryType.InsertAlias(self._0)))
+        return Search(
+            SearchQueryBuilder(
+                search_mut=search, into_query_type=QueryType.InsertAlias(self._0)
+            )
+        )
 
 
 class InsertAliasesIds:
@@ -1387,4 +2776,83 @@ class InsertAliasesIds:
         return QueryType.InsertAlias(self._0)
 
 
-__all__ = ["DbFields_DbType", "DbFields_is_db_id", "DbFields_query_id", "DbType", "Insert", "InsertAliases", "InsertAliasesIds", "InsertEdges", "InsertEdgesEach", "InsertEdgesFrom", "InsertEdgesFromTo", "InsertEdgesIds", "InsertEdgesValues", "InsertIndex", "InsertNodes", "InsertNodesAliases", "InsertNodesCount", "InsertNodesIds", "InsertNodesValues", "InsertValues", "InsertValuesIds", "QueryBuilder", "QueryIds_get_ids", "Remove", "RemoveAliases", "RemoveIds", "RemoveIndex", "RemoveValues", "RemoveValuesIds", "Search", "SearchAlgorithm", "SearchFrom", "SearchIndex", "SearchIndexOrderBy", "SearchIndexValue", "SearchOrderBy", "SearchQueryBuilder", "SearchTo", "Select", "SelectAliases", "SelectAliasesIds", "SelectDirectedEdgeCount", "SelectEdgeCount", "SelectEdgeCountIds", "SelectIds", "SelectIndexLimit", "SelectIndexOffset", "SelectIndexes", "SelectKeyCount", "SelectKeyCountIds", "SelectKeys", "SelectKeysIds", "SelectLimit", "SelectNodeCount", "SelectOffset", "SelectValues", "SelectValuesIds", "Where", "WhereFilter", "WhereFilterKey", "WhereFilterLogicOperator", "WhereKey", "WhereLogicOperator", "into_Comparison", "into_CountComparison", "into_DbKeyOrders", "into_DbKeyValue", "into_DbValue", "into_DbValues", "into_MultiValues", "into_QueryAliases", "into_QueryId", "into_QueryIds", "into_SingleValues", "is_into_DbKeyValue", "is_into_DbValue", "is_into_QueryId", "try_into_DbValue"]
+__all__ = [
+    "DbFields_DbType",
+    "DbFields_is_db_id",
+    "DbFields_query_id",
+    "DbType",
+    "Insert",
+    "InsertAliases",
+    "InsertAliasesIds",
+    "InsertEdges",
+    "InsertEdgesEach",
+    "InsertEdgesFrom",
+    "InsertEdgesFromTo",
+    "InsertEdgesIds",
+    "InsertEdgesValues",
+    "InsertIndex",
+    "InsertNodes",
+    "InsertNodesAliases",
+    "InsertNodesCount",
+    "InsertNodesIds",
+    "InsertNodesValues",
+    "InsertValues",
+    "InsertValuesIds",
+    "QueryBuilder",
+    "QueryIds_get_ids",
+    "Remove",
+    "RemoveAliases",
+    "RemoveIds",
+    "RemoveIndex",
+    "RemoveValues",
+    "RemoveValuesIds",
+    "Search",
+    "SearchAlgorithm",
+    "SearchFrom",
+    "SearchIndex",
+    "SearchIndexOrderBy",
+    "SearchIndexValue",
+    "SearchOrderBy",
+    "SearchQueryBuilder",
+    "SearchTo",
+    "Select",
+    "SelectAliases",
+    "SelectAliasesIds",
+    "SelectDirectedEdgeCount",
+    "SelectEdgeCount",
+    "SelectEdgeCountIds",
+    "SelectIds",
+    "SelectIndexLimit",
+    "SelectIndexOffset",
+    "SelectIndexes",
+    "SelectKeyCount",
+    "SelectKeyCountIds",
+    "SelectKeys",
+    "SelectKeysIds",
+    "SelectLimit",
+    "SelectNodeCount",
+    "SelectOffset",
+    "SelectValues",
+    "SelectValuesIds",
+    "Where",
+    "WhereFilter",
+    "WhereFilterKey",
+    "WhereFilterLogicOperator",
+    "WhereKey",
+    "WhereLogicOperator",
+    "into_Comparison",
+    "into_CountComparison",
+    "into_DbKeyOrders",
+    "into_DbKeyValue",
+    "into_DbValue",
+    "into_DbValues",
+    "into_MultiValues",
+    "into_QueryAliases",
+    "into_QueryId",
+    "into_QueryIds",
+    "into_SingleValues",
+    "is_into_DbKeyValue",
+    "is_into_DbValue",
+    "is_into_QueryId",
+    "try_into_DbValue",
+]

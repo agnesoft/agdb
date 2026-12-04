@@ -100,6 +100,8 @@ pub struct Python {
     pub unsupported: Vec<String>,
     /// The names the module declares, in the order of its `__all__`.
     pub exported: Vec<String>,
+    /// The helpers the module imports from the [runtime](fn@super::runtime).
+    pub helpers: Vec<&'static str>,
 }
 
 /// The names in the order of `__all__` of ruff: the constants, the classes
@@ -287,9 +289,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// The tests as the pytest functions `test_<name>`, importing the
-    /// `modules`.
+    /// `modules`, after the dictionaries of the
+    /// [test types](Module::test_types).
     pub fn tests(mut self) -> Python {
         let m = self.m;
+        self.test_dicts();
 
         for f in &m.tests {
             self.current = f.name.clone();
@@ -387,6 +391,7 @@ impl<'a> Emitter<'a> {
             notes: self.notes,
             unsupported: self.unsupported,
             exported,
+            helpers: self.helpers.into_iter().collect(),
         }
     }
 
@@ -1073,6 +1078,10 @@ impl<'a> Emitter<'a> {
             Intrinsic::SortByKey => format!("{r}.sort(key={a})"),
             Intrinsic::Remove => format!("{r}.pop({a})"),
             Intrinsic::Repeat => format!("{r} * {}", self.operand(&args[0])),
+            Intrinsic::PercentEncode => {
+                self.imports.insert("import urllib.parse");
+                format!("urllib.parse.quote({a}, safe=\"\")")
+            }
             Intrinsic::Assert => format!("assert {a}"),
             Intrinsic::Map | Intrinsic::IterForEach => format!("list(map({a}, {r}))"),
             Intrinsic::MapOk => format!("{}({r})", paren_lambda(a)),
@@ -1599,10 +1608,12 @@ impl<'a> Emitter<'a> {
         self.constructor(&c.name, &c.fields, None);
     }
 
+    /// The dictionaries of the trait implementations of the types other than
+    /// the [test types](Module::test_types), classes of static methods.
     fn dicts(&mut self) {
         let m = self.m;
 
-        for (tr, of) in &m.dicts {
+        for (tr, of) in m.dicts.iter().filter(|(_, of)| !m.test_types.contains(of)) {
             let Some(impls) = m.classes.get(of).and_then(|c| c.trait_impls.get(tr)) else {
                 continue;
             };
@@ -1626,6 +1637,35 @@ impl<'a> Emitter<'a> {
                 self.func(&f, 1, Kind::Static);
                 self.this = "self";
             }
+        }
+    }
+
+    /// The dictionaries of the trait implementations of the
+    /// [test types](Module::test_types): instances of a class deriving the
+    /// trait's abstract class.
+    fn test_dicts(&mut self) {
+        let m = self.m;
+
+        for (tr, of, impls) in m.test_dicts() {
+            let name = dict_global(of, tr);
+            self.out.push_str("\n\n");
+            self.line(0, &format!("class _{name}({tr}):"));
+
+            for (i, f) in impls.iter().enumerate() {
+                if i > 0 {
+                    self.out.push('\n');
+                }
+
+                if f.recv.is_some() {
+                    self.current = name.clone();
+                    self.unsupported(&format!("the method `{}` with a receiver", f.name));
+                }
+
+                self.func(f, 1, Kind::Method);
+            }
+
+            self.out.push_str("\n\n");
+            self.line(0, &format!("{name} = _{name}()"));
         }
     }
 
@@ -2326,6 +2366,7 @@ fn checks() {
     assert!(v.iter().all(|x| *x > 0));
     v.sort_by_key(|x| *x);
     let r = v.remove(0);
+    let u = percent_encoding::utf8_percent_encode("a b", percent_encoding::NON_ALPHANUMERIC).to_string();
     assert_ne!(1, 2);
 }"#,
                     &[],
@@ -2333,7 +2374,7 @@ fn checks() {
 
                 assert_eq!(
                     py.code,
-                    "# header\n\nfrom __future__ import annotations\n\nfrom .runtime import find, map_some, unwrap\n\n\ndef test_checks() -> None:\n    o = 1\n    v = [2, 1]\n    a = unwrap(o)\n    assert (o is not None)\n    assert o is not None\n    d = map_some(o, lambda x: x + 1)\n    f = find(v, lambda x: x == 1)\n    assert any(x == 1 for x in v)\n    assert all(x > 0 for x in v)\n    v.sort(key=lambda x: x)\n    r = v.pop(0)\n    assert 1 != 2\n"
+                    "# header\n\nfrom __future__ import annotations\n\nimport urllib.parse\n\nfrom .runtime import find, map_some, unwrap\n\n\ndef test_checks() -> None:\n    o = 1\n    v = [2, 1]\n    a = unwrap(o)\n    assert (o is not None)\n    assert o is not None\n    d = map_some(o, lambda x: x + 1)\n    f = find(v, lambda x: x == 1)\n    assert any(x == 1 for x in v)\n    assert all(x > 0 for x in v)\n    v.sort(key=lambda x: x)\n    r = v.pop(0)\n    u = urllib.parse.quote(\"a b\", safe=\"\")\n    assert 1 != 2\n"
                 );
                 assert_eq!(py.unsupported, Vec::<String>::new());
             }
@@ -2399,6 +2440,83 @@ fn checks() {
                     py.code,
                     "# header\n\nfrom __future__ import annotations\n\nimport pytest\n\n\n@pytest.mark.skip(reason=\"ignored\")\ndef test_t() -> None:\n    pass\n\n\n@pytest.mark.skip(reason=\"slow\")\ndef test_u() -> None:\n    pass\n"
                 );
+            }
+
+            #[test]
+            fn tests_should_emit_the_dictionaries_of_the_test_types_as_instances_before_the_tests()
+            {
+                let (tests, module) = with_test_dict(Vec::new());
+
+                assert_eq!(
+                    tests.code,
+                    "# header\n\nfrom __future__ import annotations\n\n\nclass _S_Refl(Refl):\n    def s(self) -> int:\n        return 2\n\n\nS_Refl = _S_Refl()\n\n\ndef test_t() -> None:\n    assert Root.new().stat(S_Refl) == 2\n"
+                );
+                assert_eq!(tests.unsupported, Vec::<String>::new());
+                assert!(!module.code.contains("S_Refl"));
+            }
+
+            #[test]
+            fn tests_should_report_a_method_of_a_test_type_dictionary_with_a_receiver() {
+                let mut r = Func::new("r", Vec::new(), Ty::Int("u8"), vec![int(1)]);
+                r.recv = Some(Recv::Ref);
+
+                let (tests, _) = with_test_dict(vec![r]);
+
+                assert_eq!(
+                    tests.unsupported,
+                    ["S_Refl: `the method `r` with a receiver`"]
+                );
+            }
+
+            /// The tests and the module of a builder passing the dictionary of
+            /// the test type `S` implementing `s` and the `extra` methods.
+            fn with_test_dict(extra: Vec<Func>) -> (Python, Python) {
+                let (mut m, errors) = tested(
+                    r#"
+                    pub trait Refl {
+                        fn r(&self) -> u8;
+                        fn s() -> u8;
+                    }
+                    pub struct F(Vec<(u8, u8)>);
+                    impl Refl for F {
+                        fn r(&self) -> u8 {
+                            1
+                        }
+                        fn s() -> u8 {
+                            2
+                        }
+                    }
+                    pub struct Root;
+                    impl Root {
+                        pub fn new() -> Root {
+                            Root {}
+                        }
+                        pub fn both<R: Refl>(self, r: R) -> u8 {
+                            r.r() + R::s()
+                        }
+                        pub fn stat<R: Refl>(self) -> u8 {
+                            R::s()
+                        }
+                    }
+                    "#,
+                    &["Refl"],
+                    "use c::Root;\nstruct S;\n#[test]\nfn t() { assert_eq!(Root::new().stat::<S>(), 2); }",
+                    &[],
+                );
+                assert_eq!(errors, Vec::<String>::new());
+                let mut impls = vec![Func::new("s", Vec::new(), Ty::Int("u8"), vec![int(2)])];
+                impls.extend(extra);
+                m.classes
+                    .get_mut("S")
+                    .unwrap()
+                    .trait_impls
+                    .insert("Refl".into(), impls);
+                passes(&mut m);
+
+                (
+                    Emitter::new(&m, &config()).tests(),
+                    Emitter::new(&m, &config()).module(),
+                )
             }
         }
 

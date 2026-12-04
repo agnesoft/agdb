@@ -182,8 +182,9 @@ needs in `Passes`, built-in or its own `Pass`, and can dump the module after eac
   parameter for function generics, which a method call passes for its turbofish type, and a
   global per named type (recorded in `Module::dicts`). The values of its `reflective` traits get
   the one dictionary the target runtime provides; their methods without a receiver have no value,
-  so a function calling one on its generic takes the caller's dictionary. A test type's
-  dictionary that the module has no impl of is opaque from `DERIVED`, as its derives make it;
+  so a function calling one on its generic takes the caller's dictionary. A test type's impls,
+  e.g. those its derives make that the caller adds to `Class::trait_impls`, are dictionaries of
+  the emitted tests;
 - `EraseOwnership` removes references, `mem::take`/`mem::swap` and assignments through pattern
   bindings, for targets that share objects by reference;
 - `InferEmptyLists` types `vec![]` by what is pushed to it;

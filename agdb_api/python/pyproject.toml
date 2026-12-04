@@ -38,7 +38,7 @@ mypy_path = "tests"
 target-version = "py311"
 
 [tool.ruff.lint.isort]
-known-first-party = ["agdb_api", "query_builder_derived", "test_server"]
+known-first-party = ["agdb_api", "test_server"]
 
 [tool.ruff.lint.per-file-ignores]
 # The generated modules and their tests star import each other.

@@ -20,7 +20,12 @@ def test_admin_dashboard_test_non_admin() -> None:
     server.api.user_login(owner, owner)
     status = unwrap_err(lambda: server.api.admin_dashboard_list(), AgdbApiError).status
     assert status == 401
-    status_2 = unwrap_err(lambda: server.api.admin_dashboard_user_add(owner, "ops", user, DbUserRole.Read), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_dashboard_user_add(
+            owner, "ops", user, DbUserRole.Read
+        ),
+        AgdbApiError,
+    ).status
     assert status_2 == 401
 
 
@@ -38,20 +43,27 @@ def test_admin_dashboard_test_list_get_save() -> None:
     status = tuple1[0]
     list_ = tuple1[1]
     assert status == 200
-    listed = expect(find(list_, lambda d: (d.owner == owner) and (d.name == "ops")), "the dashboard is listed")
+    listed = expect(
+        find(list_, lambda d: (d.owner == owner) and (d.name == "ops")),
+        "the dashboard is listed",
+    )
     assert listed.role == DbUserRole.Admin
     assert not listed.public
     assert listed.member
-    status_2 = server.api.admin_dashboard_save(owner, "ops", "{\"v\":1}")
+    status_2 = server.api.admin_dashboard_save(owner, "ops", '{"v":1}')
     assert status_2 == 201
     tuple2 = server.api.admin_dashboard_get(owner, "ops")
     dashboard = tuple2[1]
-    assert dashboard.config == "{\"v\":1}"
+    assert dashboard.config == '{"v":1}'
     assert dashboard.role == DbUserRole.Admin
     assert not dashboard.public
-    status_3 = unwrap_err(lambda: server.api.admin_dashboard_get(owner, "missing"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.admin_dashboard_get(owner, "missing"), AgdbApiError
+    ).status
     assert status_3 == 404
-    status_4 = unwrap_err(lambda: server.api.admin_dashboard_save(owner, "missing", "{}"), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.admin_dashboard_save(owner, "missing", "{}"), AgdbApiError
+    ).status
     assert status_4 == 404
 
 
@@ -67,9 +79,14 @@ def test_admin_dashboard_test_add() -> None:
     server.api.user_login("admin", "admin")
     status = server.api.admin_dashboard_add(owner, "added", "{}")
     assert status == 201
-    status_2 = unwrap_err(lambda: server.api.admin_dashboard_add(owner, "added", "{}"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_dashboard_add(owner, "added", "{}"), AgdbApiError
+    ).status
     assert status_2 == 409
-    status_3 = unwrap_err(lambda: server.api.admin_dashboard_add("missing_user", "added", "{}"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.admin_dashboard_add("missing_user", "added", "{}"),
+        AgdbApiError,
+    ).status
     assert status_3 == 404
     server.api.user_login(owner, owner)
     tuple1 = server.api.dashboard_get(owner, "added")
@@ -89,7 +106,9 @@ def test_admin_dashboard_test_rename_remove() -> None:
     server.api.user_login("admin", "admin")
     status = server.api.admin_dashboard_rename(owner, "ops", "sales")
     assert status == 201
-    status_2 = unwrap_err(lambda: server.api.admin_dashboard_rename(owner, "missing", "x"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_dashboard_rename(owner, "missing", "x"), AgdbApiError
+    ).status
     assert status_2 == 404
     status_3 = server.api.admin_dashboard_remove(owner, "sales")
     assert status_3 == 204
@@ -141,11 +160,24 @@ def test_admin_dashboard_test_users() -> None:
     users = tuple1[1]
     assert len(users) == 2
     assert any((u.username == user) and (u.role == DbUserRole.Write) for u in users)
-    status_2 = unwrap_err(lambda: server.api.admin_dashboard_user_add(owner, "ops", owner, DbUserRole.Read), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_dashboard_user_add(
+            owner, "ops", owner, DbUserRole.Read
+        ),
+        AgdbApiError,
+    ).status
     assert status_2 == 403
-    status_3 = unwrap_err(lambda: server.api.admin_dashboard_user_remove(owner, "ops", owner), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.admin_dashboard_user_remove(owner, "ops", owner),
+        AgdbApiError,
+    ).status
     assert status_3 == 403
-    status_4 = unwrap_err(lambda: server.api.admin_dashboard_user_add(owner, "ops", "missing_user", DbUserRole.Read), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.admin_dashboard_user_add(
+            owner, "ops", "missing_user", DbUserRole.Read
+        ),
+        AgdbApiError,
+    ).status
     assert status_4 == 404
     status_5 = server.api.admin_dashboard_user_remove(owner, "ops", user)
     assert status_5 == 204
@@ -162,7 +194,9 @@ def test_admin_db_add_test_add() -> None:
     server.api.admin_user_add(owner, owner)
     status = server.api.admin_db_add(owner, db, DbKind.File)
     assert status == 201
-    assert any((d.owner == owner) and (d.db == db) for d in server.api.admin_db_list()[1])
+    assert any(
+        (d.owner == owner) and (d.db == db) for d in server.api.admin_db_list()[1]
+    )
 
 
 def test_admin_db_add_test_add_same_name_with_previous_backup() -> None:
@@ -190,14 +224,18 @@ def test_admin_db_add_test_db_already_exists() -> None:
     server.api.admin_user_add(owner, owner)
     status = server.api.admin_db_add(owner, db, DbKind.File)
     assert status == 201
-    status_2 = unwrap_err(lambda: server.api.admin_db_add(owner, db, DbKind.File), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_db_add(owner, db, DbKind.File), AgdbApiError
+    ).status
     assert status_2 == 465
 
 
 def test_admin_db_add_test_user_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_add("owner", "db", DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_add("owner", "db", DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -208,13 +246,17 @@ def test_admin_db_add_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_add(owner, db, DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_add(owner, db, DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_add_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_add("owner", "db", DbKind.Memory), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_add("owner", "db", DbKind.Memory), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -226,7 +268,14 @@ def test_admin_db_audit_test_admin_audit() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(("key", 1.1))]]).query(), QueryBuilder.select().ids(":0").query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("root")
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .query(),
+        QueryBuilder.select().ids(":0").query(),
+    ]
     server.api.db_exec_mut(owner, db, queries)
     server.api.user_login("admin", "admin")
     tuple1 = server.api.admin_db_audit(owner, db)
@@ -259,13 +308,17 @@ def test_admin_db_audit_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_audit("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_audit("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_audit_test_audit_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_audit("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_audit("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -274,7 +327,9 @@ def test_admin_db_audit_trim_test_audit_trim_db_not_found() -> None:
     owner = next_user_name()
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_audit_trim(owner, "missing_db", 1), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_audit_trim(owner, "missing_db", 1), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -284,13 +339,17 @@ def test_admin_db_audit_trim_test_audit_trim_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_audit_trim(owner, "db", 1), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_audit_trim(owner, "db", 1), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_audit_trim_test_audit_trim_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_audit_trim("owner", "db", 1), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_audit_trim("owner", "db", 1), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -305,16 +364,24 @@ def test_admin_db_backup_restore_test_backup_overwrite() -> None:
     server.api.admin_db_exec_mut(owner, db, queries)
     status = server.api.admin_db_backup(owner, db)
     assert status == 201
-    assert any(((d.owner == owner) and (d.db == db)) and (d.backup != 0) for d in server.api.admin_db_list()[1])
+    assert any(
+        ((d.owner == owner) and (d.db == db)) and (d.backup != 0)
+        for d in server.api.admin_db_list()[1]
+    )
     queries_2 = [QueryBuilder.remove().ids("root").query()]
     server.api.admin_db_exec_mut(owner, db, queries_2)
     status_2 = server.api.admin_db_backup(owner, db)
     assert status_2 == 201
-    assert any(((d.owner == owner) and (d.db == db)) and (d.backup != 0) for d in server.api.admin_db_list()[1])
+    assert any(
+        ((d.owner == owner) and (d.db == db)) and (d.backup != 0)
+        for d in server.api.admin_db_list()[1]
+    )
     status_3 = server.api.admin_db_restore(owner, db)
     assert status_3 == 201
     queries_3 = [QueryBuilder.select().ids("root").query()]
-    results = unwrap_err(lambda: server.api.admin_db_exec(owner, db, queries_3), AgdbApiError).description
+    results = unwrap_err(
+        lambda: server.api.admin_db_exec(owner, db, queries_3), AgdbApiError
+    ).description
     assert results == "Alias 'root' not found"
 
 
@@ -329,7 +396,10 @@ def test_admin_db_backup_restore_test_backup_of_backup() -> None:
     server.api.admin_db_exec_mut(owner, db, queries)
     status = server.api.admin_db_backup(owner, db)
     assert status == 201
-    assert any(((d.owner == owner) and (d.db == db)) and (d.backup != 0) for d in server.api.admin_db_list()[1])
+    assert any(
+        ((d.owner == owner) and (d.db == db)) and (d.backup != 0)
+        for d in server.api.admin_db_list()[1]
+    )
     queries_2 = [QueryBuilder.remove().ids("root").query()]
     server.api.admin_db_exec_mut(owner, db, queries_2)
     status_2 = server.api.admin_db_restore(owner, db)
@@ -350,7 +420,10 @@ def test_admin_db_backup_restore_test_in_memory() -> None:
     server.api.admin_db_add(owner, db, DbKind.Memory)
     status = server.api.admin_db_backup(owner, db)
     assert status == 201
-    assert any(((d.owner == owner) and (d.db == db)) and (d.backup != 0) for d in server.api.admin_db_list()[1])
+    assert any(
+        ((d.owner == owner) and (d.db == db)) and (d.backup != 0)
+        for d in server.api.admin_db_list()[1]
+    )
     status_2 = server.api.admin_db_restore(owner, db)
     assert status_2 == 201
     status_3 = server.api.admin_db_rollback(owner, db)
@@ -364,9 +437,13 @@ def test_admin_db_backup_restore_test_restore_no_backup() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.admin_db_restore(owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_restore(owner, db), AgdbApiError
+    ).status
     assert status == 404
-    status_2 = unwrap_err(lambda: server.api.admin_db_rollback(owner, db), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_db_rollback(owner, db), AgdbApiError
+    ).status
     assert status_2 == 404
 
 
@@ -378,21 +455,33 @@ def test_admin_db_backup_restore_test_non_admin() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Memory)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_backup(owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_backup(owner, db), AgdbApiError
+    ).status
     assert status == 401
-    status_2 = unwrap_err(lambda: server.api.admin_db_restore(owner, db), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_db_restore(owner, db), AgdbApiError
+    ).status
     assert status_2 == 401
-    status_3 = unwrap_err(lambda: server.api.admin_db_rollback(owner, db), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.admin_db_rollback(owner, db), AgdbApiError
+    ).status
     assert status_3 == 401
 
 
 def test_admin_db_backup_restore_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_backup("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_backup("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
-    status_2 = unwrap_err(lambda: server.api.admin_db_restore("owner", "db"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_db_restore("owner", "db"), AgdbApiError
+    ).status
     assert status_2 == 401
-    status_3 = unwrap_err(lambda: server.api.admin_db_rollback("owner", "db"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.admin_db_rollback("owner", "db"), AgdbApiError
+    ).status
     assert status_3 == 401
 
 
@@ -509,13 +598,17 @@ def test_admin_db_clear_test_non_admin() -> None:
     server.api.admin_db_add(owner, db, DbKind.Memory)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Write)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.admin_db_clear(owner, db, DbResource.All), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_clear(owner, db, DbResource.All), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_clear_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_clear("owner", "db", DbResource.All), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_clear("owner", "db", DbResource.All), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -553,13 +646,17 @@ def test_admin_db_convert_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.admin_db_convert(user, "db", DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_convert(user, "db", DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_convert_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_convert("owner", "db", DbKind.Memory), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_convert("owner", "db", DbKind.Memory), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -575,7 +672,9 @@ def test_admin_db_copy_test_copy() -> None:
     server.api.admin_db_exec_mut(owner, db, queries)
     status = server.api.admin_db_copy(owner, db, owner, db2)
     assert status == 201
-    assert any((d.owner == owner) and (d.db == db2) for d in server.api.admin_db_list()[1])
+    assert any(
+        (d.owner == owner) and (d.db == db2) for d in server.api.admin_db_list()[1]
+    )
     queries_2 = [QueryBuilder.select().ids("root").query()]
     results = server.api.admin_db_exec(owner, db2, queries_2)[1]
     assert len(results) == 1
@@ -597,14 +696,18 @@ def test_admin_db_copy_test_copy_to_different_user() -> None:
     server.api.admin_db_exec_mut(owner, db, queries)
     status = server.api.admin_db_copy(owner, db, owner2, db2)
     assert status == 201
-    assert any((d.owner == owner2) and (d.db == db2) for d in server.api.admin_db_list()[1])
+    assert any(
+        (d.owner == owner2) and (d.db == db2) for d in server.api.admin_db_list()[1]
+    )
     assert len(server.api.admin_db_audit(owner2, db2)[1]) == 1
     queries_2 = [QueryBuilder.select().ids("root").query()]
     results = server.api.admin_db_exec(owner2, db2, queries_2)[1]
     assert len(results) == 1
     assert results[0].result == 1
     assert results[0].elements == [DbElement(id=1, from_=0, to=0, values=[])]
-    server.api.admin_db_exec_mut(owner2, db2, [QueryBuilder.remove().ids("root").query()])
+    server.api.admin_db_exec_mut(
+        owner2, db2, [QueryBuilder.remove().ids("root").query()]
+    )
     assert len(server.api.admin_db_audit(owner2, db2)[1]) == 2
 
 
@@ -617,7 +720,9 @@ def test_admin_db_copy_test_copy_target_exists() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Memory)
     server.api.admin_db_add(owner, db2, DbKind.Memory)
-    status = unwrap_err(lambda: server.api.admin_db_copy(owner, db, owner, db2), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_copy(owner, db, owner, db2), AgdbApiError
+    ).status
     assert status == 465
 
 
@@ -628,7 +733,9 @@ def test_admin_db_copy_test_target_self() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Memory)
-    status = unwrap_err(lambda: server.api.admin_db_copy(owner, db, owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_copy(owner, db, owner, db), AgdbApiError
+    ).status
     assert status == 465
 
 
@@ -639,7 +746,10 @@ def test_admin_db_copy_test_invalid() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.File)
-    status = unwrap_err(lambda: server.api.admin_db_copy(owner, db, owner, owner + "/a\u0000a"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_copy(owner, db, owner, owner + "/a\u0000a"),
+        AgdbApiError,
+    ).status
     assert status == 467
 
 
@@ -648,7 +758,9 @@ def test_admin_db_copy_test_db_not_found() -> None:
     owner = next_user_name()
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_copy(owner, "db", owner, "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_copy(owner, "db", owner, "dbx"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -660,13 +772,17 @@ def test_admin_db_copy_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_copy(owner, db, owner, db2), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_copy(owner, db, owner, db2), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_copy_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_copy("owner", "db", "owner", "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_copy("owner", "db", "owner", "dbx"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -675,7 +791,9 @@ def test_admin_db_delete_test_db_not_found() -> None:
     owner = next_user_name()
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_delete(owner, "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_delete(owner, "db"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -684,7 +802,9 @@ def test_admin_db_delete_test_user_not_found() -> None:
     owner = next_user_name()
     db = next_db_name()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_delete(owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_delete(owner, db), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -695,13 +815,17 @@ def test_admin_db_delete_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_delete(owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_delete(owner, db), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_delete_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_delete("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_delete("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -712,12 +836,27 @@ def test_admin_db_exec_test_read_write() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(("key", 1.1))]]).query(), QueryBuilder.select().ids("root").query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("root")
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .query(),
+        QueryBuilder.select().ids("root").query(),
+    ]
     tuple1 = server.api.admin_db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    expected = [QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[])]), QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])])]
+    expected = [
+        QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[])]),
+        QueryResult(
+            result=1,
+            elements=[
+                DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])
+            ],
+        ),
+    ]
     assert results == expected
 
 
@@ -728,7 +867,13 @@ def test_admin_db_exec_test_read_only() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(("key", 1.1))]]).query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("root")
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .query()
+    ]
     tuple1 = server.api.admin_db_exec_mut(owner, db, queries)
     status = tuple1[0]
     assert status == 200
@@ -737,7 +882,14 @@ def test_admin_db_exec_test_read_only() -> None:
     status_2 = tuple2[0]
     results = tuple2[1]
     assert status_2 == 200
-    expected = [QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])])]
+    expected = [
+        QueryResult(
+            result=1,
+            elements=[
+                DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])
+            ],
+        )
+    ]
     assert results == expected
 
 
@@ -748,8 +900,13 @@ def test_admin_db_exec_test_query_error() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().values([[into_DbKeyValue(("key", 1.1))]]).query(), QueryBuilder.select().ids("root").query()]
-    error = unwrap_err(lambda: server.api.admin_db_exec_mut(owner, db, queries), AgdbApiError)
+    queries = [
+        QueryBuilder.insert().nodes().values([[into_DbKeyValue(("key", 1.1))]]).query(),
+        QueryBuilder.select().ids("root").query(),
+    ]
+    error = unwrap_err(
+        lambda: server.api.admin_db_exec_mut(owner, db, queries), AgdbApiError
+    )
     assert error.status == 470
     assert error.description == "Alias 'root' not found"
 
@@ -757,7 +914,9 @@ def test_admin_db_exec_test_query_error() -> None:
 def test_admin_db_exec_test_db_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_exec("owner", "db", []), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_exec("owner", "db", []), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -767,13 +926,17 @@ def test_admin_db_exec_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_exec(owner, "db", []), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_exec(owner, "db", []), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_exec_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_exec("owner", "db", []), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_exec("owner", "db", []), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -843,9 +1006,16 @@ def test_admin_db_optimize_test_optimize() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().count(100).query(), QueryBuilder.remove().search().elements().offset(50).query()]
+    queries = [
+        QueryBuilder.insert().nodes().count(100).query(),
+        QueryBuilder.remove().search().elements().offset(50).query(),
+    ]
     server.api.admin_db_exec_mut(owner, db, queries)
-    original_size = unwrap(find(server.api.admin_db_list()[1], lambda d: (d.db == db) and (d.owner == owner))).size
+    original_size = unwrap(
+        find(
+            server.api.admin_db_list()[1], lambda d: (d.db == db) and (d.owner == owner)
+        )
+    ).size
     tuple1 = server.api.admin_db_optimize(owner, db)
     status = tuple1[0]
     db_2 = tuple1[1]
@@ -856,7 +1026,9 @@ def test_admin_db_optimize_test_optimize() -> None:
 def test_admin_db_optimize_test_db_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_optimize("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_optimize("owner", "db"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -866,13 +1038,17 @@ def test_admin_db_optimize_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_optimize(owner, "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_optimize(owner, "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_optimize_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_optimize("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_optimize("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -882,7 +1058,9 @@ def test_admin_db_remove_test_db_not_found() -> None:
     db = next_db_name()
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_remove(owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_remove(owner, db), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -891,7 +1069,9 @@ def test_admin_db_remove_test_user_not_found() -> None:
     owner = next_user_name()
     db = next_db_name()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_remove(owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_remove(owner, db), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -902,13 +1082,17 @@ def test_admin_db_remove_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_remove(owner, db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_remove(owner, db), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_remove_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_remove("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_remove("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -919,7 +1103,9 @@ def test_admin_db_rename_test_user_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.admin_db_rename(owner, db, "not_found", db), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_rename(owner, db, "not_found", db), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -930,7 +1116,9 @@ def test_admin_db_rename_test_invalid() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.admin_db_rename(owner, db, owner, "a\u0000a"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_rename(owner, db, owner, "a\u0000a"), AgdbApiError
+    ).status
     assert status == 467
 
 
@@ -938,7 +1126,9 @@ def test_admin_db_rename_test_db_not_found() -> None:
     server = TestServer.new()
     owner = next_user_name()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_rename(owner, "db", owner, "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_rename(owner, "db", owner, "dbx"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -962,7 +1152,9 @@ def test_admin_db_rename_test_target_exists() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
     server.api.admin_db_add(owner, db2, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.admin_db_rename(owner, db, owner, db2), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_rename(owner, db, owner, db2), AgdbApiError
+    ).status
     assert status == 465
 
 
@@ -972,13 +1164,17 @@ def test_admin_db_rename_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_rename(owner, "db", owner, "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_rename(owner, "db", owner, "dbx"), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_rename_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_rename("owner", "db", "owner", "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_rename("owner", "db", "owner", "dbx"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -1031,7 +1227,10 @@ def test_admin_db_user_add_test_change_owner_role() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.admin_db_user_add(owner, db, owner, DbUserRole.Write), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_add(owner, db, owner, DbUserRole.Write),
+        AgdbApiError,
+    ).status
     assert status == 403
 
 
@@ -1042,7 +1241,10 @@ def test_admin_db_user_add_test_db_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_user_add(user, user)
-    status = unwrap_err(lambda: server.api.admin_db_user_add(owner, "db", user, DbUserRole.Write), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_add(owner, "db", user, DbUserRole.Write),
+        AgdbApiError,
+    ).status
     assert status == 404
 
 
@@ -1053,7 +1255,10 @@ def test_admin_db_user_add_test_user_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.admin_db_user_add(owner, db, "user", DbUserRole.Write), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_add(owner, db, "user", DbUserRole.Write),
+        AgdbApiError,
+    ).status
     assert status == 404
 
 
@@ -1063,13 +1268,19 @@ def test_admin_db_user_add_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_user_add(owner, "db", "user", DbUserRole.Write), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_add(owner, "db", "user", DbUserRole.Write),
+        AgdbApiError,
+    ).status
     assert status == 401
 
 
 def test_admin_db_user_add_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_user_add("owner", "db", "user", DbUserRole.Write), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_add("owner", "db", "user", DbUserRole.Write),
+        AgdbApiError,
+    ).status
     assert status == 401
 
 
@@ -1087,7 +1298,10 @@ def test_admin_db_user_list_test_list() -> None:
     status = tuple1[0]
     list_ = tuple1[1]
     list_.sort(key=lambda u: u.username)
-    expected = [DbUser(username=owner, role=DbUserRole.Admin), DbUser(username=user, role=DbUserRole.Write)]
+    expected = [
+        DbUser(username=owner, role=DbUserRole.Admin),
+        DbUser(username=user, role=DbUserRole.Write),
+    ]
     expected.sort(key=lambda u: u.username)
     assert status == 200
     assert list_ == expected
@@ -1096,7 +1310,9 @@ def test_admin_db_user_list_test_list() -> None:
 def test_admin_db_user_list_test_db_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_user_list("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_list("owner", "db"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -1106,13 +1322,17 @@ def test_admin_db_user_list_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_user_list("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_list("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_user_list_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_user_list("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_list("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -1141,7 +1361,9 @@ def test_admin_db_user_remove_test_remove_owner() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.admin_db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.admin_db_user_remove(owner, db, owner), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_remove(owner, db, owner), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -1150,14 +1372,18 @@ def test_admin_db_user_remove_test_db_not_found() -> None:
     owner = next_user_name()
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_user_remove(owner, "db", "user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_remove(owner, "db", "user"), AgdbApiError
+    ).status
     assert status == 404
 
 
 def test_admin_db_user_remove_test_user_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_db_user_remove("owner", "db", "user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_remove("owner", "db", "user"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -1167,13 +1393,17 @@ def test_admin_db_user_remove_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_db_user_remove(owner, "db", "user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_remove(owner, "db", "user"), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_db_user_remove_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_db_user_remove("owner", "db", "user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_db_user_remove("owner", "db", "user"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -1183,23 +1413,37 @@ def test_admin_set_log_level_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.admin_set_log_level(LogLevelFilter.Debug), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_set_log_level(LogLevelFilter.Debug), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_set_log_level_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_set_log_level(LogLevelFilter.Off), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_set_log_level(LogLevelFilter.Off), AgdbApiError
+    ).status
     assert status == 401
-    status_2 = unwrap_err(lambda: server.api.admin_set_log_level(LogLevelFilter.Error), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_set_log_level(LogLevelFilter.Error), AgdbApiError
+    ).status
     assert status_2 == 401
-    status_3 = unwrap_err(lambda: server.api.admin_set_log_level(LogLevelFilter.Warn), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.admin_set_log_level(LogLevelFilter.Warn), AgdbApiError
+    ).status
     assert status_3 == 401
-    status_4 = unwrap_err(lambda: server.api.admin_set_log_level(LogLevelFilter.Info), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.admin_set_log_level(LogLevelFilter.Info), AgdbApiError
+    ).status
     assert status_4 == 401
-    status_5 = unwrap_err(lambda: server.api.admin_set_log_level(LogLevelFilter.Debug), AgdbApiError).status
+    status_5 = unwrap_err(
+        lambda: server.api.admin_set_log_level(LogLevelFilter.Debug), AgdbApiError
+    ).status
     assert status_5 == 401
-    status_6 = unwrap_err(lambda: server.api.admin_set_log_level(LogLevelFilter.Trace), AgdbApiError).status
+    status_6 = unwrap_err(
+        lambda: server.api.admin_set_log_level(LogLevelFilter.Trace), AgdbApiError
+    ).status
     assert status_6 == 401
 
 
@@ -1248,32 +1492,45 @@ def test_admin_user_add_test_add_existing() -> None:
     user = next_user_name()
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(user, user)
-    status = unwrap_err(lambda: server.api.admin_user_add(user, user), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_add(user, user), AgdbApiError
+    ).status
     assert status == 463
 
 
 def test_admin_user_add_test_name_too_short() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_user_add("a", "password123"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_add("a", "password123"), AgdbApiError
+    ).status
     assert status == 462
 
 
 def test_admin_user_add_test_name_outside_its_own_dir() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_user_add("..%2Fx", "password123"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_add("../x", "password123"), AgdbApiError
+    ).status
     assert status == 400
-    status_2 = unwrap_err(lambda: server.api.admin_user_add(".agcluster", "password123"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.admin_user_add(".agcluster", "password123"), AgdbApiError
+    ).status
     assert status_2 == 400
-    status_3 = unwrap_err(lambda: server.api.admin_user_add("agdb_server.agdb", "password123"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.admin_user_add("agdb_server.agdb", "password123"),
+        AgdbApiError,
+    ).status
     assert status_3 == 400
 
 
 def test_admin_user_add_test_password_too_short() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_user_add("user123", "pswd"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_add("user123", "pswd"), AgdbApiError
+    ).status
     assert status == 461
 
 
@@ -1283,13 +1540,17 @@ def test_admin_user_add_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.admin_user_add(user, user), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_add(user, user), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_admin_user_add_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_user_add("user", "password123"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_add("user", "password123"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -1316,7 +1577,10 @@ def test_admin_user_change_password_test_password_short() -> None:
 def test_admin_user_change_password_test_user_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_user_change_password("owner", "password123"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_change_password("owner", "password123"),
+        AgdbApiError,
+    ).status
     assert status == 404
 
 
@@ -1326,13 +1590,19 @@ def test_admin_user_change_password_test_non_admin() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.admin_user_change_password(owner, "password123"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_change_password(owner, "password123"),
+        AgdbApiError,
+    ).status
     assert status == 401
 
 
 def test_admin_user_change_password_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_user_change_password("owner", "password123"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_change_password("owner", "password123"),
+        AgdbApiError,
+    ).status
     assert status == 401
 
 
@@ -1349,7 +1619,9 @@ def test_admin_user_delete_test_delete() -> None:
 def test_admin_user_delete_test_user_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_user_delete("not_found"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_delete("not_found"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -1365,7 +1637,9 @@ def test_admin_user_delete_test_non_admin() -> None:
 
 def test_admin_user_delete_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_user_delete("user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_delete("user"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -1380,7 +1654,9 @@ def test_admin_user_list_test_user_list() -> None:
     status = tuple1[0]
     list_ = tuple1[1]
     assert status == 200
-    admin_user = expect(find(list_, lambda u: u.username == "admin"), "the admin is listed")
+    admin_user = expect(
+        find(list_, lambda u: u.username == "admin"), "the admin is listed"
+    )
     assert admin_user.login
     assert admin_user.admin
     assert len(admin_user.sessions) != 0
@@ -1435,7 +1711,9 @@ def test_admin_user_logout_test_logout() -> None:
 def test_admin_user_logout_test_unknown_user() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
-    status = unwrap_err(lambda: server.api.admin_user_logout("unknown_user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_logout("unknown_user"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -1451,7 +1729,9 @@ def test_admin_user_logout_test_non_admin() -> None:
 
 def test_admin_user_logout_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.admin_user_logout("user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.admin_user_logout("user"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -1465,8 +1745,16 @@ def test_admin_user_logout_test_logout_selected_session() -> None:
     client1.user_login(user, user)
     client2.user_login(user, user)
     users = server.api.admin_user_list()[1]
-    target = expect(find(users, lambda u: u.username == user), "expected target user in user list")
-    session_id = expect(map_some(find(target.sessions, lambda s: s.agent == "admin-target-2"), lambda s: s.session), "expected session for revoked client")
+    target = expect(
+        find(users, lambda u: u.username == user), "expected target user in user list"
+    )
+    session_id = expect(
+        map_some(
+            find(target.sessions, lambda s: s.agent == "admin-target-2"),
+            lambda s: s.session,
+        ),
+        "expected session for revoked client",
+    )
     server.api.admin_user_logout_session(user, session_id)
     status = client1.user_status()[1]
     assert status.username == user
@@ -1509,7 +1797,9 @@ def test_cluster_test_admin_db_clear() -> None:
     client.cluster_user_login("admin", "admin")
     client.admin_user_add(owner, owner)
     client.admin_db_add(owner, db, DbKind.Memory)
-    client.admin_db_exec_mut(owner, db, [QueryBuilder.insert().nodes().count(1).query()])
+    client.admin_db_exec_mut(
+        owner, db, [QueryBuilder.insert().nodes().count(1).query()]
+    )
     node_count_query = [QueryBuilder.select().node_count().query()]
     node_count = client.admin_db_exec(owner, db, node_count_query)[1][0].result
     assert node_count == 1
@@ -1561,9 +1851,13 @@ def test_cluster_test_admin_db_exec() -> None:
     client.cluster_user_login("admin", "admin")
     client.admin_user_add(owner, owner)
     client.admin_db_add(owner, db, DbKind.Memory)
-    client.admin_db_exec_mut(owner, db, [QueryBuilder.insert().nodes().aliases("root").query()])
+    client.admin_db_exec_mut(
+        owner, db, [QueryBuilder.insert().nodes().aliases("root").query()]
+    )
     client.user_login(owner, owner)
-    result = client.db_exec(owner, db, [QueryBuilder.select().ids("root").query()])[1][0].result
+    result = client.db_exec(owner, db, [QueryBuilder.select().ids("root").query()])[1][
+        0
+    ].result
     assert result == 1
 
 
@@ -1575,8 +1869,17 @@ def test_cluster_test_admin_db_optimize() -> None:
     client.cluster_user_login("admin", "admin")
     client.admin_user_add(owner, owner)
     client.admin_db_add(owner, db, DbKind.Memory)
-    client.admin_db_exec_mut(owner, db, [QueryBuilder.insert().nodes().count(100).query(), QueryBuilder.remove().search().elements().offset(50).query()])
-    original_size = unwrap(find(client.admin_db_list()[1], lambda d: (d.db == db) and (d.owner == owner))).size
+    client.admin_db_exec_mut(
+        owner,
+        db,
+        [
+            QueryBuilder.insert().nodes().count(100).query(),
+            QueryBuilder.remove().search().elements().offset(50).query(),
+        ],
+    )
+    original_size = unwrap(
+        find(client.admin_db_list()[1], lambda d: (d.db == db) and (d.owner == owner))
+    ).size
     client.admin_db_optimize(owner, db)
     server_db = client.admin_db_optimize(owner, db)[1]
     assert server_db.size < original_size
@@ -1645,7 +1948,7 @@ def test_cluster_test_admin_user_add() -> None:
     client.admin_user_add(user, user)
     users = client.admin_user_list()[1]
     added_user = find(users, lambda u: u.username == user)
-    assert (added_user is not None)
+    assert added_user is not None
 
 
 def test_cluster_test_admin_user_change_password() -> None:
@@ -1676,7 +1979,9 @@ def test_cluster_test_admin_cluster_logout() -> None:
 
 def test_cluster_test_admin_cluster_logout_all_no_token() -> None:
     cluster = TestCluster.new()
-    status = unwrap_err(lambda: cluster.follower().cluster_admin_user_logout_all(), AgdbApiError).status
+    status = unwrap_err(
+        lambda: cluster.follower().cluster_admin_user_logout_all(), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -1688,11 +1993,11 @@ def test_cluster_test_admin_user_delete() -> None:
     client.admin_user_add(user, user)
     users = client.admin_user_list()[1]
     added_user = find(users, lambda u: u.username == user)
-    assert (added_user is not None)
+    assert added_user is not None
     client.admin_user_delete(user)
     users_2 = client.admin_user_list()[1]
     added_user_2 = find(users_2, lambda u: u.username == user)
-    assert (added_user_2 is None)
+    assert added_user_2 is None
 
 
 def test_cluster_test_db_add() -> None:
@@ -1769,10 +2074,36 @@ def test_cluster_test_db_exec() -> None:
     client.admin_user_add(owner, owner)
     client.cluster_user_login(owner, owner)
     client.db_add(owner, db, DbKind.Memory)
-    res = client.db_exec_mut(owner, db, [QueryBuilder.insert().nodes().aliases("root").query(), QueryBuilder.insert().nodes().values([[into_DbKeyValue(("desc", "hello"))], [into_DbKeyValue(("desc", "world"))], [into_DbKeyValue(("desc", "!"))]]).query(), QueryBuilder.insert().edges().from_("root").to(":1").query(), QueryBuilder.select().search().from_("root").where().key("desc").value(Comparison.Contains(DbValue.String("o"))).query()])
+    res = client.db_exec_mut(
+        owner,
+        db,
+        [
+            QueryBuilder.insert().nodes().aliases("root").query(),
+            QueryBuilder.insert()
+            .nodes()
+            .values(
+                [
+                    [into_DbKeyValue(("desc", "hello"))],
+                    [into_DbKeyValue(("desc", "world"))],
+                    [into_DbKeyValue(("desc", "!"))],
+                ]
+            )
+            .query(),
+            QueryBuilder.insert().edges().from_("root").to(":1").query(),
+            QueryBuilder.select()
+            .search()
+            .from_("root")
+            .where()
+            .key("desc")
+            .value(Comparison.Contains(DbValue.String("o")))
+            .query(),
+        ],
+    )
     assert res[1][3].result == 2
     client.user_login(owner, owner)
-    result = client.db_exec(owner, db, [QueryBuilder.select().ids("root").query()])[1][0].result
+    result = client.db_exec(owner, db, [QueryBuilder.select().ids("root").query()])[1][
+        0
+    ].result
     assert result == 1
 
 
@@ -1785,7 +2116,14 @@ def test_cluster_test_db_optimize() -> None:
     client.admin_user_add(owner, owner)
     client.cluster_user_login(owner, owner)
     client.db_add(owner, db, DbKind.Memory)
-    client.db_exec_mut(owner, db, [QueryBuilder.insert().nodes().count(100).query(), QueryBuilder.remove().search().elements().offset(50).query()])
+    client.db_exec_mut(
+        owner,
+        db,
+        [
+            QueryBuilder.insert().nodes().count(100).query(),
+            QueryBuilder.remove().search().elements().offset(50).query(),
+        ],
+    )
     original_size = client.db_list()[1][0].size
     client.db_optimize(owner, db)
     server_db = client.db_optimize(owner, db)[1]
@@ -1931,7 +2269,16 @@ def test_cluster_test_cluster_logout_selected_session() -> None:
     client2 = api_with_agent(address, "cluster-session-revoked")
     client1.cluster_user_login(user, user)
     client2.cluster_user_login(user, user)
-    session_id = expect(map_some(find(client1.user_status()[1].sessions, lambda s: s.agent == "cluster-session-revoked"), lambda s: s.session), "expected session for revoked client")
+    session_id = expect(
+        map_some(
+            find(
+                client1.user_status()[1].sessions,
+                lambda s: s.agent == "cluster-session-revoked",
+            ),
+            lambda s: s.session,
+        ),
+        "expected session for revoked client",
+    )
     client1.cluster_user_logout_session(session_id)
     assert client1.user_status()[1].login
     assert unwrap_err(lambda: client2.user_status(), AgdbApiError).status == 401
@@ -1951,7 +2298,9 @@ def test_cluster_test_cluster_logout_session_of_another_user() -> None:
     client.cluster_user_login(user, user)
     victim.cluster_user_login(other, other)
     session_id = victim.user_status()[1].sessions[0].session
-    status = unwrap_err(lambda: client.cluster_user_logout_session(session_id), AgdbApiError).status
+    status = unwrap_err(
+        lambda: client.cluster_user_logout_session(session_id), AgdbApiError
+    ).status
     assert status == 404
     assert victim.user_status()[1].login
 
@@ -1967,7 +2316,16 @@ def test_cluster_test_admin_cluster_logout_selected_session() -> None:
     client2 = api_with_agent(address, "cluster-admin-target-2")
     client1.cluster_user_login(user, user)
     client2.cluster_user_login(user, user)
-    session_id = expect(map_some(find(client2.user_status()[1].sessions, lambda s: s.agent == "cluster-admin-target-2"), lambda s: s.session), "expected session for revoked client")
+    session_id = expect(
+        map_some(
+            find(
+                client2.user_status()[1].sessions,
+                lambda s: s.agent == "cluster-admin-target-2",
+            ),
+            lambda s: s.session,
+        ),
+        "expected session for revoked client",
+    )
     admin.cluster_admin_user_logout_session(user, session_id)
     assert client1.user_status()[1].login
     assert unwrap_err(lambda: client2.user_status(), AgdbApiError).status == 401
@@ -1983,14 +2341,14 @@ def test_cluster_test_dashboard() -> None:
     client.admin_user_add(other, other)
     client.cluster_user_login(user, user)
     client.dashboard_add(user, "ops", "{}")
-    client.dashboard_save(user, "ops", "{\"v\":2}")
-    assert client.dashboard_get(user, "ops")[1].config == "{\"v\":2}"
+    client.dashboard_save(user, "ops", '{"v":2}')
+    assert client.dashboard_get(user, "ops")[1].config == '{"v":2}'
     client.dashboard_rename(user, "ops", "sales")
     client.dashboard_user_add(user, "sales", other, DbUserRole.Read)
     client.user_home_dashboard_set(user, "sales")
     leader = cluster.leader()
     leader.user_login(user, user)
-    assert leader.dashboard_get(user, "sales")[1].config == "{\"v\":2}"
+    assert leader.dashboard_get(user, "sales")[1].config == '{"v":2}'
     assert map_some(leader.user_home_dashboard()[1], lambda d: d.name) == "sales"
     assert len(client.dashboard_user_list(user, "sales")[1]) == 2
     names = [d.name for d in client.dashboard_list()[1]]
@@ -2012,7 +2370,7 @@ def test_dashboard_test_add_get_list() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
-    status = server.api.dashboard_add(user, "ops", "{\"widgets\":[]}")
+    status = server.api.dashboard_add(user, "ops", '{"widgets":[]}')
     assert status == 201
     server.api.dashboard_add(user, "alpha", "{}")
     tuple1 = server.api.dashboard_get(user, "ops")
@@ -2022,7 +2380,7 @@ def test_dashboard_test_add_get_list() -> None:
     assert dashboard.name == "ops"
     assert dashboard.owner == user
     assert dashboard.role == DbUserRole.Admin
-    assert dashboard.config == "{\"widgets\":[]}"
+    assert dashboard.config == '{"widgets":[]}'
     tuple2 = server.api.dashboard_list()
     status_3 = tuple2[0]
     list_ = tuple2[1]
@@ -2030,8 +2388,13 @@ def test_dashboard_test_add_get_list() -> None:
     first = expect(find(list_, lambda d: d.owner == user), "own dashboard listed")
     assert first.name == "alpha"
     assert any((d.owner == user) and (d.name == "ops") for d in list_)
-    assert all(((d.owner != user) or (d.name == "alpha")) or (d.name == "ops") for d in list_)
-    assert all((d.owner != user) or ((d.updated > 0) and (d.role == DbUserRole.Admin)) for d in list_)
+    assert all(
+        ((d.owner != user) or (d.name == "alpha")) or (d.name == "ops") for d in list_
+    )
+    assert all(
+        (d.owner != user) or ((d.updated > 0) and (d.role == DbUserRole.Admin))
+        for d in list_
+    )
 
 
 def test_dashboard_test_add_existing() -> None:
@@ -2041,7 +2404,9 @@ def test_dashboard_test_add_existing() -> None:
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
     server.api.dashboard_add(user, "ops", "{}")
-    status = unwrap_err(lambda: server.api.dashboard_add(user, "ops", "{}"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.dashboard_add(user, "ops", "{}"), AgdbApiError
+    ).status
     assert status == 409
 
 
@@ -2051,15 +2416,23 @@ def test_dashboard_test_add_invalid_name() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.dashboard_add(user, "bad!", "{}"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.dashboard_add(user, "bad!", "{}"), AgdbApiError
+    ).status
     assert status == 400
-    status_2 = unwrap_err(lambda: server.api.dashboard_add(user, ".ops", "{}"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_add(user, ".ops", "{}"), AgdbApiError
+    ).status
     assert status_2 == 400
     too_large = "x" * ((256 * 1024) + 1)
-    status_3 = unwrap_err(lambda: server.api.dashboard_add(user, "big", too_large), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_add(user, "big", too_large), AgdbApiError
+    ).status
     assert status_3 == 413
     server.api.dashboard_add(user, "small", "{}")
-    status_4 = unwrap_err(lambda: server.api.dashboard_save(user, "small", too_large), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.dashboard_save(user, "small", too_large), AgdbApiError
+    ).status
     assert status_4 == 413
 
 
@@ -2069,15 +2442,17 @@ def test_dashboard_test_save_existing_only() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.dashboard_save(user, "ops", "{\"v\":1}"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.dashboard_save(user, "ops", '{"v":1}'), AgdbApiError
+    ).status
     assert status == 404
     server.api.dashboard_add(user, "ops", "{}")
-    status_2 = server.api.dashboard_save(user, "ops", "{\"v\":1}")
+    status_2 = server.api.dashboard_save(user, "ops", '{"v":1}')
     assert status_2 == 201
-    server.api.dashboard_save(user, "ops", "{\"v\":2}")
+    server.api.dashboard_save(user, "ops", '{"v":2}')
     tuple1 = server.api.dashboard_get(user, "ops")
     dashboard = tuple1[1]
-    assert dashboard.config == "{\"v\":2}"
+    assert dashboard.config == '{"v":2}'
     tuple2 = server.api.dashboard_list()
     list_ = tuple2[1]
     assert any((d.owner == user) and (d.name == "ops") for d in list_)
@@ -2097,13 +2472,21 @@ def test_dashboard_test_rename() -> None:
     tuple1 = server.api.dashboard_get(user, "sales")
     dashboard = tuple1[1]
     assert dashboard.config == "{}"
-    status_2 = unwrap_err(lambda: server.api.dashboard_get(user, "ops"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_get(user, "ops"), AgdbApiError
+    ).status
     assert status_2 == 404
-    status_3 = unwrap_err(lambda: server.api.dashboard_rename(user, "sales", "other"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_rename(user, "sales", "other"), AgdbApiError
+    ).status
     assert status_3 == 409
-    status_4 = unwrap_err(lambda: server.api.dashboard_rename(user, "missing", "x"), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.dashboard_rename(user, "missing", "x"), AgdbApiError
+    ).status
     assert status_4 == 404
-    status_5 = unwrap_err(lambda: server.api.dashboard_rename(user, "sales", ".hidden"), AgdbApiError).status
+    status_5 = unwrap_err(
+        lambda: server.api.dashboard_rename(user, "sales", ".hidden"), AgdbApiError
+    ).status
     assert status_5 == 400
 
 
@@ -2119,7 +2502,9 @@ def test_dashboard_test_remove() -> None:
     tuple1 = server.api.dashboard_list()
     list_ = tuple1[1]
     assert not any(d.owner == user for d in list_)
-    status_2 = unwrap_err(lambda: server.api.dashboard_remove(user, "ops"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_remove(user, "ops"), AgdbApiError
+    ).status
     assert status_2 == 404
 
 
@@ -2136,30 +2521,56 @@ def test_dashboard_test_other_user() -> None:
     tuple1 = server.api.dashboard_list()
     list_ = tuple1[1]
     assert not any(d.owner == owner for d in list_)
-    status = unwrap_err(lambda: server.api.dashboard_get(owner, "ops"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.dashboard_get(owner, "ops"), AgdbApiError
+    ).status
     assert status == 404
-    status_2 = unwrap_err(lambda: server.api.dashboard_save(owner, "ops", "{}"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_save(owner, "ops", "{}"), AgdbApiError
+    ).status
     assert status_2 == 404
-    status_3 = unwrap_err(lambda: server.api.dashboard_rename(owner, "ops", "x"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_rename(owner, "ops", "x"), AgdbApiError
+    ).status
     assert status_3 == 404
-    status_4 = unwrap_err(lambda: server.api.dashboard_remove(owner, "ops"), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.dashboard_remove(owner, "ops"), AgdbApiError
+    ).status
     assert status_4 == 404
-    status_5 = unwrap_err(lambda: server.api.dashboard_public(owner, "ops", True), AgdbApiError).status
+    status_5 = unwrap_err(
+        lambda: server.api.dashboard_public(owner, "ops", True), AgdbApiError
+    ).status
     assert status_5 == 404
-    status_6 = unwrap_err(lambda: server.api.dashboard_user_add(owner, "ops", user, DbUserRole.Admin), AgdbApiError).status
+    status_6 = unwrap_err(
+        lambda: server.api.dashboard_user_add(owner, "ops", user, DbUserRole.Admin),
+        AgdbApiError,
+    ).status
     assert status_6 == 404
-    status_7 = unwrap_err(lambda: server.api.dashboard_user_add(owner, "ops", owner, DbUserRole.Read), AgdbApiError).status
+    status_7 = unwrap_err(
+        lambda: server.api.dashboard_user_add(owner, "ops", owner, DbUserRole.Read),
+        AgdbApiError,
+    ).status
     assert status_7 == 404
-    status_8 = unwrap_err(lambda: server.api.dashboard_user_remove(owner, "ops", owner), AgdbApiError).status
+    status_8 = unwrap_err(
+        lambda: server.api.dashboard_user_remove(owner, "ops", owner), AgdbApiError
+    ).status
     assert status_8 == 404
-    status_9 = unwrap_err(lambda: server.api.dashboard_user_remove(owner, "ops", user), AgdbApiError).status
+    status_9 = unwrap_err(
+        lambda: server.api.dashboard_user_remove(owner, "ops", user), AgdbApiError
+    ).status
     assert status_9 == 404
-    status_10 = unwrap_err(lambda: server.api.dashboard_user_list(owner, "ops"), AgdbApiError).status
+    status_10 = unwrap_err(
+        lambda: server.api.dashboard_user_list(owner, "ops"), AgdbApiError
+    ).status
     assert status_10 == 404
     too_large = "x" * ((256 * 1024) + 1)
-    status_11 = unwrap_err(lambda: server.api.dashboard_save(owner, "ops", too_large), AgdbApiError).status
+    status_11 = unwrap_err(
+        lambda: server.api.dashboard_save(owner, "ops", too_large), AgdbApiError
+    ).status
     assert status_11 == 404
-    status_12 = unwrap_err(lambda: server.api.dashboard_add(owner, "mine", "{}"), AgdbApiError).status
+    status_12 = unwrap_err(
+        lambda: server.api.dashboard_add(owner, "mine", "{}"), AgdbApiError
+    ).status
     assert status_12 == 403
 
 
@@ -2205,9 +2616,14 @@ def test_dashboard_test_share_read() -> None:
     tuple2 = server.api.dashboard_get(owner, "ops")
     dashboard = tuple2[1]
     assert dashboard.role == DbUserRole.Read
-    status_2 = unwrap_err(lambda: server.api.dashboard_save(owner, "ops", "{}"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_save(owner, "ops", "{}"), AgdbApiError
+    ).status
     assert status_2 == 403
-    status_3 = unwrap_err(lambda: server.api.dashboard_user_add(owner, "ops", user, DbUserRole.Admin), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_user_add(owner, "ops", user, DbUserRole.Admin),
+        AgdbApiError,
+    ).status
     assert status_3 == 403
     tuple3 = server.api.dashboard_user_list(owner, "ops")
     users = tuple3[1]
@@ -2228,12 +2644,15 @@ def test_dashboard_test_share_write() -> None:
     assert status == 201
     server.api.user_login(user, user)
     other = next_user_name()
-    status_2 = server.api.dashboard_save(owner, "ops", "{\"v\":1}")
+    status_2 = server.api.dashboard_save(owner, "ops", '{"v":1}')
     assert status_2 == 201
     tuple1 = server.api.dashboard_get(owner, "ops")
     dashboard = tuple1[1]
-    assert dashboard.config == "{\"v\":1}"
-    status_3 = unwrap_err(lambda: server.api.dashboard_user_add(owner, "ops", other, DbUserRole.Read), AgdbApiError).status
+    assert dashboard.config == '{"v":1}'
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_user_add(owner, "ops", other, DbUserRole.Read),
+        AgdbApiError,
+    ).status
     assert status_3 == 403
 
 
@@ -2257,13 +2676,22 @@ def test_dashboard_test_share_admin() -> None:
     assert status_2 == 201
     status_3 = server.api.dashboard_user_remove(owner, "ops", other)
     assert status_3 == 204
-    status_4 = unwrap_err(lambda: server.api.dashboard_rename(owner, "ops", "sales"), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.dashboard_rename(owner, "ops", "sales"), AgdbApiError
+    ).status
     assert status_4 == 403
-    status_5 = unwrap_err(lambda: server.api.dashboard_remove(owner, "ops"), AgdbApiError).status
+    status_5 = unwrap_err(
+        lambda: server.api.dashboard_remove(owner, "ops"), AgdbApiError
+    ).status
     assert status_5 == 403
-    status_6 = unwrap_err(lambda: server.api.dashboard_user_add(owner, "ops", owner, DbUserRole.Read), AgdbApiError).status
+    status_6 = unwrap_err(
+        lambda: server.api.dashboard_user_add(owner, "ops", owner, DbUserRole.Read),
+        AgdbApiError,
+    ).status
     assert status_6 == 403
-    status_7 = unwrap_err(lambda: server.api.dashboard_user_remove(owner, "ops", owner), AgdbApiError).status
+    status_7 = unwrap_err(
+        lambda: server.api.dashboard_user_remove(owner, "ops", owner), AgdbApiError
+    ).status
     assert status_7 == 403
 
 
@@ -2284,7 +2712,9 @@ def test_dashboard_test_share_leave() -> None:
     tuple1 = server.api.dashboard_list()
     list_ = tuple1[1]
     assert not any(d.owner == owner for d in list_)
-    status_3 = unwrap_err(lambda: server.api.dashboard_get(owner, "ops"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_get(owner, "ops"), AgdbApiError
+    ).status
     assert status_3 == 404
 
 
@@ -2295,7 +2725,12 @@ def test_dashboard_test_share_unknown_user() -> None:
     server.api.admin_user_add(user, user)
     server.api.user_login(user, user)
     server.api.dashboard_add(user, "ops", "{}")
-    status = unwrap_err(lambda: server.api.dashboard_user_add(user, "ops", "missing_user", DbUserRole.Read), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.dashboard_user_add(
+            user, "ops", "missing_user", DbUserRole.Read
+        ),
+        AgdbApiError,
+    ).status
     assert status == 404
 
 
@@ -2313,8 +2748,10 @@ def test_dashboard_test_home() -> None:
     server.api.user_login(user, user)
     tuple1 = server.api.user_home_dashboard()
     home = tuple1[1]
-    assert (home is None)
-    status_2 = unwrap_err(lambda: server.api.user_home_dashboard_set(owner, "missing"), AgdbApiError).status
+    assert home is None
+    status_2 = unwrap_err(
+        lambda: server.api.user_home_dashboard_set(owner, "missing"), AgdbApiError
+    ).status
     assert status_2 == 404
     status_3 = server.api.user_home_dashboard_set(owner, "ops")
     assert status_3 == 201
@@ -2335,20 +2772,20 @@ def test_dashboard_test_home() -> None:
     assert status_4 == 204
     tuple4 = server.api.user_home_dashboard()
     home_6 = tuple4[1]
-    assert (home_6 is None)
+    assert home_6 is None
     server.api.user_home_dashboard_set(owner, "sales")
     server.api.user_login(owner, owner)
     server.api.dashboard_user_remove(owner, "sales", user)
     server.api.user_login(user, user)
     tuple5 = server.api.user_home_dashboard()
     home_7 = tuple5[1]
-    assert (home_7 is None)
+    assert home_7 is None
     server.api.dashboard_add(user, "mine", "{}")
     server.api.user_home_dashboard_set(user, "mine")
     server.api.dashboard_remove(user, "mine")
     tuple6 = server.api.user_home_dashboard()
     home_8 = tuple6[1]
-    assert (home_8 is None)
+    assert home_8 is None
 
 
 def test_dashboard_test_share_remove_other_as_read() -> None:
@@ -2369,7 +2806,9 @@ def test_dashboard_test_share_remove_other_as_read() -> None:
     server.api.user_login(owner, owner)
     server.api.dashboard_user_add(owner, "ops", other, DbUserRole.Read)
     server.api.user_login(user, user)
-    status_2 = unwrap_err(lambda: server.api.dashboard_user_remove(owner, "ops", other), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_user_remove(owner, "ops", other), AgdbApiError
+    ).status
     assert status_2 == 403
     tuple1 = server.api.dashboard_user_list(owner, "ops")
     users = tuple1[1]
@@ -2394,7 +2833,9 @@ def test_dashboard_test_share_remove_other_as_write() -> None:
     server.api.user_login(owner, owner)
     server.api.dashboard_user_add(owner, "ops", other, DbUserRole.Read)
     server.api.user_login(user, user)
-    status_2 = unwrap_err(lambda: server.api.dashboard_user_remove(owner, "ops", other), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_user_remove(owner, "ops", other), AgdbApiError
+    ).status
     assert status_2 == 403
     tuple1 = server.api.dashboard_user_list(owner, "ops")
     users = tuple1[1]
@@ -2434,14 +2875,20 @@ def test_dashboard_test_public_owner_only() -> None:
     assert status == 201
     server.api.dashboard_user_add(owner, "ops", member, DbUserRole.Admin)
     server.api.user_login(member, member)
-    status_2 = unwrap_err(lambda: server.api.dashboard_public(owner, "ops", False), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_public(owner, "ops", False), AgdbApiError
+    ).status
     assert status_2 == 403
     server.api.user_login(owner, owner)
     server.api.dashboard_add(owner, "private", "{}")
     server.api.user_login(viewer, viewer)
-    status_3 = unwrap_err(lambda: server.api.dashboard_public(owner, "private", True), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_public(owner, "private", True), AgdbApiError
+    ).status
     assert status_3 == 404
-    status_4 = unwrap_err(lambda: server.api.dashboard_public(owner, "ops", False), AgdbApiError).status
+    status_4 = unwrap_err(
+        lambda: server.api.dashboard_public(owner, "ops", False), AgdbApiError
+    ).status
     assert status_4 == 403
 
 
@@ -2471,9 +2918,13 @@ def test_dashboard_test_public_view() -> None:
     dashboard = tuple2[1]
     assert dashboard.role == DbUserRole.Read
     assert dashboard.public
-    status_2 = unwrap_err(lambda: server.api.dashboard_save(owner, "ops", "{}"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_save(owner, "ops", "{}"), AgdbApiError
+    ).status
     assert status_2 == 403
-    status_3 = unwrap_err(lambda: server.api.dashboard_user_list(owner, "ops"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_user_list(owner, "ops"), AgdbApiError
+    ).status
     assert status_3 == 403
     server.api.user_login(member, member)
     tuple3 = server.api.dashboard_list()
@@ -2521,16 +2972,18 @@ def test_dashboard_test_public_private_again() -> None:
     server.api.user_login(viewer, viewer)
     tuple1 = server.api.user_home_dashboard()
     home = tuple1[1]
-    assert (home is None)
+    assert home is None
     tuple2 = server.api.dashboard_list()
     list_ = tuple2[1]
     assert not any(d.owner == owner for d in list_)
-    status_2 = unwrap_err(lambda: server.api.dashboard_get(owner, "ops"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.dashboard_get(owner, "ops"), AgdbApiError
+    ).status
     assert status_2 == 404
     server.api.user_login(member, member)
     tuple3 = server.api.user_home_dashboard()
     home_2 = tuple3[1]
-    assert (home_2 is not None)
+    assert home_2 is not None
     tuple4 = server.api.dashboard_get(owner, "ops")
     dashboard = tuple4[1]
     assert not dashboard.public
@@ -2560,7 +3013,7 @@ def test_dashboard_test_public_leave_keeps_home() -> None:
     assert not listed.member
     tuple2 = server.api.user_home_dashboard()
     home = tuple2[1]
-    assert (home is not None)
+    assert home is not None
     status_2 = server.api.dashboard_user_remove(owner, "ops", member)
     assert status_2 == 204
     tuple3 = server.api.dashboard_list()
@@ -2570,8 +3023,10 @@ def test_dashboard_test_public_leave_keeps_home() -> None:
     assert not listed_2.member
     tuple4 = server.api.user_home_dashboard()
     home_2 = tuple4[1]
-    assert (home_2 is not None)
-    status_3 = unwrap_err(lambda: server.api.dashboard_user_remove(owner, "ops", owner), AgdbApiError).status
+    assert home_2 is not None
+    status_3 = unwrap_err(
+        lambda: server.api.dashboard_user_remove(owner, "ops", owner), AgdbApiError
+    ).status
     assert status_3 == 403
 
 
@@ -2639,6 +3094,23 @@ def test_db_add_test_add_same_name_different_user() -> None:
     assert any((d.owner == owner2) and (d.db == db) for d in server.api.db_list()[1])
 
 
+def test_db_add_test_names_with_url_characters() -> None:
+    server = TestServer.new()
+    owner = next_user_name() + " #%&+"
+    db = next_db_name() + " #%25&+"
+    renamed = next_db_name() + " &x=%+"
+    server.api.user_login("admin", "admin")
+    server.api.admin_user_add(owner, owner)
+    server.api.user_login(owner, owner)
+    status = server.api.db_add(owner, db, DbKind.Memory)
+    assert status == 201
+    status_2 = server.api.db_rename(owner, db, renamed)
+    assert status_2 == 201
+    assert any(
+        (d.owner == owner) and (d.db == renamed) for d in server.api.db_list()[1]
+    )
+
+
 def test_db_add_test_db_already_exists() -> None:
     server = TestServer.new()
     owner = next_user_name()
@@ -2648,7 +3120,9 @@ def test_db_add_test_db_already_exists() -> None:
     server.api.user_login(owner, owner)
     status = server.api.db_add(owner, db, DbKind.File)
     assert status == 201
-    status_2 = unwrap_err(lambda: server.api.db_add(owner, db, DbKind.File), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.db_add(owner, db, DbKind.File), AgdbApiError
+    ).status
     assert status_2 == 465
 
 
@@ -2658,7 +3132,9 @@ def test_db_add_test_db_user_mismatch() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_add("some_user", "db", DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_add("some_user", "db", DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -2670,7 +3146,9 @@ def test_db_add_test_add_db_other_user() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.admin_user_add(owner2, owner2)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_add(owner2, "db", DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_add(owner2, "db", DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -2680,7 +3158,9 @@ def test_db_add_test_db_type_invalid() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_add(owner, "a\u0000a", DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_add(owner, "a\u0000a", DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 467
 
 
@@ -2690,18 +3170,27 @@ def test_db_add_test_name_outside_its_own_file() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_add(owner, "..%2F..%2Fagdb_server.agdb", DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_add(owner, "../../agdb_server.agdb", DbKind.Mapped),
+        AgdbApiError,
+    ).status
     assert status == 467
-    status_2 = unwrap_err(lambda: server.api.db_add(owner, "%2Ftmp%2Fx", DbKind.Mapped), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.db_add(owner, "/tmp/x", DbKind.Mapped), AgdbApiError
+    ).status
     assert status_2 == 467
-    status_3 = unwrap_err(lambda: server.api.db_add(owner, "backups", DbKind.Mapped), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.db_add(owner, "backups", DbKind.Mapped), AgdbApiError
+    ).status
     assert status_3 == 467
     assert len(server.api.db_list()[1]) == 0
 
 
 def test_db_add_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_add("owner", "db", DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_add("owner", "db", DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -2713,7 +3202,14 @@ def test_db_audit_test_audit() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(("key", 1.1))]]).query(), QueryBuilder.select().ids(":0").query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("root")
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .query(),
+        QueryBuilder.select().ids(":0").query(),
+    ]
     server.api.db_exec_mut(owner, db, queries)
     tuple1 = server.api.db_audit(owner, db)
     status = tuple1[0]
@@ -2752,13 +3248,17 @@ def test_db_audit_test_repeated_query_with_db_audit() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    server.api.db_exec_mut(owner, db, [QueryBuilder.insert().nodes().aliases("root").query()])
+    server.api.db_exec_mut(
+        owner, db, [QueryBuilder.insert().nodes().aliases("root").query()]
+    )
     tuple1 = server.api.db_audit(owner, db)
     status = tuple1[0]
     audit = tuple1[1]
     assert status == 200
     assert len(audit) == 1
-    server.api.db_exec_mut(owner, db, [QueryBuilder.insert().nodes().aliases("root").query()])
+    server.api.db_exec_mut(
+        owner, db, [QueryBuilder.insert().nodes().aliases("root").query()]
+    )
     tuple2 = server.api.db_audit(owner, db)
     status_2 = tuple2[0]
     audit2 = tuple2[1]
@@ -2778,7 +3278,9 @@ def test_db_audit_trim_test_audit_trim_non_admin() -> None:
     server.api.db_add(owner, db, DbKind.Mapped)
     server.api.db_user_add(owner, db, user, DbUserRole.Write)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_audit_trim(owner, db, 1), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_audit_trim(owner, db, 1), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -2788,13 +3290,17 @@ def test_db_audit_trim_test_audit_trim_db_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_audit_trim(owner, "missing_db", 1), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_audit_trim(owner, "missing_db", 1), AgdbApiError
+    ).status
     assert status == 404
 
 
 def test_db_audit_trim_test_audit_trim_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_audit_trim("owner", "db", 1), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_audit_trim("owner", "db", 1), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -2810,16 +3316,24 @@ def test_db_backup_restore_test_backup_overwrite() -> None:
     server.api.db_exec_mut(owner, db, queries)
     status = server.api.db_backup(owner, db)
     assert status == 201
-    assert any(((d.owner == owner) and (d.db == db)) and (d.backup != 0) for d in server.api.db_list()[1])
+    assert any(
+        ((d.owner == owner) and (d.db == db)) and (d.backup != 0)
+        for d in server.api.db_list()[1]
+    )
     queries_2 = [QueryBuilder.remove().ids("root").query()]
     server.api.db_exec_mut(owner, db, queries_2)
     status_2 = server.api.db_backup(owner, db)
     assert status_2 == 201
-    assert any(((d.owner == owner) and (d.db == db)) and (d.backup != 0) for d in server.api.db_list()[1])
+    assert any(
+        ((d.owner == owner) and (d.db == db)) and (d.backup != 0)
+        for d in server.api.db_list()[1]
+    )
     status_3 = server.api.db_restore(owner, db)
     assert status_3 == 201
     queries_3 = [QueryBuilder.select().ids("root").query()]
-    results = unwrap_err(lambda: server.api.db_exec(owner, db, queries_3), AgdbApiError).description
+    results = unwrap_err(
+        lambda: server.api.db_exec(owner, db, queries_3), AgdbApiError
+    ).description
     assert results == "Alias 'root' not found"
 
 
@@ -2835,7 +3349,10 @@ def test_db_backup_restore_test_backup_of_backup() -> None:
     server.api.db_exec_mut(owner, db, queries)
     status = server.api.db_backup(owner, db)
     assert status == 201
-    assert any(((d.owner == owner) and (d.db == db)) and (d.backup != 0) for d in server.api.db_list()[1])
+    assert any(
+        ((d.owner == owner) and (d.db == db)) and (d.backup != 0)
+        for d in server.api.db_list()[1]
+    )
     queries_2 = [QueryBuilder.remove().ids("root").query()]
     server.api.db_exec_mut(owner, db, queries_2)
     status_2 = server.api.db_restore(owner, db)
@@ -2857,7 +3374,9 @@ def test_db_backup_restore_test_restore_no_backup() -> None:
     server.api.db_add(owner, db, DbKind.Mapped)
     status = unwrap_err(lambda: server.api.db_restore(owner, db), AgdbApiError).status
     assert status == 404
-    status_2 = unwrap_err(lambda: server.api.db_rollback(owner, db), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.db_rollback(owner, db), AgdbApiError
+    ).status
     assert status_2 == 404
 
 
@@ -2877,7 +3396,9 @@ def test_db_backup_restore_test_in_memory() -> None:
     assert status_2 == 201
     status_3 = server.api.db_rollback(owner, db)
     assert status_3 == 201
-    result = server.api.db_exec(owner, db, [QueryBuilder.select().node_count().query()])[1]
+    result = server.api.db_exec(
+        owner, db, [QueryBuilder.select().node_count().query()]
+    )[1]
     assert result[0].result == 1
 
 
@@ -2896,7 +3417,9 @@ def test_db_backup_restore_test_non_admin() -> None:
     assert status == 403
     status_2 = unwrap_err(lambda: server.api.db_restore(owner, db), AgdbApiError).status
     assert status_2 == 403
-    status_3 = unwrap_err(lambda: server.api.db_rollback(owner, db), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.db_rollback(owner, db), AgdbApiError
+    ).status
     assert status_3 == 403
 
 
@@ -2904,9 +3427,13 @@ def test_db_backup_restore_test_no_token() -> None:
     server = TestServer.new()
     status = unwrap_err(lambda: server.api.db_backup("user", "db"), AgdbApiError).status
     assert status == 401
-    status_2 = unwrap_err(lambda: server.api.db_restore("owner", "db"), AgdbApiError).status
+    status_2 = unwrap_err(
+        lambda: server.api.db_restore("owner", "db"), AgdbApiError
+    ).status
     assert status_2 == 401
-    status_3 = unwrap_err(lambda: server.api.db_rollback("owner", "db"), AgdbApiError).status
+    status_3 = unwrap_err(
+        lambda: server.api.db_rollback("owner", "db"), AgdbApiError
+    ).status
     assert status_3 == 401
 
 
@@ -3018,13 +3545,17 @@ def test_db_clear_test_non_admin() -> None:
     server.api.admin_db_add(owner, db, DbKind.Memory)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Write)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_clear(owner, db, DbResource.All), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_clear(owner, db, DbResource.All), AgdbApiError
+    ).status
     assert status == 403
 
 
 def test_db_clear_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_clear("owner", "db", DbResource.All), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_clear("owner", "db", DbResource.All), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3069,7 +3600,9 @@ def test_db_convert_test_file_to_memory() -> None:
     assert status == 201
     list_ = server.api.db_list()[1]
     assert list_[0].db_type == DbKind.Memory
-    nodes = server.api.db_exec(owner, db, [QueryBuilder.select().node_count().query()])[1][0].result
+    nodes = server.api.db_exec(owner, db, [QueryBuilder.select().node_count().query()])[
+        1
+    ][0].result
     assert nodes == 1
 
 
@@ -3080,7 +3613,9 @@ def test_db_convert_test_db_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_convert(owner, db, DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_convert(owner, db, DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -3095,13 +3630,17 @@ def test_db_convert_test_non_admin() -> None:
     server.api.admin_db_add(owner, db, DbKind.Memory)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Write)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_convert(owner, db, DbKind.Mapped), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_convert(owner, db, DbKind.Mapped), AgdbApiError
+    ).status
     assert status == 403
 
 
 def test_db_convert_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_convert("owner", "db", DbKind.Memory), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_convert("owner", "db", DbKind.Memory), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3202,7 +3741,9 @@ def test_db_copy_test_invalid() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.File)
-    status = unwrap_err(lambda: server.api.db_copy(owner, db, owner + "/a\u0000a"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_copy(owner, db, owner + "/a\u0000a"), AgdbApiError
+    ).status
     assert status == 467
 
 
@@ -3212,13 +3753,17 @@ def test_db_copy_test_db_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_copy(owner, "db", "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_copy(owner, "db", "dbx"), AgdbApiError
+    ).status
     assert status == 404
 
 
 def test_db_copy_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_copy("owner", "db", "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_copy("owner", "db", "dbx"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3261,7 +3806,9 @@ def test_db_delete_test_non_owner() -> None:
 
 def test_db_delete_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_delete("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_delete("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3273,12 +3820,27 @@ def test_db_exec_test_read_write() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(("key", 1.1))]]).query(), QueryBuilder.select().ids("root").query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("root")
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .query(),
+        QueryBuilder.select().ids("root").query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    expected = [QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[])]), QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])])]
+    expected = [
+        QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[])]),
+        QueryResult(
+            result=1,
+            elements=[
+                DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])
+            ],
+        ),
+    ]
     assert results == expected
 
 
@@ -3290,7 +3852,13 @@ def test_db_exec_test_read_only() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(("key", 1.1))]]).query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("root")
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .query()
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     assert status == 200
@@ -3299,7 +3867,14 @@ def test_db_exec_test_read_only() -> None:
     status_2 = tuple2[0]
     results = tuple2[1]
     assert status_2 == 200
-    expected = [QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])])]
+    expected = [
+        QueryResult(
+            result=1,
+            elements=[
+                DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])
+            ],
+        )
+    ]
     assert results == expected
 
 
@@ -3311,9 +3886,28 @@ def test_db_exec_test_read_queries() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("node1").values([[into_DbKeyValue(("key", "value"))]]).query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("node1")
+        .values([[into_DbKeyValue(("key", "value"))]])
+        .query()
+    ]
     server.api.db_exec_mut(owner, db, queries)
-    queries_2 = [QueryBuilder.search().from_(1).query(), QueryBuilder.select().ids(1).query(), QueryBuilder.select().aliases().ids(1).query(), QueryBuilder.select().aliases().query(), QueryBuilder.select().edge_count().ids(1).query(), QueryBuilder.select().edge_count_from().ids(1).query(), QueryBuilder.select().edge_count_to().ids(1).query(), QueryBuilder.select().indexes().query(), QueryBuilder.select().keys().ids(1).query(), QueryBuilder.select().key_count().ids(1).query(), QueryBuilder.select().node_count().query(), QueryBuilder.select().values("key").ids(1).query()]
+    queries_2 = [
+        QueryBuilder.search().from_(1).query(),
+        QueryBuilder.select().ids(1).query(),
+        QueryBuilder.select().aliases().ids(1).query(),
+        QueryBuilder.select().aliases().query(),
+        QueryBuilder.select().edge_count().ids(1).query(),
+        QueryBuilder.select().edge_count_from().ids(1).query(),
+        QueryBuilder.select().edge_count_to().ids(1).query(),
+        QueryBuilder.select().indexes().query(),
+        QueryBuilder.select().keys().ids(1).query(),
+        QueryBuilder.select().key_count().ids(1).query(),
+        QueryBuilder.select().node_count().query(),
+        QueryBuilder.select().values("key").ids(1).query(),
+    ]
     tuple1 = server.api.db_exec(owner, db, queries_2)
     status = tuple1[0]
     results = tuple1[1]
@@ -3329,7 +3923,32 @@ def test_db_exec_test_write_queries() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().count(2).query(), QueryBuilder.insert().aliases(["node1", "node2"]).ids([1, 2]).query(), QueryBuilder.insert().edges().from_("node1").to("node2").query(), QueryBuilder.insert().values([[into_DbKeyValue(("key", 1.1))]]).ids("node1").query(), QueryBuilder.insert().index("key").query(), QueryBuilder.search().from_(1).query(), QueryBuilder.select().ids(1).query(), QueryBuilder.select().aliases().ids(1).query(), QueryBuilder.select().aliases().query(), QueryBuilder.select().edge_count().ids(1).query(), QueryBuilder.select().edge_count_from().ids(1).query(), QueryBuilder.select().edge_count_to().ids(1).query(), QueryBuilder.select().indexes().query(), QueryBuilder.select().keys().ids(1).query(), QueryBuilder.select().key_count().ids(1).query(), QueryBuilder.select().node_count().query(), QueryBuilder.select().values("key").ids(1).query(), QueryBuilder.remove().aliases("node2").query(), QueryBuilder.remove().index("key").query(), QueryBuilder.remove().values("key").ids(1).query(), QueryBuilder.remove().ids("node1").query()]
+    queries = [
+        QueryBuilder.insert().nodes().count(2).query(),
+        QueryBuilder.insert().aliases(["node1", "node2"]).ids([1, 2]).query(),
+        QueryBuilder.insert().edges().from_("node1").to("node2").query(),
+        QueryBuilder.insert()
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .ids("node1")
+        .query(),
+        QueryBuilder.insert().index("key").query(),
+        QueryBuilder.search().from_(1).query(),
+        QueryBuilder.select().ids(1).query(),
+        QueryBuilder.select().aliases().ids(1).query(),
+        QueryBuilder.select().aliases().query(),
+        QueryBuilder.select().edge_count().ids(1).query(),
+        QueryBuilder.select().edge_count_from().ids(1).query(),
+        QueryBuilder.select().edge_count_to().ids(1).query(),
+        QueryBuilder.select().indexes().query(),
+        QueryBuilder.select().keys().ids(1).query(),
+        QueryBuilder.select().key_count().ids(1).query(),
+        QueryBuilder.select().node_count().query(),
+        QueryBuilder.select().values("key").ids(1).query(),
+        QueryBuilder.remove().aliases("node2").query(),
+        QueryBuilder.remove().index("key").query(),
+        QueryBuilder.remove().values("key").ids(1).query(),
+        QueryBuilder.remove().ids("node1").query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
@@ -3345,12 +3964,28 @@ def test_db_exec_test_use_result_of_previous_query() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("users").query(), QueryBuilder.insert().nodes().values([[into_DbKeyValue(("key", 1.1))], [into_DbKeyValue(("key", 2.2))]]).query(), QueryBuilder.insert().edges().from_("users").to(":1").query(), QueryBuilder.select().ids(QueryBuilder.search().from_("users").where().keys("key").query()).query()]
+    queries = [
+        QueryBuilder.insert().nodes().aliases("users").query(),
+        QueryBuilder.insert()
+        .nodes()
+        .values([[into_DbKeyValue(("key", 1.1))], [into_DbKeyValue(("key", 2.2))]])
+        .query(),
+        QueryBuilder.insert().edges().from_("users").to(":1").query(),
+        QueryBuilder.select()
+        .ids(QueryBuilder.search().from_("users").where().keys("key").query())
+        .query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    assert results[3] == QueryResult(result=2, elements=[DbElement(id=3, from_=0, to=0 - 2, values=[into_DbKeyValue(("key", 2.2))]), DbElement(id=2, from_=0, to=0 - 1, values=[into_DbKeyValue(("key", 1.1))])])
+    assert results[3] == QueryResult(
+        result=2,
+        elements=[
+            DbElement(id=3, from_=0, to=0 - 2, values=[into_DbKeyValue(("key", 2.2))]),
+            DbElement(id=2, from_=0, to=0 - 1, values=[into_DbKeyValue(("key", 1.1))]),
+        ],
+    )
 
 
 def test_db_exec_test_use_result_in_subquery() -> None:
@@ -3361,12 +3996,28 @@ def test_db_exec_test_use_result_in_subquery() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("users").query(), QueryBuilder.insert().nodes().values([[into_DbKeyValue(("key", 1.1))], [into_DbKeyValue(("key", 2.2))]]).query(), QueryBuilder.insert().edges().from_("users").to(":1").query(), QueryBuilder.select().ids(QueryBuilder.search().from_(":0").where().keys("key").query()).query()]
+    queries = [
+        QueryBuilder.insert().nodes().aliases("users").query(),
+        QueryBuilder.insert()
+        .nodes()
+        .values([[into_DbKeyValue(("key", 1.1))], [into_DbKeyValue(("key", 2.2))]])
+        .query(),
+        QueryBuilder.insert().edges().from_("users").to(":1").query(),
+        QueryBuilder.select()
+        .ids(QueryBuilder.search().from_(":0").where().keys("key").query())
+        .query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    assert results[3] == QueryResult(result=2, elements=[DbElement(id=3, from_=0, to=0 - 2, values=[into_DbKeyValue(("key", 2.2))]), DbElement(id=2, from_=0, to=0 - 1, values=[into_DbKeyValue(("key", 1.1))])])
+    assert results[3] == QueryResult(
+        result=2,
+        elements=[
+            DbElement(id=3, from_=0, to=0 - 2, values=[into_DbKeyValue(("key", 2.2))]),
+            DbElement(id=2, from_=0, to=0 - 1, values=[into_DbKeyValue(("key", 1.1))]),
+        ],
+    )
 
 
 def test_db_exec_test_use_result_in_condition() -> None:
@@ -3377,12 +4028,17 @@ def test_db_exec_test_use_result_in_condition() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("users").query(), QueryBuilder.search().from_("users").where().ids(":0").query()]
+    queries = [
+        QueryBuilder.insert().nodes().aliases("users").query(),
+        QueryBuilder.search().from_("users").where().ids(":0").query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    assert results[1] == QueryResult(result=1, elements=[DbElement(id=1, from_=0, to=0, values=[])])
+    assert results[1] == QueryResult(
+        result=1, elements=[DbElement(id=1, from_=0, to=0, values=[])]
+    )
 
 
 def test_db_exec_test_use_result_in_search() -> None:
@@ -3393,12 +4049,24 @@ def test_db_exec_test_use_result_in_search() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().count(1).query(), QueryBuilder.insert().nodes().count(1).query(), QueryBuilder.insert().edges().from_(":0").to(":1").query(), QueryBuilder.search().from_(":0").to(":1").query()]
+    queries = [
+        QueryBuilder.insert().nodes().count(1).query(),
+        QueryBuilder.insert().nodes().count(1).query(),
+        QueryBuilder.insert().edges().from_(":0").to(":1").query(),
+        QueryBuilder.search().from_(":0").to(":1").query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    assert results[3] == QueryResult(result=3, elements=[DbElement(id=1, from_=0 - 1, to=0, values=[]), DbElement(id=0 - 1, from_=1, to=2, values=[]), DbElement(id=2, from_=0, to=0 - 1, values=[])])
+    assert results[3] == QueryResult(
+        result=3,
+        elements=[
+            DbElement(id=1, from_=0 - 1, to=0, values=[]),
+            DbElement(id=0 - 1, from_=1, to=2, values=[]),
+            DbElement(id=2, from_=0, to=0 - 1, values=[]),
+        ],
+    )
 
 
 def test_db_exec_test_use_result_in_insert_ids() -> None:
@@ -3409,12 +4077,35 @@ def test_db_exec_test_use_result_in_insert_ids() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").query(), QueryBuilder.insert().nodes().ids(QueryBuilder.search().from_("root").where().node().and_().neighbor().query()).count(3).query(), QueryBuilder.insert().edges().ids(QueryBuilder.search().from_("root").to(":1").where().edge().query()).from_(":0").to(":1").query(), QueryBuilder.search().from_(":0").to(":1").query()]
+    queries = [
+        QueryBuilder.insert().nodes().aliases("root").query(),
+        QueryBuilder.insert()
+        .nodes()
+        .ids(
+            QueryBuilder.search().from_("root").where().node().and_().neighbor().query()
+        )
+        .count(3)
+        .query(),
+        QueryBuilder.insert()
+        .edges()
+        .ids(QueryBuilder.search().from_("root").to(":1").where().edge().query())
+        .from_(":0")
+        .to(":1")
+        .query(),
+        QueryBuilder.search().from_(":0").to(":1").query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    assert results[3] == QueryResult(result=3, elements=[DbElement(id=1, from_=0 - 3, to=0, values=[]), DbElement(id=0 - 1, from_=1, to=2, values=[]), DbElement(id=2, from_=0, to=0 - 1, values=[])])
+    assert results[3] == QueryResult(
+        result=3,
+        elements=[
+            DbElement(id=1, from_=0 - 3, to=0, values=[]),
+            DbElement(id=0 - 1, from_=1, to=2, values=[]),
+            DbElement(id=2, from_=0, to=0 - 1, values=[]),
+        ],
+    )
 
 
 def test_db_exec_test_reentrant_queries() -> None:
@@ -3425,17 +4116,42 @@ def test_db_exec_test_reentrant_queries() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().aliases("root").query(), QueryBuilder.insert().nodes().ids(QueryBuilder.search().from_(":0").where().node().and_().neighbor().query()).count(3).query(), QueryBuilder.search().from_(":0").to(":1").where().edge().query(), QueryBuilder.insert().edges().ids(":2").from_(":0").to(":1").query(), QueryBuilder.search().from_(":0").to(":1").query(), QueryBuilder.search().from_(":0").to(":1").query()]
+    queries = [
+        QueryBuilder.insert().nodes().aliases("root").query(),
+        QueryBuilder.insert()
+        .nodes()
+        .ids(QueryBuilder.search().from_(":0").where().node().and_().neighbor().query())
+        .count(3)
+        .query(),
+        QueryBuilder.search().from_(":0").to(":1").where().edge().query(),
+        QueryBuilder.insert().edges().ids(":2").from_(":0").to(":1").query(),
+        QueryBuilder.search().from_(":0").to(":1").query(),
+        QueryBuilder.search().from_(":0").to(":1").query(),
+    ]
     tuple1 = server.api.db_exec_mut(owner, db, queries)
     status = tuple1[0]
     results = tuple1[1]
     assert status == 200
-    assert results[4] == QueryResult(result=3, elements=[DbElement(id=1, from_=0 - 3, to=0, values=[]), DbElement(id=0 - 1, from_=1, to=2, values=[]), DbElement(id=2, from_=0, to=0 - 1, values=[])])
+    assert results[4] == QueryResult(
+        result=3,
+        elements=[
+            DbElement(id=1, from_=0 - 3, to=0, values=[]),
+            DbElement(id=0 - 1, from_=1, to=2, values=[]),
+            DbElement(id=2, from_=0, to=0 - 1, values=[]),
+        ],
+    )
     tuple2 = server.api.db_exec_mut(owner, db, queries)
     status_2 = tuple2[0]
     results_2 = tuple2[1]
     assert status_2 == 200
-    assert results_2[4] == QueryResult(result=3, elements=[DbElement(id=1, from_=0 - 3, to=0, values=[]), DbElement(id=0 - 3, from_=1, to=4, values=[]), DbElement(id=4, from_=0, to=0 - 3, values=[])])
+    assert results_2[4] == QueryResult(
+        result=3,
+        elements=[
+            DbElement(id=1, from_=0 - 3, to=0, values=[]),
+            DbElement(id=0 - 3, from_=1, to=4, values=[]),
+            DbElement(id=4, from_=0, to=0 - 3, values=[]),
+        ],
+    )
 
 
 def test_db_exec_test_use_result_in_search_bad_query() -> None:
@@ -3460,7 +4176,10 @@ def test_db_exec_test_use_result_in_search_empty_result() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.remove().ids(0).query(), QueryBuilder.search().from_(":0").query()]
+    queries = [
+        QueryBuilder.remove().ids(0).query(),
+        QueryBuilder.search().from_(":0").query(),
+    ]
     error = unwrap_err(lambda: server.api.db_exec_mut(owner, db, queries), AgdbApiError)
     assert error.status == 470
     assert error.description == "No element found in the result"
@@ -3502,7 +4221,10 @@ def test_db_exec_test_query_error() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().values([[into_DbKeyValue(("key", 1.1))]]).query(), QueryBuilder.select().ids("root").query()]
+    queries = [
+        QueryBuilder.insert().nodes().values([[into_DbKeyValue(("key", 1.1))]]).query(),
+        QueryBuilder.select().ids("root").query(),
+    ]
     error = unwrap_err(lambda: server.api.db_exec_mut(owner, db, queries), AgdbApiError)
     assert error.status == 470
     assert error.description == "Alias 'root' not found"
@@ -3519,7 +4241,14 @@ def test_db_exec_test_permission_denied() -> None:
     server.api.admin_db_add(owner, db, DbKind.Mapped)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Read)
     server.api.user_login(user, user)
-    queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(("key", 1.1))]]).query(), QueryBuilder.select().ids("root").query()]
+    queries = [
+        QueryBuilder.insert()
+        .nodes()
+        .aliases("root")
+        .values([[into_DbKeyValue(("key", 1.1))]])
+        .query(),
+        QueryBuilder.select().ids("root").query(),
+    ]
     error = unwrap_err(lambda: server.api.db_exec_mut(owner, db, queries), AgdbApiError)
     assert error.status == 403
 
@@ -3530,7 +4259,9 @@ def test_db_exec_test_db_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_exec(owner, "db", []), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_exec(owner, "db", []), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -3550,7 +4281,9 @@ def test_db_exec_test_someone_elses_db() -> None:
 
 def test_db_exec_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_exec("owner", "db", []), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_exec("owner", "db", []), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3626,9 +4359,14 @@ def test_db_optimize_test_optimize() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [QueryBuilder.insert().nodes().count(100).query(), QueryBuilder.remove().search().elements().offset(50).query()]
+    queries = [
+        QueryBuilder.insert().nodes().count(100).query(),
+        QueryBuilder.remove().search().elements().offset(50).query(),
+    ]
     server.api.db_exec_mut(owner, db, queries)
-    original_size = unwrap(find(server.api.db_list()[1], lambda d: (d.db == db) and (d.owner == owner))).size
+    original_size = unwrap(
+        find(server.api.db_list()[1], lambda d: (d.db == db) and (d.owner == owner))
+    ).size
     tuple1 = server.api.db_optimize(owner, db)
     status = tuple1[0]
     db_2 = tuple1[1]
@@ -3657,13 +4395,17 @@ def test_db_optimize_test_db_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_optimize(owner, "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_optimize(owner, "db"), AgdbApiError
+    ).status
     assert status == 404
 
 
 def test_db_optimize_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_optimize("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_optimize("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3694,7 +4436,9 @@ def test_db_remove_test_non_owner() -> None:
 
 def test_db_remove_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_remove("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_remove("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3709,7 +4453,9 @@ def test_db_rename_test_non_owner() -> None:
     server.api.admin_db_add(owner, db, DbKind.Mapped)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Admin)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_rename(owner, db, "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_rename(owner, db, "db"), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -3721,7 +4467,9 @@ def test_db_rename_test_invalid() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.db_rename(owner, db, "a\u0000a"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_rename(owner, db, "a\u0000a"), AgdbApiError
+    ).status
     assert status == 467
 
 
@@ -3733,7 +4481,9 @@ def test_db_rename_test_name_outside_its_own_file() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.db_rename(owner, db, "../../x"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_rename(owner, db, "../../x"), AgdbApiError
+    ).status
     assert status == 467
     assert server.api.db_list()[1][0].db == db
 
@@ -3744,7 +4494,9 @@ def test_db_rename_test_db_not_found() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_rename(owner, "db", "not_found"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_rename(owner, "db", "not_found"), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -3770,13 +4522,17 @@ def test_db_rename_test_target_exists() -> None:
     server.api.admin_db_add(owner, db, DbKind.Mapped)
     server.api.admin_db_add(owner, db2, DbKind.Mapped)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_rename(owner, db, db2), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_rename(owner, db, db2), AgdbApiError
+    ).status
     assert status == 465
 
 
 def test_db_rename_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_rename("owner", "db", "dbx"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_rename("owner", "db", "dbx"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3856,7 +4612,10 @@ def test_db_user_add_test_db_not_found() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.admin_user_add(user, user)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_user_add(owner, "db", user, DbUserRole.Write), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_add(owner, "db", user, DbUserRole.Write),
+        AgdbApiError,
+    ).status
     assert status == 404
 
 
@@ -3868,7 +4627,10 @@ def test_db_user_add_test_user_not_found() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.db_user_add(owner, db, "user", DbUserRole.Write), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_add(owner, db, "user", DbUserRole.Write),
+        AgdbApiError,
+    ).status
     assert status == 404
 
 
@@ -3883,7 +4645,9 @@ def test_db_user_add_test_change_owner_role() -> None:
     server.api.admin_db_add(owner, db, DbKind.Mapped)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Admin)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_user_add(owner, db, owner, DbUserRole.Read), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_add(owner, db, owner, DbUserRole.Read), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -3900,13 +4664,18 @@ def test_db_user_add_test_non_admin() -> None:
     server.api.admin_db_add(owner, db, DbKind.Mapped)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Write)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_user_add(owner, db, other, DbUserRole.Read), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_add(owner, db, other, DbUserRole.Read), AgdbApiError
+    ).status
     assert status == 403
 
 
 def test_db_user_add_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_user_add("owner", "db", "other", DbUserRole.Read), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_add("owner", "db", "other", DbUserRole.Read),
+        AgdbApiError,
+    ).status
     assert status == 401
 
 
@@ -3925,7 +4694,10 @@ def test_db_user_list_list() -> None:
     status = tuple1[0]
     list_ = tuple1[1]
     list_.sort(key=lambda u: u.username)
-    expected = [DbUser(username=owner, role=DbUserRole.Admin), DbUser(username=user, role=DbUserRole.Write)]
+    expected = [
+        DbUser(username=owner, role=DbUserRole.Admin),
+        DbUser(username=user, role=DbUserRole.Write),
+    ]
     expected.sort(key=lambda u: u.username)
     assert status == 200
     assert list_ == expected
@@ -3947,7 +4719,9 @@ def test_db_user_list_non_db_user() -> None:
 
 def test_db_user_list_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_user_list("owner", "db"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_list("owner", "db"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -3981,7 +4755,9 @@ def test_db_user_remove_test_remove_owner() -> None:
     server.api.admin_db_add(owner, db, DbKind.Mapped)
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Admin)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_user_remove(owner, db, owner), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_remove(owner, db, owner), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -3999,7 +4775,9 @@ def test_db_user_remove_test_non_admin() -> None:
     server.api.admin_db_user_add(owner, db, user, DbUserRole.Write)
     server.api.admin_db_user_add(owner, db, other, DbUserRole.Write)
     server.api.user_login(user, user)
-    status = unwrap_err(lambda: server.api.db_user_remove(owner, db, other), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_remove(owner, db, other), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -4029,7 +4807,9 @@ def test_db_user_remove_test_remove_self_owner() -> None:
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_user_remove(owner, db, owner), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_remove(owner, db, owner), AgdbApiError
+    ).status
     assert status == 403
 
 
@@ -4041,7 +4821,9 @@ def test_db_user_remove_test_db_not_found() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.admin_user_add(user, user)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.db_user_remove(owner, "db", user), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_remove(owner, "db", user), AgdbApiError
+    ).status
     assert status == 404
 
 
@@ -4053,13 +4835,17 @@ def test_db_user_remove_test_user_not_found() -> None:
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
     server.api.db_add(owner, db, DbKind.Mapped)
-    status = unwrap_err(lambda: server.api.db_user_remove(owner, db, "user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_remove(owner, db, "user"), AgdbApiError
+    ).status
     assert status == 404
 
 
 def test_db_user_remove_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.db_user_remove("owner", "db", "user"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.db_user_remove("owner", "db", "user"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -4098,7 +4884,10 @@ def test_user_change_password_test_invalid_credentials() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.user_change_password("bad_password", "password123"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.user_change_password("bad_password", "password123"),
+        AgdbApiError,
+    ).status
     assert status == 403
 
 
@@ -4108,13 +4897,17 @@ def test_user_change_password_test_password_too_short() -> None:
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
     server.api.user_login(owner, owner)
-    status = unwrap_err(lambda: server.api.user_change_password(owner, "pswd"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.user_change_password(owner, "pswd"), AgdbApiError
+    ).status
     assert status == 461
 
 
 def test_user_change_password_test_no_token() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.user_change_password("pswd", "pswd"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.user_change_password("pswd", "pswd"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -4143,13 +4936,17 @@ def test_user_login_test_invalid_credentials() -> None:
     owner = next_user_name()
     server.api.user_login("admin", "admin")
     server.api.admin_user_add(owner, owner)
-    status = unwrap_err(lambda: server.api.user_login(owner, "bad_password"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.user_login(owner, "bad_password"), AgdbApiError
+    ).status
     assert status == 401
 
 
 def test_user_login_test_user_not_found() -> None:
     server = TestServer.new()
-    status = unwrap_err(lambda: server.api.user_login("owner", "bad_password"), AgdbApiError).status
+    status = unwrap_err(
+        lambda: server.api.user_login("owner", "bad_password"), AgdbApiError
+    ).status
     assert status == 401
 
 
@@ -4188,7 +4985,7 @@ def test_user_logout_all_test_logout_all_keep_self() -> None:
     client2.user_login(user, user)
     status = client1.user_logout_others()
     assert status == 201
-    assert (client1.token is not None)
+    assert client1.token is not None
     status_2 = client1.user_status()[1]
     assert status_2.username == user
     assert status_2.login
@@ -4243,7 +5040,13 @@ def test_user_logout_test_logout_selected_session() -> None:
     client1.user_login(user, user)
     client2.user_login(user, user)
     status = client1.user_status()[1]
-    session_id = expect(map_some(find(status.sessions, lambda s: s.agent == "session-revoked"), lambda s: s.session), "expected session for revoked client")
+    session_id = expect(
+        map_some(
+            find(status.sessions, lambda s: s.agent == "session-revoked"),
+            lambda s: s.session,
+        ),
+        "expected session for revoked client",
+    )
     code = client1.user_logout_session(session_id)
     assert code == 201
     status_2 = client1.user_status()[1]
@@ -4265,7 +5068,9 @@ def test_user_logout_test_logout_session_of_another_user() -> None:
     client.user_login(user, user)
     victim.user_login(other, other)
     session_id = victim.user_status()[1].sessions[0].session
-    status = unwrap_err(lambda: client.user_logout_session(session_id), AgdbApiError).status
+    status = unwrap_err(
+        lambda: client.user_logout_session(session_id), AgdbApiError
+    ).status
     assert status == 404
     assert victim.user_status()[1].login
 

@@ -5,6 +5,7 @@
 //! encode and decode their JSON by `to_json` and `from_json`.
 
 mod emitter;
+mod runtime;
 
 pub use emitter::Emitter;
 pub use emitter::Python;
@@ -12,3 +13,4 @@ pub use emitter::PythonConfig;
 pub use emitter::dunder_all;
 pub use emitter::sorted_imports;
 pub use emitter::sorted_names;
+pub use runtime::runtime;

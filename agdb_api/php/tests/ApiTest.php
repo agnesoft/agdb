@@ -1974,7 +1974,7 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $server = TestServer::new();
         $server->api->user_login("admin", "admin");
         $status = unwrap_err(
-            fn() => $server->api->admin_user_add("..%2Fx", "password123"),
+            fn() => $server->api->admin_user_add("../x", "password123"),
             AgdbApiError::class
         )->status;
         $this->assertEquals(400, $status);
@@ -4027,6 +4027,29 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         );
     }
 
+    public function testDbAddTestNamesWithUrlCharacters(): void
+    {
+        $server = TestServer::new();
+        $owner = next_user_name() . " #%&+";
+        $db = next_db_name() . " #%25&+";
+        $renamed = next_db_name() . " &x=%+";
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($owner, $owner);
+        $server->api->user_login($owner, $owner);
+        $status = $server->api->db_add($owner, $db, DbKind::Memory);
+        $this->assertEquals(201, $status);
+        $status_2 = $server->api->db_rename($owner, $db, $renamed);
+        $this->assertEquals(201, $status_2);
+        $this->assertTrue(
+            count(
+                array_filter(
+                    $server->api->db_list()[1],
+                    fn($d) => $d->owner === $owner && $d->db === $renamed
+                )
+            ) > 0
+        );
+    }
+
     public function testDbAddTestDbAlreadyExists(): void
     {
         $server = TestServer::new();
@@ -4098,14 +4121,14 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $status = unwrap_err(
             fn() => $server->api->db_add(
                 $owner,
-                "..%2F..%2Fagdb_server.agdb",
+                "../../agdb_server.agdb",
                 DbKind::Mapped
             ),
             AgdbApiError::class
         )->status;
         $this->assertEquals(467, $status);
         $status_2 = unwrap_err(
-            fn() => $server->api->db_add($owner, "%2Ftmp%2Fx", DbKind::Mapped),
+            fn() => $server->api->db_add($owner, "/tmp/x", DbKind::Mapped),
             AgdbApiError::class
         )->status;
         $this->assertEquals(467, $status_2);

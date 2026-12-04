@@ -1,0 +1,3 @@
+[profile.test.package.ring]
+# Keep authentication tests on the production PBKDF2 work factor.
+opt-level = 3

@@ -34,8 +34,8 @@ pub const CONFIG_FILE: &str = "agdb_server.yaml";
 pub const SERVER_DATA_DIR: &str = "agdb_server_data";
 pub const HOST: &str = "localhost";
 const BINARY: &str = "agdb_server";
-const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
-const RETRY_ATTEMPS: u16 = 10;
+pub const START_TIMEOUT: Duration = Duration::from_secs(10);
+pub const READY_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const START_ATTEMPTS: u16 = 3;
 const SHUTDOWN_RETRY_TIMEOUT: Duration = Duration::from_millis(100);
 const SHUTDOWN_RETRY_ATTEMPTS: u16 = 100;
@@ -338,7 +338,8 @@ impl TestServerImpl {
         let mut process = ServerProcess::spawn(&dir)?;
         let api = api_for_test(&api_address);
 
-        for _ in 0..RETRY_ATTEMPS {
+        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        let last_status = loop {
             let status = api.status().await;
 
             if let Some(exit) = process.try_wait().await {
@@ -346,24 +347,23 @@ impl TestServerImpl {
                 return Ok(Start::Exited(exit));
             }
 
-            match status {
-                Ok(200) => {
-                    return Ok(Start::Running(Box::new(Self {
-                        dir,
-                        data_dir,
-                        address: api_address,
-                        process: Some(process),
-                    })));
-                }
-                Ok(status) => println!("Server at {api_address} is not ready: {status}"),
-                Err(e) => println!("Failed to contact server at {api_address}: {e:?}"),
+            if matches!(status, Ok(200)) {
+                return Ok(Start::Running(Box::new(Self {
+                    dir,
+                    data_dir,
+                    address: api_address,
+                    process: Some(process),
+                })));
             }
 
-            std::thread::sleep(RETRY_TIMEOUT);
-        }
+            if tokio::time::Instant::now() >= deadline {
+                break status;
+            }
+            tokio::time::sleep(READY_POLL_INTERVAL).await;
+        };
 
         Err(TestError::new(format!(
-            "Failed to start server '{api_address}' (running)"
+            "Server '{api_address}' did not become ready: {last_status:?}"
         )))
     }
 
@@ -414,12 +414,14 @@ impl TestServerImpl {
             .timeout(CLIENT_TIMEOUT)
             .bearer_auth(token);
         platform().request().send_async(shutdown).await?;
+        // WHY: graceful shutdown waits for connections to close.
+        drop(client);
 
         for _ in 0..SHUTDOWN_RETRY_ATTEMPTS {
             if process.try_wait().await.is_some() {
                 return Ok(());
             }
-            std::thread::sleep(SHUTDOWN_RETRY_TIMEOUT);
+            tokio::time::sleep(SHUTDOWN_RETRY_TIMEOUT).await;
         }
 
         process.kill().await;

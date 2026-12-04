@@ -210,6 +210,16 @@ impl<Store: StorageData> DbImpl<Store> {
             .map_err(|error| create_error(filename, error))
     }
 
+    /// Whether `data` holds a database of a legacy version that opening it
+    /// with [`with_data`](Self::with_data) would migrate. An empty storage is
+    /// not legacy. Reads only the header and changes nothing.
+    pub fn is_legacy(data: &Store) -> Result<bool, DbError> {
+        Ok(matches!(
+            Format::detect(&Reader::new(data))?,
+            Format::Legacy(_)
+        ))
+    }
+
     /// Tries to create a new database with the given `data` store.
     ///
     /// # Examples
@@ -1779,6 +1789,36 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+
+        mod is_legacy {
+            use super::*;
+
+            #[test]
+            fn is_legacy_of_a_legacy_storage_should_be_true_and_keep_the_file() {
+                for storage in [memory, file, mapped] {
+                    let platform = legacy_platform();
+
+                    assert!(DbImpl::is_legacy(&storage(&platform)).unwrap());
+
+                    assert_eq!(platform.fs().read(NAME).unwrap(), database().0.bytes);
+                }
+            }
+
+            #[test]
+            fn is_legacy_of_a_current_storage_should_be_false() {
+                let platform = Arc::new(test_platform());
+                drop(searched(&platform));
+
+                assert!(!DbImpl::is_legacy(&file(&platform)).unwrap());
+            }
+
+            #[test]
+            fn is_legacy_of_an_empty_storage_should_be_false() {
+                let platform = Arc::new(test_platform());
+
+                assert!(!DbImpl::is_legacy(&file(&platform)).unwrap());
             }
         }
 

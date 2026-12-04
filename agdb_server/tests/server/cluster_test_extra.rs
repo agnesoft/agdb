@@ -254,7 +254,7 @@ async fn log_catchup_after_append_failures() -> Result<(), TestError> {
 }
 
 fn cluster_log_entry_count(data_dir: &str) -> u64 {
-    let log_path = format!("{data_dir}/.agcluster/log.agdb");
+    let log_path = format!("{data_dir}/agdb_server.log");
     let db = agdb::Db::new(&log_path).expect("failed to open cluster log");
     let nodes = db
         .exec(QueryBuilder::select().node_count().query())

@@ -21,7 +21,10 @@
 //!
 //! Inside, one task owns the raft and steps it on every inbox event and timer deadline, then
 //! carries out its effects: log writes go to the single writer, committed entries to the applier
-//! and requests to the peers through the transport, each bounded by the rpc timeout. The log store,
+//! and requests to the peers through the transport, each bounded by the rpc timeout. A follower
+//! fetches an offered snapshot from the leader through the transport as one stream, steps every
+//! chunk into the raft and reads on only once it is stored; the fetch ends when no data arrives
+//! within the rpc timeout or the raft takes no more. The log store,
 //! the state machine and the staging run on blocking threads; the writer and `parallelism` apply
 //! workers live as long as the node. The entries no longer in memory, for a lagging follower or for
 //! the replay after a restart, are read from the store in batches of an append; a replay that
@@ -51,6 +54,7 @@ use crate::cluster::message::Message;
 use crate::cluster::message::Outcomes;
 use crate::cluster::message::Payload;
 use crate::cluster::message::Reply;
+use crate::cluster::message::ReplyBody;
 use crate::cluster::message::ResourceMeta;
 use crate::cluster::message::SnapshotMeta;
 use crate::cluster::raft::ClusterError;
@@ -66,7 +70,7 @@ use crate::cluster::raft::StreamError;
 use crate::cluster::raft::Target;
 use crate::cluster::reconciler::Kind;
 use crate::cluster::reconciler::Reconciler;
-use crate::cluster::snapshot::SnapshotError;
+use crate::cluster::snapshot::Frames;
 use crate::cluster::snapshot::Staging;
 use crate::cluster::snapshot::checksum;
 use crate::cluster::state_machine::Access;
@@ -90,6 +94,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 const MAX_BATCH: usize = 256;
+const FETCH_BUFFER: usize = 16;
 
 pub type Proposal<O> = Result<(u64, O), ClusterError>;
 
@@ -127,6 +132,14 @@ enum Event<T, R, O> {
         kind: ControlKind,
         term: u64,
         result: Result<Reply<R>, StreamError>,
+    },
+    FetchedChunk {
+        fetch: u64,
+        chunk: Chunk,
+        reply: oneshot::Sender<Reply<R>>,
+    },
+    FetchEnded {
+        fetch: u64,
     },
     ChunkStored {
         id: u64,
@@ -265,10 +278,86 @@ fn next_apply<T>(
         .ok()
 }
 
-struct Prefetched {
+struct Fetching {
+    peer: u64,
+    fetch: u64,
     id: u64,
     offset: u64,
-    chunk: oneshot::Receiver<Result<Chunk, SnapshotError>>,
+    idle: std::time::Duration,
+    max: u64,
+}
+
+/// Streams the snapshot from the peer into the raft chunk by chunk until a chunk is not taken,
+/// the stream ends, fails or brings no data within `idle`, or `cancelled` fires or is dropped.
+async fn fetch<T: Data, R: crate::cluster::log_store::Key, O, X: Transport<T, R>, C: Clock>(
+    transport: Arc<X>,
+    clock: C,
+    inbox: mpsc::UnboundedSender<Event<T, R, O>>,
+    fetching: Fetching,
+    mut cancelled: oneshot::Receiver<()>,
+) {
+    let Fetching {
+        peer,
+        fetch,
+        id,
+        offset,
+        idle,
+        max,
+    } = fetching;
+    let (sink, mut received) = mpsc::channel(FETCH_BUFFER);
+    let request = transport.fetch(peer, id, offset, sink);
+    tokio::pin!(request);
+    let mut requested = false;
+    let mut frames = Frames::new(max);
+    let mut next = offset;
+
+    loop {
+        let data = tokio::select! {
+            biased;
+            _ = &mut cancelled => return,
+            _ = &mut request, if !requested => {
+                requested = true;
+                continue;
+            }
+            data = clock.timeout(idle, received.recv()) => data,
+        };
+        let Some(Some(data)) = data else {
+            return;
+        };
+        frames.push(&data);
+
+        loop {
+            let chunk = match frames.next() {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => return,
+            };
+            let end = next + chunk.data.len() as u64;
+            let (reply, replied) = oneshot::channel();
+
+            if inbox
+                .send(Event::FetchedChunk {
+                    fetch,
+                    chunk,
+                    reply,
+                })
+                .is_err()
+            {
+                return;
+            }
+
+            let replied = tokio::select! {
+                biased;
+                _ = &mut cancelled => return,
+                replied = replied => replied,
+            };
+
+            match replied {
+                Ok(reply) if reply.body == ReplyBody::Received { offset: end } => next = end,
+                _ => return,
+            }
+        }
+    }
 }
 
 struct Runner<T: Data, M: StateMachine<T>, L, S, X, C> {
@@ -302,7 +391,7 @@ struct Runner<T: Data, M: StateMachine<T>, L, S, X, C> {
     fetching: bool,
     refetching: bool,
     committed: u64,
-    prefetched: BTreeMap<u64, Prefetched>,
+    fetches: BTreeMap<u64, oneshot::Sender<()>>,
     tasks: JoinSet<()>,
     network: JoinSet<()>,
 }
@@ -370,7 +459,7 @@ where
             fetching: false,
             refetching: false,
             committed: state.first.index,
-            prefetched: BTreeMap::new(),
+            fetches: BTreeMap::new(),
             tasks: JoinSet::new(),
             network: JoinSet::new(),
         })
@@ -559,6 +648,19 @@ where
                 term,
                 result,
             }),
+            Event::FetchedChunk {
+                fetch,
+                chunk,
+                reply,
+            } => {
+                let id = self.id();
+                self.incoming.insert(id, reply);
+                self.step(Input::Fetched { id, fetch, chunk });
+            }
+            Event::FetchEnded { fetch } => {
+                self.fetches.remove(&fetch);
+                self.step(Input::FetchEnded { fetch });
+            }
             Event::ChunkStored { id, target, ok } => {
                 self.step(Input::ChunkStored { id, target, ok })
             }
@@ -777,6 +879,38 @@ where
                     let _ = waiter.send(Err(ClusterError::LeadershipLost));
                 }
             }
+            Effect::Fetch {
+                fetch,
+                peer,
+                target,
+                offset,
+            } => {
+                let (cancel, cancelled) = oneshot::channel();
+                self.fetches.insert(fetch, cancel);
+                let fetching = Fetching {
+                    peer,
+                    fetch,
+                    id: target.id(),
+                    offset,
+                    idle: self.config.rpc_timeout,
+                    max: self.config.max_frame_size(),
+                };
+                let task = self::fetch(
+                    self.transport.clone(),
+                    self.clock.clone(),
+                    self.inbox.clone(),
+                    fetching,
+                    cancelled,
+                );
+                let report = Report::new(self.inbox.clone(), Event::FetchEnded { fetch });
+                self.network.spawn(async move {
+                    task.await;
+                    report.send(Event::FetchEnded { fetch });
+                });
+            }
+            Effect::CancelFetch { fetch } => {
+                self.fetches.remove(&fetch);
+            }
             Effect::StoreChunk { id, target, chunk } => {
                 let staging = self.staging.clone();
                 let report = Report::new(
@@ -871,7 +1005,7 @@ where
     }
 
     fn send(&mut self, peer: u64, outbound: Outbound<M::Resource>) {
-        let (term, target, offset) = match outbound {
+        let (term, target) = match outbound {
             Outbound::Append {
                 term,
                 prev,
@@ -894,8 +1028,6 @@ where
                         outcomes,
                     },
                 };
-
-                self.prefetched.remove(&peer);
 
                 match self.accepted.entries(from, to, max) {
                     Read::Memory(entries) => {
@@ -926,73 +1058,22 @@ where
 
                 return;
             }
-            Outbound::Chunk {
-                term,
-                target,
-                offset,
-            } => (term, target, offset),
+            Outbound::Offer { term, target } => (term, target),
         };
 
-        let len = self.config.chunk_size;
         let (hash, from) = (self.config.hash, self.config.index);
-        let id = target.id();
-        let size = match &target {
-            Target::Snapshot(meta) => meta.size,
-            Target::Resource(meta) => meta.size,
+        let body = match target {
+            Target::Snapshot(meta) => Body::Snapshot { meta },
+            Target::Resource(meta) => Body::Resource { meta },
         };
-        let chunk = match self.prefetched.remove(&peer) {
-            Some(prefetched) if prefetched.id == id && prefetched.offset == offset => {
-                prefetched.chunk
-            }
-            _ => self.read_chunk(id, offset),
+        let message = Message {
+            hash,
+            from,
+            to: peer,
+            term,
+            body,
         };
-
-        if offset + len < size {
-            let chunk = self.read_chunk(id, offset + len);
-            self.prefetched.insert(
-                peer,
-                Prefetched {
-                    id,
-                    offset: offset + len,
-                    chunk,
-                },
-            );
-        }
-
-        self.spawn_stream(peer, async move {
-            let Ok(Ok(chunk)) = chunk.await else {
-                return Err(StreamError::Unreachable(format!(
-                    "staged {id} is unreadable"
-                )));
-            };
-            let body = match target {
-                Target::Snapshot(meta) => Body::Snapshot { meta, chunk },
-                Target::Resource(meta) => Body::Resource { meta, chunk },
-            };
-            Ok(Message {
-                hash,
-                from,
-                to: peer,
-                term,
-                body,
-            })
-        });
-    }
-
-    fn read_chunk(
-        &mut self,
-        id: u64,
-        offset: u64,
-    ) -> oneshot::Receiver<Result<Chunk, SnapshotError>> {
-        let staging = self.staging.clone();
-        let len = self.config.chunk_size;
-        self.blocking(move || {
-            staging.read(id, offset, len).map(|data| Chunk {
-                offset,
-                crc: checksum(&data),
-                data,
-            })
-        })
+        self.spawn_stream(peer, async move { Ok(message) });
     }
 
     fn blocking<V: Send + 'static>(
@@ -1013,7 +1094,7 @@ where
     ) {
         let transport = self.transport.clone();
         let clock = self.clock.clone();
-        let timeout = self.config.rpc_timeout;
+        let config = self.config.clone();
         let report = Report::new(
             self.inbox.clone(),
             Event::Replied {
@@ -1025,7 +1106,10 @@ where
         self.network.spawn(async move {
             let result = match message.await {
                 Ok(message) => clock
-                    .timeout(timeout, transport.send(peer, message))
+                    .timeout(
+                        config.stream_timeout(message.serialized_size()),
+                        transport.send(peer, message),
+                    )
                     .await
                     .unwrap_or(Err(StreamError::Timeout)),
                 Err(error) => Err(error),
@@ -1278,12 +1362,15 @@ mod tests {
     use crate::cluster::raft::Role;
     use crate::cluster::snapshot::FsStaging;
     use crate::cluster::snapshot::SnapshotError;
+    use crate::cluster::snapshot::serve;
     use crate::cluster::testing::Gate;
     use crate::cluster::testing::TestLog;
     use crate::cluster::testing::TestMachine;
     use agplatform::ClockImpl;
     use agplatform::TestClock;
     use agplatform::test_platform::TestPlatform;
+    use futures::StreamExt;
+    use std::collections::BTreeMap;
     use std::collections::BTreeSet;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -1434,6 +1521,8 @@ mod tests {
         oneway: Mutex<BTreeSet<(u64, u64)>>,
         mute: Mutex<BTreeSet<u64>>,
         panics: Mutex<BTreeSet<u64>>,
+        slow: Mutex<BTreeMap<u64, (u64, TestClock)>>,
+        stagings: Mutex<Vec<Arc<TestStaging>>>,
     }
 
     impl Net {
@@ -1481,6 +1570,16 @@ mod tests {
                     std::future::pending::<()>().await;
                 }
 
+                let slow = net.slow.lock().unwrap().get(&peer).cloned();
+
+                if let Some((rate, clock)) = slow {
+                    clock
+                        .sleep(Duration::from_millis(
+                            message.serialized_size() * 1000 / rate,
+                        ))
+                        .await;
+                }
+
                 let reply = match net.node(peer) {
                     Some(node) => node.handle(message).await,
                     None => None,
@@ -1492,6 +1591,60 @@ mod tests {
                 }
 
                 Ok(reply)
+            }
+        }
+
+        fn fetch(
+            &self,
+            peer: u64,
+            id: u64,
+            offset: u64,
+            sink: mpsc::Sender<Vec<u8>>,
+        ) -> impl Future<Output = Result<(), StreamError>> + Send {
+            let net = self.net.clone();
+            let from = self.from;
+
+            async move {
+                let reachable = || {
+                    !net.is_cut(from, peer)
+                        && !net.oneway.lock().unwrap().contains(&(peer, from))
+                        && net.node(peer).is_some()
+                };
+
+                if !reachable() {
+                    return Err(StreamError::Unreachable("cut".to_string()));
+                }
+
+                if net.is_blackholed(from, peer) {
+                    std::future::pending::<()>().await;
+                }
+
+                let staging = net.stagings.lock().unwrap()[peer as usize].clone();
+                let frames = serve(staging, id, offset, 64)
+                    .await
+                    .map_err(|e| StreamError::Unreachable(e.0))?;
+                let mut frames = std::pin::pin!(frames);
+
+                while let Some(frame) = frames.next().await {
+                    let frame = frame.map_err(|e| StreamError::Unreachable(e.0))?;
+                    let slow = net.slow.lock().unwrap().get(&from).cloned();
+
+                    if let Some((rate, clock)) = slow {
+                        clock
+                            .sleep(Duration::from_millis(frame.len() as u64 * 1000 / rate))
+                            .await;
+                    }
+
+                    if !reachable() {
+                        return Err(StreamError::Unreachable("cut".to_string()));
+                    }
+
+                    if sink.send(frame).await.is_err() {
+                        return Ok(());
+                    }
+                }
+
+                Ok(())
             }
         }
     }
@@ -1524,7 +1677,7 @@ mod tests {
             max_append_size: u64,
             max_log_bytes: u64,
         ) -> Self {
-            let (machines, stagings) = (0..size).map(|_| storage()).unzip();
+            let (machines, stagings): (Vec<_>, Vec<_>) = (0..size).map(|_| storage()).unzip();
             let cluster = Self {
                 size,
                 max_log_entries,
@@ -1532,6 +1685,7 @@ mod tests {
                 max_log_bytes,
                 net: Arc::new(Net {
                     nodes: Mutex::new(vec![None; size as usize]),
+                    stagings: Mutex::new(stagings.clone()),
                     ..Default::default()
                 }),
                 clock: TestClock::new(),
@@ -1554,6 +1708,7 @@ mod tests {
             config.term_timeout = 300 * MS;
             config.election_factor = 50 * MS;
             config.rpc_timeout = 200 * MS;
+            config.min_throughput = 2000;
             config.hold_timeout = config.term_timeout;
             config.max_log_entries = self.max_log_entries;
             config.max_append_size = self.max_append_size;
@@ -1630,6 +1785,14 @@ mod tests {
             self.isolate(index);
             self.advance(self.config(index).term_timeout + 100 * MS)
                 .await;
+        }
+
+        fn throttle(&self, peer: u64, bytes_per_second: u64) {
+            self.net
+                .slow
+                .lock()
+                .unwrap()
+                .insert(peer, (bytes_per_second, self.clock.clone()));
         }
 
         fn heal(&self) {
@@ -2051,6 +2214,205 @@ mod tests {
         }
     }
 
+    mod fetch {
+        use super::*;
+        use crate::cluster::snapshot::frame;
+
+        type TestEvent = Event<u64, u64, usize>;
+
+        struct Scripted {
+            frames: Vec<Vec<u8>>,
+            hang: bool,
+        }
+
+        impl Transport<u64, u64> for Scripted {
+            fn send(
+                &self,
+                _: u64,
+                _: Message<u64, u64>,
+            ) -> impl Future<Output = Result<Reply<u64>, StreamError>> + Send {
+                std::future::pending()
+            }
+
+            fn fetch(
+                &self,
+                _: u64,
+                _: u64,
+                _: u64,
+                sink: mpsc::Sender<Vec<u8>>,
+            ) -> impl Future<Output = Result<(), StreamError>> + Send {
+                let frames = self.frames.clone();
+                let hang = self.hang;
+
+                async move {
+                    for frame in frames {
+                        if sink.send(frame).await.is_err() {
+                            return Ok(());
+                        }
+                    }
+
+                    if hang {
+                        std::future::pending::<()>().await;
+                    }
+
+                    Ok(())
+                }
+            }
+        }
+
+        fn chunk(offset: u64, data: &[u8]) -> Chunk {
+            Chunk {
+                offset,
+                data: data.to_vec(),
+                crc: checksum(data),
+            }
+        }
+
+        fn reply(body: ReplyBody) -> Reply<u64> {
+            Reply {
+                hash: 7,
+                from: 1,
+                term: 1,
+                body,
+                applied: 0,
+                faults: vec![],
+                needs_snapshot: false,
+                reconciled: 0,
+            }
+        }
+
+        struct Fetch {
+            events: mpsc::UnboundedReceiver<TestEvent>,
+            cancel: oneshot::Sender<()>,
+            task: tokio::task::JoinHandle<()>,
+        }
+
+        fn start(chunks: &[Chunk], hang: bool, max: u64, clock: &TestClock) -> Fetch {
+            let transport = Scripted {
+                frames: chunks.iter().map(frame).collect(),
+                hang,
+            };
+            let (inbox, events) = mpsc::unbounded_channel();
+            let (cancel, cancelled) = oneshot::channel();
+            let fetching = Fetching {
+                peer: 0,
+                fetch: 1,
+                id: 9,
+                offset: 0,
+                idle: 100 * MS,
+                max,
+            };
+            let task = tokio::spawn(fetch(
+                Arc::new(transport),
+                clock.clone(),
+                inbox,
+                fetching,
+                cancelled,
+            ));
+            Fetch {
+                events,
+                cancel,
+                task,
+            }
+        }
+
+        async fn fetched(fetch: &mut Fetch) -> Option<(Chunk, oneshot::Sender<Reply<u64>>)> {
+            match fetch.events.recv().await {
+                Some(Event::FetchedChunk { chunk, reply, .. }) => Some((chunk, reply)),
+                _ => None,
+            }
+        }
+
+        async fn ended(task: tokio::task::JoinHandle<()>) -> bool {
+            tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .is_ok()
+        }
+
+        #[tokio::test]
+        async fn fetch_should_step_the_chunks_in_order_until_the_stream_ends() {
+            // GIVEN
+            let clock = TestClock::new();
+            let mut fetch = start(&[chunk(0, b"ab"), chunk(2, b"cd")], false, 1024, &clock);
+
+            // WHEN
+            let (first, reply) = fetched(&mut fetch).await.unwrap();
+            reply
+                .send(self::reply(ReplyBody::Received { offset: 2 }))
+                .unwrap();
+            let (second, reply) = fetched(&mut fetch).await.unwrap();
+            reply
+                .send(self::reply(ReplyBody::Received { offset: 4 }))
+                .unwrap();
+
+            // THEN
+            assert_eq!((first, second), (chunk(0, b"ab"), chunk(2, b"cd")));
+            assert!(fetched(&mut fetch).await.is_none());
+            assert!(ended(fetch.task).await);
+        }
+
+        #[tokio::test]
+        async fn fetch_of_a_chunk_not_taken_should_end() {
+            // GIVEN
+            let clock = TestClock::new();
+            let mut fetch = start(&[chunk(0, b"ab"), chunk(2, b"cd")], true, 1024, &clock);
+
+            // WHEN
+            let (_, reply) = fetched(&mut fetch).await.unwrap();
+            reply.send(self::reply(ReplyBody::StaleTerm)).unwrap();
+
+            // THEN
+            assert!(fetched(&mut fetch).await.is_none());
+            assert!(ended(fetch.task).await);
+        }
+
+        #[tokio::test]
+        async fn fetch_of_a_frame_past_the_bound_should_end() {
+            // GIVEN
+            let clock = TestClock::new();
+
+            // WHEN
+            let mut fetch = start(&[chunk(0, &[1; 100])], true, 64, &clock);
+
+            // THEN
+            assert!(fetched(&mut fetch).await.is_none());
+            assert!(ended(fetch.task).await);
+        }
+
+        #[tokio::test]
+        async fn fetch_without_data_within_the_idle_bound_should_end() {
+            // GIVEN
+            let clock = TestClock::new();
+            let fetch = start(&[], true, 1024, &clock);
+
+            // WHEN
+            for _ in 0..150 {
+                clock.advance(MS);
+
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            // THEN
+            assert!(ended(fetch.task).await);
+        }
+
+        #[tokio::test]
+        async fn fetch_cancelled_while_a_chunk_is_stored_should_end() {
+            // GIVEN
+            let clock = TestClock::new();
+            let mut fetch = start(&[chunk(0, b"ab")], true, 1024, &clock);
+            let (_, _reply) = fetched(&mut fetch).await.unwrap();
+
+            // WHEN
+            drop(fetch.cancel);
+
+            // THEN
+            assert!(ended(fetch.task).await);
+        }
+    }
+
     mod report {
         use super::*;
 
@@ -2418,90 +2780,6 @@ mod tests {
 
         mod send {
             use super::*;
-
-            fn chunk(offset: u64) -> Outbound<u64> {
-                Outbound::Chunk {
-                    term: 1,
-                    target: Target::Snapshot(SnapshotMeta {
-                        id: 5,
-                        last: LogId::default(),
-                        size: 8,
-                    }),
-                    offset,
-                }
-            }
-
-            fn chunked() -> TestRunner {
-                let mut runner = runner(GatedLog::default());
-                runner.config.chunk_size = 4;
-                runner.staging.create(5).unwrap();
-                runner.staging.receive(5, 0, &[1; 8]).unwrap();
-                runner
-            }
-
-            #[tokio::test]
-            async fn send_of_a_chunk_should_read_the_next_one_ahead() {
-                // GIVEN
-                let mut runner = chunked();
-
-                // WHEN
-                runner.send(1, chunk(0));
-
-                // THEN
-                assert_eq!(runner.prefetched[&1].offset, 4);
-                assert_eq!(runner.tasks.len(), 2);
-                assert_eq!(runner.network.len(), 1);
-            }
-
-            #[tokio::test]
-            async fn send_of_the_chunk_read_ahead_should_not_read_it_again() {
-                // GIVEN
-                let mut runner = chunked();
-                runner.send(1, chunk(0));
-
-                // WHEN
-                runner.send(1, chunk(4));
-
-                // THEN
-                assert!(runner.prefetched.is_empty());
-                assert_eq!(runner.tasks.len(), 2);
-            }
-
-            #[tokio::test]
-            async fn send_of_another_chunk_should_read_it() {
-                // GIVEN
-                let mut runner = chunked();
-                runner.send(1, chunk(0));
-
-                // WHEN
-                runner.send(1, chunk(0));
-
-                // THEN
-                assert_eq!(runner.prefetched[&1].offset, 4);
-                assert_eq!(runner.tasks.len(), 4);
-            }
-
-            #[tokio::test]
-            async fn send_of_an_append_should_drop_the_chunk_read_ahead() {
-                // GIVEN
-                let mut runner = chunked();
-                runner.send(1, chunk(0));
-
-                // WHEN
-                runner.send(
-                    1,
-                    Outbound::Append {
-                        term: 1,
-                        prev: LogId::default(),
-                        from: 1,
-                        to: 0,
-                        commit: 0,
-                    },
-                );
-
-                // THEN
-                assert!(runner.prefetched.is_empty());
-            }
 
             #[tokio::test]
             async fn send_of_an_append_from_the_store_should_read_it_in_a_task_of_the_node() {
@@ -2899,6 +3177,26 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn run_should_install_a_snapshot_on_a_follower_on_a_link_slower_than_the_rpc_timeout()
+             {
+                // GIVEN
+                let cluster = Cluster::with_log_entries(3, 5);
+                let leader = cluster.elect().await;
+                let slow = (leader + 1) % 3;
+                cluster.lag(slow).await;
+                cluster.propose_all(0..40).await;
+                cluster.heal();
+
+                // WHEN
+                cluster.throttle(slow, 600);
+
+                // THEN
+                cluster.converge().await;
+                assert!(cluster.logs[slow as usize].state().unwrap().first.index > 0);
+                assert_eq!(cluster.applied(slow), 40);
+            }
+
+            #[tokio::test]
             async fn run_should_catch_up_a_lagging_follower_from_the_store() {
                 // GIVEN
                 let cluster = Cluster::with_limits(3, 1000, 128, 1 << 30);
@@ -2919,6 +3217,24 @@ mod tests {
                     cluster.logs[lagging as usize].state().unwrap().first.index,
                     0
                 );
+            }
+
+            #[tokio::test]
+            async fn run_should_catch_up_a_follower_on_a_link_slower_than_the_rpc_timeout() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let leader = cluster.elect().await;
+                let slow = (leader + 1) % 3;
+                cluster.isolate(slow);
+                cluster.propose_all(0..100).await;
+                cluster.heal();
+
+                // WHEN
+                cluster.throttle(slow, 5000);
+
+                // THEN
+                cluster.converge().await;
+                assert_eq!(cluster.applied(slow), 100);
             }
 
             #[tokio::test]
@@ -4167,6 +4483,7 @@ mod tests {
             #[cfg(not(coverage))]
             struct LinkTransport {
                 net: Arc<Net>,
+                stagings: Vec<Arc<TimedStaging>>,
                 bandwidth: Option<f64>,
             }
 
@@ -4198,6 +4515,40 @@ mod tests {
                         reply.ok_or_else(|| StreamError::Unreachable("down".to_string()))
                     }
                 }
+
+                fn fetch(
+                    &self,
+                    peer: u64,
+                    id: u64,
+                    offset: u64,
+                    sink: mpsc::Sender<Vec<u8>>,
+                ) -> impl Future<Output = Result<(), StreamError>> + Send {
+                    let staging = self.stagings[peer as usize].clone();
+                    let bandwidth = self.bandwidth;
+
+                    async move {
+                        let frames = serve(staging, id, offset, 4 << 20)
+                            .await
+                            .map_err(|e| StreamError::Unreachable(e.0))?;
+                        let mut frames = std::pin::pin!(frames);
+
+                        while let Some(frame) = frames.next().await {
+                            let frame = frame.map_err(|e| StreamError::Unreachable(e.0))?;
+
+                            if let Some(bandwidth) = bandwidth {
+                                ClockImpl
+                                    .sleep(Duration::from_secs_f64(frame.len() as f64 / bandwidth))
+                                    .await;
+                            }
+
+                            if sink.send(frame).await.is_err() {
+                                return Ok(());
+                            }
+                        }
+
+                        Ok(())
+                    }
+                }
             }
 
             #[cfg(not(coverage))]
@@ -4225,6 +4576,7 @@ mod tests {
                 let start = |index: u64| {
                     let mut config = bench_config(index, size);
                     config.max_log_entries = 100;
+                    config.hold_timeout = config.term_timeout;
                     config.chunk_size = 4 << 20;
                     let parts = Parts {
                         config,
@@ -4239,6 +4591,7 @@ mod tests {
                         staging: stagings[index as usize].clone(),
                         transport: Arc::new(LinkTransport {
                             net: net.clone(),
+                            stagings: stagings.clone(),
                             bandwidth: link.1,
                         }),
                         parallelism: 4,
@@ -4262,6 +4615,15 @@ mod tests {
 
                 for data in 0..1000 {
                     leader.propose(data).await.unwrap();
+                }
+
+                for data in 1000.. {
+                    if leader.status().borrow().first.index > 0 {
+                        break;
+                    }
+
+                    leader.propose(data).await.unwrap();
+                    ClockImpl.sleep(10 * MS).await;
                 }
 
                 start(2);

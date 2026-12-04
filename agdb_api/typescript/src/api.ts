@@ -27,7 +27,7 @@ export const DEFAULT_CLUSTER_HOLD_TIMEOUT_MS: number = 300000;
 
 export const DEFAULT_CLUSTER_MAX_APPEND_SIZE: number = 4 * 1024 * 1024;
 
-export const DEFAULT_CLUSTER_MAX_CHUNK_SIZE: number = 65536;
+export const DEFAULT_CLUSTER_MAX_CHUNK_SIZE: number = 4 * 1024 * 1024;
 
 export const DEFAULT_CLUSTER_MAX_LOG_BYTES: number = 1024 * 1024 * 1024;
 
@@ -36,6 +36,8 @@ export const DEFAULT_CLUSTER_MAX_LOG_ENTRIES: number = 1000;
 export const DEFAULT_CLUSTER_MAX_PARALLEL_LOGS: number = 64;
 
 export const DEFAULT_CLUSTER_MAX_PENDING_BYTES: number = 64 * 1024 * 1024;
+
+export const DEFAULT_CLUSTER_MIN_THROUGHPUT: number = 32 * 1024;
 
 export const DEFAULT_CLUSTER_RPC_TIMEOUT_MS: number = 2000;
 

@@ -16,15 +16,15 @@
 //! - `PreVote`: asks whether the sender could win an election in the next term without starting it,
 //!   so a node that comes back from a partition does not disturb the cluster.
 //! - `Vote`: asks for the vote.
-//! - `Snapshot` and `Resource`: one chunk of a full snapshot, or of the snapshot of one resource
-//!   with its stamp, resumed from the offset the receiver reports. A chunk carries the checksum of
-//!   its data.
+//! - `Snapshot` and `Resource`: the offer of a staged full snapshot, or of the snapshot of one
+//!   resource with its stamp, that the receiver fetches from the sender as a stream of `Chunk`s,
+//!   resumed from the offset it stored. A chunk carries the checksum of its data.
 //!
 //! A reply carries the receiver's term, applied index, faulted resources, whether it needs a whole
 //! snapshot and up to where it reconciled the leader's outcomes, so the leader learns of faults on
 //! its regular stream. Its outcome is `Appended` up to a durable match, `Conflict`
 //! with a hint to skip back by whole terms, `Installing`, `Granted`, `Uninformed` for a restarted
-//! node that has not heard a leader yet, `Refused`, `Received` with the next snapshot offset,
+//! node that has not heard a leader yet, `Refused`, `Received` with the snapshot bytes stored,
 //! `StaleTerm`, `ClusterMismatch` or `Failed`.
 //!
 //! The nodes of a cluster run the same version of the format. `decode` requires the bytes to hold
@@ -146,11 +146,9 @@ pub enum Body<T, R> {
     },
     Snapshot {
         meta: SnapshotMeta,
-        chunk: Chunk,
     },
     Resource {
         meta: ResourceMeta<R>,
-        chunk: Chunk,
     },
 }
 
@@ -266,11 +264,6 @@ mod tests {
                     last: LogId { index: 9, term: 3 },
                     size: 100,
                 },
-                chunk: Chunk {
-                    offset: 10,
-                    data: vec![1, 2, 3],
-                    crc: 11,
-                },
             },
             Body::Resource {
                 meta: ResourceMeta {
@@ -279,11 +272,6 @@ mod tests {
                     stamp: 8,
                     admitted: 8,
                     size: 3,
-                },
-                chunk: Chunk {
-                    offset: 0,
-                    data: vec![4, 5, 6],
-                    crc: 12,
                 },
             },
         ]

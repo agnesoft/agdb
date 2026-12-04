@@ -1,5 +1,7 @@
 //! The cluster routes. `/cluster` is the route of the agcluster transport: a message of a peer in
-//! and the reply of this node out, in the binary format of agcluster. `/cluster/status` reports
+//! and the reply of this node out, in the binary format of agcluster, and
+//! `/cluster/snapshot/{id}?offset=` the stream of a staged snapshot it fetches, 404 for one not
+//! staged or an offset past its end. `/cluster/status` reports
 //! every node as seen by the leader, or probed by this node without one. The user routes run their
 //! action through the cluster and answer with its index for the forwarding node to apply it first.
 
@@ -43,6 +45,7 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::IntoResponse;
+use futures::StreamExt;
 use std::time::Duration;
 
 pub(crate) const CONTENT_TYPE: &str = "application/octet-stream";
@@ -65,6 +68,35 @@ pub(crate) async fn cluster<P: ServerPlatform>(
     Ok((
         [(header::CONTENT_TYPE, CONTENT_TYPE)],
         crate::cluster::message::encode(&reply),
+    )
+        .into_response())
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct SnapshotQuery {
+    offset: u64,
+}
+
+pub(crate) async fn snapshot<P: ServerPlatform>(
+    _cluster_id: ClusterId,
+    State(cluster): State<Cluster<P>>,
+    Path(id): Path<u64>,
+    Query(query): Query<SnapshotQuery>,
+) -> ServerResult<axum::response::Response> {
+    let frames = cluster
+        .serve(id, query.offset)
+        .await
+        .map_err(|e| ServerError::new(StatusCode::NOT_FOUND, &e.0))?;
+    let body = axum::body::Body::from_stream(
+        frames.map(|frame| frame.map_err(|e| std::io::Error::other(e.0))),
+    );
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, CONTENT_TYPE),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        body,
     )
         .into_response())
 }
@@ -364,12 +396,8 @@ mod tests {
     use agplatform::test_platform::TestPlatform;
     use tower::ServiceExt;
 
-    async fn post(
-        state: &ServerState<TestPlatform>,
-        token: &str,
-        body: Vec<u8>,
-    ) -> axum::response::Response {
-        let router = crate::app::router(
+    fn router(state: &ServerState<TestPlatform>) -> axum::Router {
+        crate::app::router(
             state.cluster.clone(),
             state.config.clone(),
             state.db_pool.clone(),
@@ -377,11 +405,33 @@ mod tests {
             state.shutdown_sender.clone(),
             state.platform.clone(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    async fn post(
+        state: &ServerState<TestPlatform>,
+        token: &str,
+        body: Vec<u8>,
+    ) -> axum::response::Response {
+        let router = router(state);
         let request = axum::http::Request::post("/api/v1/cluster")
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header(header::CONTENT_TYPE, CONTENT_TYPE)
             .body(axum::body::Body::from(body))
+            .unwrap();
+
+        router.oneshot(request).await.unwrap()
+    }
+
+    async fn get(
+        state: &ServerState<TestPlatform>,
+        token: &str,
+        uri: &str,
+    ) -> axum::response::Response {
+        let router = router(state);
+        let request = axum::http::Request::get(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
             .unwrap();
 
         router.oneshot(request).await.unwrap()
@@ -482,6 +532,144 @@ mod tests {
 
             // THEN
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+
+    mod snapshot {
+        use super::*;
+        use crate::cluster::message::Chunk;
+        use crate::cluster::snapshot::Frames;
+        use crate::cluster::snapshot::Staging;
+        use crate::cluster::snapshot::checksum;
+        use agplatform::Fs;
+        use agplatform::Platform;
+        use std::future::IntoFuture;
+        use tokio::io::AsyncReadExt;
+        use tokio::io::AsyncWriteExt;
+
+        async fn staged() -> ServerState<TestPlatform> {
+            let state = test_state().await;
+            let path = state.cluster.staging.create(9).unwrap();
+            state.platform.fs().write(path, b"abcdef").unwrap();
+            state
+        }
+
+        #[tokio::test]
+        async fn snapshot_should_stream_the_staged_snapshot_from_the_offset() {
+            // GIVEN
+            let state = staged().await;
+
+            // WHEN
+            let response = get(
+                &state,
+                &state.config.cluster_token,
+                "/api/v1/cluster/snapshot/9?offset=2",
+            )
+            .await;
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
+            assert_eq!(response.headers()["x-accel-buffering"], "no");
+            let mut frames = Frames::new(1024);
+            frames.push(&body(response).await);
+            assert_eq!(
+                frames.next(),
+                Ok(Some(Chunk {
+                    offset: 2,
+                    data: b"cdef".to_vec(),
+                    crc: checksum(b"cdef"),
+                }))
+            );
+            assert_eq!(frames.next(), Ok(None));
+        }
+
+        #[tokio::test]
+        async fn snapshot_should_stream_to_an_http_1_0_request_until_close() {
+            // GIVEN
+            let state = staged().await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(axum::serve(listener, router(&state)).into_future());
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+
+            // WHEN
+            stream
+                .write_all(
+                    format!(
+                        "GET /api/v1/cluster/snapshot/9?offset=2 HTTP/1.0\r\nAuthorization: Bearer {}\r\n\r\n",
+                        state.config.cluster_token
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).await.unwrap();
+            server.abort();
+
+            // THEN
+            let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8_lossy(&response[..split]).to_lowercase();
+            assert!(head.starts_with("http/1.0 200 ok"), "{head}");
+            assert!(!head.contains("transfer-encoding"), "{head}");
+            let mut frames = Frames::new(1024);
+            frames.push(&response[split + 4..]);
+            assert_eq!(
+                frames.next(),
+                Ok(Some(Chunk {
+                    offset: 2,
+                    data: b"cdef".to_vec(),
+                    crc: checksum(b"cdef"),
+                }))
+            );
+            assert_eq!(frames.next(), Ok(None));
+        }
+
+        #[tokio::test]
+        async fn snapshot_of_a_missing_snapshot_should_be_not_found() {
+            // GIVEN
+            let state = staged().await;
+
+            // WHEN
+            let response = get(
+                &state,
+                &state.config.cluster_token,
+                "/api/v1/cluster/snapshot/8?offset=0",
+            )
+            .await;
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn snapshot_without_an_offset_should_be_a_bad_request() {
+            // GIVEN
+            let state = staged().await;
+
+            // WHEN
+            let response = get(
+                &state,
+                &state.config.cluster_token,
+                "/api/v1/cluster/snapshot/9",
+            )
+            .await;
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+
+        #[tokio::test]
+        async fn snapshot_without_the_cluster_token_should_be_unauthorized() {
+            // GIVEN
+            let state = staged().await;
+
+            // WHEN
+            let response = get(&state, "wrong", "/api/v1/cluster/snapshot/9?offset=0").await;
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
     }
 

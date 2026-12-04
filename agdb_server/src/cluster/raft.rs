@@ -17,12 +17,16 @@
 //!   request of an earlier term still holds its slot until answered or timed out.
 //! - Resync is a mode of the stream. The log mode streams entries from the next index the
 //!   follower may lack and moves it back by the conflict hints until they match; after a failed
-//!   request it sends no entries until the follower answers again. The snapshot mode streams a
-//!   staged full snapshot in chunks when the follower is behind the pruned log or reports that it
-//!   needs one. A resource the follower reports faulted is resynced on the same stream,
+//!   request it sends no entries until the follower answers again. The snapshot mode offers a
+//!   staged full snapshot at the heartbeat when the follower is behind the pruned log or reports
+//!   that it needs one. A resource the follower reports faulted is offered on the same stream,
 //!   interleaved with entries once they match, from a copy staged once the leader admitted
 //!   everything before the fault. A fault reported again from a later index refuses the copy
 //!   under way and the leader stages a later one.
+//! - A follower offered a copy fetches it from the leader as one stream from the bytes it stored,
+//!   at most one fetch per copy, and answers each offer with the bytes stored. It takes a fetched
+//!   chunk only while it follows that leader in that term and replacing or dropping a copy cancels
+//!   its fetch. An ended fetch resumes at the next offer.
 //! - A follower receiving a snapshot refuses appends and pauses its election timer until the
 //!   install ends. A failed install keeps its own data. A resource being installed answers
 //!   `Installing` until its install ends, so it is never installed twice at once.
@@ -43,7 +47,7 @@
 //!   it. A follower accepting entries past the byte budget of its unapplied or faulted ones needs
 //!   a snapshot.
 //! - A snapshot is staged only for a follower heard within the term timeout. A partial transfer
-//!   expires after the hold timeout, a staged copy after the term timeout once no follower heard
+//!   not being fetched expires after the hold timeout, a staged copy after the term timeout once no follower heard
 //!   within the hold timeout streams it, and its file is removed. Failed stages back off, and so
 //!   does a follower needing a snapshot again right after one.
 //!
@@ -79,6 +83,7 @@ use agdb::AgdbSerialize;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
+use std::collections::btree_map;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -159,6 +164,14 @@ pub enum Input<T, R> {
         epoch: u64,
         recovered: Option<Recovered>,
     },
+    Fetched {
+        id: u64,
+        fetch: u64,
+        chunk: Chunk,
+    },
+    FetchEnded {
+        fetch: u64,
+    },
     ChunkStored {
         id: u64,
         target: Target<R>,
@@ -196,10 +209,9 @@ pub enum Outbound<R> {
         to: u64,
         commit: u64,
     },
-    Chunk {
+    Offer {
         term: u64,
         target: Target<R>,
-        offset: u64,
     },
 }
 
@@ -251,6 +263,15 @@ pub enum Effect<T, R> {
     },
     Abandon {
         after: u64,
+    },
+    Fetch {
+        fetch: u64,
+        peer: u64,
+        target: Target<R>,
+        offset: u64,
+    },
+    CancelFetch {
+        fetch: u64,
     },
     StoreChunk {
         id: u64,
@@ -335,7 +356,7 @@ struct InFlight<R> {
 #[derive(Clone, Debug)]
 struct ResourceTransfer<R> {
     fault: Fault<R>,
-    offset: u64,
+    offered: Option<Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -382,26 +403,23 @@ impl<R: Key> ResyncQueue<R> {
             .find(|f| healthy(f) && !done.iter().any(|(r, _)| r == *f))
             .map(|fault| ResourceTransfer {
                 fault: fault.clone(),
-                offset: 0,
+                offered: None,
             });
     }
 
     fn received(&mut self, resource: &R, offset: u64, size: u64, now: Instant) {
         if let Some(current) = &mut self.current
             && current.fault.resource == *resource
+            && offset >= size
         {
-            if offset >= size {
-                self.done.push((current.fault.clone(), now));
-                self.current = None;
-            } else {
-                current.offset = offset;
-            }
+            self.done.push((current.fault.clone(), now));
+            self.current = None;
         }
     }
 
     fn restart(&mut self) {
         if let Some(current) = &mut self.current {
-            current.offset = 0;
+            current.offered = None;
         }
     }
 }
@@ -430,6 +448,7 @@ struct Peer<R> {
     in_flight: Option<InFlight<R>>,
     retry_at: Option<Instant>,
     last_sent: Option<Instant>,
+    offered: Option<Instant>,
     heard: Option<Instant>,
     commit_sent: u64,
     applied: u64,
@@ -449,6 +468,7 @@ impl<R: Key> Peer<R> {
             in_flight: None,
             retry_at: None,
             last_sent: None,
+            offered: None,
             heard: None,
             commit_sent: 0,
             applied: 0,
@@ -465,8 +485,9 @@ impl<R: Key> Peer<R> {
     }
 
     fn heard(&self, now: Instant, config: &Config) -> bool {
+        let at = self.in_flight.as_ref().and(self.last_sent).unwrap_or(now);
         self.heard
-            .is_some_and(|heard| now < heard + config.term_timeout)
+            .is_some_and(|heard| at < heard + config.term_timeout)
     }
 
     fn held(&self, now: Instant, config: &Config, elected: Option<Instant>) -> bool {
@@ -489,6 +510,7 @@ impl<R: Key> Peer<R> {
 
     fn start_snapshot(&mut self, now: Instant, config: &Config) {
         self.mode = StreamMode::Snapshot { offset: 0 };
+        self.offered = None;
 
         if std::mem::take(&mut self.transferred) {
             self.retry_at = Some(now + self.snapshot_backoff.next(config));
@@ -731,22 +753,71 @@ struct Stages<R> {
 #[derive(Clone, Debug)]
 struct PartialReceive<M> {
     meta: M,
+    leader: u64,
+    term: u64,
     offset: u64,
     storing: Option<u64>,
+    fetch: Option<u64>,
     touched: Instant,
 }
 
 impl<M> PartialReceive<M> {
-    fn new(meta: M, now: Instant) -> Self {
+    fn new(meta: M, leader: u64, term: u64, now: Instant) -> Self {
         Self {
             meta,
+            leader,
+            term,
             offset: 0,
             storing: None,
+            fetch: None,
             touched: now,
         }
     }
 
+    fn offered<T, R>(
+        &mut self,
+        now: Instant,
+        fetches: &mut u64,
+        target: Target<R>,
+        out: &mut Vec<Effect<T, R>>,
+    ) {
+        self.touched = now;
+
+        if self.fetch.is_none() && self.storing.is_none() {
+            *fetches += 1;
+            self.fetch = Some(*fetches);
+            out.push(Effect::Fetch {
+                fetch: *fetches,
+                peer: self.leader,
+                target,
+                offset: self.offset,
+            });
+        }
+    }
+
+    fn take(&mut self, now: Instant, chunk: &Chunk, size: u64) -> Option<ReplyBody> {
+        self.touched = now;
+        let end = chunk.offset + chunk.data.len() as u64;
+
+        if chunk.offset != self.offset || self.storing.is_some() {
+            return Some(ReplyBody::Received {
+                offset: self.offset,
+            });
+        }
+
+        if end > size {
+            return Some(ReplyBody::Failed);
+        }
+
+        self.storing = Some(end);
+        None
+    }
+
     fn discard<T, R>(&self, id: u64, out: &mut Vec<Effect<T, R>>) {
+        if let Some(fetch) = self.fetch {
+            out.push(Effect::CancelFetch { fetch });
+        }
+
         if self.storing.is_none() {
             out.push(Effect::RemoveStaged { id });
         }
@@ -755,6 +826,7 @@ impl<M> PartialReceive<M> {
 
 #[derive(Debug)]
 struct Installs<R> {
+    fetches: u64,
     installing: bool,
     snapshot: Option<PartialReceive<SnapshotMeta>>,
     resources: BTreeMap<R, PartialReceive<ResourceMeta<R>>>,
@@ -811,6 +883,7 @@ impl<T: Data, R: Key> Raft<T, R> {
                 resource_backoff: BTreeMap::new(),
             },
             installs: Installs {
+                fetches: 0,
                 installing: false,
                 snapshot: None,
                 resources: BTreeMap::new(),
@@ -839,6 +912,8 @@ impl<T: Data, R: Key> Raft<T, R> {
             Input::WriteFailed { epoch, recovered } => {
                 self.write_failed(now, epoch, recovered, out)
             }
+            Input::Fetched { id, fetch, chunk } => self.fetched(now, id, fetch, chunk, out),
+            Input::FetchEnded { fetch } => self.fetch_ended(fetch),
             Input::ChunkStored { id, target, ok } => self.chunk_stored(id, target, ok, out),
             Input::Applied { index } => {
                 self.applied = self.applied.max(index);
@@ -871,6 +946,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         if let Some(recv) = &self.installs.snapshot
             && !self.installs.installing
             && recv.storing.is_none()
+            && recv.fetch.is_none()
             && now >= recv.touched + partial
         {
             out.push(Effect::RemoveStaged { id: recv.meta.id });
@@ -881,7 +957,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             self.installs
                 .resources
                 .extract_if(.., |_, recv| {
-                    recv.storing.is_none() && now >= recv.touched + partial
+                    recv.storing.is_none() && recv.fetch.is_none() && now >= recv.touched + partial
                 })
                 .map(|(_, recv)| Effect::RemoveStaged { id: recv.meta.id }),
         );
@@ -1310,12 +1386,8 @@ impl<T: Data, R: Key> Raft<T, R> {
             } => self.append_request(now, id, m.from, m.term, (prev, entries, commit), out),
             Body::PreVote { last } => self.pre_vote_request(now, id, m.term, last, out),
             Body::Vote { last } => self.vote_request(now, id, m.from, m.term, last, out),
-            Body::Snapshot { meta, chunk } => {
-                self.snapshot_request(now, id, m.from, m.term, meta, chunk, out)
-            }
-            Body::Resource { meta, chunk } => {
-                self.resource_request(now, id, m.from, m.term, meta, chunk, out)
-            }
+            Body::Snapshot { meta } => self.snapshot_request(now, id, m.from, m.term, meta, out),
+            Body::Resource { meta } => self.resource_request(now, id, m.from, m.term, meta, out),
         }
     }
 
@@ -1501,7 +1573,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn snapshot_request(
         &mut self,
         now: Instant,
@@ -1509,7 +1580,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         from: u64,
         term: u64,
         meta: SnapshotMeta,
-        chunk: Chunk,
         out: &mut Vec<Effect<T, R>>,
     ) {
         if !self.accept_leader(now, from, term, out) {
@@ -1541,44 +1611,32 @@ impl<T: Data, R: Key> Raft<T, R> {
 
         let recv = match &mut self.installs.snapshot {
             Some(recv) if recv.meta.id == meta.id => recv,
-            replaced if chunk.offset == 0 => {
+            replaced => {
                 if let Some(old) = replaced {
                     old.discard(old.meta.id, out);
                 }
 
-                replaced.insert(PartialReceive::new(meta.clone(), now))
-            }
-            _ => {
-                self.respond(id, ReplyBody::Received { offset: 0 }, out);
-                return;
+                replaced.insert(PartialReceive::new(meta.clone(), from, term, now))
             }
         };
 
-        recv.touched = now;
-        let end = chunk.offset + chunk.data.len() as u64;
-
-        if chunk.offset != recv.offset || recv.storing.is_some() {
-            let offset = recv.offset;
-            self.respond(id, ReplyBody::Received { offset }, out);
-            return;
-        }
-
-        if end > meta.size {
-            self.installs.snapshot = None;
-            out.push(Effect::RemoveStaged { id: meta.id });
-            self.respond(id, ReplyBody::Failed, out);
-            return;
-        }
-
-        recv.storing = Some(end);
-        out.push(Effect::StoreChunk {
-            id,
-            target: Target::Snapshot(meta),
-            chunk,
-        });
+        recv.offered(now, &mut self.installs.fetches, Target::Snapshot(meta), out);
+        let offset = recv.offset;
+        self.respond(id, ReplyBody::Received { offset }, out);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn wants(&self, meta: &ResourceMeta<R>) -> bool {
+        self.faults
+            .iter()
+            .any(|f| f.resource == meta.resource && meta.admitted + 1 >= f.since)
+    }
+
+    fn unwanted(&mut self, resource: &R, out: &mut Vec<Effect<T, R>>) {
+        if let Some(old) = self.installs.resources.remove(resource) {
+            old.discard(old.meta.id, out);
+        }
+    }
+
     fn resource_request(
         &mut self,
         now: Instant,
@@ -1586,7 +1644,6 @@ impl<T: Data, R: Key> Raft<T, R> {
         from: u64,
         term: u64,
         meta: ResourceMeta<R>,
-        chunk: Chunk,
         out: &mut Vec<Effect<T, R>>,
     ) {
         if !self.accept_leader(now, from, term, out) {
@@ -1599,15 +1656,8 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        if !self
-            .faults
-            .iter()
-            .any(|f| f.resource == meta.resource && meta.admitted + 1 >= f.since)
-        {
-            if let Some(old) = self.installs.resources.remove(&meta.resource) {
-                old.discard(old.meta.id, out);
-            }
-
+        if !self.wants(&meta) {
+            self.unwanted(&meta.resource, out);
             self.respond(id, ReplyBody::Refused, out);
             return;
         }
@@ -1617,47 +1667,109 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        let recv = match self.installs.resources.get_mut(&meta.resource) {
-            Some(recv) if recv.meta.id == meta.id => recv,
-            replaced if chunk.offset == 0 => {
-                if let Some(old) = replaced {
-                    old.discard(old.meta.id, out);
-                }
-
-                self.installs
-                    .resources
-                    .entry(meta.resource.clone())
-                    .insert_entry(PartialReceive::new(meta.clone(), now))
-                    .into_mut()
+        let recv = match self.installs.resources.entry(meta.resource.clone()) {
+            btree_map::Entry::Occupied(entry) if entry.get().meta.id == meta.id => entry.into_mut(),
+            btree_map::Entry::Occupied(mut entry) => {
+                let old = entry.insert(PartialReceive::new(meta.clone(), from, term, now));
+                old.discard(old.meta.id, out);
+                entry.into_mut()
             }
-            _ => {
-                self.respond(id, ReplyBody::Received { offset: 0 }, out);
-                return;
+            btree_map::Entry::Vacant(entry) => {
+                entry.insert(PartialReceive::new(meta.clone(), from, term, now))
             }
         };
 
-        recv.touched = now;
-        let end = chunk.offset + chunk.data.len() as u64;
+        recv.offered(now, &mut self.installs.fetches, Target::Resource(meta), out);
+        let offset = recv.offset;
+        self.respond(id, ReplyBody::Received { offset }, out);
+    }
 
-        if chunk.offset != recv.offset || recv.storing.is_some() {
-            let offset = recv.offset;
-            self.respond(id, ReplyBody::Received { offset }, out);
-            return;
-        }
+    fn fetching(&self, fetch: u64) -> Option<(u64, u64, Target<R>)> {
+        let snapshot = self
+            .installs
+            .snapshot
+            .iter()
+            .find(|r| r.fetch == Some(fetch))
+            .map(|r| (r.leader, r.term, Target::Snapshot(r.meta.clone())));
+        let resource = || {
+            self.installs
+                .resources
+                .values()
+                .find(|r| r.fetch == Some(fetch))
+                .map(|r| (r.leader, r.term, Target::Resource(r.meta.clone())))
+        };
+        snapshot.or_else(resource)
+    }
 
-        if end > meta.size {
-            self.installs.resources.remove(&meta.resource);
-            out.push(Effect::RemoveStaged { id: meta.id });
+    fn fetched(
+        &mut self,
+        now: Instant,
+        id: u64,
+        fetch: u64,
+        chunk: Chunk,
+        out: &mut Vec<Effect<T, R>>,
+    ) {
+        let Some((leader, term, target)) = self.fetching(fetch) else {
             self.respond(id, ReplyBody::Failed, out);
             return;
+        };
+
+        if !self.is_follower() || self.leader != Some(leader) || self.hard.term != term {
+            self.respond(id, ReplyBody::StaleTerm, out);
+            return;
         }
 
-        recv.storing = Some(end);
-        out.push(Effect::StoreChunk {
-            id,
-            target: Target::Resource(meta),
-            chunk,
-        });
+        if self.installs.installing {
+            self.respond(id, ReplyBody::Installing, out);
+            return;
+        }
+
+        let refused = match &target {
+            Target::Snapshot(meta) => self
+                .installs
+                .snapshot
+                .as_mut()
+                .and_then(|recv| recv.take(now, &chunk, meta.size)),
+            Target::Resource(meta) if !self.wants(meta) => {
+                self.unwanted(&meta.resource, out);
+                Some(ReplyBody::Refused)
+            }
+            Target::Resource(meta) => self
+                .installs
+                .resources
+                .get_mut(&meta.resource)
+                .and_then(|recv| recv.take(now, &chunk, meta.size)),
+        };
+
+        match refused {
+            None => out.push(Effect::StoreChunk { id, target, chunk }),
+            Some(ReplyBody::Failed) => {
+                match &target {
+                    Target::Snapshot(_) => self.installs.snapshot = None,
+                    Target::Resource(meta) => {
+                        self.installs.resources.remove(&meta.resource);
+                    }
+                }
+
+                out.push(Effect::RemoveStaged { id: target.id() });
+                self.respond(id, ReplyBody::Failed, out);
+            }
+            Some(body) => self.respond(id, body, out),
+        }
+    }
+
+    fn fetch_ended(&mut self, fetch: u64) {
+        let snapshot = self.installs.snapshot.iter_mut();
+        let resources = self.installs.resources.values_mut();
+
+        for recv in snapshot
+            .map(|r| &mut r.fetch)
+            .chain(resources.map(|r| &mut r.fetch))
+        {
+            if *recv == Some(fetch) {
+                *recv = None;
+            }
+        }
     }
 
     fn chunk_stored(&mut self, id: u64, target: Target<R>, ok: bool, out: &mut Vec<Effect<T, R>>) {
@@ -1957,24 +2069,27 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
 
         match peer.mode {
-            StreamMode::Snapshot { offset } => match &mut self.stages.snapshot {
+            StreamMode::Snapshot { .. } => match &mut self.stages.snapshot {
                 SnapshotStage::Staged { meta, used }
                     if heard && meta.last.index >= self.log.first.index =>
                 {
                     *used = now;
-                    let meta = meta.clone();
-                    let last = meta.last;
-                    self.send(
-                        p,
-                        now,
-                        Outbound::Chunk {
-                            term: self.hard.term,
-                            target: Target::Snapshot(meta),
-                            offset,
-                        },
-                        Rpc::Snapshot { last },
-                        out,
-                    );
+
+                    if peer.offered.is_none_or(|at| now >= at + heartbeat) {
+                        peer.offered = Some(now);
+                        let meta = meta.clone();
+                        let last = meta.last;
+                        self.send(
+                            p,
+                            now,
+                            Outbound::Offer {
+                                term: self.hard.term,
+                                target: Target::Snapshot(meta),
+                            },
+                            Rpc::Snapshot { last },
+                            out,
+                        );
+                    }
                 }
                 stage => {
                     if heard && !matches!(stage, SnapshotStage::Staging { .. }) {
@@ -1997,23 +2112,31 @@ impl<T: Data, R: Key> Raft<T, R> {
                 let commit_due = peer.commit_sent < self.commit;
                 let resync = peer.resync.current.clone();
                 let resource = match &resync {
-                    Some(resync) if replicating && (!has_log || turn) => self
-                        .staged_resource(now, &resync.fault, out)
-                        .map(|meta| (meta, resync.offset)),
+                    Some(resync)
+                        if replicating
+                            && (!has_log || turn)
+                            && resync.offered.is_none_or(|at| now >= at + heartbeat) =>
+                    {
+                        self.staged_resource(now, &resync.fault, out)
+                    }
                     _ => None,
                 };
 
-                if let Some((meta, offset)) = resource {
-                    self.peers[p].resync.turn = false;
+                if let Some(meta) = resource {
+                    let resync = &mut self.peers[p].resync;
+                    resync.turn = false;
+                    resync
+                        .current
+                        .iter_mut()
+                        .for_each(|c| c.offered = Some(now));
                     let resource = meta.resource.clone();
                     let size = meta.size;
                     self.send(
                         p,
                         now,
-                        Outbound::Chunk {
+                        Outbound::Offer {
                             term: self.hard.term,
                             target: Target::Resource(meta),
-                            offset,
                         },
                         Rpc::Resource { resource, size },
                         out,
@@ -2583,6 +2706,12 @@ mod tests {
             (id, self.step(Input::Message { id, message }))
         }
 
+        fn fetched(&mut self, fetch: u64, chunk: Chunk) -> (u64, Vec<TestEffect>) {
+            self.next_id += 1;
+            let id = self.next_id;
+            (id, self.step(Input::Fetched { id, fetch, chunk }))
+        }
+
         fn answer(
             &mut self,
             peer: u64,
@@ -2740,6 +2869,29 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn fetches(effects: &[TestEffect]) -> Vec<(u64, u64, Target<u64>, u64)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Fetch {
+                    fetch,
+                    peer,
+                    target,
+                    offset,
+                } => Some((*fetch, *peer, target.clone(), *offset)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chunk(offset: u64, len: usize) -> Chunk {
+        Chunk {
+            offset,
+            data: vec![1; len],
+            crc: 0,
+        }
     }
 
     fn controls(effects: &[TestEffect]) -> Vec<(u64, ControlKind, u64, Body<u64, u64>)> {
@@ -3006,7 +3158,7 @@ mod tests {
             }
 
             #[test]
-            fn tick_of_a_heard_follower_in_the_snapshot_mode_should_resume_the_staged_chunks() {
+            fn tick_of_a_heard_follower_in_the_snapshot_mode_should_offer_the_staged_snapshot() {
                 // GIVEN
                 let mut h = lagging_unheard();
                 h.raft.peers[1].mode = StreamMode::Snapshot { offset: 4 };
@@ -3031,10 +3183,9 @@ mod tests {
                     sends(&effects),
                     vec![(
                         1,
-                        Outbound::Chunk {
+                        Outbound::Offer {
                             term: 1,
                             target: Target::Snapshot(meta),
-                            offset: 4,
                         }
                     )]
                 );
@@ -3046,7 +3197,7 @@ mod tests {
             }
 
             #[test]
-            fn tick_of_an_unheard_follower_in_the_snapshot_mode_should_send_it_no_chunk() {
+            fn tick_of_an_unheard_follower_in_the_snapshot_mode_should_send_it_no_offer() {
                 // GIVEN
                 let mut h = lagging_unheard();
                 h.raft.peers[1].mode = StreamMode::Snapshot { offset: 0 };
@@ -3865,16 +4016,34 @@ mod tests {
                 }
             }
 
-            fn chunk(offset: u64, len: usize) -> Chunk {
-                Chunk {
-                    offset,
-                    data: vec![1; len],
-                    crc: 0,
-                }
+            fn offer(h: &mut Harness, meta: SnapshotMeta) -> Vec<TestEffect> {
+                h.message(0, 1, Body::Snapshot { meta }).1
             }
 
             #[test]
-            fn snapshot_request_of_a_node_needing_a_snapshot_should_store_it_despite_its_log() {
+            fn snapshot_request_should_fetch_the_snapshot_from_the_leader_once() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+
+                // WHEN
+                let first = offer(&mut h, meta(6));
+                let again = offer(&mut h, meta(6));
+
+                // THEN
+                assert_eq!(fetches(&first), vec![(1, 0, Target::Snapshot(meta(6)), 0)]);
+                assert_eq!(
+                    reply_bodies(&first),
+                    vec![ReplyBody::Received { offset: 0 }]
+                );
+                assert_eq!(again.len(), 1);
+                assert_eq!(
+                    reply_bodies(&again),
+                    vec![ReplyBody::Received { offset: 0 }]
+                );
+            }
+
+            #[test]
+            fn snapshot_request_of_a_node_needing_a_snapshot_should_fetch_it_despite_its_log() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
                 h.step(Input::NeedsSnapshot);
@@ -3885,52 +4054,425 @@ mod tests {
                 };
 
                 // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta,
-                        chunk: chunk(0, 4),
-                    },
-                );
+                let effects = offer(&mut h, meta.clone());
 
                 // THEN
-                assert!(matches!(
-                    effects[0],
-                    Effect::StoreChunk {
-                        chunk: Chunk { offset: 0, .. },
-                        ..
-                    }
-                ));
+                assert_eq!(fetches(&effects), vec![(1, 0, Target::Snapshot(meta), 0)]);
             }
 
             #[test]
-            fn snapshot_request_chunks_should_be_stored_in_order_and_installed() {
+            fn snapshot_request_after_the_fetch_ended_should_resume_it_from_the_stored_offset() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let fetch = fetches(&offer(&mut h, meta(6)))[0].0;
+                let (id, _) = h.fetched(fetch, chunk(0, 4));
+                h.step(Input::ChunkStored {
+                    id,
+                    target: Target::Snapshot(meta(6)),
+                    ok: true,
+                });
+                h.step(Input::FetchEnded { fetch });
+
+                // WHEN
+                let effects = offer(&mut h, meta(6));
+
+                // THEN
+                assert_eq!(
+                    fetches(&effects),
+                    vec![(2, 0, Target::Snapshot(meta(6)), 4)]
+                );
+                assert_eq!(
+                    reply_bodies(&effects),
+                    vec![ReplyBody::Received { offset: 4 }]
+                );
+            }
+
+            #[test]
+            fn snapshot_request_while_installing_should_answer_installing() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.raft.installs.installing = true;
+
+                // WHEN
+                let effects = offer(&mut h, meta(6));
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Installing]);
+                assert!(fetches(&effects).is_empty());
+            }
+
+            #[test]
+            fn snapshot_request_of_a_stale_term_should_answer_stale_term() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 2, 1);
+
+                // WHEN
+                let effects = offer(&mut h, meta(6));
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::StaleTerm]);
+                assert!(fetches(&effects).is_empty());
+            }
+
+            #[test]
+            fn snapshot_request_below_the_pruned_log_should_answer_appended_at_its_first() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 12);
+                h.raft.log.prune(id(11, 1));
+
+                // WHEN
+                let effects = offer(&mut h, meta(6));
+
+                // THEN
+                assert_eq!(
+                    reply_bodies(&effects),
+                    vec![ReplyBody::Appended { matched: 11 }]
+                );
+            }
+
+            #[test]
+            fn snapshot_request_already_held_should_answer_appended() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 10);
+
+                // WHEN
+                let effects = offer(&mut h, meta(6));
+
+                // THEN
+                assert_eq!(
+                    reply_bodies(&effects),
+                    vec![ReplyBody::Appended { matched: 10 }]
+                );
+            }
+
+            #[test]
+            fn snapshot_request_of_a_new_transfer_should_cancel_and_remove_the_replaced_one() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                offer(&mut h, meta(6));
+                let replacing = SnapshotMeta { id: 10, ..meta(6) };
+
+                // WHEN
+                let effects = offer(&mut h, replacing.clone());
+
+                // THEN
+                assert!(effects.contains(&Effect::CancelFetch { fetch: 1 }));
+                assert!(effects.contains(&Effect::RemoveStaged { id: 9 }));
+                assert_eq!(
+                    fetches(&effects),
+                    vec![(2, 0, Target::Snapshot(replacing), 0)]
+                );
+            }
+
+            #[test]
+            fn snapshot_request_of_a_new_transfer_while_a_chunk_is_stored_should_keep_its_file() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let fetch = fetches(&offer(&mut h, meta(6)))[0].0;
+                let (old, _) = h.fetched(fetch, chunk(0, 4));
+
+                // WHEN
+                let effects = offer(&mut h, SnapshotMeta { id: 10, ..meta(6) });
+                let failed = h.step(Input::ChunkStored {
+                    id: old,
+                    target: Target::Snapshot(meta(6)),
+                    ok: true,
+                });
+
+                // THEN
+                assert!(effects.contains(&Effect::CancelFetch { fetch }));
+                assert!(!effects.contains(&Effect::RemoveStaged { id: 9 }));
+                assert_eq!(replies(&failed), vec![(old, ReplyBody::Failed)]);
+                assert!(failed.contains(&Effect::RemoveStaged { id: 9 }));
+            }
+        }
+
+        mod resource_request {
+            use super::*;
+
+            fn meta() -> ResourceMeta<u64> {
+                ResourceMeta {
+                    id: 4,
+                    resource: 7,
+                    stamp: 3,
+                    admitted: 4,
+                    size: 2,
+                }
+            }
+
+            fn offer(h: &mut Harness, meta: ResourceMeta<u64>) -> Vec<TestEffect> {
+                h.message(0, 1, Body::Resource { meta }).1
+            }
+
+            fn faulted() -> Harness {
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.step(Input::Faulted { fault: fault(7, 5) });
+                h
+            }
+
+            fn stored(h: &mut Harness, len: usize) -> u64 {
+                let fetch = fetches(&offer(h, meta()))[0].0;
+                let (id, _) = h.fetched(fetch, chunk(0, len));
+                h.step(Input::ChunkStored {
+                    id,
+                    target: Target::Resource(meta()),
+                    ok: true,
+                });
+                fetch
+            }
+
+            #[test]
+            fn resource_request_from_a_stale_term_should_be_rejected() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 2, 1);
+                h.step(Input::Faulted { fault: fault(7, 5) });
+
+                // WHEN
+                let effects = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::StaleTerm]);
+                assert_eq!(h.raft.status().faults, vec![fault(7, 5)]);
+            }
+
+            #[test]
+            fn resource_request_while_installing_a_snapshot_should_answer_installing() {
+                // GIVEN
+                let mut h = faulted();
+                let snapshot = SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size: 1,
+                };
+                let offered = h
+                    .message(
+                        0,
+                        1,
+                        Body::Snapshot {
+                            meta: snapshot.clone(),
+                        },
+                    )
+                    .1;
+                let (id, _) = h.fetched(fetches(&offered)[0].0, chunk(0, 1));
+                h.step(Input::ChunkStored {
+                    id,
+                    target: Target::Snapshot(snapshot),
+                    ok: true,
+                });
+
+                // WHEN
+                let effects = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Installing]);
+            }
+
+            #[test]
+            fn resource_request_of_a_faulted_resource_should_fetch_it_once() {
+                // GIVEN
+                let mut h = faulted();
+
+                // WHEN
+                let first = offer(&mut h, meta());
+                let again = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(fetches(&first), vec![(1, 0, Target::Resource(meta()), 0)]);
+                assert_eq!(
+                    reply_bodies(&first),
+                    vec![ReplyBody::Received { offset: 0 }]
+                );
+                assert_eq!(again.len(), 1);
+            }
+
+            #[test]
+            fn resource_request_of_a_new_transfer_should_cancel_and_remove_the_replaced_one() {
+                // GIVEN
+                let mut h = faulted();
+                offer(&mut h, meta());
+                let replacing = ResourceMeta { id: 5, ..meta() };
+
+                // WHEN
+                let effects = offer(&mut h, replacing.clone());
+
+                // THEN
+                assert!(effects.contains(&Effect::CancelFetch { fetch: 1 }));
+                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
+                assert_eq!(
+                    fetches(&effects),
+                    vec![(2, 0, Target::Resource(replacing), 0)]
+                );
+            }
+
+            #[test]
+            fn resource_request_no_longer_faulted_should_cancel_and_remove_the_transfer() {
+                // GIVEN
+                let mut h = faulted();
+                let fetch = stored(&mut h, 1);
+                h.raft.faults.clear();
+
+                // WHEN
+                let effects = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert!(effects.contains(&Effect::CancelFetch { fetch }));
+                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
+            }
+
+            #[test]
+            fn resource_request_of_a_copy_from_before_the_fault_should_refuse_and_remove_it() {
+                // GIVEN
+                let mut h = faulted();
+                stored(&mut h, 1);
+                h.step(Input::Faulted { fault: fault(7, 6) });
+
+                // WHEN
+                let effects = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
+            }
+
+            #[test]
+            fn resource_request_install_failed_should_keep_the_fault() {
+                // GIVEN
+                let mut h = faulted();
+                stored(&mut h, 2);
+
+                // WHEN
+                h.step(Input::ResourceInstalled {
+                    resource: 7,
+                    ok: false,
+                });
+
+                // THEN
+                assert_eq!(h.raft.status().faults, vec![fault(7, 5)]);
+            }
+
+            #[test]
+            fn resource_request_while_the_resource_installs_should_answer_installing() {
+                // GIVEN
+                let mut h = faulted();
+                stored(&mut h, 2);
+
+                // WHEN
+                let installing = offer(&mut h, meta());
+                h.step(Input::ResourceInstalled {
+                    resource: 7,
+                    ok: true,
+                });
+                let installed = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(installing.len(), 1);
+                assert_eq!(reply_bodies(&installing), vec![ReplyBody::Installing]);
+                assert_eq!(reply_bodies(&installed), vec![ReplyBody::Refused]);
+            }
+
+            #[test]
+            fn resource_request_after_a_failed_install_should_restart_the_transfer() {
+                // GIVEN
+                let mut h = faulted();
+                stored(&mut h, 2);
+                h.step(Input::ResourceInstalled {
+                    resource: 7,
+                    ok: false,
+                });
+
+                // WHEN
+                let effects = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(fetches(&effects), vec![(2, 0, Target::Resource(meta()), 0)]);
+            }
+
+            #[test]
+            fn resource_request_should_be_refused_when_not_faulted() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
 
                 // WHEN
-                let (first, stored) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
+                let effects = offer(&mut h, meta());
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert!(fetches(&effects).is_empty());
+            }
+
+            #[test]
+            fn resource_request_faults_should_be_reported_in_every_reply() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.step(Input::Faulted { fault: fault(7, 5) });
+
+                // WHEN
+                let (id, effects) = h.message(0, 1, append(id(1, 1), vec![], 0));
+
+                // THEN
+                let mut expected = reply(1, 1, ReplyBody::Appended { matched: 1 });
+                expected.faults = vec![fault(7, 5)];
+                assert_eq!(
+                    effects,
+                    vec![Effect::Reply {
+                        id,
+                        reply: expected
+                    }]
                 );
+            }
+        }
+
+        mod fetched {
+            use super::*;
+
+            fn meta(size: u64) -> SnapshotMeta {
+                SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size,
+                }
+            }
+
+            fn resource() -> ResourceMeta<u64> {
+                ResourceMeta {
+                    id: 4,
+                    resource: 7,
+                    stamp: 3,
+                    admitted: 4,
+                    size: 2,
+                }
+            }
+
+            fn fetching(h: &mut Harness, body: Body<u64, u64>) -> u64 {
+                fetches(&h.message(0, 1, body).1)[0].0
+            }
+
+            fn snapshot(h: &mut Harness, size: u64) -> u64 {
+                fetching(h, Body::Snapshot { meta: meta(size) })
+            }
+
+            fn faulted() -> (Harness, u64) {
+                let mut h = Harness::follower(1, 3, 1, 1);
+                h.step(Input::Faulted { fault: fault(7, 5) });
+                let fetch = fetching(&mut h, Body::Resource { meta: resource() });
+                (h, fetch)
+            }
+
+            #[test]
+            fn fetched_chunks_should_be_stored_in_order_and_installed() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let fetch = snapshot(&mut h, 6);
+
+                // WHEN
+                let (first, stored) = h.fetched(fetch, chunk(0, 4));
                 let received = h.step(Input::ChunkStored {
                     id: first,
                     target: Target::Snapshot(meta(6)),
                     ok: true,
                 });
-                let (last, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(4, 2),
-                    },
-                );
+                let (last, _) = h.fetched(fetch, chunk(4, 2));
                 let installing = h.step(Input::ChunkStored {
                     id: last,
                     target: Target::Snapshot(meta(6)),
@@ -3965,37 +4507,11 @@ mod tests {
             }
 
             #[test]
-            fn snapshot_request_while_installing_should_answer_installing() {
+            fn fetched_chunk_out_of_order_should_answer_the_stored_offset() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
-                h.raft.installs.installing = true;
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Installing]);
-            }
-
-            #[test]
-            fn snapshot_request_chunk_out_of_order_should_answer_the_expected_offset() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-                let (first, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
+                let fetch = snapshot(&mut h, 6);
+                let (first, _) = h.fetched(fetch, chunk(0, 4));
                 h.step(Input::ChunkStored {
                     id: first,
                     target: Target::Snapshot(meta(6)),
@@ -4003,110 +4519,54 @@ mod tests {
                 });
 
                 // WHEN
-                let (_, skipped) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(5, 1),
-                    },
-                );
-                let (_, unknown) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: SnapshotMeta { id: 3, ..meta(6) },
-                        chunk: chunk(2, 1),
-                    },
-                );
+                let (skipped_id, skipped) = h.fetched(fetch, chunk(5, 1));
 
                 // THEN
                 assert_eq!(
-                    reply_bodies(&skipped),
-                    vec![ReplyBody::Received { offset: 4 }]
+                    skipped,
+                    vec![Effect::Reply {
+                        id: skipped_id,
+                        reply: reply(1, 1, ReplyBody::Received { offset: 4 }),
+                    }]
                 );
+            }
+
+            #[test]
+            fn fetched_chunk_while_one_is_stored_should_answer_the_offset() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let fetch = snapshot(&mut h, 6);
+                h.fetched(fetch, chunk(0, 4));
+
+                // WHEN
+                let (_, effects) = h.fetched(fetch, chunk(0, 4));
+
+                // THEN
                 assert_eq!(
-                    reply_bodies(&unknown),
+                    reply_bodies(&effects),
                     vec![ReplyBody::Received { offset: 0 }]
                 );
             }
 
             #[test]
-            fn snapshot_request_of_a_stale_term_should_answer_stale_term() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 2, 1);
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::StaleTerm]);
-            }
-
-            #[test]
-            fn snapshot_request_below_the_pruned_log_should_answer_appended_at_its_first() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 12);
-                h.raft.log.prune(id(11, 1));
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
-
-                // THEN
-                assert_eq!(
-                    reply_bodies(&effects),
-                    vec![ReplyBody::Appended { matched: 11 }]
-                );
-            }
-
-            #[test]
-            fn snapshot_request_already_held_should_answer_appended() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 10);
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
-
-                // THEN
-                assert_eq!(
-                    reply_bodies(&effects),
-                    vec![ReplyBody::Appended { matched: 10 }]
-                );
-            }
-
-            #[test]
-            fn snapshot_request_chunk_failed_to_store_should_restart_the_transfer() {
+            fn fetched_chunk_of_an_unknown_fetch_should_fail() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
-                let (first, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
+                let fetch = snapshot(&mut h, 6);
+
+                // WHEN
+                let (_, effects) = h.fetched(fetch + 1, chunk(0, 4));
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Failed]);
+            }
+
+            #[test]
+            fn fetched_chunk_failed_to_store_should_restart_the_transfer() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let fetch = snapshot(&mut h, 6);
+                let (first, _) = h.fetched(fetch, chunk(0, 4));
 
                 // WHEN
                 let failed = h.step(Input::ChunkStored {
@@ -4114,77 +4574,81 @@ mod tests {
                     target: Target::Snapshot(meta(6)),
                     ok: false,
                 });
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(4, 2),
-                    },
-                );
+                h.step(Input::FetchEnded { fetch });
+                let restarted = h.message(0, 1, Body::Snapshot { meta: meta(6) }).1;
 
                 // THEN
                 assert_eq!(reply_bodies(&failed), vec![ReplyBody::Failed]);
                 assert!(failed.contains(&Effect::RemoveStaged { id: 9 }));
                 assert_eq!(
-                    reply_bodies(&effects),
-                    vec![ReplyBody::Received { offset: 0 }]
+                    fetches(&restarted),
+                    vec![(2, 0, Target::Snapshot(meta(6)), 0)]
                 );
             }
 
             #[test]
-            fn snapshot_request_chunk_past_the_size_should_fail() {
+            fn fetched_chunk_past_the_size_should_fail() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
+                let fetch = snapshot(&mut h, 2);
 
                 // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(2),
-                        chunk: chunk(0, 4),
-                    },
-                );
+                let (_, effects) = h.fetched(fetch, chunk(0, 4));
 
                 // THEN
                 assert_eq!(reply_bodies(&effects), vec![ReplyBody::Failed]);
                 assert!(effects.contains(&Effect::RemoveStaged { id: 9 }));
+                assert!(h.raft.installs.snapshot.is_none());
             }
 
             #[test]
-            fn snapshot_request_installed_should_remove_the_resource_transfers() {
+            fn fetched_chunk_after_the_leader_changed_should_answer_stale_term() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
-                h.step(Input::Faulted { fault: fault(7, 1) });
-                let resource = ResourceMeta {
-                    id: 4,
-                    resource: 7,
-                    stamp: 3,
-                    admitted: 3,
-                    size: 2,
-                };
-                let (part, _) = h.message(
-                    0,
-                    1,
-                    Body::Resource {
-                        meta: resource.clone(),
-                        chunk: chunk(0, 1),
-                    },
-                );
-                h.step(Input::ChunkStored {
-                    id: part,
-                    target: Target::Resource(resource),
-                    ok: true,
-                });
-                let (whole, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(2),
-                        chunk: chunk(0, 2),
-                    },
-                );
+                let fetch = snapshot(&mut h, 6);
+                h.message(2, 2, append(id(1, 1), vec![], 0));
+
+                // WHEN
+                let (_, effects) = h.fetched(fetch, chunk(0, 4));
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::StaleTerm]);
+            }
+
+            #[test]
+            fn fetched_chunk_of_a_pre_candidate_should_answer_stale_term() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let fetch = snapshot(&mut h, 6);
+                h.tick_at_deadline();
+
+                // WHEN
+                let (_, effects) = h.fetched(fetch, chunk(0, 4));
+
+                // THEN
+                assert_eq!(h.raft.status().role, Role::PreCandidate);
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::StaleTerm]);
+            }
+
+            #[test]
+            fn fetched_while_installing_should_answer_installing() {
+                // GIVEN
+                let (mut h, fetch) = faulted();
+                h.raft.installs.installing = true;
+
+                // WHEN
+                let (_, effects) = h.fetched(fetch, chunk(0, 2));
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Installing]);
+            }
+
+            #[test]
+            fn fetched_installed_should_cancel_and_remove_the_resource_transfers() {
+                // GIVEN
+                let (mut h, resource_fetch) = faulted();
+                let fetch = snapshot(&mut h, 2);
+                let (whole, _) = h.fetched(fetch, chunk(0, 2));
                 h.step(Input::ChunkStored {
                     id: whole,
                     target: Target::Snapshot(meta(2)),
@@ -4197,84 +4661,19 @@ mod tests {
                 });
 
                 // THEN
+                assert!(effects.contains(&Effect::CancelFetch {
+                    fetch: resource_fetch
+                }));
                 assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
                 assert!(h.raft.installs.resources.is_empty());
             }
 
             #[test]
-            fn snapshot_request_of_a_new_transfer_should_remove_the_replaced_one() {
+            fn fetched_install_failed_should_keep_the_own_log() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
-                let (first, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
-                h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Snapshot(meta(6)),
-                    ok: true,
-                });
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: SnapshotMeta { id: 10, ..meta(6) },
-                        chunk: chunk(0, 4),
-                    },
-                );
-
-                // THEN
-                assert!(effects.contains(&Effect::RemoveStaged { id: 9 }));
-            }
-
-            #[test]
-            fn snapshot_request_chunk_while_one_is_stored_should_answer_the_offset() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-                h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(6),
-                        chunk: chunk(0, 4),
-                    },
-                );
-
-                // THEN
-                assert_eq!(
-                    reply_bodies(&effects),
-                    vec![ReplyBody::Received { offset: 0 }]
-                );
-            }
-
-            #[test]
-            fn snapshot_request_install_failed_should_keep_the_own_log() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-                let (first, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta(1),
-                        chunk: chunk(0, 1),
-                    },
-                );
+                let fetch = snapshot(&mut h, 1);
+                let (first, _) = h.fetched(fetch, chunk(0, 1));
                 h.step(Input::ChunkStored {
                     id: first,
                     target: Target::Snapshot(meta(1)),
@@ -4289,364 +4688,17 @@ mod tests {
                 assert!(!status.installing);
                 assert_eq!(status.last, id(1, 1));
             }
-        }
-
-        mod resource_request {
-            use super::*;
-
-            fn meta() -> ResourceMeta<u64> {
-                ResourceMeta {
-                    id: 4,
-                    resource: 7,
-                    stamp: 3,
-                    admitted: 4,
-                    size: 2,
-                }
-            }
-
-            fn request(h: &mut Harness, offset: u64, len: usize) -> (u64, Vec<TestEffect>) {
-                h.message(
-                    0,
-                    1,
-                    Body::Resource {
-                        meta: meta(),
-                        chunk: Chunk {
-                            offset,
-                            data: vec![1; len],
-                            crc: 0,
-                        },
-                    },
-                )
-            }
-
-            fn faulted() -> Harness {
-                let mut h = Harness::follower(1, 3, 1, 1);
-                h.step(Input::Faulted { fault: fault(7, 5) });
-                h
-            }
 
             #[test]
-            fn resource_request_from_a_stale_term_should_be_rejected() {
+            fn fetched_resource_should_be_stored_and_installed() {
                 // GIVEN
-                let mut h = Harness::follower(1, 3, 2, 1);
-                h.step(Input::Faulted { fault: fault(7, 5) });
+                let (mut h, fetch) = faulted();
 
                 // WHEN
-                let (_, effects) = request(&mut h, 0, 2);
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::StaleTerm]);
-                assert_eq!(h.raft.status().faults, vec![fault(7, 5)]);
-            }
-
-            #[test]
-            fn resource_request_while_installing_a_snapshot_should_answer_installing() {
-                // GIVEN
-                let mut h = faulted();
-                let (snapshot, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: SnapshotMeta {
-                            id: 9,
-                            last: id(10, 1),
-                            size: 1,
-                        },
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1],
-                            crc: 0,
-                        },
-                    },
-                );
-                h.step(Input::ChunkStored {
-                    id: snapshot,
-                    target: Target::Snapshot(SnapshotMeta {
-                        id: 9,
-                        last: id(10, 1),
-                        size: 1,
-                    }),
-                    ok: true,
-                });
-
-                // WHEN
-                let (_, effects) = request(&mut h, 0, 2);
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Installing]);
-            }
-
-            #[test]
-            fn resource_request_chunk_while_one_is_stored_should_answer_the_offset() {
-                // GIVEN
-                let mut h = faulted();
-                request(&mut h, 0, 1);
-
-                // WHEN
-                let (_, effects) = request(&mut h, 0, 1);
-
-                // THEN
-                assert_eq!(
-                    reply_bodies(&effects),
-                    vec![ReplyBody::Received { offset: 0 }]
-                );
-            }
-
-            #[test]
-            fn resource_request_chunk_past_the_size_should_fail() {
-                // GIVEN
-                let mut h = faulted();
-
-                // WHEN
-                let (_, effects) = request(&mut h, 0, 3);
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Failed]);
-                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
-            }
-
-            #[test]
-            fn resource_request_of_a_new_transfer_should_remove_the_replaced_one() {
-                // GIVEN
-                let mut h = faulted();
-                let (first, _) = request(&mut h, 0, 1);
-                h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Resource(meta()),
-                    ok: true,
-                });
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Resource {
-                        meta: ResourceMeta { id: 5, ..meta() },
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1],
-                            crc: 0,
-                        },
-                    },
-                );
-
-                // THEN
-                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
-            }
-
-            #[test]
-            fn resource_request_no_longer_faulted_should_remove_the_transfer() {
-                // GIVEN
-                let mut h = faulted();
-                let (first, _) = request(&mut h, 0, 1);
-                h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Resource(meta()),
-                    ok: true,
-                });
-                h.raft.faults.clear();
-
-                // WHEN
-                let (_, effects) = request(&mut h, 1, 1);
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
-                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
-            }
-
-            #[test]
-            fn resource_request_of_a_copy_from_before_the_fault_should_refuse_and_remove_it() {
-                // GIVEN
-                let mut h = faulted();
-                let (first, _) = request(&mut h, 0, 1);
-                h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Resource(meta()),
-                    ok: true,
-                });
-                h.step(Input::Faulted { fault: fault(7, 6) });
-
-                // WHEN
-                let (_, effects) = request(&mut h, 1, 1);
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
-                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
-            }
-
-            #[test]
-            fn resource_request_chunk_of_a_replaced_transfer_should_fail() {
-                // GIVEN
-                let mut h = faulted();
-                let (old, _) = request(&mut h, 0, 1);
-                let (_, replacing) = h.message(
-                    0,
-                    1,
-                    Body::Resource {
-                        meta: ResourceMeta { id: 5, ..meta() },
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1],
-                            crc: 0,
-                        },
-                    },
-                );
-
-                // WHEN
-                let failed = h.step(Input::ChunkStored {
-                    id: old,
-                    target: Target::Resource(meta()),
-                    ok: true,
-                });
-
-                // THEN
-                assert!(matches!(replacing[..], [Effect::StoreChunk { .. }]));
-                assert_eq!(replies(&failed), vec![(old, ReplyBody::Failed)]);
-                assert!(failed.contains(&Effect::RemoveStaged { id: 4 }));
-            }
-
-            #[test]
-            fn resource_request_chunk_failed_to_store_should_restart_the_transfer() {
-                // GIVEN
-                let mut h = faulted();
-                let (first, _) = request(&mut h, 0, 1);
-
-                // WHEN
-                let failed = h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Resource(meta()),
-                    ok: false,
-                });
-                let (_, resumed) = request(&mut h, 1, 1);
-
-                // THEN
-                assert_eq!(reply_bodies(&failed), vec![ReplyBody::Failed]);
-                assert!(failed.contains(&Effect::RemoveStaged { id: 4 }));
-                assert_eq!(
-                    reply_bodies(&resumed),
-                    vec![ReplyBody::Received { offset: 0 }]
-                );
-            }
-
-            #[test]
-            fn resource_request_install_failed_should_keep_the_fault() {
-                // GIVEN
-                let mut h = faulted();
-                let (first, _) = request(&mut h, 0, 2);
-                h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Resource(meta()),
-                    ok: true,
-                });
-
-                // WHEN
-                h.step(Input::ResourceInstalled {
-                    resource: 7,
-                    ok: false,
-                });
-
-                // THEN
-                assert_eq!(h.raft.status().faults, vec![fault(7, 5)]);
-            }
-
-            #[test]
-            fn resource_request_while_the_resource_installs_should_answer_installing() {
-                // GIVEN
-                let mut h = faulted();
-                let (first, _) = request(&mut h, 0, 2);
-                h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Resource(meta()),
-                    ok: true,
-                });
-
-                // WHEN
-                let (_, installing) = request(&mut h, 0, 2);
-                h.step(Input::ResourceInstalled {
-                    resource: 7,
-                    ok: true,
-                });
-                let (_, installed) = request(&mut h, 0, 2);
-
-                // THEN
-                assert_eq!(installing.len(), 1);
-                assert_eq!(reply_bodies(&installing), vec![ReplyBody::Installing]);
-                assert_eq!(reply_bodies(&installed), vec![ReplyBody::Refused]);
-            }
-
-            #[test]
-            fn resource_request_after_a_failed_install_should_restart_the_transfer() {
-                // GIVEN
-                let mut h = faulted();
-                let (first, _) = request(&mut h, 0, 2);
-                h.step(Input::ChunkStored {
-                    id: first,
-                    target: Target::Resource(meta()),
-                    ok: true,
-                });
-                h.step(Input::ResourceInstalled {
-                    resource: 7,
-                    ok: false,
-                });
-
-                // WHEN
-                let (_, effects) = request(&mut h, 0, 2);
-
-                // THEN
-                assert!(matches!(
-                    effects[0],
-                    Effect::StoreChunk {
-                        chunk: Chunk { offset: 0, .. },
-                        ..
-                    }
-                ));
-            }
-
-            #[test]
-            fn resource_request_should_be_refused_when_not_faulted() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-
-                // WHEN
-                let (_, effects) = h.message(
-                    0,
-                    1,
-                    Body::Resource {
-                        meta: meta(),
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1, 2],
-                            crc: 0,
-                        },
-                    },
-                );
-
-                // THEN
-                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
-            }
-
-            #[test]
-            fn resource_request_of_a_faulted_resource_should_be_stored_and_installed() {
-                // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-                h.step(Input::Faulted { fault: fault(7, 5) });
-
-                // WHEN
-                let (id, effects) = h.message(
-                    0,
-                    1,
-                    Body::Resource {
-                        meta: meta(),
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1, 2],
-                            crc: 0,
-                        },
-                    },
-                );
+                let (id, effects) = h.fetched(fetch, chunk(0, 2));
                 let stored = h.step(Input::ChunkStored {
                     id,
-                    target: Target::Resource(meta()),
+                    target: Target::Resource(resource()),
                     ok: true,
                 });
                 let faults = h.raft.status().faults;
@@ -4656,14 +4708,15 @@ mod tests {
                 });
 
                 // THEN
-                assert!(matches!(
-                    effects[0],
-                    Effect::StoreChunk {
-                        chunk: Chunk { offset: 0, .. },
-                        ..
-                    }
-                ));
-                assert!(stored.contains(&Effect::InstallResource { meta: meta() }));
+                assert_eq!(
+                    effects,
+                    vec![Effect::StoreChunk {
+                        id,
+                        target: Target::Resource(resource()),
+                        chunk: chunk(0, 2),
+                    }]
+                );
+                assert!(stored.contains(&Effect::InstallResource { meta: resource() }));
                 assert_eq!(
                     reply_bodies(&stored),
                     vec![ReplyBody::Received { offset: 2 }]
@@ -4673,24 +4726,59 @@ mod tests {
             }
 
             #[test]
-            fn resource_request_faults_should_be_reported_in_every_reply() {
+            fn fetched_resource_past_the_size_should_fail() {
                 // GIVEN
-                let mut h = Harness::follower(1, 3, 1, 1);
-                h.step(Input::Faulted { fault: fault(7, 5) });
+                let (mut h, fetch) = faulted();
 
                 // WHEN
-                let (id, effects) = h.message(0, 1, append(id(1, 1), vec![], 0));
+                let (_, effects) = h.fetched(fetch, chunk(0, 3));
 
                 // THEN
-                let mut expected = reply(1, 1, ReplyBody::Appended { matched: 1 });
-                expected.faults = vec![fault(7, 5)];
-                assert_eq!(
-                    effects,
-                    vec![Effect::Reply {
-                        id,
-                        reply: expected
-                    }]
-                );
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Failed]);
+                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
+                assert!(h.raft.installs.resources.is_empty());
+            }
+
+            #[test]
+            fn fetched_resource_no_longer_faulted_should_refuse_and_remove_it() {
+                // GIVEN
+                let (mut h, fetch) = faulted();
+                h.raft.faults.clear();
+
+                // WHEN
+                let (_, effects) = h.fetched(fetch, chunk(0, 2));
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert!(effects.contains(&Effect::CancelFetch { fetch }));
+                assert!(effects.contains(&Effect::RemoveStaged { id: 4 }));
+            }
+        }
+
+        mod fetch_ended {
+            use super::*;
+
+            #[test]
+            fn fetch_ended_of_a_replaced_fetch_should_keep_the_current_one() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let meta = SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size: 6,
+                };
+                let body = || Body::Snapshot { meta: meta.clone() };
+                h.message(0, 1, body());
+                h.step(Input::FetchEnded { fetch: 1 });
+                let resumed = h.message(0, 1, body()).1;
+
+                // WHEN
+                h.step(Input::FetchEnded { fetch: 1 });
+                let offered = h.message(0, 1, body()).1;
+
+                // THEN
+                assert_eq!(fetches(&resumed)[0].0, 2);
+                assert!(fetches(&offered).is_empty());
             }
         }
 
@@ -4706,17 +4794,20 @@ mod tests {
                     last: id(10, 1),
                     size: 4,
                 };
-                let chunk = Chunk {
-                    offset: 0,
-                    data: vec![1; 2],
-                    crc: 0,
+                let offer = |h: &mut Harness, transfer| {
+                    let offered = h.message(
+                        0,
+                        1,
+                        Body::Snapshot {
+                            meta: snapshot(transfer),
+                        },
+                    );
+                    fetches(&offered.1)[0].0
                 };
-                let body = |transfer| Body::Snapshot {
-                    meta: snapshot(transfer),
-                    chunk: chunk.clone(),
-                };
-                let (old, _) = h.message(0, 1, body(8));
-                let (new, storing) = h.message(0, 1, body(9));
+                let old_fetch = offer(&mut h, 8);
+                let (old, _) = h.fetched(old_fetch, chunk(0, 2));
+                let new_fetch = offer(&mut h, 9);
+                let (new, storing) = h.fetched(new_fetch, chunk(0, 2));
 
                 // WHEN
                 let failed = h.step(Input::ChunkStored {
@@ -4858,6 +4949,54 @@ mod tests {
             }
 
             #[test]
+            fn propose_with_a_majority_heard_when_its_requests_in_flight_were_sent_should_be_accepted()
+             {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.step(Input::Propose { id: 1, data: 5 });
+                h.step(Input::Replied {
+                    peer: 2,
+                    result: Err(StreamError::Unreachable("down".to_string())),
+                });
+                h.advance(h.config().term_timeout);
+
+                // WHEN
+                let effects = h.step(Input::Propose { id: 2, data: 6 });
+
+                // THEN
+                assert!(effects.contains(&Effect::Proposed { id: 2, index: 3 }));
+            }
+
+            #[test]
+            fn propose_after_a_request_in_flight_timed_out_without_a_majority_heard_should_be_refused()
+             {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.step(Input::Propose { id: 1, data: 5 });
+                h.step(Input::Replied {
+                    peer: 2,
+                    result: Err(StreamError::Unreachable("down".to_string())),
+                });
+                h.advance(h.config().term_timeout);
+                h.step(Input::Replied {
+                    peer: 1,
+                    result: Err(StreamError::Timeout),
+                });
+
+                // WHEN
+                let effects = h.step(Input::Propose { id: 2, data: 6 });
+
+                // THEN
+                assert_eq!(
+                    effects,
+                    vec![Effect::Refused {
+                        id: 2,
+                        error: ClusterError::NoMajority
+                    }]
+                );
+            }
+
+            #[test]
             fn propose_should_append_and_send_to_idle_followers_only() {
                 // GIVEN
                 let mut h = Harness::replicating(3);
@@ -4977,7 +5116,7 @@ mod tests {
                 h.raft.peers[1].resync.faults = vec![fault(7, 2)];
                 h.raft.peers[1].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 2),
-                    offset: 4,
+                    offered: None,
                 });
                 h.raft.peers[1].in_flight = Some(InFlight {
                     term: 1,
@@ -4999,8 +5138,8 @@ mod tests {
                 // THEN
                 assert!(sends(&effects).is_empty());
                 assert_eq!(
-                    h.raft.peers[1].resync.current.as_ref().map(|r| r.offset),
-                    Some(0)
+                    h.raft.peers[1].resync.current.as_ref().map(|r| r.offered),
+                    Some(None)
                 );
                 assert_eq!(
                     h.raft.peers[1].retry_at,
@@ -5014,7 +5153,7 @@ mod tests {
                 let mut h = Harness::replicating(2);
                 h.raft.peers[1].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 2),
-                    offset: 4,
+                    offered: None,
                 });
                 h.raft.peers[1].in_flight = Some(InFlight {
                     term: 1,
@@ -5042,7 +5181,7 @@ mod tests {
                 h.raft.peers[1].resync.faults = vec![fault(7, 2)];
                 h.raft.peers[1].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 2),
-                    offset: 0,
+                    offered: None,
                 });
                 h.raft.peers[1].in_flight = Some(InFlight {
                     term: 1,
@@ -5396,7 +5535,7 @@ mod tests {
             }
 
             #[test]
-            fn replied_compacted_should_stage_and_stream_a_snapshot() {
+            fn replied_compacted_should_stage_and_offer_a_snapshot_at_the_heartbeat() {
                 // GIVEN
                 let mut h = Harness::replicating(2);
                 h.step(Input::Propose { id: 1, data: 5 });
@@ -5418,7 +5557,9 @@ mod tests {
                         size: 10,
                     }),
                 });
-                let chunk = h.stream(1, ReplyBody::Received { offset: 4 });
+                let received = h.stream(1, ReplyBody::Received { offset: 4 });
+                h.advance(h.config().heartbeat_interval);
+                let offered = h.step(Input::Tick);
 
                 // THEN
                 assert!(
@@ -5432,21 +5573,21 @@ mod tests {
                     sends(&staged),
                     vec![(
                         1,
-                        Outbound::Chunk {
+                        Outbound::Offer {
                             term: 1,
                             target: Target::Snapshot(meta.clone()),
-                            offset: 0
                         }
                     )]
                 );
+                assert!(sends(&received).is_empty());
+                assert_eq!(h.raft.peers[1].mode, StreamMode::Snapshot { offset: 4 });
                 assert_eq!(
-                    sends(&chunk),
+                    sends(&offered),
                     vec![(
                         1,
-                        Outbound::Chunk {
+                        Outbound::Offer {
                             term: 1,
                             target: Target::Snapshot(meta),
-                            offset: 4
                         }
                     )]
                 );
@@ -5497,7 +5638,7 @@ mod tests {
             }
 
             #[test]
-            fn replied_with_faults_should_stage_and_stream_the_resource() {
+            fn replied_with_faults_should_stage_and_offer_the_resource() {
                 // GIVEN
                 let mut h = Harness::replicating(2);
                 h.step(Input::Propose { id: 1, data: 5 });
@@ -5543,10 +5684,9 @@ mod tests {
                     sends(&staged),
                     vec![(
                         1,
-                        Outbound::Chunk {
+                        Outbound::Offer {
                             term: 1,
                             target: Target::Resource(meta),
-                            offset: 0
                         }
                     )]
                 );
@@ -5611,7 +5751,7 @@ mod tests {
                 h.raft.peers[1].resync.faults = vec![fault(7, 2)];
                 h.raft.peers[1].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 2),
-                    offset: 0,
+                    offered: None,
                 });
                 h.step(Input::Propose { id: 1, data: 5 });
                 h.step(Input::Propose { id: 2, data: 6 });
@@ -5620,6 +5760,7 @@ mod tests {
                 let mut kinds = vec![];
 
                 for _ in 0..4 {
+                    h.advance(h.config().heartbeat_interval);
                     let mut r = reply(1, 1, ReplyBody::Received { offset: 1 });
                     r.faults = vec![fault(7, 2)];
 
@@ -5640,7 +5781,7 @@ mod tests {
                     kinds.extend(sends(&effects).into_iter().map(|(_, o)| {
                         if matches!(
                             o,
-                            Outbound::Chunk {
+                            Outbound::Offer {
                                 target: Target::Resource(_),
                                 ..
                             }
@@ -5809,47 +5950,36 @@ mod tests {
             use super::*;
 
             fn snapshot(h: &mut Harness) {
-                h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: SnapshotMeta {
-                            id: 9,
-                            last: id(10, 1),
-                            size: 6,
-                        },
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1; 2],
-                            crc: 0,
-                        },
-                    },
-                );
+                let meta = SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size: 6,
+                };
+                let offered = h.message(0, 1, Body::Snapshot { meta }).1;
+                h.fetched(fetches(&offered)[0].0, chunk(0, 2));
             }
 
             fn resource(h: &mut Harness) {
                 h.step(Input::Faulted { fault: fault(7, 1) });
-                h.message(
-                    0,
-                    1,
-                    Body::Resource {
-                        meta: ResourceMeta {
-                            id: 4,
-                            resource: 7,
-                            stamp: 3,
-                            admitted: 3,
-                            size: 2,
-                        },
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1],
-                            crc: 0,
-                        },
-                    },
-                );
+                let meta = ResourceMeta {
+                    id: 4,
+                    resource: 7,
+                    stamp: 3,
+                    admitted: 3,
+                    size: 2,
+                };
+                let offered = h.message(0, 1, Body::Resource { meta }).1;
+                h.fetched(fetches(&offered)[0].0, chunk(0, 1));
+            }
+
+            fn ended(h: &mut Harness) {
+                for fetch in 1..=2 {
+                    h.step(Input::FetchEnded { fetch });
+                }
             }
 
             fn stored(h: &mut Harness) {
+                ended(h);
                 let snapshot = h.raft.installs.snapshot.iter_mut();
                 let resources = h.raft.installs.resources.values_mut();
 
@@ -5921,6 +6051,31 @@ mod tests {
                 snapshot(&mut h);
                 resource(&mut h);
                 h.advance(h.config().term_timeout * 2);
+
+                // WHEN
+                let effects = h.step(Input::Tick);
+
+                // THEN
+                assert_eq!(removed(&effects), Vec::<u64>::new());
+            }
+
+            #[test]
+            fn expire_of_transfers_being_fetched_should_keep_them() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                snapshot(&mut h);
+                resource(&mut h);
+                let snapshot = h.raft.installs.snapshot.iter_mut();
+                let resources = h.raft.installs.resources.values_mut();
+
+                for storing in snapshot
+                    .map(|r| &mut r.storing)
+                    .chain(resources.map(|r| &mut r.storing))
+                {
+                    *storing = None;
+                }
+
+                h.advance(h.config().hold_timeout);
 
                 // WHEN
                 let effects = h.step(Input::Tick);
@@ -6004,7 +6159,7 @@ mod tests {
                 h.raft.peers[1].retry_at = Some(h.now + h.config().term_timeout * 2);
                 h.raft.peers[2].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 1),
-                    offset: 0,
+                    offered: None,
                 });
                 h.raft.peers[2].retry_at = Some(h.now + h.config().term_timeout * 2);
                 h.advance(h.config().term_timeout);
@@ -6026,7 +6181,7 @@ mod tests {
                 h.raft.peers[1].retry_at = Some(h.now + h.config().hold_timeout);
                 h.raft.peers[2].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 1),
-                    offset: 0,
+                    offered: None,
                 });
                 h.raft.peers[2].retry_at = Some(h.now + h.config().hold_timeout);
                 h.advance(h.config().term_timeout * 2);
@@ -6046,7 +6201,7 @@ mod tests {
                 staged(&mut h);
                 h.raft.peers[2].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 1),
-                    offset: 0,
+                    offered: None,
                 });
                 h.raft.peers[2].retry_at = Some(h.now + h.config().hold_timeout * 2);
                 h.advance(h.config().hold_timeout);
@@ -6082,7 +6237,7 @@ mod tests {
                 h.raft.peers[2].mode = StreamMode::Snapshot { offset: 0 };
                 h.raft.peers[2].resync.current = Some(ResourceTransfer {
                     fault: fault(7, 1),
-                    offset: 0,
+                    offered: None,
                 });
                 h.advance(h.config().term_timeout);
 
@@ -6437,18 +6592,8 @@ mod tests {
                 // WHEN
                 h.step(Input::NeedsSnapshot);
                 let (_, needed) = h.message(0, 1, append(id(1, 1), vec![], 0));
-                let (stored, _) = h.message(
-                    0,
-                    1,
-                    Body::Snapshot {
-                        meta: meta.clone(),
-                        chunk: Chunk {
-                            offset: 0,
-                            data: vec![1, 2],
-                            crc: 0,
-                        },
-                    },
-                );
+                let offered = h.message(0, 1, Body::Snapshot { meta: meta.clone() }).1;
+                let (stored, _) = h.fetched(fetches(&offered)[0].0, chunk(0, 2));
                 let installing = h.step(Input::ChunkStored {
                     id: stored,
                     target: Target::Snapshot(meta),

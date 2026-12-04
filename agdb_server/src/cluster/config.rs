@@ -4,6 +4,10 @@
 //! is refused. `Config::new` gives the defaults:
 //! - a heartbeat every second, an election after 3 s without a leader plus 1 s per node index so
 //!   that one node usually wins, and an rpc timeout of 2 s;
+//! - a stream message allowed the rpc timeout plus the time its bytes need at a minimum throughput
+//!   of 32 KiB/s, so a slow but working link still delivers an append, a vote or pre-vote gets the
+//!   rpc timeout alone;
+//! - a fetched snapshot given up only once no data arrives within the rpc timeout;
 //! - up to 1000 applied entries and at most 1 GiB kept in the log, the bytes also capping how long
 //!   the leader keeps the log for a lagging follower or one receiving a snapshot;
 //! - the log and a staged snapshot kept for a follower heard within 5 minutes, e.g. one restarting,
@@ -15,14 +19,16 @@
 //! - retries of failed stages backing off from 100 ms to 30 s, a faulted entry is never retried.
 //!
 //! An entry larger than an append is refused. The route of the host must accept a message of
-//! `max_message_size`: the larger of an append and a chunk plus 64 KiB for the rest of the
-//! message, a resource key included.
+//! `max_message_size`: an append plus 64 KiB for the rest of the message, a resource key
+//! included. A fetched snapshot arrives in frames of at most `max_frame_size`: a chunk plus the
+//! same 64 KiB.
 //!
 //! `validate` rejects a config that cannot form a working cluster instead of correcting it: a size,
 //! heartbeat interval, rpc timeout, backoff or limit of zero, an index outside of the cluster, a
 //! term timeout not longer than the heartbeat interval, an rpc timeout not shorter than the term
 //! timeout, a hold timeout shorter than the term timeout, a backoff maximum below its minimum or a
-//! byte budget smaller than an append. A node does not start with an invalid config.
+//! byte budget smaller than an append or a minimum throughput of zero. A node does not start with
+//! an invalid config.
 
 use std::time::Duration;
 
@@ -37,6 +43,7 @@ pub struct Config {
     pub term_timeout: Duration,
     pub election_factor: Duration,
     pub rpc_timeout: Duration,
+    pub min_throughput: u64,
     pub hold_timeout: Duration,
     pub max_log_entries: u64,
     pub max_log_bytes: u64,
@@ -61,6 +68,7 @@ impl Config {
             term_timeout: Duration::from_millis(3000),
             election_factor: Duration::from_millis(1000),
             rpc_timeout: Duration::from_millis(2000),
+            min_throughput: 32 * 1024,
             hold_timeout: Duration::from_secs(300),
             max_log_entries: 1000,
             max_log_bytes: 1024 * 1024 * 1024,
@@ -98,6 +106,10 @@ impl Config {
 
         if self.rpc_timeout >= self.term_timeout {
             return fail("rpc_timeout must be less than term_timeout");
+        }
+
+        if self.min_throughput == 0 {
+            return fail("min_throughput must be greater than 0");
         }
 
         if self.hold_timeout < self.term_timeout {
@@ -140,7 +152,15 @@ impl Config {
     }
 
     pub fn max_message_size(&self) -> u64 {
-        self.max_append_size.max(self.chunk_size) + MESSAGE_ENVELOPE
+        self.max_append_size + MESSAGE_ENVELOPE
+    }
+
+    pub(crate) fn max_frame_size(&self) -> u64 {
+        self.chunk_size + MESSAGE_ENVELOPE
+    }
+
+    pub(crate) fn stream_timeout(&self, size: u64) -> Duration {
+        self.rpc_timeout + Duration::from_millis(size.saturating_mul(1000) / self.min_throughput)
     }
 
     pub(crate) fn quorum(&self) -> usize {
@@ -208,6 +228,10 @@ mod tests {
                         "rpc_timeout must be less than term_timeout",
                     ),
                     (
+                        |c| c.min_throughput = 0,
+                        "min_throughput must be greater than 0",
+                    ),
+                    (
                         |c| c.hold_timeout = c.term_timeout - Duration::from_millis(1),
                         "hold_timeout must not be less than term_timeout",
                     ),
@@ -256,7 +280,7 @@ mod tests {
             use super::*;
 
             #[test]
-            fn max_message_size_should_fit_the_larger_payload_and_the_envelope() {
+            fn max_message_size_should_fit_an_append_and_the_envelope() {
                 // GIVEN
                 let mut config = Config::new(0, 3, 0);
                 config.max_append_size = 100;
@@ -266,7 +290,56 @@ mod tests {
                 let size = config.max_message_size();
 
                 // THEN
+                assert_eq!(size, 100 + 64 * 1024);
+            }
+        }
+
+        mod max_frame_size {
+            use super::*;
+
+            #[test]
+            fn max_frame_size_should_fit_a_chunk_and_the_envelope() {
+                // GIVEN
+                let mut config = Config::new(0, 3, 0);
+                config.max_append_size = 100;
+                config.chunk_size = 200;
+
+                // WHEN
+                let size = config.max_frame_size();
+
+                // THEN
                 assert_eq!(size, 200 + 64 * 1024);
+            }
+        }
+
+        mod stream_timeout {
+            use super::*;
+
+            #[test]
+            fn stream_timeout_should_add_the_transfer_time_at_the_minimum_throughput() {
+                // GIVEN
+                let mut config = Config::new(0, 3, 0);
+                config.min_throughput = 1000;
+
+                // WHEN
+                let empty = config.stream_timeout(0);
+                let large = config.stream_timeout(5000);
+
+                // THEN
+                assert_eq!(empty, config.rpc_timeout);
+                assert_eq!(large, config.rpc_timeout + Duration::from_secs(5));
+            }
+
+            #[test]
+            fn stream_timeout_of_an_unbounded_size_should_not_overflow() {
+                // GIVEN
+                let config = Config::new(0, 3, 0);
+
+                // WHEN
+                let timeout = config.stream_timeout(u64::MAX);
+
+                // THEN
+                assert!(timeout > config.rpc_timeout);
             }
         }
 

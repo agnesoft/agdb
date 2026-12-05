@@ -15,7 +15,7 @@ final class _E_DbType implements DbType
         return [DbValue::String("value")];
     }
 
-    public function db_element_id(): DbValue|null
+    public function db_element_id(): DbValue
     {
         return DbValue::String("E");
     }

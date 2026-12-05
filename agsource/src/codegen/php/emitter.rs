@@ -1564,7 +1564,16 @@ impl<'a> Emitter<'a> {
                     self.unsupported(&format!("the method `{}` with a receiver", f.name));
                 }
 
-                self.func(f, 1, "public ");
+                let mut f = f.clone();
+                // A direct Some return can use a narrower type than the interface.
+                if let (Ty::Option(inner), [value]) = (&f.ret, f.body.as_slice())
+                    && matches!(&returned(value).k, K::Variant { en, var, .. } if en == "Option" && var == "Some")
+                    && **inner != Ty::Unit
+                {
+                    f.ret = (**inner).clone();
+                }
+
+                self.func(&f, 1, "public ");
             }
 
             self.line(0, "}\n");
@@ -2355,6 +2364,48 @@ fn checks() {
                 );
                 assert_eq!(tests.unsupported, Vec::<String>::new());
                 assert!(!module.code.contains("S_Refl"));
+            }
+
+            #[test]
+            fn tests_should_narrow_optional_dictionary_methods_returning_some() {
+                let optional = |name, inner, value: Option<Expr>| {
+                    let ty = Ty::Option(Box::new(inner));
+                    let variant = if value.is_some() { "Some" } else { "None" };
+                    let value = Expr::variant("Option", variant, value);
+                    Func::new(name, Vec::new(), ty, vec![ret(value)])
+                };
+                let (name, mut fixture) = class("S", Vec::new(), Vec::new());
+                fixture.trait_impls.insert(
+                    "Refl".into(),
+                    vec![
+                        optional("present", Ty::Int("u8"), Some(int(2))),
+                        optional("absent", Ty::Int("u8"), None),
+                        optional("unit", Ty::Unit, Some(Expr::new(K::Lit(Lit::Unit)))),
+                    ],
+                );
+                let module = Module {
+                    classes: [(name.clone(), fixture)].into(),
+                    test_types: [name.clone()].into(),
+                    dicts: [("Refl".into(), name)].into(),
+                    ..Module::default()
+                };
+                let tests = Emitter::new(&module, &config()).tests("Suite", "", &[]);
+
+                assert!(
+                    tests.code.contains("function present(): int {"),
+                    "{}",
+                    tests.code
+                );
+                assert!(
+                    tests.code.contains("function absent(): int|null {"),
+                    "{}",
+                    tests.code
+                );
+                assert!(
+                    tests.code.contains("function unit(): mixed {"),
+                    "{}",
+                    tests.code
+                );
             }
 
             #[test]

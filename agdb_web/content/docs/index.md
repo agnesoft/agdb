@@ -3,57 +3,28 @@ title: "Docs"
 description: "agdb documentation: guides, API clients, references, and examples"
 ---
 
-Explore agdb documentation: concepts, quickstarts, server guides, and references.
+Explore the `agdb` documentation. New to `agdb`? Start with the [concepts](/docs/guides/concepts) and the [quickstart](/docs/guides/quickstart).
 
 ## Guides
 
-- [Concepts](/docs/guides/concepts)
+Step-by-step guides: concepts, quickstarts for the embedded database and the Rust client, data modelling, running the server or a cluster on bare metal, Docker or Kubernetes and in production, using the studio, and troubleshooting.
 
-- [Quickstart](/docs/guides/quickstart)
-
-- [Quickstart - Rust Client](/api-docs/rust)
-
-- [How to run a server?](/docs/guides/how-to-run-server)
-
-- [How to use the studio?](/docs/guides/how-to-use-studio)
-
-  - [Databases](/docs/guides/how-to-use-studio/databases)
-  - [Queries](/docs/guides/how-to-use-studio/queries)
-  - [Results and charts](/docs/guides/how-to-use-studio/results)
-  - [Graph](/docs/guides/how-to-use-studio/graph)
-  - [Dashboards](/docs/guides/how-to-use-studio/dashboards)
-  - [Admin](/docs/guides/how-to-use-studio/admin)
-  - [Account and cluster](/docs/guides/how-to-use-studio/account-and-cluster)
-  - [Export and print](/docs/guides/how-to-use-studio/export-and-print)
-
-- [Troubleshooting](/docs/guides/troubleshooting)
+[All guides](/docs/guides)
 
 ## Examples
 
-- [app_db](https://github.com/agnesoft/agdb/blob/main/agdb/examples/app_db.rs)
+Small runnable programs from the repository explained: embedded database, indexes, joins, schema migration, user types, and server clients in Rust, TypeScript, PHP and Python.
 
-- [indexes](https://github.com/agnesoft/agdb/blob/main/agdb/examples/indexes.rs)
-
-- [joins](https://github.com/agnesoft/agdb/blob/main/agdb/examples/joins.rs)
-
-- [schema migration](https://github.com/agnesoft/agdb/blob/main/agdb/examples/schema_migration.rs)
-
-- [server client - rust](https://github.com/agnesoft/agdb/blob/main/agdb_api/examples/server_client.rs)
-
-- [server client - typescript](https://github.com/agnesoft/agdb/tree/main/agdb_api/typescript/examples/server_client)
-
-- [strong types](https://github.com/agnesoft/agdb/blob/main/agdb/examples/user_types.rs)
+[All examples](/docs/examples)
 
 ## References
 
-- [Queries](/docs/references/queries)
+Complete references for queries, derive macros, the server and its error codes, the studio and cloud deployment, plus how to design efficient databases and what performance to expect.
 
-- [Server](/docs/references/server)
+[All references](/docs/references)
 
-- [Studio](/docs/references/studio)
+## API clients
 
-- [Cloud](/docs/references/cloud)
+The OpenAPI specification of the server and the [Rust](/api-docs/rust), [TypeScript](/api-docs/typescript), [PHP](/api-docs/php) and [Python](/api-docs/python) clients.
 
-- [Efficient agdb](/docs/references/efficient-agdb)
-
-- [Performance](/docs/references/performance)
+[OpenAPI](/api-docs/openapi)

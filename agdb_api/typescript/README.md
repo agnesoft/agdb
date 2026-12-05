@@ -4,9 +4,11 @@ This package provides the client, generated from the Rust one, for [Agnesoft Gra
 
 ## Quickstart
 
-Full guide can be found at: https://github.com/agnesoft/agdb/blob/main/agdb_web/content/api-docs/04.typescript.md
+Install the package with `npm install @agnesoft/agdb_api` (it is ESM only).
 
-Example project at code: https://github.com/agnesoft/agdb/tree/main/agdb_api/typescript/examples/server_client
+Full guide: [TypeScript client](https://agdb.agnesoft.com/api-docs/typescript)
+
+Example project: [server_client](https://github.com/agnesoft/agdb/tree/main/agdb_api/typescript/examples/server_client)
 
 ```ts
 import { AgdbApi, FetchClient, QueryBuilder } from "@agnesoft/agdb_api";
@@ -55,4 +57,6 @@ async function main() {
         console.log(`${JSON.stringify(key)}: ${JSON.stringify(value)}`);
     }
 }
+
+main();
 ```

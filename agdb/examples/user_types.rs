@@ -49,7 +49,7 @@ struct SubProperty {
 struct User {
     username: String,
     password: String,
-    #[agdb(renamed = "name")]
+    #[agdb(rename = "name")]
     display_name: Option<String>,
     status: UserStatus,
     extra: Vec<Property>,
@@ -60,7 +60,7 @@ struct User {
 }
 
 fn main() -> Result<(), DbError> {
-    let mut db = DbMemory::new("agdb_example")?;
+    let db = DbMemory::new("agdb_example")?;
 
     // Inserts root node for users with an alias. You can loosely
     // think of it akin to a table in relational databases.
@@ -71,13 +71,13 @@ fn main() -> Result<(), DbError> {
             .query(),
     )?;
 
-    users(&mut db)?;
-    overlapping_types(&mut db)?;
+    users(&db)?;
+    overlapping_types(&db)?;
 
     Ok(())
 }
 
-fn users(db: &mut DbMemory) -> Result<(), DbError> {
+fn users(db: &DbMemory) -> Result<(), DbError> {
     // Prepare some data to be inserted into the database. In this
     // case a couple of users.
     let users = vec![
@@ -129,15 +129,16 @@ fn users(db: &mut DbMemory) -> Result<(), DbError> {
     // This query would be roughly equivalent to the following SQL:
     //
     // ```
-    // SELECT username, password, status FROM users WHERE name = "user1"
+    // SELECT * FROM users WHERE username = "user1"
     // ```
     //
-    // Internally it uses the `agdb::DbType::db_keys()` to select required keys as the `User` is
-    // required to implement the `DbType` trait. It also changes the search algorithm to depth-first
-    // (default is breadth-first) which is more efficient when searching for a single item only. We could
-    // additionally limit the search by adding `limit(1)` to ensure we get only one result back
-    // and/or additional condition on `distance(Equal(2))` to stop search beyond users. But since
-    // we know the structure of our data (graph) we can safely omit them as unnecessary here.
+    // The `User` has an optional field so its `agdb::DbType::db_keys()` is empty and all
+    // values of the element are selected and then converted into `User`. It also changes the
+    // search algorithm to depth-first (default is breadth-first) which is more efficient when
+    // searching for a single item only. We could additionally limit the search by adding
+    // `limit(1)` to ensure we get only one result back and/or additional condition on
+    // `distance(Equal(2))` to stop search beyond users. But since we know the structure of our
+    // data (graph) we can safely omit them as unnecessary here.
     //
     // Finally we convert the result into a `User` struct which is again possible due
     // to deriving agdb::DbType.
@@ -160,7 +161,7 @@ fn users(db: &mut DbMemory) -> Result<(), DbError> {
     Ok(())
 }
 
-fn overlapping_types(db: &mut DbMemory) -> Result<(), DbError> {
+fn overlapping_types(db: &DbMemory) -> Result<(), DbError> {
     // Deriving from agdb::DbElement acts similar to DbType derive
     // but additionally implements `DbType::db_element_id()` method
     // to allow disambiguation of types by using their name as additional

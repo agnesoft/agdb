@@ -1,15 +1,21 @@
 ---
 title: "Guides"
-description: "Guides for agdb: concepts, quickstarts, server deployment, studio, and troubleshooting"
+description: "Guides for agdb: concepts, quickstarts, data modelling, server deployment and production, studio, and troubleshooting"
 ---
 
-The following guides are guided examples of usage of the agdb:
+The following guides walk you through using `agdb` step by step:
 
-- [Concepts](/docs/guides/concepts)
+- [Concepts](/docs/guides/concepts) - graph, queries, transactions, storage and data types.
 
-- [Quickstart](/docs/guides/quickstart)
+- [Quickstart](/docs/guides/quickstart) - embedded database in a Rust application.
 
-- [How to run a server?](/docs/guides/how-to-run-server)
+- [Data modelling](/docs/guides/data-modelling) - designing your data as a graph of nodes, edges, aliases and indexes, coming from SQL.
+
+- [Quickstart - Rust client](/api-docs/rust) - talking to the `agdb_server` from Rust. See also the [TypeScript](/api-docs/typescript), [PHP](/api-docs/php) and [Python](/api-docs/python) clients.
+
+- [How to run a server?](/docs/guides/how-to-run-server) - single server or cluster on bare metal, Docker or Kubernetes.
+
+- [Running in production](/docs/guides/running-in-production) - TLS, reverse proxy, backups, monitoring and upgrades of the `agdb_server`.
 
 - [How to use the studio?](/docs/guides/how-to-use-studio)
 
@@ -22,4 +28,4 @@ The following guides are guided examples of usage of the agdb:
   - [Account and cluster](/docs/guides/how-to-use-studio/account-and-cluster)
   - [Export and print](/docs/guides/how-to-use-studio/export-and-print)
 
-- [Troubleshooting](/docs/guides/troubleshooting)
+- [Troubleshooting](/docs/guides/troubleshooting) - common problems and how to fix them.

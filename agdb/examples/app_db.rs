@@ -54,7 +54,7 @@ fn main() -> Result<(), DbError> {
     // This query would be roughly equivalent to the following SQL:
     //
     // ```
-    // SELECT * FROM users WHERE name = "user1"
+    // SELECT * FROM users WHERE username = "user1"
     // ```
     //
     // It changes the search algorithm to depth-first (default is breadth-first)

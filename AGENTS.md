@@ -331,22 +331,22 @@ The server exposes a REST API at `/api/v1` (or `{basepath}/api/v1`). Five endpoi
 
 **Database**: `/admin/db/{owner}/{db}/...`
 
-- `POST /add` — create database (body: `DbKind`)
+- `POST /add?db_type={memory|mapped|file}` — create database
 - `GET /audit` — database audit log
 - `POST /audit/trim?keep_days={n}` — remove the audit (live and backup) of the UTC days before today and the `n` days before it
 - `POST /backup` — create backup
-- `POST /clear` — clear resources (audit, backup) (body: `ClearAudit | ClearBackup | ClearAll`)
-- `POST /convert` — change storage type
-- `POST /copy` — copy database (body: `{new_name}`)
+- `POST /clear?resource={all|db|audit|backup}` — clear resources
+- `POST /convert?db_type={memory|mapped|file}` — change storage type
+- `POST /copy?new_owner={owner}&new_db={name}` — copy database
 - `DELETE /delete` — permanently delete
 - `POST /exec`, `POST /exec_mut` — execute queries
 - `POST /optimize` — defragment storage
 - `DELETE /remove` — disassociate from server (keep data files)
-- `POST /rename` — rename/move database
+- `POST /rename?new_owner={owner}&new_db={name}` — rename/move database
 - `POST /restore` — restore from backup
-- `POST /rollback` — rollback to previous WAL state
+- `POST /rollback` — swap the database with its backup (a memory db is restored from it)
 - `GET /user/list` — list database users
-- `PUT /user/{username}/add` — add database user (body: `DbUserRole`)
+- `PUT /user/{username}/add?db_role={admin|write|read}` — add database user
 - `DELETE /user/{username}/remove` — remove database user
 
 **User**: `/admin/user/...`
@@ -384,7 +384,7 @@ The server exposes a REST API at `/api/v1` (or `{basepath}/api/v1`). Five endpoi
 
 ### Database (`/api/v1/db/{owner}/{db}/...`) — requires user token + role
 
-Same structure as admin database routes but scoped by ownership and roles:
+Same structure as admin database routes but scoped by ownership and roles (`copy` and `rename` take only `?new_db=`, ownership transfer is admin-only):
 
 - **Read** role: `exec`, `audit`
 - **Write** role: `exec_mut` + everything Read can do
@@ -555,4 +555,4 @@ Every builder chain must be terminated with `.query()` and then `.into()` for ba
 
 - `exec` is for `select` and `search` queries only.
 - `exec_mut` is for `insert` and `remove` queries.
-- Using the wrong one will result in a compile error (Rust) or a runtime 400 error (API).
+- Using the wrong one will result in a compile error (Rust) or a runtime 403 error (API).

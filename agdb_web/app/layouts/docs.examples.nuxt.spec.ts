@@ -1,6 +1,6 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { describe, it, expect, vi } from "vitest";
-import { defineComponent, h, ref, computed } from "vue";
+import { defineComponent, h, ref } from "vue";
 import DocsLayout from "./docs.vue";
 
 const { useRoute } = vi.hoisted(() => {
@@ -36,59 +36,25 @@ const UPageAside = defineComponent({
   },
 });
 
-// This stub inspects the navigation prop to expose the examples children length
+// This stub exposes the navigation it receives from the layout
 const UContentNavigation = defineComponent({
   name: "UContentNavigation",
   props: { navigation: { type: Array, default: () => [] }, highlight: Boolean },
   setup(props) {
-    const count = computed(() => {
-      const list = props.navigation as Array<{
-        title?: string;
-        children?: unknown[];
-      }>;
-      const examples = list.find((i) => i?.title === "Examples");
-      return Array.isArray(examples?.children)
-        ? (examples.children as unknown[]).length
-        : 0;
-    });
-    const hasExternal = computed(() => {
-      const list = props.navigation as Array<{
-        title?: string;
-        children?: Array<{ path?: string }>;
-      }>;
-      const examples = list.find((i) => i?.title === "Examples");
-      return Boolean(
-        examples?.children?.some(
-          (c) => typeof c.path === "string" && c.path.startsWith("http"),
-        ),
-      );
-    });
-    const nonExamplesUnchanged = computed(() => {
-      const list = props.navigation as Array<{
-        title?: string;
-        children?: Array<{ path?: string }>;
-      }>;
-      return list
-        .filter((i) => i?.title !== "Examples")
-        .every(
-          (item) =>
-            !item.children?.some(
-              (c) => typeof c.path === "string" && c.path.startsWith("http"),
-            ),
-        );
-    });
     return () =>
-      h("div", {
-        "data-examples-count": String(count.value),
-        "data-examples-external": String(hasExternal.value),
-        "data-non-examples-unchanged": String(nonExamplesUnchanged.value),
-      });
+      h("div", { "data-navigation": JSON.stringify(props.navigation) });
   },
 });
 
-describe("DocsLayout examples mapping", () => {
-  it("injects external links for /docs/examples under /docs top section", async () => {
-    console.log("Starting test for /docs/examples");
+const renderedNavigation = (
+  wrapper: Awaited<ReturnType<typeof mountSuspended>>,
+) =>
+  JSON.parse(
+    wrapper.find("[data-navigation]").attributes("data-navigation") ?? "null",
+  );
+
+describe("DocsLayout navigation", () => {
+  it("passes the examples pages through without external links", async () => {
     useRoute.mockReturnValue({ path: "/docs/examples" });
 
     const navigation = [
@@ -100,6 +66,10 @@ describe("DocsLayout examples mapping", () => {
           {
             title: "Examples",
             path: "/docs/examples",
+            children: [
+              { title: "Overview", path: "/docs/examples" },
+              { title: "App db", path: "/docs/examples/app-db" },
+            ],
           },
           { title: "References", path: "/docs/references" },
         ],
@@ -113,14 +83,10 @@ describe("DocsLayout examples mapping", () => {
       },
     });
 
-    const el = wrapper.find("[data-examples-count]");
-    expect(el.exists()).toBe(true);
-    expect(el.attributes("data-examples-external")).toBe("true");
-    expect(el.attributes("data-non-examples-unchanged")).toBe("true");
-    expect(Number(el.attributes("data-examples-count"))).toBeGreaterThan(0);
+    expect(renderedNavigation(wrapper)).toEqual(navigation[0]!.children);
   });
 
-  it("handles other top sections without mapping", async () => {
+  it("shows the children of other top sections", async () => {
     // Switch route to API docs
     useRoute.mockReturnValue({ path: "/api-docs" });
     const navigation = [
@@ -138,9 +104,7 @@ describe("DocsLayout examples mapping", () => {
       },
     });
 
-    const el = wrapper.find("[data-examples-count]");
-    expect(el.exists()).toBe(true);
-    expect(Number(el.attributes("data-examples-count"))).toBe(0);
+    expect(renderedNavigation(wrapper)).toEqual(navigation[0]!.children);
   });
 
   it("handles missing top section (no children)", async () => {
@@ -159,9 +123,7 @@ describe("DocsLayout examples mapping", () => {
       },
     });
 
-    const el = wrapper.find("[data-examples-count]");
-    expect(el.exists()).toBe(true);
-    expect(Number(el.attributes("data-examples-count"))).toBe(0);
+    expect(renderedNavigation(wrapper)).toEqual([]);
   });
 
   it("handles missing navigation injection (defaults to empty)", async () => {
@@ -174,8 +136,6 @@ describe("DocsLayout examples mapping", () => {
       },
     });
 
-    const el = wrapper.find("[data-examples-count]");
-    expect(el.exists()).toBe(true);
-    expect(Number(el.attributes("data-examples-count"))).toBe(0);
+    expect(renderedNavigation(wrapper)).toEqual([]);
   });
 });

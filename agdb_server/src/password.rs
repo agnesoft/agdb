@@ -216,7 +216,7 @@ mod tests {
             use super::*;
 
             #[test]
-            fn create_async_should_run_the_hash_on_a_blocking_worker() -> ServerResult {
+            fn create_async_should_run_the_hash_on_a_blocking_worker() {
                 // GIVEN
                 init(None);
 
@@ -224,11 +224,11 @@ mod tests {
                 let password = blocking_hash(Password::create_async(
                     "alice".to_string(),
                     "MyPassword123".to_string(),
-                ))?;
+                ))
+                .unwrap();
 
                 // THEN
                 assert!(password.verify_password("MyPassword123"));
-                Ok(())
             }
         }
 
@@ -236,7 +236,7 @@ mod tests {
             use super::*;
 
             #[test]
-            fn verify_password_async_should_run_the_hash_on_a_blocking_worker() -> ServerResult {
+            fn verify_password_async_should_run_the_hash_on_a_blocking_worker() {
                 // GIVEN
                 init(None);
                 let password = Password::create("alice", "MyPassword123");
@@ -246,14 +246,15 @@ mod tests {
                     password
                         .clone()
                         .verify_password_async("MyPassword123".to_string()),
-                )?;
+                )
+                .unwrap();
                 let rejected =
-                    blocking_hash(password.verify_password_async("MyPassword".to_string()))?;
+                    blocking_hash(password.verify_password_async("MyPassword".to_string()))
+                        .unwrap();
 
                 // THEN
                 assert!(verified);
                 assert!(!rejected);
-                Ok(())
             }
         }
 
@@ -270,16 +271,16 @@ mod tests {
             }
 
             #[test]
-            fn verify_password_rebuilt_from_stored_parts_should_match() -> ServerResult {
+            fn verify_password_rebuilt_from_stored_parts_should_match() {
                 init(None);
                 let password = Password::create("alice", "MyPassword123");
 
                 let other =
-                    Password::new(&password.username, &password.password, &password.user_salt)?;
+                    Password::new(&password.username, &password.password, &password.user_salt)
+                        .unwrap();
 
                 assert!(other.verify_password("MyPassword123"));
                 assert!(!other.verify_password("MyPassword"));
-                Ok(())
             }
         }
     }

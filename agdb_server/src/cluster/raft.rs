@@ -2512,9 +2512,9 @@ impl<T: Data, R: Key> Raft<T, R> {
         let abandons = self.abandons();
         let index = self.append(Payload::Noop, abandons.clone(), out);
 
-        if let RoleState::Leader { abandoning } = &mut self.role {
-            *abandoning = Some((index, abandons));
-        }
+        self.role = RoleState::Leader {
+            abandoning: Some((index, abandons)),
+        };
 
         self.pump_all(now, out);
     }
@@ -2753,6 +2753,52 @@ mod tests {
     type TestEffect = Effect<u64, u64>;
 
     const HASH: u64 = 7;
+
+    mod partial_receive {
+        use super::*;
+
+        mod discard {
+            use super::*;
+
+            #[test]
+            fn discard_should_cancel_the_fetch_and_remove_staged_data_when_no_write_is_pending() {
+                let meta = SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size: 12,
+                };
+                let mut receive = PartialReceive::new(meta, 0, 1, Instant::now());
+                receive.fetch = Some(2);
+                let mut effects: Vec<TestEffect> = vec![];
+
+                receive.discard(9, &mut effects);
+
+                assert_eq!(
+                    effects,
+                    [
+                        Effect::CancelFetch { fetch: 2 },
+                        Effect::RemoveStaged { id: 9 }
+                    ]
+                );
+            }
+
+            #[test]
+            fn discard_with_a_write_in_progress_should_leave_removal_to_the_writer() {
+                let meta = SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size: 12,
+                };
+                let mut receive = PartialReceive::new(meta, 0, 1, Instant::now());
+                receive.storing = Some(4);
+                let mut effects: Vec<TestEffect> = vec![];
+
+                receive.discard(9, &mut effects);
+
+                assert!(effects.is_empty());
+            }
+        }
+    }
 
     struct Harness {
         raft: TestRaft,
@@ -3284,12 +3330,7 @@ mod tests {
                 let effects = h.step(Input::Tick);
 
                 // THEN
-                assert!(
-                    !effects
-                        .iter()
-                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
-                );
-                assert_eq!(sends(&effects), vec![]);
+                assert!(effects.is_empty());
                 assert_eq!(
                     h.raft.peers[1].retry_at,
                     Some(h.now + h.config().backoff_min)
@@ -5043,6 +5084,66 @@ mod tests {
             }
 
             #[test]
+            fn fetched_resource_with_a_failed_store_should_discard_it_and_restart_from_zero() {
+                // GIVEN
+                let (mut h, fetch) = faulted();
+                let (id, _) = h.fetched(fetch, chunk(0, 1));
+                let meta = resource();
+
+                // WHEN
+                let failed = h.step(Input::ChunkStored {
+                    id,
+                    target: Target::Resource(meta.clone()),
+                    ok: false,
+                });
+                let (_, offered) = h.message(
+                    0,
+                    h.raft.status().term,
+                    Body::Resource { meta: meta.clone() },
+                );
+
+                // THEN
+                assert_eq!(reply_bodies(&failed), vec![ReplyBody::Failed]);
+                assert!(failed.contains(&Effect::RemoveStaged { id: meta.id }));
+                assert!(
+                    offered
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::Fetch { offset: 0, .. }))
+                );
+            }
+
+            #[test]
+            fn fetched_duplicate_store_completion_should_keep_the_resource_transfer() {
+                // GIVEN
+                let (mut h, fetch) = faulted();
+                let (first, _) = h.fetched(fetch, chunk(0, 1));
+                let meta = resource();
+                let stored = || Input::ChunkStored {
+                    id: first,
+                    target: Target::Resource(meta.clone()),
+                    ok: true,
+                };
+                assert_eq!(
+                    reply_bodies(&h.step(stored())),
+                    vec![ReplyBody::Received { offset: 1 }],
+                );
+
+                // WHEN
+                let duplicate = h.step(stored());
+                let (last, _) = h.fetched(fetch, chunk(1, 1));
+                let complete = h.step(Input::ChunkStored {
+                    id: last,
+                    target: Target::Resource(meta.clone()),
+                    ok: true,
+                });
+
+                // THEN
+                assert_eq!(reply_bodies(&duplicate), vec![ReplyBody::Failed]);
+                assert!(!duplicate.contains(&Effect::RemoveStaged { id: meta.id }));
+                assert!(complete.contains(&Effect::InstallResource { meta }));
+            }
+
+            #[test]
             fn fetched_resource_no_longer_faulted_should_refuse_and_remove_it() {
                 // GIVEN
                 let (mut h, fetch) = faulted();
@@ -5082,6 +5183,35 @@ mod tests {
                 // THEN
                 assert_eq!(fetches(&resumed)[0].0, 2);
                 assert!(fetches(&offered).is_empty());
+            }
+        }
+
+        mod receives {
+            use super::*;
+
+            #[test]
+            fn receives_should_recognize_an_active_resource_snapshot() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let meta = ResourceMeta {
+                    id: 8,
+                    resource: 2,
+                    stamp: 5,
+                    admitted: 6,
+                    size: 12,
+                };
+                h.raft
+                    .installs
+                    .resources
+                    .insert(2, PartialReceive::new(meta, 0, 1, h.now));
+
+                // WHEN
+                let active = h.raft.receives(8);
+                let unknown = h.raft.receives(9);
+
+                // THEN
+                assert!(active);
+                assert!(!unknown);
             }
         }
 
@@ -6129,12 +6259,7 @@ mod tests {
                 let reset = h.raft.peers[1].retry_at;
 
                 // THEN
-                assert!(sends(&effects).is_empty());
-                assert!(
-                    !effects
-                        .iter()
-                        .any(|e| matches!(e, Effect::StageSnapshot { .. }))
-                );
+                assert!(effects.is_empty());
                 assert_eq!(first, Some(h.now + min));
                 assert_eq!(second, Some(h.now + min * 2));
                 assert_eq!(reset, Some(h.now + min));
@@ -6657,6 +6782,7 @@ mod tests {
                 all.extend(h.answer(1, ControlKind::PreVote, 1, ReplyBody::Granted));
                 let persisted = h.persist(&all);
                 all.extend(persisted);
+                assert!(abandons(&all).is_empty());
 
                 // WHEN
                 let effects = h.answer(1, ControlKind::Vote, 1, ReplyBody::Granted);
@@ -6863,11 +6989,7 @@ mod tests {
                 let effects = h.persist(&faulted);
 
                 // THEN
-                assert!(
-                    !effects
-                        .iter()
-                        .any(|e| matches!(e, Effect::AbandonFaults { .. }))
-                );
+                assert!(effects.is_empty());
                 assert_eq!(h.raft.status().faults, vec![fault(1, 2)]);
             }
 

@@ -5,7 +5,9 @@ use crate::test_server::CONFIG_FILE;
 use crate::test_server::SERVER_DATA_DIR;
 use crate::test_server::TestServer;
 use crate::test_server::TestServerImpl;
+use crate::test_server::default_config;
 use crate::test_server::next_db_name;
+use crate::test_server::next_user_name;
 use crate::test_server::platform;
 use crate::test_server::reqwest_client;
 use crate::test_server::send;
@@ -15,6 +17,7 @@ use crate::test_server::wait_for_ready;
 use agdb::QueryBuilder;
 use agdb_api::AgdbApi;
 use agdb_api::DbKind;
+use agdb_api::DbResource;
 use agdb_api::LogLevelFilter;
 use agdb_api::ReqwestClient;
 use agdb_api::config_impl::ConfigImpl;
@@ -24,9 +27,13 @@ use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 use agdb_api::config_impl::DEFAULT_LOG_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_REQUEST_BODY_LIMIT;
 use agdb_api::config_impl::DEFAULT_TOKEN_EXPIRY_SECONDS;
+use agplatform::CommandExt;
+use agplatform::Env;
 use agplatform::Fs;
 use agplatform::Platform;
+use agplatform::Process;
 use std::path::Path;
+use std::process::Command;
 
 async fn shutdown_bad_token() -> anyhow::Result<()> {
     let server = TestServer::new().await?;
@@ -43,16 +50,50 @@ async fn shutdown_bad_token() -> anyhow::Result<()> {
 }
 
 async fn config_reuse() -> anyhow::Result<()> {
-    let mut server = TestServerImpl::new().await?;
+    // GIVEN
+    let fixture = TestDir::new()?;
+    let pepper = platform()
+        .env()
+        .current_dir()
+        .join(&fixture.dir)
+        .join("pepper");
+    platform().fs().write(&pepper, b"test-pepper-key!")?;
+    let mut server = TestServerImpl::with_config(ConfigImpl {
+        pepper_path: pepper.to_string_lossy().into_owned(),
+        log_level: LogLevelFilter::Debug,
+        ..default_config()
+    })
+    .await?;
     let mut client = AgdbApi::new(
         ReqwestClient::with_client(reqwest_client()),
         &server.address,
     );
     client.user_login(ADMIN, ADMIN).await?;
+    client.db_add(ADMIN, "data", DbKind::File).await?;
+    client
+        .db_exec_mut(
+            ADMIN,
+            "data",
+            &[QueryBuilder::insert().nodes().count(1).query().into()],
+        )
+        .await?;
     client.admin_shutdown().await?;
     server.wait().await?;
+
+    // WHEN
     server.restart()?;
     wait_for_ready(&client).await?;
+
+    // THEN
+    assert_eq!(client.user_login(ADMIN, ADMIN).await?, 200);
+    let (_, counts) = client
+        .db_exec(
+            ADMIN,
+            "data",
+            &[QueryBuilder::select().node_count().query().into()],
+        )
+        .await?;
+    assert_eq!(counts[0].result, 1);
     Ok(())
 }
 
@@ -535,6 +576,217 @@ async fn openapi() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn harness_usage() -> Result<(), TestError> {
+    // GIVEN
+    let command = Command::new(env!("CARGO_BIN_EXE_agdb_harness"));
+
+    // WHEN
+    let error = platform().process().run_async(&command).await.unwrap_err();
+
+    // THEN
+    let output = error.command_output().unwrap();
+    assert_eq!(output.status, Some(2));
+    assert!(output.stderr_str()?.contains("Usage: agdb_harness"));
+    Ok(())
+}
+
+async fn failed_start(config: &ConfigImpl, files: &[(&str, &[u8])]) -> Result<String, TestError> {
+    let fixture = TestDir::new()?;
+    let fs = platform().fs();
+    for (name, bytes) in files {
+        let file = fixture.dir.join(name);
+        fs.create_dir_all(file.parent().unwrap())?;
+        fs.write(file, bytes)?;
+    }
+    fs.write(
+        fixture.dir.join(CONFIG_FILE),
+        agdb_api::config_impl::config_to_str(config),
+    )?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agdb_server"));
+    command.current_dir(&fixture.dir);
+    let error = platform()
+        .process()
+        .run_async(command.timeout(std::time::Duration::from_secs(10)))
+        .await
+        .unwrap_err();
+    let output = error.command_output().unwrap();
+    assert_eq!(output.status, Some(1), "{output:?}");
+    Ok(output.stderr_str()?.to_owned())
+}
+
+async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
+-> Result<(), TestError> {
+    let config = default_config();
+    let data = failed_start(&config, &[(SERVER_DATA_DIR, b"not a directory")]).await?;
+    assert!(data.contains(SERVER_DATA_DIR), "{data}");
+
+    let mut corrupt_log = Vec::new();
+    for value in [0_u64, 8, 2, 0, u64::MAX] {
+        corrupt_log.extend(value.to_le_bytes());
+    }
+    let log_file = format!("{SERVER_DATA_DIR}/agdb_server.log");
+    let log = failed_start(&config, &[(&log_file, &corrupt_log)]).await?;
+    assert!(log.contains("storage error"), "{log}");
+
+    let root = failed_start(
+        &ConfigImpl {
+            static_roots: vec!["invalid-root".into()],
+            ..default_config()
+        },
+        &[],
+    )
+    .await?;
+    assert!(root.contains("Invalid static root"), "{root}");
+
+    let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let info = failed_start(
+        &ConfigImpl {
+            bind: held.local_addr()?.to_string(),
+            ..config
+        },
+        &[],
+    )
+    .await?;
+    assert!(info.contains("Error: ServerError"), "{info}");
+    Ok(())
+}
+
+async fn startup_rejects_an_unopenable_database_in_the_catalog() -> Result<(), TestError> {
+    // GIVEN
+    let fixture = TestDir::new()?;
+    let catalog = fixture.dir.join("catalog.agdb");
+    let db = agdb::DbFile::new(&catalog.to_string_lossy())?;
+    db.exec_mut(QueryBuilder::insert().nodes().aliases("dbs").query())?;
+    let database = db.exec_mut(
+        QueryBuilder::insert()
+            .nodes()
+            .values([[
+                ("owner", "alice").into(),
+                ("db", "blocked").into(),
+                ("db_type", "file").into(),
+                ("backup", 0).into(),
+                ("created", 1).into(),
+            ]])
+            .query(),
+    )?;
+    db.exec_mut(
+        QueryBuilder::insert()
+            .edges()
+            .from("dbs")
+            .to(database)
+            .query(),
+    )?;
+    drop(db);
+    let catalog = platform().fs().read(&catalog)?;
+    let catalog_file = format!("{SERVER_DATA_DIR}/agdb_server.agdb");
+    let blocked = format!("{SERVER_DATA_DIR}/alice/blocked/file");
+
+    // WHEN
+    let error = failed_start(
+        &default_config(),
+        &[(&catalog_file, &catalog), (&blocked, b"")],
+    )
+    .await?;
+
+    // THEN
+    assert!(
+        error.contains("Failed to create database") && error.contains("blocked"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "tls")]
+async fn startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses()
+-> Result<(), TestError> {
+    let mut config = ConfigImpl {
+        bind: "127.0.0.1:0".into(),
+        address: "https://localhost:3000".into(),
+        tls_certificate: "server.pem".into(),
+        tls_key: "server.key".into(),
+        log_level: LogLevelFilter::Debug,
+        ..default_config()
+    };
+    let info = failed_start(&config, &[]).await?;
+    assert!(info.contains("server.pem"), "{info}");
+
+    let certificate = include_bytes!("../test_cert.pem");
+    let info = failed_start(&config, &[("server.pem", certificate)]).await?;
+    assert!(info.contains("server.key"), "{info}");
+
+    let info = failed_start(
+        &config,
+        &[("server.pem", certificate), ("server.key", b"not a key")],
+    )
+    .await?;
+    assert!(info.contains("key"), "{info}");
+
+    let files: [(&str, &[u8]); 2] = [
+        ("server.pem", certificate),
+        ("server.key", include_bytes!("../test_cert.key.pem")),
+    ];
+    config.bind = "no-port".into();
+    let invalid = failed_start(&config, &files).await?;
+    assert!(invalid.contains("Error: ServerError"), "{invalid}");
+    let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+    config.bind = held.local_addr()?.to_string();
+    let occupied = failed_start(&config, &files).await?;
+    assert!(occupied.contains("Error: ServerError"), "{occupied}");
+    Ok(())
+}
+
+async fn admin_db_missing_owner() -> Result<(), TestError> {
+    // GIVEN
+    let mut server = TestServer::new().await?;
+    let owner = &next_user_name();
+    let db = &next_db_name();
+    let api = &mut server.api;
+    api.user_login(ADMIN, ADMIN).await?;
+
+    // WHEN
+    let errors = [
+        ("audit", api.admin_db_audit(owner, db).await.unwrap_err()),
+        (
+            "trim",
+            api.admin_db_audit_trim(owner, db, 1).await.unwrap_err(),
+        ),
+        ("backup", api.admin_db_backup(owner, db).await.unwrap_err()),
+        (
+            "clear",
+            api.admin_db_clear(owner, db, DbResource::All)
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "convert",
+            api.admin_db_convert(owner, db, DbKind::Memory)
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "copy",
+            api.admin_db_copy(owner, db, ADMIN, "copy")
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "restore",
+            api.admin_db_restore(owner, db).await.unwrap_err(),
+        ),
+        (
+            "rollback",
+            api.admin_db_rollback(owner, db).await.unwrap_err(),
+        ),
+    ];
+
+    // THEN
+    for (operation, error) in errors {
+        assert_eq!(error.status, 404, "{operation}: {error}");
+        assert!(error.description.contains(owner), "{operation}: {error}");
+    }
+    Ok(())
+}
+
 pub(super) const TESTS: &[Test] = tests![
     shutdown_bad_token,
     config_reuse,
@@ -548,4 +800,10 @@ pub(super) const TESTS: &[Test] = tests![
     static_files_with_basepath,
     missing,
     openapi,
+    harness_usage,
+    startup_rejects_an_invalid_data_directory_cluster_log_or_static_root,
+    startup_rejects_an_unopenable_database_in_the_catalog,
+    #[cfg(feature = "tls")]
+    startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses,
+    admin_db_missing_owner,
 ];

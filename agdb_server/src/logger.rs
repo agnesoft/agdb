@@ -38,6 +38,9 @@ use std::time::SystemTime;
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
+#[cfg(test)]
+pub(crate) static LEVEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg_attr(test, allow(dead_code))]
 const QUEUE_CAPACITY: usize = 8192;
 const WRITE_BATCH: usize = 1024;
@@ -149,9 +152,8 @@ impl LineQueue {
         let counter = dropped.clone();
         std::thread::Builder::new()
             .name("agdb-log-writer".to_string())
-            .spawn(move || write_lines(&receiver, sink, &counter))?;
-
-        Ok(Self { sender, dropped })
+            .spawn(move || write_lines(&receiver, sink, &counter))
+            .map(|_| Self { sender, dropped })
     }
 
     fn send(&self, line: String) {
@@ -380,25 +382,36 @@ fn format_line(line: &mut String, level: Level, body: impl FnOnce(&mut String, &
     output(line);
 }
 
-#[cfg(not(test))]
-fn output(line: &str) {
-    match queue() {
-        Some(queue) => queue.send(line.to_owned()),
-        None => print!("{line}"),
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     static CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
 fn output(line: &str) {
-    CAPTURE.with_borrow_mut(|capture| match capture {
-        Some(lines) => lines.push(line.to_owned()),
+    #[cfg(test)]
+    if CAPTURE.with_borrow_mut(|capture| {
+        let Some(lines) = capture else {
+            return false;
+        };
+        lines.push(line.to_owned());
+        true
+    }) {
+        return;
+    }
+
+    #[cfg(test)]
+    let active_queue: Option<&LineQueue> = None;
+    #[cfg(not(test))]
+    let active_queue = queue();
+
+    write_output(active_queue, line);
+}
+
+fn write_output(queue: Option<&LineQueue>, line: &str) {
+    match queue {
+        Some(queue) => queue.send(line.to_owned()),
         None => print!("{line}"),
-    });
+    }
 }
 
 #[cfg(test)]
@@ -835,8 +848,6 @@ mod tests {
     use std::time::Duration;
     use tower::Service;
 
-    static LEVEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     const TOKEN: &str = "alice-token";
 
     fn plain(line: &str) -> String {
@@ -928,6 +939,11 @@ mod tests {
             .route("/take", post(take_three))
             .route("/stream", get(stream))
             .route("/binary", get(binary))
+            .route("/broken", get(|| async { limited_response() }))
+            .route(
+                "/error",
+                axum::routing::delete(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
             .layer(middleware::from_fn_with_state(
                 state.clone(),
                 logger::<TestPlatform>,
@@ -944,6 +960,13 @@ mod tests {
             .unwrap()
     }
 
+    fn limited_response() -> Response {
+        Response::new(Body::new(http_body_util::Limited::new(
+            Body::from("abcdef"),
+            2,
+        )))
+    }
+
     async fn call(app: &mut Router, request: Request) -> Response {
         tokio::time::timeout(Duration::from_secs(5), app.call(request))
             .await
@@ -953,6 +976,15 @@ mod tests {
 
     mod level {
         use super::*;
+
+        #[test]
+        fn level_should_decode_every_stored_value_and_default_to_info() {
+            assert!(Level::from(1) == Level::Error);
+            assert!(Level::from(2) == Level::Warn);
+            assert!(Level::from(3) == Level::Info);
+            assert!(Level::from(4) == Level::Debug);
+            assert!(Level::from(0) == Level::Info);
+        }
 
         #[test]
         fn level_should_order_by_verbosity() {
@@ -1001,16 +1033,14 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn map_error_should_respond_with_bad_request_and_the_error_text() -> anyhow::Result<()>
-        {
+        async fn map_error_should_respond_with_bad_request_and_the_error_text() {
             let error = AxumError::new(anyhow::Error::msg("error"));
 
             let response = map_error(error);
 
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let body = response.into_body().collect().await?.to_bytes();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
             assert_eq!(&body[..], b"error");
-            Ok(())
         }
 
         #[tokio::test]
@@ -1021,6 +1051,68 @@ mod tests {
             let response = map_error(error);
 
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    mod dropped_lines {
+        use super::*;
+
+        #[test]
+        fn dropped_lines_before_the_writer_starts_should_be_zero() {
+            assert_eq!(dropped_lines(), 0);
+        }
+    }
+
+    mod debug_args {
+        use super::*;
+
+        #[test]
+        fn debug_args_should_format_the_message_at_debug_level() {
+            capture_start();
+            debug_args(format_args!("{} rows", 2));
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).ends_with("DEBUG 2 rows\n"));
+        }
+    }
+
+    mod emit {
+        use super::*;
+
+        #[test]
+        fn emit_reentrant_should_preserve_each_message() {
+            // GIVEN
+            struct Nested;
+            impl std::fmt::Display for Nested {
+                fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    debug_args(format_args!("inner"));
+                    out.write_str("outer")
+                }
+            }
+            capture_start();
+
+            // WHEN
+            debug_args(format_args!("{Nested}"));
+
+            // THEN
+            let lines = capture_take();
+            assert_eq!(lines.len(), 2);
+            assert!(plain(&lines[0]).ends_with("DEBUG inner\n"));
+            assert!(plain(&lines[1]).ends_with("DEBUG outer\n"));
+        }
+
+        #[test]
+        fn emit_with_an_oversized_message_should_release_the_buffer() {
+            // GIVEN
+            let text = "a".repeat(KEPT_LINE_CAPACITY);
+            capture_start();
+
+            // WHEN
+            debug_args(format_args!("{text}"));
+
+            // THEN
+            assert!(capture_take()[0].ends_with(&format!("{text}\n")));
+            LINE.with_borrow(|buffer| assert_eq!(buffer.capacity(), 0));
         }
     }
 
@@ -1078,6 +1170,54 @@ mod tests {
 
     mod logger {
         use super::*;
+
+        #[tokio::test]
+        async fn logger_with_a_response_body_over_its_limit_should_report_the_body_error() {
+            // GIVEN
+            let _guard = LEVEL_LOCK.lock().await;
+            let mut app = app(16).await;
+            set_level(LogLevelFilter::Debug);
+
+            // WHEN
+            let response = call(&mut app, request("GET", "/broken", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+
+        #[tokio::test]
+        async fn logger_off_should_let_the_request_through_without_logging() {
+            let _guard = LEVEL_LOCK.lock().await;
+            let mut app = app(16).await;
+            set_level(LogLevelFilter::Off);
+            capture_start();
+            let response = call(&mut app, request("GET", "/public", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(capture_take().is_empty());
+        }
+
+        #[tokio::test]
+        async fn logger_error_should_log_a_server_error() {
+            let _guard = LEVEL_LOCK.lock().await;
+            // GIVEN a request whose handler fails inside the logging layer.
+            let mut app = app(16).await;
+            set_level(LogLevelFilter::Error);
+            capture_start();
+
+            // WHEN
+            let level = current_level();
+            let response = call(&mut app, request("DELETE", "/error", Body::empty())).await;
+            set_level(LogLevelFilter::Info);
+
+            // THEN
+            assert_eq!(level, LogLevelFilter::Error);
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).contains("500 DELETE /error"));
+        }
 
         #[tokio::test]
         async fn logger_without_user_extractor_should_not_look_up_the_user() {
@@ -1224,12 +1364,108 @@ mod tests {
         }
     }
 
+    mod capture_body {
+        use super::*;
+
+        #[tokio::test]
+        async fn capture_body_should_exclude_trailers_from_the_logged_body() {
+            let body =
+                Body::new(Body::from("abc").with_trailers(async { Some(Ok(HeaderMap::new())) }));
+            let (body, text) = capture_body(&HeaderMap::new(), body, 16, true)
+                .await
+                .unwrap();
+            assert_eq!(text, "abc");
+            assert_eq!(body.collect().await.unwrap().to_bytes(), "abc");
+        }
+
+        #[tokio::test]
+        async fn capture_body_with_an_unknown_binary_size_should_leave_the_stream_unread() {
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, agdb_api::BINARY_CONTENT_TYPE.parse().unwrap());
+            let (mut body, text) = capture_body(&headers, endless_body(), 16, true)
+                .await
+                .unwrap();
+            assert_eq!(text, "<binary message>");
+            assert_eq!(
+                body.frame()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_data()
+                    .unwrap()
+                    .len(),
+                1024
+            );
+        }
+    }
+
+    mod inspect_request {
+        use super::*;
+
+        #[tokio::test]
+        async fn inspect_request_for_admin_user_add_should_redact_the_log_and_preserve_the_body() {
+            // GIVEN
+            let uri = "/api/v1/admin/user/alice/add";
+            let body = r#"{"password":"admin-secret"}"#;
+            let request = request("POST", uri, Body::from(body));
+            let uri = request.uri().clone();
+
+            // WHEN
+            let (request, details) = inspect_request(&uri, 128, request).await.unwrap();
+
+            // THEN
+            assert!(!details.body.contains("admin-secret"));
+            assert!(details.body.contains("password"));
+            assert_eq!(
+                request.into_body().collect().await.unwrap().to_bytes(),
+                body
+            );
+        }
+
+        #[tokio::test]
+        async fn inspect_request_with_a_broken_body_should_return_bad_request() {
+            // GIVEN
+            let body = Body::from_stream(futures::stream::iter([Err::<Bytes, _>(
+                std::io::Error::other("body interrupted"),
+            )]));
+            let request = request("POST", "/echo", body);
+            let uri = request.uri().clone();
+
+            // WHEN
+            let result = inspect_request(&uri, 128, request).await;
+
+            // THEN
+            assert_eq!(result.err().unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    mod inspect_response {
+        use super::*;
+
+        #[tokio::test]
+        async fn inspect_response_above_the_limit_should_keep_the_original_body_and_content_length()
+        {
+            let response = Response::new(Body::from("abcdef"));
+            let (response, details) = inspect_response(2, response).await.unwrap();
+            assert_eq!(details.body, "ab");
+            assert_eq!(response.headers()[CONTENT_LENGTH], "6");
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                "abcdef"
+            );
+        }
+    }
+
     mod palette {
         use super::*;
 
         #[test]
         fn palette_terminal_should_use_color_codes() {
             let colors = palette(true);
+            assert_eq!(
+                plain(&format!("{}GET{}", colors.green, colors.reset)),
+                "GET"
+            );
 
             assert_eq!(colors.red, RED);
             assert_eq!(colors.reset, RESET);
@@ -1288,8 +1524,8 @@ mod tests {
             let written = Arc::new(Mutex::new(Vec::new()));
             let queue = LineQueue::new(8, SharedSink(written.clone())).unwrap();
 
-            queue.send("one\n".to_string());
-            queue.send("two\n".to_string());
+            write_output(Some(&queue), "one\n");
+            write_output(Some(&queue), "two\n");
             queue.flush();
 
             assert_eq!(&written.lock().unwrap()[..], b"one\ntwo\n");
@@ -1322,6 +1558,21 @@ mod tests {
             assert!(text.contains("3 log lines were dropped"));
             assert!(!text.contains("line2"));
         }
+
+        mod flush {
+            use super::*;
+
+            #[test]
+            fn flush_after_the_receiver_has_gone_should_return() {
+                let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                let queue = LineQueue {
+                    sender,
+                    dropped: Arc::new(AtomicU64::new(0)),
+                };
+                drop(receiver);
+                queue.flush();
+            }
+        }
     }
 
     mod mask_password {
@@ -1334,6 +1585,13 @@ mod tests {
             mask_password(&mut body);
 
             assert_eq!(body, r#"{ "username": "user", "password": "***" }"#);
+        }
+
+        #[test]
+        fn mask_password_should_hide_escaped_quotes_and_backslashes() {
+            let mut body = r#"{"password":"a\"b\\c","user":"alice"}"#.to_owned();
+            mask_password(&mut body);
+            assert_eq!(body, r#"{"password":"***","user":"alice"}"#);
         }
 
         #[test]

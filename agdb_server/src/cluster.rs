@@ -63,6 +63,7 @@ use crate::db_pool::DbPool;
 use crate::forward::Forward;
 use crate::server_db::ServerDb;
 use crate::server_db::ServerStorage;
+use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_machine::INSTALL_DIR;
@@ -121,6 +122,16 @@ impl<P: ServerPlatform> ClusterImpl<P> {
                 "the request did not finish in time, it may or may not have been executed",
             )),
         }
+    }
+
+    pub(crate) async fn exec_status(
+        &self,
+        action: impl Into<ClusterAction>,
+        status: StatusCode,
+    ) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+        self.exec(action)
+            .await
+            .map(|(index, _)| (status, [("commit-index", index.to_string())]))
     }
 
     pub(crate) fn status(&self) -> Status<Resource> {
@@ -183,7 +194,13 @@ pub(crate) async fn new<P: ServerPlatform>(
         .map(|address| format!("{}/api/v1/cluster", base_url(address)))
         .collect();
     let transport = HttpTransport::new(platform.clone(), peers, Some(config.cluster_token.clone()));
-    start(config, server_db, db_pool, transport).await
+    start(config, server_db, db_pool, transport, runner_runtime).await
+}
+
+fn runner_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
 }
 
 /// Whether the log at `path` is of agdb 0.17 or older, whose files lack the
@@ -214,6 +231,7 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     server_db: &ServerDb<P>,
     db_pool: &DbPool<P>,
     transport: X,
+    runtime: fn() -> std::io::Result<tokio::runtime::Runtime>,
 ) -> ServerResult<Cluster<P>> {
     let platform = db_pool.platform.clone();
     let fs = platform.fs();
@@ -228,8 +246,8 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         remove_any(fs, &data_dir.join(format!(".{LOG_FILE}")))?;
     }
 
-    let storage = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())?;
-    let db = DbImpl::with_data(storage)?;
+    let db = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())
+        .and_then(DbImpl::with_data)?;
     db.set_storage_config(server_storage(config));
     let log = AgdbLog::new(db).map_err(|e| ServerError::from(format!("cluster log: {e:?}")))?;
     let staging = FsStaging::new(platform.clone(), dir.join(STAGING_DIR))
@@ -252,12 +270,11 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         parallelism: config.cluster_max_parallel_logs as usize,
     })
     .map_err(|e| ServerError::from(format!("cluster node: {}", e.0)))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let run = std::thread::Builder::new()
-        .name("agcluster".to_string())
-        .spawn(move || runtime.block_on(run))?;
+    let run = runtime().and_then(|runtime| {
+        std::thread::Builder::new()
+            .name("agcluster".to_string())
+            .spawn(move || runtime.block_on(run))
+    })?;
 
     let cluster = Arc::new(ClusterImpl {
         index: config.cluster_node_id,
@@ -345,13 +362,21 @@ fn set_tls_root(platform: &impl Platform, config: &Config) -> ServerResult {
             config.tls_root
         ))
     })?;
+    let certificates = agplatform::reqwest::Certificate::from_pem_bundle(&cert)?;
+    if certificates.is_empty() {
+        return Err(ServerError::from(format!(
+            "root certificate '{}' contains no certificates",
+            config.tls_root
+        )));
+    }
+
     let request = platform.request();
-    request.set_client(
-        request
-            .client_builder()
-            .add_root_certificate(agplatform::reqwest::Certificate::from_pem(&cert)?)
-            .use_rustls_tls(),
-    );
+    let mut client = request.client_builder().use_rustls_tls();
+    for certificate in certificates {
+        client = client.add_root_certificate(certificate);
+    }
+    request.set_client(client);
+    request.client()?;
 
     Ok(())
 }
@@ -483,9 +508,15 @@ pub(crate) mod tests {
             let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
                 .await
                 .unwrap();
-            let cluster = start(&config, &server_db, &db_pool, transport.clone())
-                .await
-                .unwrap();
+            let cluster = start(
+                &config,
+                &server_db,
+                &db_pool,
+                transport.clone(),
+                runner_runtime,
+            )
+            .await
+            .unwrap();
             states.push(ServerState {
                 db_pool,
                 config,
@@ -505,6 +536,43 @@ pub(crate) mod tests {
 
     mod cluster_impl {
         use super::*;
+
+        mod serve {
+            use super::*;
+            use crate::cluster::snapshot::Staging;
+
+            #[tokio::test]
+            async fn serve_should_propagate_missing_and_unreadable_snapshots_to_the_transport() {
+                // GIVEN
+                let state = test_state().await;
+                let transport = LocalTransport(Arc::new(
+                    tokio::sync::watch::channel(Some(vec![state.cluster.clone()])).0,
+                ));
+                let (sink, _frames) = tokio::sync::mpsc::channel(1);
+
+                // WHEN
+                let missing = transport.fetch(0, 7, 0, sink.clone()).await.unwrap_err();
+                let path = state.cluster.staging.create(7).unwrap();
+                state.platform.fs.write(&path, b"snapshot").unwrap();
+                state.platform.fs.set_io_error(
+                    FsOp::Read,
+                    &path,
+                    std::io::ErrorKind::PermissionDenied,
+                );
+                let unreadable = transport.fetch(0, 7, 0, sink).await.unwrap_err();
+                state.platform.fs.clear_faults();
+                let (sink, frames) = tokio::sync::mpsc::channel(1);
+                drop(frames);
+                let closed = transport.fetch(0, 7, 0, sink).await;
+
+                // THEN
+                assert!(matches!(missing, StreamError::Unreachable(_)));
+                assert!(
+                    matches!(unreadable, StreamError::Unreachable(message) if message.contains("simulated Read failure"))
+                );
+                assert!(closed.is_ok());
+            }
+        }
 
         mod exec {
             use super::*;
@@ -835,6 +903,41 @@ pub(crate) mod tests {
         }
     }
 
+    mod start {
+        use super::*;
+
+        #[tokio::test]
+        async fn start_without_a_runner_runtime_should_fail_and_allow_a_retry() {
+            // GIVEN
+            crate::password::init(None);
+            let platform = Arc::new(test_platform());
+            let config = Arc::new(ConfigImpl {
+                data_dir: "/data".into(),
+                ..crate::config::default_config()
+            });
+            let (_shutdown, receiver) = tokio::sync::broadcast::channel(1);
+            let server_db = crate::server_db::new(platform.clone(), &config, receiver)
+                .await
+                .unwrap();
+            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+                .await
+                .unwrap();
+
+            // WHEN
+            let transport = HttpTransport::new(platform, vec![], None);
+            let result = start(&config, &server_db, &db_pool, transport, || {
+                Err(std::io::Error::other("runner runtime unavailable"))
+            })
+            .await;
+
+            // THEN
+            let error = result.err().unwrap();
+            assert!(error.description.contains("runner runtime unavailable"));
+            let cluster = new(&config, &server_db, &db_pool).await.unwrap();
+            cluster.shutdown().await;
+        }
+    }
+
     mod new {
         use super::*;
 
@@ -907,14 +1010,20 @@ pub(crate) mod tests {
         async fn new_with_a_failed_log_path_operation_should_report_the_storage_error() {
             for (operation, path) in [
                 (FsOp::Remove, "/data/agdb_server.log"),
+                (FsOp::Remove, "/data/.agdb_server.log"),
                 (FsOp::Open, "/data/agdb_server.log"),
+                (FsOp::Read, "/data/agdb_server.log"),
             ] {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 platform.fs.create_dir_all("/data").unwrap();
                 platform
                     .fs
-                    .write("/data/agdb_server.log", b"old log")
+                    .write("/data/agdb_server.log", words(&[0, 8, 1]))
+                    .unwrap();
+                platform
+                    .fs
+                    .write("/data/.agdb_server.log", b"old log journal")
                     .unwrap();
                 platform
                     .fs
@@ -932,6 +1041,102 @@ pub(crate) mod tests {
                     "{error:?}"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn new_with_a_current_log_that_cannot_be_opened_should_report_the_storage_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
+            platform.fs.write(&file, words(&[0, 8, 2])).unwrap();
+            platform.fs.set_io_errors(
+                FsOp::Open,
+                &file,
+                [None, Some(std::io::ErrorKind::PermissionDenied)],
+            );
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert!(
+                error.description.contains("simulated Open failure"),
+                "{error:?}"
+            );
+            platform.fs.clear_faults();
+            assert_eq!(platform.fs.read(&file).unwrap(), words(&[0, 8, 2]));
+        }
+
+        #[tokio::test]
+        async fn new_with_an_unremovable_install_directory_should_report_the_storage_error() {
+            // GIVEN
+            crate::password::init(None);
+            let platform = Arc::new(test_platform());
+            let config = Arc::new(ConfigImpl {
+                data_dir: "/data".into(),
+                ..crate::config::default_config()
+            });
+            let (_shutdown, receiver) = tokio::sync::broadcast::channel(1);
+            let server_db = crate::server_db::new(platform.clone(), &config, receiver)
+                .await
+                .unwrap();
+            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+                .await
+                .unwrap();
+            let install = Path::new(&config.data_dir).join(INSTALL_DIR);
+            platform.fs.create_dir_all(&install).unwrap();
+            platform
+                .fs
+                .set_io_error(FsOp::Remove, &install, std::io::ErrorKind::PermissionDenied);
+
+            // WHEN
+            let error = new(&config, &server_db, &db_pool).await.err().unwrap();
+
+            // THEN
+            assert!(!error.is_deterministic());
+            assert!(platform.fs.exists(&install).unwrap());
+            platform.fs.clear_faults();
+            let cluster = new(&config, &server_db, &db_pool).await.unwrap();
+            assert!(!platform.fs.exists(&install).unwrap());
+            cluster.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn new_with_an_unwritable_log_should_report_the_log_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
+            {
+                let db = DbImpl::with_data(
+                    ServerStorage::with_platform(platform.clone(), &file).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    db.exec(QueryBuilder::select().node_count().query())
+                        .unwrap()
+                        .result,
+                    0
+                );
+            }
+            platform.fs.set_io_error(
+                FsOp::Write,
+                format!("/data/.{LOG_FILE}"),
+                std::io::ErrorKind::StorageFull,
+            );
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+            platform.fs.clear_faults();
+
+            // THEN
+            assert!(error.description.starts_with("cluster log: "), "{error:?}");
+            assert!(!error.is_deterministic());
         }
 
         #[tokio::test]
@@ -1013,6 +1218,42 @@ pub(crate) mod tests {
 
     fn words(words: &[u64]) -> Vec<u8> {
         words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    #[cfg(feature = "tls")]
+    mod set_tls_root {
+        use super::*;
+
+        #[test]
+        fn set_tls_root_should_reject_a_malformed_certificate_and_accept_a_valid_one() {
+            // GIVEN
+            let platform = test_platform();
+            let config = Arc::new(ConfigImpl {
+                tls_root: "/root.pem".into(),
+                ..crate::config::default_config()
+            });
+            for certificate in [
+                b"not a certificate".as_slice(),
+                b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+                b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+            ] {
+                platform.fs.write(&config.tls_root, certificate).unwrap();
+
+                // WHEN
+                let result = set_tls_root(&platform, &config);
+
+                // THEN
+                assert!(result.is_err());
+            }
+            platform
+                .fs
+                .write(
+                    &config.tls_root,
+                    include_bytes!("../tests/test_root_ca.pem"),
+                )
+                .unwrap();
+            assert!(set_tls_root(&platform, &config).is_ok());
+        }
     }
 
     mod is_legacy_log {

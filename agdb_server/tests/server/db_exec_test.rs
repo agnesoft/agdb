@@ -129,7 +129,119 @@ async fn exec_falls_back_to_json_for_older_servers() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn exec_rejects_missing_result_references_and_rolls_back_mutations() -> Result<(), TestError>
+{
+    use crate::test_server::{ADMIN, TestServer, next_db_name, next_user_name};
+    use agdb::{QueryBuilder, QueryType};
+    use agdb_api::DbKind;
+
+    // GIVEN
+    let mut server = TestServer::new().await?;
+    let owner = &next_user_name();
+    let db = &next_db_name();
+    server.api.user_login(ADMIN, ADMIN).await?;
+    server.api.admin_user_add(owner, owner).await?;
+    server.api.user_login(owner, owner).await?;
+    server.api.db_add(owner, db, DbKind::Memory).await?;
+    let reads: Vec<QueryType> = vec![
+        QueryBuilder::select().aliases().ids(":9").query().into(),
+        QueryBuilder::select().keys().ids(":9").query().into(),
+        QueryBuilder::select().key_count().ids(":9").query().into(),
+        QueryBuilder::select().ids(":9").query().into(),
+    ];
+    let writes: Vec<QueryType> = vec![
+        QueryBuilder::insert()
+            .aliases("node")
+            .ids(":9")
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .edges()
+            .ids(":9")
+            .from(1)
+            .to(2)
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .edges()
+            .from(":9")
+            .to(2)
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .edges()
+            .from(1)
+            .to(":9")
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .nodes()
+            .ids(":9")
+            .count(1)
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .values_uniform([("key", 1).into()])
+            .ids(":9")
+            .query()
+            .into(),
+        QueryBuilder::remove().ids(":9").query().into(),
+        QueryBuilder::remove()
+            .values("key")
+            .ids(":9")
+            .query()
+            .into(),
+    ];
+    let insert: QueryType = QueryBuilder::insert().nodes().count(2).query().into();
+
+    // WHEN
+    for query in &reads {
+        let error = server
+            .api
+            .db_exec(owner, db, std::slice::from_ref(query))
+            .await
+            .unwrap_err();
+
+        // THEN
+        assert_eq!(error.status, 470);
+        assert!(
+            error
+                .description
+                .contains("Results index out of bounds '9'")
+        );
+    }
+
+    // WHEN
+    for query in reads.into_iter().chain(writes) {
+        let error = server
+            .api
+            .db_exec_mut(owner, db, &[insert.clone(), query])
+            .await
+            .unwrap_err();
+
+        // THEN
+        assert_eq!(error.status, 470);
+        assert!(
+            error
+                .description
+                .contains("Results index out of bounds '9'")
+        );
+    }
+
+    let (_, results) = server
+        .api
+        .db_exec(
+            owner,
+            db,
+            &[QueryBuilder::select().node_count().query().into()],
+        )
+        .await?;
+    assert_eq!(results[0].result, 0);
+    Ok(())
+}
+
 pub(super) const TESTS: &[Test] = tests![
     exec_negotiates_encoding,
     exec_falls_back_to_json_for_older_servers,
+    exec_rejects_missing_result_references_and_rolls_back_mutations,
 ];

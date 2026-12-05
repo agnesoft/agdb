@@ -6,6 +6,7 @@
 //! leader last told it, unknown without a recent word of the leader. The user routes run their
 //! action through the cluster and answer with its index for the forwarding node to apply it first.
 
+use crate::action::ClusterAction;
 use crate::action::remove_all_tokens::RemoveAllTokens;
 use crate::action::remove_user_session::RemoveUserSession;
 use crate::action::remove_user_token::RemoveUserToken;
@@ -177,24 +178,18 @@ pub(crate) async fn admin_logout<P: ServerPlatform>(
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _user_id = server_db.user_id(&username).await?;
 
-    let (commit_index, _result) = match request.session.as_deref() {
+    let action: ClusterAction = match request.session.as_deref() {
         None | Some(LOGOUT_ALL_SESSIONS) | Some(LOGOUT_OTHER_SESSIONS) => {
-            cluster.exec(RemoveUserTokens { user: username }).await?
+            RemoveUserTokens { user: username }.into()
         }
-        Some(session) => {
-            cluster
-                .exec(RemoveUserSession {
-                    session: session.to_string(),
-                    user: username,
-                })
-                .await?
+        Some(session) => RemoveUserSession {
+            session: session.to_string(),
+            user: username,
         }
+        .into(),
     };
 
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster.exec_status(action, StatusCode::CREATED).await
 }
 
 #[utoipa::path(post,
@@ -211,12 +206,9 @@ pub(crate) async fn admin_logout_all<P: ServerPlatform>(
     _admin: AdminId,
     State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
-    let (commit_index, _result) = cluster.exec(RemoveAllTokens {}).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(RemoveAllTokens {}, StatusCode::CREATED)
+        .await
 }
 
 #[utoipa::path(post,
@@ -272,38 +264,26 @@ pub(crate) async fn logout<P: ServerPlatform>(
     Query(request): Query<LogoutQuery>,
     State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
-    let (commit_index, _result) = match request.session.as_deref() {
-        None => {
-            cluster
-                .exec(RemoveUserToken {
-                    token: token.0,
-                    user: username.0,
-                })
-                .await?
+    let action: ClusterAction = match request.session.as_deref() {
+        None => RemoveUserToken {
+            token: token.0,
+            user: username.0,
         }
-        Some(LOGOUT_ALL_SESSIONS) => cluster.exec(RemoveUserTokens { user: username.0 }).await?,
-        Some(LOGOUT_OTHER_SESSIONS) => {
-            cluster
-                .exec(RemoveUserTokensExcept {
-                    user: username.0,
-                    token: token.0,
-                })
-                .await?
+        .into(),
+        Some(LOGOUT_ALL_SESSIONS) => RemoveUserTokens { user: username.0 }.into(),
+        Some(LOGOUT_OTHER_SESSIONS) => RemoveUserTokensExcept {
+            user: username.0,
+            token: token.0,
         }
-        Some(session) => {
-            cluster
-                .exec(RemoveUserSession {
-                    session: session.to_string(),
-                    user: username.0,
-                })
-                .await?
+        .into(),
+        Some(session) => RemoveUserSession {
+            session: session.to_string(),
+            user: username.0,
         }
+        .into(),
     };
 
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster.exec_status(action, StatusCode::CREATED).await
 }
 
 #[utoipa::path(get,
@@ -459,6 +439,27 @@ mod tests {
             .collect()
     }
 
+    mod header_u64 {
+        use super::*;
+
+        #[test]
+        fn header_u64_should_only_accept_a_numeric_header() {
+            // GIVEN
+            let mut headers = HeaderMap::new();
+            assert_eq!(header_u64(&headers, TERM_HEADER), None);
+
+            for value in [b"42".as_slice(), b"invalid", b"\xff"] {
+                headers.insert(TERM_HEADER, header::HeaderValue::from_bytes(value).unwrap());
+
+                // WHEN
+                let parsed = header_u64(&headers, TERM_HEADER);
+
+                // THEN
+                assert_eq!(parsed, (value == b"42").then_some(42));
+            }
+        }
+    }
+
     mod read {
         use super::*;
         use crate::routes::cluster::read;
@@ -474,28 +475,35 @@ mod tests {
             }))
         }
 
-        #[tokio::test]
-        async fn read_should_hear_the_sender_at_once_and_then_once_per_interval() {
-            // GIVEN
-            let platform = Arc::new(test_platform());
-            let body = chunks(&platform, Duration::from_millis(30), 10);
+        async fn read_counting(
+            platform: &TestPlatform,
+            body: axum::body::Body,
+            limit: usize,
+        ) -> (ServerResult<Vec<u8>>, usize) {
             let mut heard = 0;
-
-            // WHEN
-            let read = read(
+            let result = read(
                 body,
-                1024,
+                limit,
                 &platform.clock,
                 Duration::from_millis(100),
                 || {
                     heard += 1;
                 },
             )
-            .await
-            .unwrap();
+            .await;
+            (result, heard)
+        }
+
+        #[tokio::test]
+        async fn read_should_hear_the_sender_at_once_and_then_once_per_interval() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let body = chunks(&platform, Duration::from_millis(30), 10);
+            // WHEN
+            let (read, heard) = read_counting(&platform, body, 1024).await;
 
             // THEN
-            assert_eq!(read, b"ab".repeat(10));
+            assert_eq!(read.unwrap(), b"ab".repeat(10));
             assert_eq!(heard, 3);
         }
 
@@ -506,12 +514,30 @@ mod tests {
             let body = chunks(&platform, Duration::ZERO, 3);
 
             // WHEN
-            let error = read(body, 5, &platform.clock, Duration::from_millis(100), || {})
-                .await
-                .unwrap_err();
+            let (result, heard) = read_counting(&platform, body, 5).await;
 
             // THEN
-            assert_eq!(error.status, StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(result.unwrap_err().status, StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(heard, 1);
+        }
+
+        #[tokio::test]
+        async fn read_of_an_interrupted_body_should_report_a_bad_request() {
+            // GIVEN
+            let platform = test_platform();
+            let body = axum::body::Body::from_stream(futures::stream::iter([
+                Ok(axum::body::Bytes::from_static(b"first")),
+                Err(std::io::Error::other("cluster body interrupted")),
+            ]));
+
+            // WHEN
+            let (result, heard) = read_counting(&platform, body, 1024).await;
+
+            // THEN
+            let error = result.unwrap_err();
+            assert_eq!(error.status, StatusCode::BAD_REQUEST);
+            assert!(error.description.contains("cluster body interrupted"));
+            assert_eq!(heard, 1);
         }
     }
 
@@ -623,6 +649,35 @@ mod tests {
                 }))
             );
             assert_eq!(frames.next(), Ok(None));
+        }
+
+        #[tokio::test]
+        async fn snapshot_with_a_failed_read_should_surface_a_stream_error() {
+            // GIVEN
+            let state = staged().await;
+            let response = get(
+                &state,
+                &state.config.cluster_token,
+                "/api/v1/cluster/snapshot/9?offset=0",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            state.platform.fs().set_io_error(
+                agplatform::test_platform::test_fs::FsOp::Read,
+                state.cluster.staging.open(9).unwrap(),
+                std::io::ErrorKind::PermissionDenied,
+            );
+
+            // WHEN
+            let error = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert!(
+                error.to_string().contains("simulated Read failure"),
+                "{error}"
+            );
         }
 
         #[tokio::test]
@@ -794,7 +849,12 @@ mod tests {
         async fn status_of_a_follower_without_the_leader_should_report_only_itself() {
             // GIVEN
             let nodes = local_cluster(3).await;
-            let applied = nodes[1].cluster.status().applied;
+            let (index, _) = nodes[0].cluster.exec(user_add("alice")).await.unwrap();
+            until(async || {
+                nodes[0].platform.clock.advance(Duration::from_millis(10));
+                nodes[1].cluster.status().applied == index
+            })
+            .await;
             nodes[0].cluster.shutdown().await;
             until(async || {
                 nodes[0].platform.clock.advance(Duration::from_millis(10));
@@ -810,7 +870,7 @@ mod tests {
                 statuses,
                 [
                     ("http://node0:3000".to_string(), false, false, 0),
-                    ("http://node1:3000".to_string(), true, false, applied),
+                    ("http://node1:3000".to_string(), true, false, index),
                     ("http://node2:3000".to_string(), false, false, 0),
                 ]
             );

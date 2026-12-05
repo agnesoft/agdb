@@ -49,6 +49,7 @@ pub(crate) struct TestMachine {
     platform: Arc<TestPlatform>,
     resources: Mutex<BTreeMap<u64, Resource>>,
     faults: Mutex<BTreeSet<u64>>,
+    barriers: Mutex<BTreeSet<u64>>,
     stuck: Mutex<BTreeSet<u64>>,
     failures: Mutex<BTreeSet<u64>>,
     panics: Mutex<BTreeSet<u64>>,
@@ -91,6 +92,7 @@ impl TestMachine {
             platform,
             resources: Mutex::default(),
             faults: Mutex::default(),
+            barriers: Mutex::default(),
             stuck: Mutex::default(),
             failures: Mutex::default(),
             panics: Mutex::default(),
@@ -102,6 +104,10 @@ impl TestMachine {
 
     pub(crate) fn fault_at(&self, index: u64) {
         self.faults.lock().unwrap().insert(index);
+    }
+
+    pub(crate) fn mark_barrier(&self, data: u64) {
+        self.barriers.lock().unwrap().insert(data);
     }
 
     pub(crate) fn stick_at(&self, index: u64) {
@@ -147,6 +153,10 @@ impl StateMachine<u64> for TestMachine {
     type Output = usize;
 
     fn access(&self, data: &u64) -> Access<u64> {
+        if self.barriers.lock().unwrap().contains(data) {
+            return Access::Barrier;
+        }
+
         Access::Resources {
             read: vec![],
             write: vec![data % RESOURCES],

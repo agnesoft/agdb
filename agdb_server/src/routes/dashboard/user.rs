@@ -3,7 +3,6 @@ use crate::action::dashboard_user_remove::DashboardUserRemove;
 use crate::cluster::Cluster;
 use crate::routes::db::user::DbUserRoleParam;
 use crate::server_db::ServerDb;
-use crate::server_db::dashboard_not_found;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_error::ServerResult;
@@ -19,7 +18,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 
 /// Adds or changes the role of `username` (an existing user other than the
-/// owner); returns the commit index.
+/// owner).
 pub(crate) async fn add_dashboard_user<P: ServerPlatform>(
     cluster: &Cluster<P>,
     server_db: &ServerDb<P>,
@@ -27,18 +26,20 @@ pub(crate) async fn add_dashboard_user<P: ServerPlatform>(
     name: String,
     username: String,
     role: DbUserRole,
-) -> ServerResult<u64> {
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
     let _ = server_db.user_id(&username).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(DashboardUserAdd {
-            owner,
-            name,
-            user: username,
-            role,
-        })
-        .await?;
-    Ok(commit_index)
+    cluster
+        .exec_status(
+            DashboardUserAdd {
+                owner,
+                name,
+                user: username,
+                role,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 pub(crate) async fn remove_dashboard_user<P: ServerPlatform>(
@@ -46,15 +47,17 @@ pub(crate) async fn remove_dashboard_user<P: ServerPlatform>(
     owner: String,
     name: String,
     username: String,
-) -> ServerResult<u64> {
-    let (commit_index, _result) = cluster
-        .exec(DashboardUserRemove {
-            owner,
-            name,
-            user: username,
-        })
-        .await?;
-    Ok(commit_index)
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+    cluster
+        .exec_status(
+            DashboardUserRemove {
+                owner,
+                name,
+                user: username,
+            },
+            StatusCode::NO_CONTENT,
+        )
+        .await
 }
 
 #[utoipa::path(put,
@@ -93,13 +96,7 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(permission_denied("cannot change role of dashboard owner"));
     }
 
-    let commit_index =
-        add_dashboard_user(&cluster, &server_db, owner, name, username, request.db_role).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    add_dashboard_user(&cluster, &server_db, owner, name, username, request.db_role).await
 }
 
 #[utoipa::path(get,
@@ -129,14 +126,7 @@ pub(crate) async fn list<P: ServerPlatform>(
         return Err(permission_denied("dashboard users only"));
     }
 
-    let users = server_db
-        .dashboard_users(
-            access
-                .dashboard
-                .db_id
-                .ok_or_else(|| dashboard_not_found(&name))?,
-        )
-        .await?;
+    let users = server_db.dashboard_users(access.id).await?;
 
     Ok((StatusCode::OK, Json(users)))
 }
@@ -178,14 +168,9 @@ pub(crate) async fn remove<P: ServerPlatform>(
     }
 
     // A public viewer leaving has no role to remove: nothing to replicate.
-    let commit_index = if user.0 == user_id && !access.member {
-        0
-    } else {
-        remove_dashboard_user(&cluster, owner, name, username).await?
-    };
+    if user.0 == user_id && !access.member {
+        return Ok((StatusCode::NO_CONTENT, [("commit-index", "0".into())]));
+    }
 
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    remove_dashboard_user(&cluster, owner, name, username).await
 }

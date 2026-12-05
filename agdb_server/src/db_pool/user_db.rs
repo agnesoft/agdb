@@ -66,9 +66,12 @@ impl<P: ServerPlatform> UserDb<P> {
     ) -> ServerResult<Self> {
         let db = DbImpl::with_data(UserStorage::Memory(
             MemoryStorageImpl::from_buffer_with_platform(platform.clone(), name, Vec::new()),
-        ))?;
-        db.set_storage_config(config);
-        Ok(Self(Arc::new(db), DbKind::Memory))
+        ));
+        db.map(|db| {
+            db.set_storage_config(config);
+            Self(Arc::new(db), DbKind::Memory)
+        })
+        .map_err(ServerError::from)
     }
 
     pub(crate) fn exec(&self, mut queries: Queries) -> ServerResult<Vec<QueryResult>> {
@@ -86,7 +89,7 @@ impl<P: ServerPlatform> UserDb<P> {
 
     pub(crate) fn exec_mut(
         &self,
-        mut queries: Queries,
+        queries: Queries,
         username: &str,
         timestamp: u64,
         stamp: u64,
@@ -97,10 +100,7 @@ impl<P: ServerPlatform> UserDb<P> {
             }
             let mut audit = vec![];
             let mut results = vec![];
-            let mut qs = vec![];
-            std::mem::swap(&mut queries.0, &mut qs);
-
-            for q in qs {
+            for q in queries.0 {
                 let result = t_exec_mut(t, q, &results, &mut audit, username, timestamp)?;
                 results.push(result);
             }
@@ -371,4 +371,300 @@ fn inject_results_ids(ids: &mut Vec<QueryId>, results: &[QueryResult]) -> Server
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agdb::QueryBuilder;
+    use agplatform::test_platform::TestPlatform;
+    use agplatform::test_platform::test_platform;
+    use axum::http::StatusCode;
+
+    fn db() -> UserDb<TestPlatform> {
+        UserDb::empty(&Arc::new(test_platform()), "/db", StorageConfig::default()).unwrap()
+    }
+
+    fn read_queries_with_missing_results() -> [QueryType; 7] {
+        [
+            QueryBuilder::select().aliases().ids(":0").query().into(),
+            QueryBuilder::select().keys().ids(":0").query().into(),
+            QueryBuilder::select().key_count().ids(":0").query().into(),
+            QueryBuilder::select().ids(":0").query().into(),
+            QueryBuilder::search().from(":0").query().into(),
+            QueryBuilder::search().from(1).to(":0").query().into(),
+            QueryBuilder::search()
+                .elements()
+                .where_()
+                .ids(":0")
+                .query()
+                .into(),
+        ]
+    }
+
+    fn missing_result(error: ServerError) {
+        assert_eq!(error.status, StatusCode::from(ErrorCode::DbError));
+        assert!(
+            error
+                .description
+                .contains("Results index out of bounds '0'")
+        );
+    }
+
+    mod query_error {
+        use super::*;
+
+        #[test]
+        fn query_error_for_a_storage_failure_should_report_a_local_fault() {
+            let cause = DbError::storage(DbErrorType::NotEnoughData, "short read");
+            let error = query_error(cause);
+            assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+            assert!(error.description.contains("short read"));
+            assert!(!error.is_deterministic());
+        }
+    }
+
+    mod user_db {
+        use super::*;
+
+        mod stamp {
+            use super::*;
+            use agplatform::test_platform::test_fs::FsOp;
+
+            #[test]
+            fn stamp_after_a_failed_storage_recovery_should_report_a_local_fault() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let db =
+                    UserDb::new(&platform, "/db", DbKind::File, StorageConfig::default()).unwrap();
+                db.set_stamp(1).unwrap();
+                platform
+                    .fs
+                    .set_io_error(FsOp::Write, "/db", std::io::ErrorKind::StorageFull);
+                assert!(db.set_stamp(2).is_err());
+
+                // WHEN
+                let error = db.stamp().unwrap_err();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+                assert!(!error.is_deterministic());
+
+                // AND
+                platform.fs.clear_faults();
+                db.set_stamp(3).unwrap();
+                assert_eq!(db.stamp().unwrap(), 3);
+            }
+        }
+
+        mod exec {
+            use super::*;
+
+            #[test]
+            fn exec_with_a_reference_to_a_missing_result_should_fail() {
+                let db = db();
+                for query in read_queries_with_missing_results() {
+                    missing_result(db.exec(Queries(vec![query])).unwrap_err());
+                }
+            }
+
+            #[test]
+            fn exec_search_from_an_empty_result_should_fail() {
+                let db = db();
+                let error = db
+                    .exec(Queries(vec![
+                        QueryBuilder::search().elements().query().into(),
+                        QueryBuilder::search().from(":0").query().into(),
+                    ]))
+                    .unwrap_err();
+                assert_eq!(error.description, "No element found in the result");
+            }
+
+            #[test]
+            fn exec_with_a_mutating_query_should_reject_it() {
+                let db = db();
+                let error = db
+                    .exec(Queries(vec![
+                        QueryBuilder::insert().nodes().count(1).query().into(),
+                    ]))
+                    .unwrap_err();
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbError));
+                assert_eq!(error.description, "mutable query not allowed");
+            }
+        }
+
+        mod exec_mut {
+            use super::*;
+
+            #[test]
+            fn exec_mut_with_a_reference_to_a_missing_result_should_roll_back_the_stamp() {
+                // GIVEN
+                let db = db();
+                db.set_stamp(1).unwrap();
+                let mut queries = read_queries_with_missing_results().to_vec();
+                queries.extend([
+                    QueryBuilder::insert()
+                        .aliases("node")
+                        .ids(":0")
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .edges()
+                        .ids(":0")
+                        .from(1)
+                        .to(2)
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .edges()
+                        .from(":0")
+                        .to(2)
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .edges()
+                        .from(1)
+                        .to(":0")
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .nodes()
+                        .ids(":0")
+                        .count(1)
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .values_uniform([("key", 1).into()])
+                        .ids(":0")
+                        .query()
+                        .into(),
+                    QueryBuilder::remove().ids(":0").query().into(),
+                    QueryBuilder::remove()
+                        .values("key")
+                        .ids(":0")
+                        .query()
+                        .into(),
+                ]);
+
+                // WHEN
+                for query in queries {
+                    missing_result(
+                        db.exec_mut(Queries(vec![query]), "alice", 9, 2)
+                            .unwrap_err(),
+                    );
+                }
+
+                // THEN
+                assert_eq!(db.stamp().unwrap(), 1);
+            }
+
+            #[test]
+            fn exec_mut_with_database_edits_should_audit_each_edit_and_store_the_stamp() {
+                // GIVEN
+                let db = db();
+                let queries = vec![
+                    QueryBuilder::insert().nodes().count(2).query().into(),
+                    QueryBuilder::insert()
+                        .aliases("alternate")
+                        .ids(1)
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .values_uniform([("score", 10).into()])
+                        .ids(1)
+                        .query()
+                        .into(),
+                    QueryBuilder::insert().index("score").query().into(),
+                    QueryBuilder::remove().index("score").query().into(),
+                    QueryBuilder::remove().values("score").ids(1).query().into(),
+                    QueryBuilder::remove().aliases("alternate").query().into(),
+                    QueryBuilder::remove().ids(2).query().into(),
+                ];
+
+                // WHEN
+                let (results, audit) = db
+                    .exec_mut(Queries(queries.clone()), "alice", 9, 2)
+                    .unwrap();
+
+                // THEN
+                assert_eq!(results.len(), queries.len());
+                assert_eq!(
+                    audit.iter().map(|entry| &entry.query).collect::<Vec<_>>(),
+                    queries.iter().collect::<Vec<_>>()
+                );
+                assert_eq!(db.stamp().unwrap(), 2);
+                let final_state = db
+                    .exec(Queries(vec![
+                        QueryBuilder::select().node_count().query().into(),
+                        QueryBuilder::select().keys().ids(1).query().into(),
+                        QueryBuilder::select().indexes().query().into(),
+                    ]))
+                    .unwrap();
+                assert_eq!(final_state[0].result, 1);
+                assert!(final_state[1].elements[0].values.is_empty());
+                assert!(final_state[2].elements[0].values.is_empty());
+            }
+
+            #[test]
+            fn exec_mut_with_read_queries_should_match_read_transactions_and_skip_audit() {
+                // GIVEN
+                let db = db();
+                let inserts = Queries(vec![
+                    QueryBuilder::insert()
+                        .nodes()
+                        .aliases(["from", "to"])
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .edges()
+                        .from("from")
+                        .to("to")
+                        .query()
+                        .into(),
+                ]);
+                db.exec_mut(inserts, "alice", 9, 1).unwrap();
+                let reads = Queries(vec![
+                    QueryBuilder::search()
+                        .from("from")
+                        .where_()
+                        .ids("to")
+                        .query()
+                        .into(),
+                    QueryBuilder::select().aliases().ids("from").query().into(),
+                    QueryBuilder::select().aliases().query().into(),
+                    QueryBuilder::select().edge_count().query().into(),
+                    QueryBuilder::select()
+                        .edge_count()
+                        .ids("from")
+                        .query()
+                        .into(),
+                    QueryBuilder::select().indexes().query().into(),
+                    QueryBuilder::select().keys().ids("from").query().into(),
+                    QueryBuilder::select()
+                        .key_count()
+                        .ids("from")
+                        .query()
+                        .into(),
+                    QueryBuilder::select().ids("from").query().into(),
+                    QueryBuilder::select().node_count().query().into(),
+                    QueryBuilder::search()
+                        .elements()
+                        .where_()
+                        .node()
+                        .query()
+                        .into(),
+                ]);
+
+                // WHEN
+                let (results, audit) = db.exec_mut(reads.clone(), "alice", 9, 0).unwrap();
+
+                // THEN
+                assert_eq!(results, db.exec(reads).unwrap());
+                assert_eq!(results[3].result, 1);
+                assert_eq!(results[4].result, 1);
+                assert_eq!(results[9].result, 2);
+                assert!(audit.is_empty());
+            }
+        }
+    }
 }

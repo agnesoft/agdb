@@ -193,6 +193,22 @@ impl Modify for BearerToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod bearer_token {
+        use super::*;
+
+        mod modify {
+            use super::*;
+
+            #[test]
+            fn modify_without_components_should_leave_the_schema_unchanged() {
+                let mut schema = utoipa::openapi::OpenApiBuilder::new().build();
+                assert!(schema.components.is_none());
+                BearerToken.modify(&mut schema);
+                assert!(schema.components.is_none());
+            }
+        }
+    }
     use agdb::Comparison;
     use agdb::CountComparison;
     use agdb::DbKeyOrder;

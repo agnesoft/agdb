@@ -256,9 +256,11 @@ impl<P: ServerPlatform> Forward<P> {
             }
         });
 
-        let (status, headers) = head_receiver.await.map_err(agplatform::Error::other)??;
-
-        Ok((status, headers, body_receiver))
+        head_receiver
+            .await
+            .map_err(agplatform::Error::other)
+            .flatten()
+            .map(|(status, headers)| (status, headers, body_receiver))
     }
 }
 
@@ -416,6 +418,49 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    mod forward_sink {
+        use super::*;
+
+        mod sink {
+            use super::*;
+
+            mod head {
+                use super::*;
+
+                #[tokio::test]
+                async fn head_should_deliver_only_the_first_response_head() {
+                    let (head, received) = oneshot::channel();
+                    let (body, _receiver) = tokio::sync::mpsc::channel(1);
+                    let mut sink = ForwardSink {
+                        head: Some(head),
+                        body,
+                    };
+                    sink.head(&output(201, "")).await.unwrap();
+                    sink.head(&output(503, "")).await.unwrap();
+                    assert_eq!(received.await.unwrap().unwrap().0, 201);
+                }
+            }
+
+            mod write {
+                use super::*;
+
+                #[tokio::test]
+                async fn write_after_the_response_is_dropped_should_fail() {
+                    // GIVEN
+                    let (body, receiver) = tokio::sync::mpsc::channel(1);
+                    let mut sink = ForwardSink { head: None, body };
+                    drop(receiver);
+
+                    // WHEN
+                    let error = sink.write((), b"chunk").await.unwrap_err();
+
+                    // THEN
+                    assert_eq!(error.description(), "forwarded response dropped");
+                }
+            }
+        }
+    }
+
     mod forward_to_leader {
         use super::*;
         use crate::action::db_add::DbAdd;
@@ -426,6 +471,69 @@ mod tests {
         use agdb_api::Queries;
         use agplatform::test_platform::test_fs::FsOp;
         use tower::ServiceExt;
+
+        async fn local() -> &'static str {
+            "local"
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_should_release_committed_responses_after_apply_or_timeout() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let follower = &nodes[1];
+            let router = axum::Router::new()
+                .route("/api/v1/db/{owner}/{db}/add", axum::routing::post(local))
+                .layer(axum::middleware::from_fn_with_state(
+                    follower.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(follower.clone());
+            let request = || {
+                Request::post("/api/v1/db/alice/db/add")
+                    .body(Body::empty())
+                    .unwrap()
+            };
+            let reply_at = |index: u64| {
+                let mut committed = output(201, "committed");
+                committed.headers.insert("commit-index", index.into());
+                follower.platform.request.set_response("", committed);
+            };
+
+            // WHEN
+            reply_at(follower.cluster.status().applied);
+            let response =
+                tokio::time::timeout(Duration::from_secs(5), router.clone().oneshot(request()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::CREATED);
+            assert!(!response.headers().contains_key("commit-index"));
+            assert_eq!(text(response).await, "committed");
+
+            // WHEN
+            let _guard = crate::logger::LEVEL_LOCK.lock().await;
+            let level = crate::logger::current_level();
+            crate::logger::set_level(agdb_api::LogLevelFilter::Warn);
+            reply_at(u64::MAX);
+            let earlier_calls = follower.platform.request.call_details().len();
+            let response = tokio::spawn(router.oneshot(request()));
+            until(async || follower.platform.request.call_details().len() > earlier_calls).await;
+            assert!(!response.is_finished());
+            until(async || {
+                follower.platform.clock.advance(APPLIED_WAIT_TIMEOUT);
+                response.is_finished()
+            })
+            .await;
+            let response = response.await.unwrap().unwrap();
+            crate::logger::set_level(level);
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::CREATED);
+            assert!(!response.headers().contains_key("commit-index"));
+            assert_eq!(text(response).await, "committed");
+        }
 
         #[tokio::test]
         async fn forward_to_leader_of_a_write_without_a_leader_should_be_unavailable() {
@@ -439,10 +547,8 @@ mod tests {
             })
             .await;
             let router = axum::Router::new()
-                .route(
-                    "/api/v1/db/{owner}/{db}/add",
-                    axum::routing::post(|| async { "served" }),
-                )
+                .route("/api/v1/db/{owner}/{db}/add", axum::routing::post(local))
+                .route("/api/v1/status", axum::routing::get(local))
                 .layer(axum::middleware::from_fn_with_state(
                     state.clone(),
                     forward_to_leader::<TestPlatform>,
@@ -451,6 +557,7 @@ mod tests {
 
             // WHEN
             let response = router
+                .clone()
                 .oneshot(
                     Request::post("/api/v1/db/alice/db/add")
                         .body(Body::empty())
@@ -462,6 +569,12 @@ mod tests {
             // THEN
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(text(response).await, "cluster is not ready yet");
+            let response = router
+                .oneshot(Request::get("/api/v1/status").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(text(response).await, "local");
         }
 
         #[tokio::test]
@@ -541,10 +654,7 @@ mod tests {
                 .request
                 .set_response("", output(200, "leader"));
             let router = axum::Router::new()
-                .route(
-                    "/api/v1/db/list",
-                    axum::routing::get(|| async { "follower" }),
-                )
+                .route("/api/v1/db/list", axum::routing::get(local))
                 .layer(axum::middleware::from_fn_with_state(
                     follower.clone(),
                     forward_to_leader::<TestPlatform>,

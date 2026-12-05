@@ -288,9 +288,7 @@ fn next_apply<T>(
 }
 
 struct Fetching {
-    peer: u64,
     fetch: u64,
-    id: u64,
     offset: u64,
     idle: std::time::Duration,
     max: u64,
@@ -298,23 +296,21 @@ struct Fetching {
 
 /// Streams the snapshot from the peer into the raft chunk by chunk until a chunk is not taken,
 /// the stream ends, fails or brings no data within `idle`, or `cancelled` fires or is dropped.
-async fn fetch<T: Data, R: crate::cluster::log_store::Key, O, X: Transport<T, R>, C: Clock>(
-    transport: Arc<X>,
+async fn fetch<T: Data, R: crate::cluster::log_store::Key, O, C: Clock, F: Future>(
+    request: impl FnOnce(mpsc::Sender<Vec<u8>>) -> F,
     clock: C,
     inbox: mpsc::UnboundedSender<Event<T, R, O>>,
     fetching: Fetching,
     mut cancelled: oneshot::Receiver<()>,
 ) {
     let Fetching {
-        peer,
         fetch,
-        id,
         offset,
         idle,
         max,
     } = fetching;
     let (sink, mut received) = mpsc::channel(FETCH_BUFFER);
-    let request = transport.fetch(peer, id, offset, sink);
+    let request = request(sink);
     tokio::pin!(request);
     let mut requested = false;
     let mut frames = Frames::new(max);
@@ -898,15 +894,15 @@ where
                 let (cancel, cancelled) = oneshot::channel();
                 self.fetches.insert(fetch, cancel);
                 let fetching = Fetching {
-                    peer,
                     fetch,
-                    id: target.id(),
                     offset,
                     idle: self.config.rpc_timeout,
                     max: self.config.max_frame_size(),
                 };
+                let transport = self.transport.clone();
+                let id = target.id();
                 let task = self::fetch(
-                    self.transport.clone(),
+                    move |sink| async move { transport.fetch(peer, id, offset, sink).await },
                     self.clock.clone(),
                     self.inbox.clone(),
                     fetching,
@@ -2256,43 +2252,13 @@ mod tests {
 
         type TestEvent = Event<u64, u64, usize>;
 
-        struct Scripted {
-            frames: Vec<Vec<u8>>,
-            hang: bool,
-        }
-
-        impl Transport<u64, u64> for Scripted {
-            fn send(
-                &self,
-                _: u64,
-                _: Message<u64, u64>,
-            ) -> impl Future<Output = Result<Reply<u64>, StreamError>> + Send {
-                std::future::pending()
+        async fn scripted(frames: Vec<Vec<u8>>, hang: bool, sink: mpsc::Sender<Vec<u8>>) {
+            for frame in frames {
+                sink.send(frame).await.unwrap();
             }
 
-            fn fetch(
-                &self,
-                _: u64,
-                _: u64,
-                _: u64,
-                sink: mpsc::Sender<Vec<u8>>,
-            ) -> impl Future<Output = Result<(), StreamError>> + Send {
-                let frames = self.frames.clone();
-                let hang = self.hang;
-
-                async move {
-                    for frame in frames {
-                        if sink.send(frame).await.is_err() {
-                            return Ok(());
-                        }
-                    }
-
-                    if hang {
-                        std::future::pending::<()>().await;
-                    }
-
-                    Ok(())
-                }
+            if hang {
+                std::future::pending::<()>().await;
             }
         }
 
@@ -2324,22 +2290,17 @@ mod tests {
         }
 
         fn start(chunks: &[Chunk], hang: bool, max: u64, clock: &TestClock) -> Fetch {
-            let transport = Scripted {
-                frames: chunks.iter().map(frame).collect(),
-                hang,
-            };
+            let frames = chunks.iter().map(frame).collect();
             let (inbox, events) = mpsc::unbounded_channel();
             let (cancel, cancelled) = oneshot::channel();
             let fetching = Fetching {
-                peer: 0,
                 fetch: 1,
-                id: 9,
                 offset: 0,
                 idle: 100 * MS,
                 max,
             };
             let task = tokio::spawn(fetch(
-                Arc::new(transport),
+                move |sink| scripted(frames, hang, sink),
                 clock.clone(),
                 inbox,
                 fetching,
@@ -2350,6 +2311,154 @@ mod tests {
                 cancel,
                 task,
             }
+        }
+
+        #[tokio::test]
+        async fn fetch_when_the_peer_has_evicted_the_snapshot_should_end_without_staging_data() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let (inbox, mut events) = mpsc::unbounded_channel::<TestEvent>();
+            let (_cancel, cancelled) = oneshot::channel();
+            let request = Fetching {
+                fetch: 1,
+                offset: 0,
+                idle: 100 * MS,
+                max: 1024,
+            };
+
+            // WHEN
+            fetch(
+                move |sink| async move { transport.fetch(0, 9, 0, sink).await },
+                cluster.clock.clone(),
+                inbox,
+                request,
+                cancelled,
+            )
+            .await;
+
+            // THEN
+            assert!(events.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_with_a_disconnected_transport_or_receiver_should_stop_the_stream() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let id = 9;
+            cluster.stagings[0].receive(id, 0, &[1; 128]).unwrap();
+            let (sink, receiver) = mpsc::channel(1);
+            drop(receiver);
+
+            // WHEN
+            transport.fetch(0, id, 0, sink).await.unwrap();
+            cluster.cut(0, 1);
+            let (sink, mut receiver) = mpsc::channel(1);
+            let error = transport.fetch(0, id, 0, sink).await.unwrap_err();
+
+            // THEN
+            assert!(matches!(error, StreamError::Unreachable(_)));
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_when_a_link_is_cut_midstream_should_stop_before_delivering_another_frame() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            cluster.throttle(1, 1000);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let id = 9;
+            cluster.stagings[0].receive(id, 0, &[1; 128]).unwrap();
+            let (sink, mut receiver) = mpsc::channel(1);
+            let task = tokio::spawn(async move { transport.fetch(0, id, 0, sink).await });
+            crate::utilities::until(async || {
+                assert!(
+                    !task.is_finished(),
+                    "the first frame should be delivered before the transfer ends"
+                );
+                cluster.clock.advance(5 * MS);
+                receiver.try_recv().is_ok()
+            })
+            .await;
+
+            // WHEN
+            cluster.cut(0, 1);
+            crate::utilities::until(async || {
+                cluster.clock.advance(5 * MS);
+                task.is_finished()
+            })
+            .await;
+
+            // THEN
+            let result = task.await.unwrap();
+            assert!(matches!(result, Err(StreamError::Unreachable(_))));
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_from_a_blackholed_peer_should_wait_without_delivering_data() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            cluster.net.blackholed.lock().unwrap().insert(0);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let (sink, mut receiver) = mpsc::channel(1);
+
+            // WHEN
+            {
+                let mut pending = std::pin::pin!(transport.fetch(0, 9, 0, sink));
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx)))
+                        .await;
+
+                // THEN
+                assert!(first.is_pending());
+                assert_eq!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+            }
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_while_the_peer_sends_no_data_should_end_when_cancelled() {
+            // GIVEN
+            let clock = TestClock::new();
+            let Fetch {
+                cancel,
+                mut events,
+                task,
+            } = start(&[], true, 1024, &clock);
+            crate::utilities::until(async || clock.sleepers() > 0).await;
+
+            // WHEN
+            cancel.send(()).unwrap();
+
+            // THEN
+            assert!(ended(task).await);
+            assert!(events.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_when_the_receiver_stops_should_end_without_waiting_for_a_reply() {
+            let Fetch {
+                events,
+                cancel,
+                task,
+            } = start(&[chunk(0, b"data")], true, 1024, &TestClock::new());
+            drop(events);
+            task.await.unwrap();
+            drop(cancel);
         }
 
         async fn fetched(fetch: &mut Fetch) -> Option<(Chunk, oneshot::Sender<Reply<u64>>)> {
@@ -2543,6 +2652,27 @@ mod tests {
 
         mod effect {
             use super::*;
+
+            #[tokio::test]
+            async fn effect_cancel_fetch_should_drop_the_cancellation_sender() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                let (cancel, cancelled) = oneshot::channel();
+                runner.fetches.insert(1, cancel);
+                let (other, mut other_cancelled) = oneshot::channel();
+                runner.fetches.insert(2, other);
+
+                // WHEN
+                runner.effect(Effect::CancelFetch { fetch: 1 });
+
+                // THEN
+                assert!(cancelled.await.is_err());
+                assert_eq!(
+                    other_cancelled.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                );
+                assert!(!runner.fetches.contains_key(&1));
+            }
 
             #[tokio::test]
             async fn effect_store_chunk_of_a_corrupted_chunk_should_not_store_it() {
@@ -2907,6 +3037,33 @@ mod tests {
                     error: StoreError::Storage("write failed".to_string()),
                     recovered,
                 })
+            }
+
+            #[test]
+            fn event_applied_barrier_should_record_its_outcome_without_individual_resources() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                runner.machine.mark_barrier(1);
+                runner
+                    .applier
+                    .admit(1, 1, Some((Access::Barrier, Arc::new(1))));
+                runner.running = 1;
+
+                // WHEN
+                runner.event(Event::Applied {
+                    index: 1,
+                    data: Arc::new(1),
+                    outcome: Outcome::Done(0),
+                });
+                let leader = Outcomes {
+                    from: 0,
+                    through: 1,
+                    failed: vec![1],
+                    unknown: vec![],
+                };
+
+                // THEN
+                assert_eq!(runner.reconciler.reconcile(&leader, 1), [(1, vec![])]);
             }
 
             #[test]

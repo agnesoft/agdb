@@ -199,9 +199,11 @@ impl<P: ServerPlatform> DbPool<P> {
     pub(crate) async fn audit(&self, owner: &str, db: &str) -> ServerResult<DbAudit> {
         let dir = db_audit_dir(owner, db, &self.config);
         let platform = self.platform.clone();
-        Ok(DbAudit(
-            tokio::task::spawn_blocking(move || audit::read(platform.fs(), &dir)).await??,
-        ))
+        tokio::task::spawn_blocking(move || audit::read(platform.fs(), &dir))
+            .await
+            .map_err(ServerError::from)
+            .flatten()
+            .map(DbAudit)
     }
 
     pub(crate) async fn audit_trim(&self, owner: &str, db: &str, first_day: u64) -> ServerResult {
@@ -245,16 +247,18 @@ impl<P: ServerPlatform> DbPool<P> {
                 &db_backup_audit_dir(owner, db, &self.config),
             )
         };
-        let backup = || user_db.0.backup(backup_path.to_string_lossy().as_ref());
+        let backup = || {
+            user_db
+                .0
+                .backup(backup_path.to_string_lossy().as_ref())
+                .map_err(ServerError::from)
+        };
 
         if user_db.1 == DbKind::Memory {
-            sync_audit()?;
-            let stamp = user_db.stamp()?;
-            self.stamp(owner, db).await?;
-            if let Err(e) = backup() {
-                user_db.set_stamp(stamp)?;
-                return Err(e.into());
-            }
+            let stamp = sync_audit().and_then(|()| user_db.stamp())?;
+            self.stamp(owner, db).await.and_then(|()| {
+                backup().or_else(|error| user_db.set_stamp(stamp).and(Err(error)))
+            })?;
         } else {
             backup()?;
             sync_audit()?;
@@ -320,15 +324,15 @@ impl<P: ServerPlatform> DbPool<P> {
             .join(db)
             .to_string_lossy()
             .to_string();
-        let empty = UserDb::empty(&self.platform, &db_path, self.config.storage)?;
-        let cleared = std::mem::replace(
-            self.pool
-                .write()
-                .await
-                .get_mut(&name)
-                .ok_or(db_not_found(owner, db))?,
-            empty,
-        );
+        let cleared = {
+            let mut pool = self.pool.write().await;
+            pool.get_mut(&name)
+                .ok_or_else(|| db_not_found(owner, db))
+                .and_then(|entry| {
+                    UserDb::empty(&self.platform, &db_path, self.config.storage)
+                        .map(|empty| std::mem::replace(entry, empty))
+                })?
+        };
         drop(cleared);
 
         if database.db_type != DbKind::Memory {
@@ -712,7 +716,7 @@ impl<P: ServerPlatform> DbPool<P> {
         owner: &str,
         db: &str,
         db_type: DbKind,
-    ) -> ServerResult<Option<u64>> {
+    ) -> ServerResult<u64> {
         self.finish_db_swap(owner, db)?;
         let backup_path = db_backup_file(owner, db, &self.config);
 
@@ -767,7 +771,7 @@ impl<P: ServerPlatform> DbPool<P> {
         }
 
         self.stamp(owner, db).await?;
-        Ok(Some(unix_secs(self.platform.clock())?))
+        unix_secs(self.platform.clock())
     }
 
     fn restore_audit_from_backup(&self, owner: &str, db: &str) -> ServerResult {
@@ -1204,6 +1208,24 @@ mod tests {
 
     mod db_pool {
         use super::*;
+
+        mod stamp {
+            use super::*;
+
+            #[tokio::test]
+            async fn stamp_for_a_missing_database_should_fail_only_with_a_commit_index() {
+                // GIVEN
+                let pool = test_pool();
+
+                // WHEN
+                let unstamped = pool.stamp("alice", "missing").await;
+                let stamped = pool.at(7).stamp("alice", "missing").await;
+
+                // THEN
+                assert!(unstamped.is_ok());
+                assert_eq!(stamped.unwrap_err().status, StatusCode::NOT_FOUND);
+            }
+        }
 
         mod reload {
             use super::*;
@@ -1648,6 +1670,7 @@ mod tests {
             async fn add_db_file_failing_fs_should_fail_at_every_call() {
                 assert!(
                     sweep!(seeded_file, |pool, _e| pool
+                        .at(7)
                         .add_db("alice", "db2", DbKind::File)
                         .await)
                         > 0
@@ -1876,16 +1899,22 @@ mod tests {
                     .exec_mut("alice", "db", "bob", insert_node())
                     .await
                     .unwrap();
-                fs(&pool)
-                    .write(data_dir().join("alice").join("backups"), "")
-                    .unwrap();
+                let backup = db_backup_file("alice", "db", &pool.config);
+                fs(&pool).set_io_error(FsOp::Open, &backup, Kind::PermissionDenied);
 
                 // WHEN
-                pool.at(3).backup_db("alice", "db").await.unwrap_err();
+                let error = pool.at(3).backup_db("alice", "db").await.unwrap_err();
 
                 // THEN
-                let stamp = pool.db_stamp(&DbName::new("alice", "db")).await.unwrap();
-                assert_eq!(stamp, Some(2));
+                assert!(
+                    error.description.contains("simulated Open failure"),
+                    "{error:?}"
+                );
+                let name = DbName::new("alice", "db");
+                assert_eq!(pool.db_stamp(&name).await.unwrap(), Some(2));
+                fs(&pool).clear_faults();
+                pool.at(3).backup_db("alice", "db").await.unwrap();
+                assert_eq!(pool.db_stamp(&name).await.unwrap(), Some(3));
             }
 
             #[tokio::test]
@@ -1919,7 +1948,13 @@ mod tests {
 
             #[tokio::test]
             async fn backup_db_failing_fs_should_fail_at_every_call() {
-                assert!(sweep!(seeded_file, |pool, _e| pool.backup_db("alice", "db").await) > 0);
+                assert!(
+                    sweep!(seeded_file, |pool, _e| pool
+                        .at(7)
+                        .backup_db("alice", "db")
+                        .await)
+                        > 0
+                );
             }
 
             #[tokio::test]
@@ -1942,6 +1977,51 @@ mod tests {
 
                 fs(&pool).clear_faults();
                 assert!(!fs(&pool).exists(&backup).unwrap());
+            }
+        }
+
+        mod do_clear_db {
+            use super::*;
+
+            #[tokio::test]
+            async fn do_clear_db_when_the_pool_entry_is_removed_should_not_reinsert_it() {
+                // GIVEN
+                let pool = fake();
+                pool.add_db("alice", "db", DbKind::File).await.unwrap();
+                let database = Database {
+                    owner: "alice".into(),
+                    db: "db".into(),
+                    db_type: DbKind::File,
+                    ..Database::default()
+                };
+                let name = database.name();
+                let guard = pool.pool.write().await;
+                let mut clear = std::pin::pin!(pool.do_clear_db("alice", "db", &database));
+                let mut remove = std::pin::pin!(pool.pool.write());
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(clear.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(remove.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+
+                // WHEN
+                drop(guard);
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(clear.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+                assert!(remove.await.remove(&name).is_some());
+
+                // THEN
+                let error = clear.await.unwrap_err();
+                assert_eq!(error.status, db_not_found("alice", "db").status);
+                assert!(pool.db("alice", "db").await.is_err());
             }
         }
 
@@ -3115,15 +3195,28 @@ mod tests {
 
             #[tokio::test]
             async fn rename_db_create_dir_failure_should_fail_and_keep_the_db() {
+                // GIVEN
                 let pool = fake();
                 pool.add_db("alice", "db", DbKind::Memory).await.unwrap();
-                fs(&pool).set_io_error(FsOp::CreateDir, "/data/carol", Kind::PermissionDenied);
 
-                pool.rename_db("alice", "db", "carol", "moved")
-                    .await
-                    .unwrap_err();
+                for (error, code) in [
+                    (Kind::PermissionDenied, ErrorCode::StorageError),
+                    (Kind::AlreadyExists, ErrorCode::DbInvalid),
+                    (Kind::NotADirectory, ErrorCode::DbInvalid),
+                ] {
+                    fs(&pool).set_io_error(FsOp::CreateDir, "/data/carol", error);
 
-                assert!(pool.db("alice", "db").await.is_ok());
+                    // WHEN
+                    let error = pool
+                        .rename_db("alice", "db", "carol", "moved")
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert_eq!(error.status, StatusCode::from(code));
+                    assert!(pool.db("alice", "db").await.is_ok());
+                    assert!(pool.db("carol", "moved").await.is_err());
+                }
             }
 
             #[tokio::test]
@@ -3530,6 +3623,31 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn resync_db_removing_a_stale_file_for_a_memory_db_should_report_the_failure() {
+                let pool = fake();
+                let main = db_file("alice", "db", &pool.config);
+                put(fs(&pool), &main, "stale database");
+                fs(&pool).set_io_error(FsOp::Remove, &main, Kind::PermissionDenied);
+
+                let error = pool
+                    .resync_db(
+                        "alice",
+                        "db",
+                        DbKind::Memory,
+                        Path::new("/install"),
+                        &pool.config,
+                    )
+                    .await
+                    .unwrap_err();
+
+                assert!(
+                    error.description.contains("simulated Remove failure"),
+                    "{error:?}"
+                );
+                assert!(fs(&pool).exists(&main).unwrap());
+            }
+
+            #[tokio::test]
             async fn resync_db_delete_failure_should_fail() {
                 let pool = fake();
                 pool.add_db("alice", "db", DbKind::Memory).await.unwrap();
@@ -3689,7 +3807,7 @@ mod tests {
 
                 let rolled_back = pool.rollback_db("alice", "db", DbKind::File).await.unwrap();
 
-                assert!(rolled_back.is_some());
+                assert_eq!(rolled_back, unix_secs(pool.platform.clock()).unwrap());
                 assert_eq!(count(&pool, "alice", "db").await, 1);
                 assert_eq!(pool.audit("alice", "db").await.unwrap().0.len(), 1);
                 pool.rollback_db("alice", "db", DbKind::File).await.unwrap();
@@ -3963,6 +4081,7 @@ mod tests {
             async fn rollback_db_file_failing_fs_should_fail_at_every_call() {
                 assert!(
                     sweep!(seeded_file, |pool, _e| pool
+                        .at(7)
                         .rollback_db("alice", "db", DbKind::File)
                         .await)
                         > 0

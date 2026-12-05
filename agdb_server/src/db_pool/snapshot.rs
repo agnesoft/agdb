@@ -273,6 +273,32 @@ mod tests {
     use agdb_api::Queries;
     use agplatform::test_platform::TestPlatform;
 
+    struct SnapshotOutput {
+        data: Vec<u8>,
+        limit: usize,
+    }
+
+    impl SnapshotOutput {
+        fn new(limit: usize) -> Self {
+            Self {
+                data: Vec::new(),
+                limit,
+            }
+        }
+    }
+
+    impl Write for SnapshotOutput {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            let size = data.len().min(self.limit - self.data.len());
+            self.data.extend_from_slice(&data[..size]);
+            Ok(size)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     fn name() -> DbName {
         DbName::new("alice", "db")
     }
@@ -294,13 +320,13 @@ mod tests {
     }
 
     async fn snapshot(state: &ServerState<TestPlatform>) -> (Option<u64>, Vec<u8>) {
-        let mut out = Writer::new(vec![]).unwrap();
+        let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
         let stamp = state
             .db_pool
             .snapshot_db(&name(), Path::new("/snapshot.tmp"), &mut out)
             .await
             .unwrap();
-        (stamp, out.finish().unwrap())
+        (stamp, out.finish().unwrap().data)
     }
 
     async fn nodes(state: &ServerState<TestPlatform>) -> u64 {
@@ -321,6 +347,122 @@ mod tests {
 
         mod snapshot_db {
             use super::*;
+            use agplatform::test_platform::test_fs::FsOp;
+            use std::io::ErrorKind;
+
+            #[tokio::test]
+            async fn snapshot_db_with_a_short_output_should_report_the_write_error() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let (_, complete) = snapshot(&state).await;
+                let temp = Path::new("/snapshot.tmp");
+
+                for capacity in [8, 16, 24, 32, 40, complete.len() - 8] {
+                    // WHEN
+                    let mut out = Writer::new(SnapshotOutput::new(capacity)).unwrap();
+                    let error = state
+                        .db_pool
+                        .snapshot_db(&name(), temp, &mut out)
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert!(!error.is_deterministic(), "capacity {capacity}: {error:?}");
+                    assert!(!state.platform.fs.exists(temp).unwrap());
+                    assert_eq!(nodes(&state).await, 2);
+                }
+
+                let mut out = Writer::new(SnapshotOutput::new(8)).unwrap();
+                assert!(
+                    state
+                        .db_pool
+                        .snapshot_db(&DbName::new("alice", "absent"), temp, &mut out)
+                        .await
+                        .is_err()
+                );
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_with_failed_file_operations_should_allow_retry() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let fs = &state.platform.fs;
+                let temp = Path::new("/snapshot.tmp");
+                let backup = db_backup_file("alice", "db", &state.config);
+                let audit = db_audit_dir("alice", "db", &state.config);
+                let audit_file = dir_files(fs, &audit).unwrap().remove(0).1;
+
+                for (operation, path) in [
+                    (FsOp::Metadata, temp),
+                    (FsOp::Remove, temp),
+                    (FsOp::Metadata, &backup),
+                    (FsOp::Open, &backup),
+                    (FsOp::Metadata, &audit),
+                    (FsOp::ReadDir, &audit),
+                    (FsOp::ReadDirEntry, &audit_file),
+                    (FsOp::Open, &audit_file),
+                    (FsOp::Metadata, &audit_file),
+                ] {
+                    // WHEN
+                    fs.set_io_error(operation, path, ErrorKind::PermissionDenied);
+                    let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
+                    let error = state
+                        .db_pool
+                        .snapshot_db(&name(), temp, &mut out)
+                        .await
+                        .unwrap_err();
+                    fs.clear_faults();
+
+                    // THEN
+                    assert!(
+                        !error.is_deterministic(),
+                        "{operation:?} {path:?}: {error:?}"
+                    );
+                    assert_eq!(snapshot(&state).await.0, Some(3));
+                }
+
+                fs.set_io_errors(
+                    FsOp::Metadata,
+                    temp,
+                    [None, Some(ErrorKind::PermissionDenied), None],
+                );
+                let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
+                let error = state
+                    .db_pool
+                    .snapshot_db(&name(), temp, &mut out)
+                    .await
+                    .unwrap_err();
+                fs.clear_faults();
+                assert!(!error.is_deterministic());
+                assert!(!fs.exists(temp).unwrap());
+
+                fs.remove_file(&backup).unwrap();
+                assert_eq!(snapshot(&state).await.0, Some(3));
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_with_an_unreadable_stamp_should_leave_the_output_unwritten() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let file = db_file("alice", "db", &state.config);
+                let fs = &state.platform.fs;
+                fs.set_io_error(FsOp::Write, file, ErrorKind::StorageFull);
+                assert!(state.db_pool.set_db_stamp(&name(), 5).await.is_err());
+                let temp = Path::new("/snapshot.tmp");
+                let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
+
+                // WHEN
+                let error = state
+                    .db_pool
+                    .snapshot_db(&name(), temp, &mut out)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert!(!error.is_deterministic());
+                assert_eq!(out.finish().unwrap().data, b"agdbsnp1");
+                assert!(!fs.exists(temp).unwrap());
+            }
 
             #[tokio::test]
             async fn snapshot_db_should_install_the_same_db_on_another_node() {
@@ -458,10 +600,35 @@ mod tests {
                 );
             }
         }
+
+        mod purge_all {
+            use super::*;
+
+            #[tokio::test]
+            async fn purge_all_with_a_failed_remove_should_report_the_storage_error() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let file = db_file("alice", "db", &state.config);
+                state.platform.fs.set_io_error(
+                    agplatform::test_platform::test_fs::FsOp::Remove,
+                    &file,
+                    std::io::ErrorKind::PermissionDenied,
+                );
+
+                // WHEN
+                let error = state.db_pool.purge_all().await.unwrap_err();
+
+                // THEN
+                assert!(error.description.contains("simulated Remove failure"));
+                assert!(state.platform.fs.exists(&file).unwrap());
+            }
+        }
     }
 
     mod unpack_db {
         use super::*;
+        use agplatform::test_platform::test_fs::FsOp;
+        use std::io::ErrorKind;
 
         fn record(kind: u64, files: &[(u64, &str)]) -> Vec<u8> {
             let mut out = Writer::new(vec![]).unwrap();
@@ -475,6 +642,69 @@ mod tests {
             }
             out.u64(END).unwrap();
             out.finish().unwrap()
+        }
+
+        #[tokio::test]
+        async fn unpack_db_with_truncated_fields_should_report_the_read_error() {
+            let state = test_state().await;
+            let data = record(0, &[(MAIN, "")]);
+            for end in 8..data.len() {
+                let mut input = Reader::new(&data[..end]).unwrap();
+                let error = unpack_db(
+                    &state.platform.fs,
+                    &mut input,
+                    &name(),
+                    Path::new("/unpacked"),
+                )
+                .unwrap_err();
+                assert!(
+                    error.description.contains("snapshot truncated"),
+                    "prefix {end}: {error:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn unpack_db_with_failed_file_operations_should_allow_retry() {
+            // GIVEN
+            let state = test_state().await;
+            let fs = &state.platform.fs;
+            let root = Path::new("/unpacked");
+            let data = record(0, &[(MAIN, "")]);
+            let file = db_file("alice", "db", &root_config(root));
+            fs.create_dir_all(file.parent().unwrap()).unwrap();
+            fs.write(&file, b"old").unwrap();
+
+            for (operation, path) in [
+                (FsOp::Remove, file.as_path()),
+                (FsOp::CreateDir, file.parent().unwrap()),
+                (FsOp::Open, file.as_path()),
+                (FsOp::Write, file.as_path()),
+                (FsOp::SyncAll, file.as_path()),
+            ] {
+                // WHEN
+                fs.set_io_error(operation, path, ErrorKind::PermissionDenied);
+                let error =
+                    unpack_db(fs, &mut Reader::new(&data[..]).unwrap(), &name(), root).unwrap_err();
+                fs.clear_faults();
+
+                // THEN
+                assert!(
+                    !error.is_deterministic(),
+                    "{operation:?} {path:?}: {error:?}"
+                );
+                let unpacked = unpack_db(fs, &mut Reader::new(&data[..]).unwrap(), &name(), root)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    unpacked,
+                    Unpacked {
+                        kind: DbKind::Memory,
+                        stamp: 1
+                    }
+                );
+                assert_eq!(fs.read(&file).unwrap(), b"x");
+            }
         }
 
         #[tokio::test]

@@ -115,10 +115,11 @@ async fn run() -> ServerResult {
         let address = std::net::ToSocketAddrs::to_socket_addrs(&config.bind)?
             .next()
             .expect("failed to parse the config.bind to SocketAddr");
-        return Ok(axum_server::bind_rustls(address, tls_config)
+        return axum_server::bind_rustls(address, tls_config)
             .handle(handle)
             .serve(app.into_make_service())
-            .await?);
+            .await
+            .map_err(Into::into);
     }
 
     crate::info!("Address: {}", config.server_url());
@@ -126,7 +127,6 @@ async fn run() -> ServerResult {
     let listener = TcpListener::bind(&config.bind).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(cluster_handle)
-        .await?;
-
-    Ok(())
+        .await
+        .map_err(Into::into)
 }

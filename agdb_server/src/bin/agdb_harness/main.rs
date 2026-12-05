@@ -30,7 +30,7 @@ async fn main() -> ExitCode {
     let mut config = server::default_config();
     config.bind = format!("{HOST}:{DEFAULT_PORT}");
     config.address = format!("http://{}", config.bind);
-    run_args(config, &args).await
+    run_args(config, &args, 3).await
 }
 
 fn arguments<'a>(args: impl Iterator<Item = &'a std::ffi::OsString>) -> Vec<String> {
@@ -39,13 +39,13 @@ fn arguments<'a>(args: impl Iterator<Item = &'a std::ffi::OsString>) -> Vec<Stri
         .collect()
 }
 
-async fn run_args(config: ConfigImpl, args: &[String]) -> ExitCode {
+async fn run_args(config: ConfigImpl, args: &[String], cluster_nodes: usize) -> ExitCode {
     let Some((command, args)) = args.split_first() else {
         eprintln!("Usage: agdb_harness <command> [args...]");
         return ExitCode::from(2);
     };
 
-    match run(config, command, args, 3).await {
+    match run(config, command, args, cluster_nodes).await {
         Ok(code) => code,
         Err(e) => {
             eprintln!("agdb_harness: {e}");
@@ -201,7 +201,7 @@ mod tests {
         #[tokio::test]
         async fn run_args_without_a_command_should_return_usage_status() {
             assert_eq!(
-                run_args(server::default_config(), &[]).await,
+                run_args(server::default_config(), &[], 3).await,
                 ExitCode::from(2)
             );
         }
@@ -215,7 +215,7 @@ mod tests {
             let args = ["sh", "-c", "exit 17"].map(str::to_string);
 
             // WHEN
-            let status = run_args(config(), &args).await;
+            let status = run_args(config(), &args, 1).await;
 
             // THEN
             assert_eq!(status, ExitCode::from(17));
@@ -231,7 +231,7 @@ mod tests {
             };
 
             // WHEN
-            let status = run_args(config, &["unused".into()]).await;
+            let status = run_args(config, &["unused".into()], 3).await;
 
             // THEN
             assert_eq!(status, ExitCode::FAILURE);

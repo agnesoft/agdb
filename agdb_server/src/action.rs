@@ -1165,6 +1165,141 @@ pub(crate) mod tests {
             }
 
             #[tokio::test]
+            async fn exec_db_add_with_a_failed_catalog_query_should_close_the_db_and_remove_its_files()
+             {
+                let name = DbName::new("alice", "other");
+                let mut query = 0;
+                loop {
+                    // GIVEN
+                    let state = prepared().await;
+                    let action: ClusterAction = DbAdd {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into();
+
+                    // WHEN
+                    let (result, failed) = crate::server_db::fail_query_after(
+                        query,
+                        action.exec(INDEX, state.server_db.clone(), state.db_pool.clone()),
+                    )
+                    .await;
+
+                    // THEN
+                    if !failed {
+                        result.unwrap();
+                        assert!(state.db_pool.db_stamp(&name).await.unwrap().is_some());
+                        break;
+                    }
+                    assert!(result.is_err());
+                    assert_eq!(
+                        state.db_pool.db_stamp(&name).await.unwrap(),
+                        None,
+                        "{query}"
+                    );
+                    assert!(
+                        !state.platform.fs.exists("/data/alice/other").unwrap(),
+                        "{query}"
+                    );
+                    query += 1;
+                }
+                assert!(query > 2);
+            }
+
+            #[tokio::test]
+            async fn exec_db_add_with_an_invalid_name_should_fail_as_invalid() {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = DbAdd {
+                    owner: "alice".into(),
+                    db: "../other".into(),
+                    db_type: agdb_api::DbKind::Mapped,
+                }
+                .into();
+
+                // WHEN
+                let error = action
+                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
+                assert_eq!(state.server_db.deleted_dbs().await.unwrap(), vec![]);
+            }
+
+            #[tokio::test]
+            async fn exec_db_add_over_the_files_of_a_removed_db_with_a_failed_catalog_query_should_keep_them()
+             {
+                let name = DbName::new("alice", "other");
+                let add = |index| async move {
+                    let state = prepared().await;
+                    let add: ClusterAction = DbAdd {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into();
+                    add.exec(index, state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .unwrap();
+                    let remove: ClusterAction = DbRemove {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                    }
+                    .into();
+                    remove
+                        .exec(index + 1, state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .unwrap();
+                    state
+                };
+                let mut query = 0;
+                loop {
+                    // GIVEN
+                    let state = add(INDEX - 2).await;
+                    let action: ClusterAction = DbAdd {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into();
+
+                    // WHEN
+                    let (result, failed) = crate::server_db::fail_query_after(
+                        query,
+                        action.exec(INDEX, state.server_db.clone(), state.db_pool.clone()),
+                    )
+                    .await;
+
+                    // THEN
+                    assert!(
+                        state.platform.fs.exists("/data/alice/other").unwrap(),
+                        "{query}"
+                    );
+                    if !failed {
+                        result.unwrap();
+                        break;
+                    }
+                    assert!(result.is_err());
+                    assert_eq!(
+                        state.db_pool.db_stamp(&name).await.unwrap(),
+                        None,
+                        "{query}"
+                    );
+                    assert_eq!(
+                        state.server_db.deleted_dbs().await.unwrap(),
+                        vec![],
+                        "{query}"
+                    );
+                    query += 1;
+                }
+                assert!(query > 2);
+            }
+
+            #[tokio::test]
             async fn exec_db_copy_to_an_existing_database_of_another_type_should_fail_with_db_exists()
              {
                 // GIVEN
@@ -1225,7 +1360,7 @@ pub(crate) mod tests {
                         }
                         .into(),
                         FsOp::Open,
-                        "/data/alice/backups/mydb.bak",
+                        "/data/alice/backups/.swap/mydb.new",
                     ),
                     (
                         DbClear {

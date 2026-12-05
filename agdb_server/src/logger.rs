@@ -18,7 +18,6 @@ use axum::http::Uri;
 use axum::http::header::CONTENT_LENGTH;
 use axum::http::header::CONTENT_TYPE;
 use axum::middleware::Next;
-use axum::response::IntoResponse;
 use axum::response::Response;
 use futures::StreamExt;
 use http_body_util::BodyExt;
@@ -572,22 +571,21 @@ impl LogRecord<'_> {
     }
 }
 
-#[allow(clippy::result_large_err)]
 pub(crate) async fn logger<P: ServerPlatform>(
     state: State<ServerState<P>>,
     mut request: Request,
     next: Next,
-) -> Result<impl IntoResponse, Response> {
+) -> Response {
     let level = LEVEL.load(Ordering::Relaxed);
 
     if level == 0 {
-        return Ok(next.run(request).await);
+        return next.run(request).await;
     }
 
     let log_level = Level::from(level);
 
     if log_level < Level::Debug && is_polled_path(request.uri().path()) {
-        return Ok(next.run(request).await);
+        return next.run(request).await;
     }
 
     let slot = UserSlot::new();
@@ -595,15 +593,15 @@ pub(crate) async fn logger<P: ServerPlatform>(
     let method = request.method().clone();
     let uri = request.uri().clone();
     let limit = state.config.log_body_limit;
-    let (request, request_details) = if log_level >= Level::Debug && limit != 0 {
-        let (request, details) = inspect_request(&uri, limit, request).await?;
-        (request, Some(details))
-    } else {
-        (request, None)
-    };
-
     let start = state.platform.clock().instant();
-    let response = next.run(request).await;
+    let (response, request_details) = if log_level >= Level::Debug && limit != 0 {
+        match inspect_request(&uri, limit, request).await {
+            Ok((request, details)) => (next.run(request).await, Some(details)),
+            Err(response) => (response, None),
+        }
+    } else {
+        (next.run(request).await, None)
+    };
     let duration_us = state
         .platform
         .clock()
@@ -613,16 +611,20 @@ pub(crate) async fn logger<P: ServerPlatform>(
     let status = response.status().as_u16();
 
     let Some(status_level) = should_log_status(log_level, status) else {
-        return Ok(response);
+        return response;
     };
 
     let (response, response_details) =
         if limit != 0 && (log_level == Level::Debug || status_level == Level::Error) {
-            let (response, details) = inspect_response(limit, response).await?;
-            (response, Some(details))
+            match inspect_response(limit, response).await {
+                Ok((response, details)) => (response, Some(details)),
+                Err(response) => (response, None),
+            }
         } else {
             (response, None)
         };
+    let status = response.status().as_u16();
+    let status_level = should_log_status(log_level, status).unwrap_or(status_level);
     let user = match slot.get() {
         Some(id) => state.server_db.user_name(id).await.unwrap_or_default(),
         None => String::new(),
@@ -640,7 +642,7 @@ pub(crate) async fn logger<P: ServerPlatform>(
     }
     .print(status_level);
 
-    Ok(response)
+    response
 }
 
 fn is_polled_path(path: &str) -> bool {
@@ -1172,11 +1174,12 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn logger_with_a_response_body_over_its_limit_should_report_the_body_error() {
+        async fn logger_with_a_response_body_over_its_limit_should_report_and_log_the_body_error() {
             // GIVEN
             let _guard = LEVEL_LOCK.lock().await;
             let mut app = app(16).await;
             set_level(LogLevelFilter::Debug);
+            capture_start();
 
             // WHEN
             let response = call(&mut app, request("GET", "/broken", Body::empty())).await;
@@ -1184,6 +1187,9 @@ mod tests {
 
             // THEN
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1);
+            assert!(plain(&lines[0]).contains("413 GET /broken"), "{lines:?}");
         }
 
         #[tokio::test]
@@ -1348,7 +1354,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn logger_debug_aborted_request_body_should_respond_bad_request() {
+        async fn logger_debug_aborted_request_body_should_respond_bad_request_and_log_it() {
+            // GIVEN
             let _guard = LEVEL_LOCK.lock().await;
             set_level(LogLevelFilter::Debug);
             let mut app = app(16).await;
@@ -1356,11 +1363,17 @@ mod tests {
                 Ok(Bytes::from_static(b"abc")),
                 Err(std::io::Error::other("client aborted")),
             ]));
+            capture_start();
 
+            // WHEN
             let response = call(&mut app, request("POST", "/echo", body)).await;
             set_level(LogLevelFilter::Info);
 
+            // THEN
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let lines = capture_take();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(plain(&lines[0]).contains("400 POST /echo"), "{lines:?}");
         }
     }
 

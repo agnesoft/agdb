@@ -455,7 +455,9 @@ mod tests {
     mod router {
         use super::super::*;
         use crate::action::tests::cluster_action::exec::setup_actions;
+        use crate::error_code::ErrorCode;
         use crate::server_db::fail_query_after;
+        use crate::utilities::without_blocking_workers;
         use axum::body::Body;
         use axum::http::Request;
         use axum::http::StatusCode;
@@ -743,8 +745,7 @@ mod tests {
                 ("/dashboard/alice/dash/user/list", "t"),
             ] {
                 let uri = format!("/api/v1{suffix}");
-                let mut query = 0;
-                let mut reported_fault = false;
+                let mut statuses = vec![];
                 loop {
                     // WHEN
                     let request = Request::get(&uri)
@@ -752,22 +753,16 @@ mod tests {
                         .body(Body::empty())
                         .unwrap();
                     let (response, failed) =
-                        fail_query_after(query, app.clone().oneshot(request)).await;
+                        fail_query_after(statuses.len(), app.clone().oneshot(request)).await;
                     let status = response.unwrap().status();
 
                     // THEN
                     if !failed {
                         assert_eq!(status, StatusCode::OK, "{uri}");
-                        assert!(reported_fault, "{uri} should report failed catalog queries");
+                        assert_failed_queries_reported(&statuses, status, &uri);
                         break;
                     }
-                    reported_fault |=
-                        status == StatusCode::from(crate::error_code::ErrorCode::StorageError);
-                    assert!(
-                        matches!(status.as_u16(), 200 | 401 | 471),
-                        "{uri} query {query}: {status}"
-                    );
-                    query += 1;
+                    statuses.push(status);
                 }
             }
         }
@@ -997,11 +992,6 @@ mod tests {
             // GIVEN
             let state = crate::action::tests::cluster_action::exec::prepared().await;
             let app = admin_router(&state).await;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap();
-            let stopped = runtime.handle().clone();
-            runtime.shutdown_background();
             let login = serde_json::json!({
                 "username": state.config.admin,
                 "password": state.config.admin,
@@ -1010,17 +1000,12 @@ mod tests {
             let password = r#"{"password":"different-password"}"#;
 
             for (method, path, body, expected) in [
-                (
-                    "GET",
-                    "/admin/status",
-                    "",
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ),
+                ("GET", "/admin/status", "", StatusCode::SERVICE_UNAVAILABLE),
                 (
                     "POST",
                     "/admin/optimize",
                     "",
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                    StatusCode::SERVICE_UNAVAILABLE,
                 ),
                 (
                     "POST",
@@ -1050,13 +1035,9 @@ mod tests {
                     .unwrap();
 
                 // WHEN
-                let mut pending = std::pin::pin!(app.clone().oneshot(request));
-                let response = std::future::poll_fn(|cx| {
-                    let _entered = stopped.enter();
-                    pending.as_mut().poll(cx)
-                })
-                .await
-                .unwrap();
+                let response = without_blocking_workers(app.clone().oneshot(request))
+                    .await
+                    .unwrap();
 
                 // THEN
                 assert_eq!(response.status(), expected, "{method} {path}");
@@ -1133,7 +1114,11 @@ mod tests {
         #[tokio::test]
         async fn router_for_audit_trim_with_a_clock_before_the_epoch_should_keep_the_audit() {
             // GIVEN
-            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let state = crate::server_state::test_state().await;
+            for action in setup_actions() {
+                let name = action.name();
+                state.cluster.exec(action).await.expect(name);
+            }
             let app = admin_router(&state).await;
             let audit = state.db_pool.audit("alice", "mydb").await.unwrap();
             assert!(!audit.0.is_empty());
@@ -1158,8 +1143,8 @@ mod tests {
                     .unwrap();
 
                 // THEN
-                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-                assert!(!response.headers().contains_key("commit-index"));
+                assert_eq!(response.status(), StatusCode::OK, "{prefix}");
+                assert!(response.headers().contains_key("commit-index"));
             }
             assert_eq!(
                 state.db_pool.audit("alice", "mydb").await.unwrap().0,
@@ -1174,7 +1159,7 @@ mod tests {
             token: &str,
             body: &str,
         ) {
-            let mut query = 0;
+            let mut statuses = vec![];
             loop {
                 let request = Request::builder()
                     .method(method)
@@ -1184,18 +1169,29 @@ mod tests {
                     .body(Body::from(body.to_owned()))
                     .unwrap();
                 let (response, failed) =
-                    fail_query_after(query, app.clone().oneshot(request)).await;
+                    fail_query_after(statuses.len(), app.clone().oneshot(request)).await;
                 let status = response.unwrap().status();
                 if !failed {
                     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {uri}");
+                    assert_failed_queries_reported(&statuses, status, &format!("{method} {uri}"));
                     return;
                 }
-                assert!(
-                    matches!(status.as_u16(), 401 | 471 | 503),
-                    "{method} {uri} query {query}: {status}"
-                );
-                query += 1;
+                statuses.push(status);
             }
+        }
+
+        fn assert_failed_queries_reported(statuses: &[StatusCode], status: StatusCode, uri: &str) {
+            let request = match statuses.split_last() {
+                Some((logged, request)) if *logged == status => request,
+                _ => statuses,
+            };
+            assert!(!request.is_empty(), "{uri} should query the catalog");
+            assert!(
+                request
+                    .iter()
+                    .all(|status| *status == StatusCode::from(ErrorCode::StorageError)),
+                "{uri}: {statuses:?}"
+            );
         }
 
         #[tokio::test]

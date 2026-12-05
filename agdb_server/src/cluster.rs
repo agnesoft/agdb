@@ -9,10 +9,12 @@
 //! replayed and is reset on start, so every node must start from the same data.
 //!
 //! `exec` proposes an action and answers with its index and result once this node applied it, or
-//! with 503 after 50 s as it may or may not be executed. Every error of the cluster maps to a known
-//! status: 503 for a node that is not the leader, has no majority, lost the leadership, is busy or
-//! stopped, or that lost the result of a committed action, with its index, and 413 for an action
-//! larger than an append.
+//! with 520 after 50 s as it may or may not be executed. Every error of the cluster maps to a known
+//! status by what the client may do: 503 for an action that was not executed as the node is not
+//! the leader, has no majority, is busy or stopped, 520 for an action that may or may not be
+//! executed as the node lost the leadership or stopped before it committed, 521 for a committed
+//! action whose result is lost on this node, e.g. as it stopped before applying it, with its index,
+//! and 413 for an action larger than an append.
 //!
 //! The submodules:
 //! - `raft`: the protocol as a pure state machine: elections, replication, follower streams,
@@ -60,6 +62,7 @@ use crate::config::Config;
 use crate::config::cluster_config;
 use crate::config::server_storage;
 use crate::db_pool::DbPool;
+use crate::error_code::ErrorCode;
 use crate::forward::Forward;
 use crate::server_db::ServerDb;
 use crate::server_db::ServerStorage;
@@ -118,7 +121,7 @@ impl<P: ServerPlatform> ClusterImpl<P> {
             Some(Ok((index, result))) => result.map(|result| (index, result)),
             Some(Err(e)) => Err(cluster_error(e)),
             None => Err(ServerError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::UnknownOutcome.into(),
                 "the request did not finish in time, it may or may not have been executed",
             )),
         }
@@ -246,8 +249,8 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         remove_any(fs, &data_dir.join(format!(".{LOG_FILE}")))?;
     }
 
-    let db = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())
-        .and_then(DbImpl::with_data)?;
+    let storage = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())?;
+    let db = DbImpl::with_data(storage)?;
     db.set_storage_config(server_storage(config));
     let log = AgdbLog::new(db).map_err(|e| ServerError::from(format!("cluster log: {e:?}")))?;
     let staging = FsStaging::new(platform.clone(), dir.join(STAGING_DIR))
@@ -319,7 +322,7 @@ pub(crate) fn base_url(address: &str) -> String {
     base.trim_end_matches('/').to_string()
 }
 
-fn cluster_error(error: ClusterError) -> ServerError {
+pub(crate) fn cluster_error(error: ClusterError) -> ServerError {
     let unavailable = |message: &str| ServerError::new(StatusCode::SERVICE_UNAVAILABLE, message);
 
     match error {
@@ -332,14 +335,20 @@ fn cluster_error(error: ClusterError) -> ServerError {
         ClusterError::NoMajority => {
             unavailable("the leader has not heard from a majority of the cluster")
         }
-        ClusterError::LeadershipLost => {
-            unavailable("the leadership was lost, the request may or may not have been executed")
-        }
+        ClusterError::LeadershipLost => ServerError::new(
+            ErrorCode::UnknownOutcome.into(),
+            "the leadership was lost, the request may or may not have been executed",
+        ),
         ClusterError::Busy => unavailable("the cluster is busy"),
         ClusterError::Shutdown => unavailable("the cluster node is shutting down"),
-        ClusterError::ResultUnknown { index } => unavailable(&format!(
-            "the request was executed at index {index}, its result is lost on this node"
-        )),
+        ClusterError::Interrupted => ServerError::new(
+            ErrorCode::UnknownOutcome.into(),
+            "the cluster node is shutting down, the request may or may not have been executed",
+        ),
+        ClusterError::ResultUnknown { index } => ServerError::new(
+            ErrorCode::ResultLost.into(),
+            &format!("the request was committed at index {index}, its result is lost on this node"),
+        ),
         ClusterError::TooLarge => ServerError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "the request is larger than a cluster append",
@@ -362,7 +371,8 @@ fn set_tls_root(platform: &impl Platform, config: &Config) -> ServerResult {
             config.tls_root
         ))
     })?;
-    let certificates = agplatform::reqwest::Certificate::from_pem_bundle(&cert)?;
+    let certificates = agplatform::reqwest::Certificate::from_pem_bundle(&cert)
+        .map_err(|e| invalid_root(config, &e))?;
     if certificates.is_empty() {
         return Err(ServerError::from(format!(
             "root certificate '{}' contains no certificates",
@@ -376,9 +386,21 @@ fn set_tls_root(platform: &impl Platform, config: &Config) -> ServerResult {
         client = client.add_root_certificate(certificate);
     }
     request.set_client(client);
-    request.client()?;
+    request.client().map_err(|e| invalid_root(config, &e))?;
 
     Ok(())
+}
+
+#[cfg(feature = "tls")]
+fn invalid_root(config: &Config, error: &dyn std::error::Error) -> ServerError {
+    let mut cause = error;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    ServerError::from(format!(
+        "root certificate '{}' is invalid: {cause}",
+        config.tls_root
+    ))
 }
 
 #[cfg(not(feature = "tls"))]
@@ -395,6 +417,7 @@ pub(crate) mod tests {
     use crate::cluster::message::Message;
     use crate::cluster::message::Reply;
     use crate::cluster::raft::StreamError;
+    use crate::error_code::ErrorCode;
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
     use crate::server_state::test_state_on;
@@ -666,7 +689,7 @@ pub(crate) mod tests {
                 drop(pool_guard);
 
                 // THEN
-                assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(error.status, StatusCode::from_u16(520).unwrap());
                 assert_eq!(
                     error.description,
                     "the request did not finish in time, it may or may not have been executed"
@@ -772,7 +795,7 @@ pub(crate) mod tests {
                 settle(&nodes, index).await;
 
                 // THEN
-                assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(error.status, StatusCode::from_u16(520).unwrap());
                 assert!(
                     error
                         .description
@@ -801,8 +824,8 @@ pub(crate) mod tests {
 
                 // THEN
                 nodes[0].platform.fs.clear_faults();
-                assert_eq!(first.status, StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(second.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(first.status, StatusCode::from_u16(520).unwrap());
+                assert_eq!(second.status, StatusCode::from_u16(520).unwrap());
                 assert_eq!(nodes[1].cluster.status().leader, Some(0));
             }
 
@@ -1071,6 +1094,25 @@ pub(crate) mod tests {
         }
 
         #[tokio::test]
+        async fn new_with_a_pre_release_log_should_report_the_storage_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
+            platform.fs.write(&file, words(&[0, 8, 2])).unwrap();
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+            assert!(error.description.contains("pre-release"), "{error:?}");
+            assert_eq!(platform.fs.read(&file).unwrap(), words(&[0, 8, 2]));
+        }
+
+        #[tokio::test]
         async fn new_with_an_unremovable_install_directory_should_report_the_storage_error() {
             // GIVEN
             crate::password::init(None);
@@ -1232,10 +1274,19 @@ pub(crate) mod tests {
                 tls_root: "/root.pem".into(),
                 ..crate::config::default_config()
             });
-            for certificate in [
-                b"not a certificate".as_slice(),
-                b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
-                b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+            for (certificate, expected) in [
+                (
+                    b"not a certificate".as_slice(),
+                    "root certificate '/root.pem' contains no certificates",
+                ),
+                (
+                    b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+                    "root certificate '/root.pem' is invalid: invalid certificate encoding",
+                ),
+                (
+                    b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+                    "root certificate '/root.pem' is invalid: invalid peer certificate: BadEncoding",
+                ),
             ] {
                 platform.fs.write(&config.tls_root, certificate).unwrap();
 
@@ -1243,7 +1294,7 @@ pub(crate) mod tests {
                 let result = set_tls_root(&platform, &config);
 
                 // THEN
-                assert!(result.is_err());
+                assert_eq!(result.unwrap_err().description, expected);
             }
             platform
                 .fs
@@ -1355,7 +1406,7 @@ pub(crate) mod tests {
                 ),
                 (
                     ClusterError::LeadershipLost,
-                    503,
+                    520,
                     "the leadership was lost, the request may or may not have been executed",
                 ),
                 (ClusterError::Busy, 503, "the cluster is busy"),
@@ -1365,9 +1416,14 @@ pub(crate) mod tests {
                     "the cluster node is shutting down",
                 ),
                 (
+                    ClusterError::Interrupted,
+                    520,
+                    "the cluster node is shutting down, the request may or may not have been executed",
+                ),
+                (
                     ClusterError::ResultUnknown { index: 7 },
-                    503,
-                    "the request was executed at index 7, its result is lost on this node",
+                    521,
+                    "the request was committed at index 7, its result is lost on this node",
                 ),
                 (
                     ClusterError::TooLarge,

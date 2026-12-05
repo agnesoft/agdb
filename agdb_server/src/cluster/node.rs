@@ -3,17 +3,18 @@
 //! `Node::start` validates the config, reads the ids of the log and returns a cheap handle with the
 //! future that runs the node. The host spawns the future, ideally on a runtime of its own so that a
 //! busy host does not delay the timers, and must call `shutdown` to stop it: dropping the handles
-//! does not end the node. The pending proposals then fail with `Shutdown`, and the future resolves
-//! once the writer, the apply workers and every blocking task finished, so the host may reopen the
-//! log and the state machine.
+//! does not end the node. The committed proposals not yet applied then fail with `ResultUnknown`,
+//! the others in the log with `Interrupted` as they may still commit, the rest with `Shutdown`, and
+//! the future resolves once the writer, the apply workers and every blocking task finished, so the
+//! host may reopen the log and the state machine.
 //!
 //! - `propose` resolves on the leader once the entry is committed and applied there, with its index
 //!   and output. It fails with `NotLeader` naming the leader if known, `NoMajority` when the leader
 //!   has not heard a majority within the term timeout, `TooLarge` for an entry larger than an
 //!   append, `Busy` while too many bytes wait to be applied, or `LeadershipLost` when the entry
 //!   may or may not commit. `ResultUnknown` means the entry committed but its output is lost on
-//!   this node: it was skipped by its stamp, faulted here and was resynced, or arrived with an
-//!   installed snapshot.
+//!   this node: it was skipped by its stamp, faulted here and was resynced, arrived with an
+//!   installed snapshot, or the node stopped before applying it.
 //! - `handle` is the cluster route of the host: it takes a message of a peer and gives the reply,
 //!   nothing once the node stopped. `receiving` tells it a message of `from` in `term` is still
 //!   arriving, so a follower keeps hearing its leader during a long append.
@@ -568,11 +569,12 @@ where
     }
 
     fn stop(&mut self) {
-        for (_, waiter) in std::mem::take(&mut self.proposals)
-            .into_iter()
-            .chain(std::mem::take(&mut self.waiters))
-        {
-            let _ = waiter.send(Err(ClusterError::Shutdown));
+        for (index, waiter) in std::mem::take(&mut self.waiters) {
+            let _ = waiter.send(Err(if index <= self.committed {
+                ClusterError::ResultUnknown { index }
+            } else {
+                ClusterError::Interrupted
+            }));
         }
     }
 
@@ -2005,7 +2007,7 @@ mod tests {
             use super::*;
 
             #[tokio::test]
-            async fn shutdown_should_fail_the_pending_proposals() {
+            async fn shutdown_should_interrupt_the_appended_proposals() {
                 // GIVEN
                 let cluster = Cluster::new(1);
                 let leader = cluster.elect().await;
@@ -2023,7 +2025,32 @@ mod tests {
 
                 // THEN
                 assert!(finished);
-                assert_eq!(proposal.await.unwrap(), Err(ClusterError::Shutdown));
+                assert_eq!(proposal.await.unwrap(), Err(ClusterError::Interrupted));
+            }
+
+            #[tokio::test]
+            async fn shutdown_should_report_the_committed_proposals_unknown() {
+                // GIVEN
+                let cluster = Cluster::new(1);
+                let leader = cluster.elect().await;
+                cluster.machines[leader as usize].applies.hold(true);
+                let node = cluster.node(leader);
+                let proposal = tokio::spawn(async move { node.propose(1).await });
+                cluster.advance(10 * MS).await;
+
+                // WHEN
+                cluster.stop(leader);
+                let finished = cluster
+                    .until(Duration::from_secs(1), |_| proposal.is_finished())
+                    .await;
+                cluster.machines[leader as usize].applies.hold(false);
+
+                // THEN
+                assert!(finished);
+                assert_eq!(
+                    proposal.await.unwrap(),
+                    Err(ClusterError::ResultUnknown { index: 2 })
+                );
             }
 
             #[tokio::test]

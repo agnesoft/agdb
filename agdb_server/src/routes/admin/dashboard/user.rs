@@ -31,6 +31,8 @@ use axum::http::StatusCode;
          (status = 401, description = "unauthorized"),
          (status = 403, description = "cannot change role of dashboard owner"),
          (status = 404, description = "user / dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -89,6 +91,8 @@ pub(crate) async fn list<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "cannot remove dashboard owner"),
          (status = 404, description = "user / dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(

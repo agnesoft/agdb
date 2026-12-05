@@ -28,8 +28,8 @@ use crate::server_error::ServerResponse;
 use crate::server_error::permission_denied;
 use crate::server_state::ServerPlatform;
 use crate::user_id::AdminId;
+use crate::utilities::now_secs;
 use crate::utilities::required_role;
-use crate::utilities::unix_secs;
 use crate::wire::Negotiated;
 use agdb_api::DbAudit;
 use agdb_api::DbUserRole;
@@ -68,6 +68,8 @@ pub struct ServerDatabaseAdminRename {
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user not found"),
          (status = 465, description = "db exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -139,6 +141,8 @@ pub(crate) async fn audit<P: ServerPlatform>(
          (status = 200, description = "audit of the days before the last 'keep_days' days removed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn audit_trim<P: ServerPlatform>(
@@ -157,7 +161,7 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
                 owner,
                 db,
                 first_day: audit::first_kept_day(
-                    unix_secs(cluster.platform.clock())?,
+                    now_secs(cluster.platform.clock()),
                     request.keep_days,
                 ),
             },
@@ -179,6 +183,8 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
          (status = 201, description = "backup created"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db / user not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn backup<P: ServerPlatform>(
@@ -209,6 +215,8 @@ pub(crate) async fn backup<P: ServerPlatform>(
          (status = 201, description = "db resource(s) cleared", body = ServerDatabase),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn clear<P: ServerPlatform>(
@@ -248,6 +256,8 @@ pub(crate) async fn clear<P: ServerPlatform>(
          (status = 201, description = "db type changed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn convert<P: ServerPlatform>(
@@ -292,6 +302,8 @@ pub(crate) async fn convert<P: ServerPlatform>(
          (status = 404, description = "user / db not found"),
          (status = 465, description = "target db exists"),
          (status = 467, description = "invalid db"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn copy<P: ServerPlatform>(
@@ -340,6 +352,8 @@ pub(crate) async fn copy<P: ServerPlatform>(
          (status = 204, description = "db deleted"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn delete<P: ServerPlatform>(
@@ -412,6 +426,8 @@ pub(crate) async fn exec<P: ServerPlatform>(
          (status = 200, description = "ok", body = QueriesResults),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn exec_mut<P: ServerPlatform>(
@@ -497,6 +513,8 @@ pub(crate) async fn list<P: ServerPlatform>(
     responses(
          (status = 200, description = "ok", body = ServerDatabase),
          (status = 401, description = "unauthorized"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn optimize<P: ServerPlatform>(
@@ -526,6 +544,8 @@ pub(crate) async fn optimize<P: ServerPlatform>(
          (status = 204, description = "db removed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -558,6 +578,8 @@ pub(crate) async fn remove<P: ServerPlatform>(
          (status = 404, description = "user / db not found"),
          (status = 465, description = "target db exists"),
          (status = 467, description = "invalid db"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rename<P: ServerPlatform>(
@@ -609,6 +631,8 @@ pub(crate) async fn rename<P: ServerPlatform>(
          (status = 201, description = "db restored"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db or backup not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn restore<P: ServerPlatform>(
@@ -638,6 +662,8 @@ pub(crate) async fn restore<P: ServerPlatform>(
          (status = 201, description = "db rolled back"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db or backup not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rollback<P: ServerPlatform>(

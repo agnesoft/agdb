@@ -4,6 +4,7 @@ pub(crate) mod user;
 
 use crate::cluster::Cluster;
 use crate::config::Config;
+use crate::db_pool::DbPool;
 use crate::logger;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResponse;
@@ -11,9 +12,9 @@ use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
 use crate::user_id::AdminId;
 use crate::utilities::get_size;
+use crate::utilities::now_secs;
 #[cfg(target_os = "linux")]
 use crate::utilities::process_memory as get_process_memory;
-use crate::utilities::unix_secs;
 use agdb::DbError;
 use agdb::DbImpl;
 use agdb::StorageData;
@@ -54,10 +55,8 @@ pub(crate) async fn shutdown(
     _admin_id: AdminId,
     State(shutdown_sender): State<Sender<()>>,
 ) -> StatusCode {
-    match shutdown_sender.send(()) {
-        Ok(_) => StatusCode::ACCEPTED,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    }
+    let _ = shutdown_sender.send(());
+    StatusCode::ACCEPTED
 }
 
 #[utoipa::path(post,
@@ -73,8 +72,11 @@ pub(crate) async fn shutdown(
 pub(crate) async fn optimize<P: ServerPlatform>(
     _admin_id: AdminId,
     State(server_db): State<ServerDb<P>>,
+    State(db_pool): State<DbPool<P>>,
     State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, Json<AdminOptimize>)> {
+    db_pool.purge_deleted(&server_db).await?;
+    db_pool.settle_dbs(&server_db).await?;
     let optimized = tokio::task::spawn_blocking(move || -> Result<AdminOptimize, DbError> {
         Ok(AdminOptimize {
             server_db: optimized(&server_db.db)?,
@@ -127,7 +129,7 @@ pub(crate) async fn status<P: ServerPlatform>(
             logged_in_users: server_db.users_with_token().await?,
             memory,
             size: size?,
-            uptime: unix_secs(state.platform.clock())?.saturating_sub(config.start_time),
+            uptime: now_secs(state.platform.clock()).saturating_sub(config.start_time),
             users: server_db.user_count().await?,
         }),
     ))
@@ -201,12 +203,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn shutdown_without_receivers_should_fail() {
+        async fn shutdown_without_receivers_should_be_accepted() {
             let shutdown_sender = Sender::<()>::new(1);
 
             let status = shutdown(AdminId(), State(shutdown_sender)).await;
 
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(status, StatusCode::ACCEPTED);
         }
     }
 
@@ -222,6 +224,7 @@ mod tests {
             let (status, Json(optimized)) = optimize(
                 AdminId(),
                 State(state.server_db.clone()),
+                State(state.db_pool.clone()),
                 State(state.cluster.clone()),
             )
             .await
@@ -236,6 +239,144 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn optimize_should_remove_the_files_a_failed_delete_left_behind() {
+            // GIVEN
+            let state = test_state().await;
+            let admin = state
+                .server_db
+                .find_user_id("admin")
+                .await
+                .unwrap()
+                .unwrap();
+            let database = crate::server_db::Database {
+                db_id: None,
+                db: "db".to_string(),
+                owner: "admin".to_string(),
+                db_type: agdb_api::DbKind::File,
+                backup: 0,
+                created: 0,
+            };
+            state
+                .server_db
+                .at(1)
+                .insert_db(admin, database)
+                .await
+                .unwrap();
+            state
+                .server_db
+                .at(2)
+                .delete_db(admin, "admin", "db")
+                .await
+                .unwrap();
+            let file = format!("{}/admin/db", state.config.data_dir);
+            state
+                .platform
+                .fs
+                .create_dir_all(format!("{}/admin", state.config.data_dir))
+                .unwrap();
+            state.platform.fs.write(&file, "x").unwrap();
+
+            // WHEN
+            let (status, _) = optimize(
+                AdminId(),
+                State(state.server_db.clone()),
+                State(state.db_pool.clone()),
+                State(state.cluster.clone()),
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            assert_eq!(status, StatusCode::OK);
+            assert!(!state.platform.fs.exists(&file).unwrap());
+        }
+
+        #[tokio::test]
+        async fn optimize_should_remove_the_temps_a_failed_write_left_of_a_live_db() {
+            // GIVEN
+            let state = test_state().await;
+            let admin = state
+                .server_db
+                .find_user_id("admin")
+                .await
+                .unwrap()
+                .unwrap();
+            let database = crate::server_db::Database {
+                db_id: None,
+                db: "db".to_string(),
+                owner: "admin".to_string(),
+                db_type: agdb_api::DbKind::File,
+                backup: 0,
+                created: 0,
+            };
+            state
+                .server_db
+                .at(1)
+                .insert_db(admin, database)
+                .await
+                .unwrap();
+            state
+                .db_pool
+                .add_db("admin", "db", agdb_api::DbKind::File)
+                .await
+                .unwrap();
+            let temp = format!("{}/admin/backups/.swap/db.new", state.config.data_dir);
+            state
+                .platform
+                .fs
+                .create_dir_all(format!("{}/admin/backups/.swap", state.config.data_dir))
+                .unwrap();
+            state.platform.fs.write(&temp, "x").unwrap();
+
+            // WHEN
+            let (status, _) = optimize(
+                AdminId(),
+                State(state.server_db.clone()),
+                State(state.db_pool.clone()),
+                State(state.cluster.clone()),
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            assert_eq!(status, StatusCode::OK);
+            assert!(!state.platform.fs.exists(&temp).unwrap());
+        }
+
+        #[tokio::test]
+        async fn optimize_with_an_unreadable_catalog_should_fail() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let mut failures = 0;
+            loop {
+                let (result, failed) = crate::server_db::fail_query_after(
+                    failures,
+                    optimize(
+                        AdminId(),
+                        State(state.server_db.clone()),
+                        State(state.db_pool.clone()),
+                        State(state.cluster.clone()),
+                    ),
+                )
+                .await;
+                if !failed {
+                    assert_eq!(result.unwrap().0, StatusCode::OK);
+                    break;
+                }
+
+                // THEN
+                assert_eq!(
+                    result.unwrap_err().status,
+                    crate::server_error::storage_error("").status
+                );
+                failures += 1;
+            }
+            assert!(failures >= 2);
+        }
+
+        #[tokio::test]
         async fn optimize_when_a_rebuild_file_cannot_be_created_should_report_a_storage_error() {
             // GIVEN
             let state = test_state().await;
@@ -243,6 +384,7 @@ mod tests {
                 super::optimize(
                     AdminId(),
                     State(state.server_db.clone()),
+                    State(state.db_pool.clone()),
                     State(state.cluster.clone()),
                 )
             };
@@ -341,13 +483,10 @@ mod tests {
 
             // WHEN
             state.platform.clock.set_now(epoch - second);
-            let result = admin_status(&state).await;
+            let (_, Json(status)) = admin_status(&state).await.unwrap();
 
             // THEN
-            assert_eq!(
-                result.unwrap_err().status,
-                StatusCode::INTERNAL_SERVER_ERROR
-            );
+            assert_eq!(status.uptime, 0);
         }
 
         #[tokio::test]

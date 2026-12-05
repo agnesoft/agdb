@@ -15,6 +15,7 @@ use crate::user_id::UserAgent;
 use crate::user_id::UserId;
 use crate::user_id::UserName;
 use crate::user_id::UserToken;
+use crate::user_id::rejected;
 use agdb::DbId;
 use agdb_api::ChangePassword;
 use agdb_api::DashboardName;
@@ -63,10 +64,7 @@ pub(crate) async fn do_login<P: ServerPlatform>(
     username: &str,
     password: &str,
 ) -> ServerResult<(DbId, String, String)> {
-    let user = server_db
-        .user(username)
-        .await
-        .map_err(|_| ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+    let user = server_db.user(username).await.map_err(rejected)?;
     verify_password(
         &user,
         password.to_string(),
@@ -158,6 +156,8 @@ pub(crate) async fn logout<P: ServerPlatform>(
          (status = 201, description = "password changed"),
          (status = 403, description = "invalid credentials"),
          (status = 461, description = "password too short (<8)"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn change_password<P: ServerPlatform>(
@@ -254,6 +254,8 @@ pub(crate) async fn home_dashboard<P: ServerPlatform>(
          (status = 201, description = "home dashboard set"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn home_dashboard_set<P: ServerPlatform>(
@@ -286,6 +288,8 @@ pub(crate) async fn home_dashboard_set<P: ServerPlatform>(
     responses(
          (status = 204, description = "home dashboard cleared"),
          (status = 401, description = "unauthorized"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn home_dashboard_clear<P: ServerPlatform>(
@@ -307,6 +311,7 @@ pub(crate) async fn home_dashboard_clear<P: ServerPlatform>(
 mod tests {
     use super::*;
     use crate::action::tests::cluster_action::exec::prepared;
+    use crate::error_code::ErrorCode;
     use crate::server_db::fail_query_after;
 
     mod verify_password {
@@ -329,7 +334,39 @@ mod tests {
 
             // THEN
             assert!(!error.is_deterministic());
-            assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+        }
+    }
+
+    mod do_login {
+        use super::*;
+
+        #[tokio::test]
+        async fn do_login_with_a_failing_catalog_should_report_the_storage_error() {
+            // GIVEN
+            let state = prepared().await;
+
+            // WHEN
+            let (result, failed) =
+                fail_query_after(0, do_login(&state.server_db, "alice", "password")).await;
+
+            // THEN
+            assert!(failed);
+            assert_eq!(
+                result.unwrap_err().status,
+                StatusCode::from(ErrorCode::StorageError)
+            );
+        }
+
+        #[tokio::test]
+        async fn do_login_of_an_unknown_user_should_be_unauthorized() {
+            let state = prepared().await;
+
+            let error = do_login(&state.server_db, "nobody", "password")
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.status, StatusCode::UNAUTHORIZED);
         }
     }
 

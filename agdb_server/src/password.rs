@@ -3,6 +3,7 @@ use crate::error_code::ErrorCode;
 use crate::server_db::SERVER_DB_FILE;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_error::storage_error;
 use crate::utilities::is_own_file_name;
 use agdb_api::config_impl::SALT_LEN;
 use axum::http::StatusCode;
@@ -46,10 +47,14 @@ impl Password {
     }
 
     pub(crate) fn new(user: &str, pswd: &[u8], salt: &[u8]) -> ServerResult<Self> {
+        let malformed = |_: std::array::TryFromSliceError| {
+            storage_error(&format!("the stored password of '{user}' is malformed"))
+        };
+
         Ok(Self {
             username: user.to_string(),
-            password: pswd.try_into()?,
-            user_salt: salt.try_into()?,
+            password: pswd.try_into().map_err(malformed)?,
+            user_salt: salt.try_into().map_err(malformed)?,
         })
     }
 
@@ -192,7 +197,8 @@ mod tests {
                 ] {
                     let error = Password::new("alice", hash, salt).err().unwrap();
 
-                    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+                    assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+                    assert!(error.description.contains("alice"), "{error:?}");
                     assert!(!error.is_deterministic());
                 }
             }

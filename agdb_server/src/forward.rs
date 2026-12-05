@@ -2,13 +2,14 @@
 //! with the reply of the leader once it applied the write itself, so a client reads its writes on
 //! any node. A node repairing its state, i.e. installing a snapshot or with faulted resources,
 //! passes on the reads too. A request is sent again only if it could not connect. It fails with 503
-//! if it never reached the leader and 502 if it may have. The hop-by-hop headers of the reply of
+//! if it never reached the leader and 520 if it may have. The hop-by-hop headers of the reply of
 //! the leader are not passed on. The admin optimize of
 //! the storage of the node itself is served by every node.
 
 use crate::cluster::base_url;
 use crate::cluster::repairing;
 use crate::config::Config;
+use crate::error_code::ErrorCode;
 use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
 use agplatform::Clock;
@@ -203,7 +204,7 @@ impl<P: ServerPlatform> Forward<P> {
                         ));
                     } else {
                         return Err(error_response(
-                            StatusCode::BAD_GATEWAY,
+                            ErrorCode::UnknownOutcome.into(),
                             &format!("forward to leader failed: {}", error_chain(&e)),
                         ));
                     }
@@ -223,7 +224,7 @@ impl<P: ServerPlatform> Forward<P> {
 
         response
             .body(response_body)
-            .map_err(|e| error_response(StatusCode::BAD_GATEWAY, &e.to_string()))
+            .map_err(|e| error_response(ErrorCode::UnknownOutcome.into(), &e.to_string()))
     }
 
     /// Sends `builder` and returns the status and headers of its 2xx response once they
@@ -256,11 +257,9 @@ impl<P: ServerPlatform> Forward<P> {
             }
         });
 
-        head_receiver
-            .await
-            .map_err(agplatform::Error::other)
-            .flatten()
-            .map(|(status, headers)| (status, headers, body_receiver))
+        let (status, headers) = head_receiver.await.map_err(agplatform::Error::other)??;
+
+        Ok((status, headers, body_receiver))
     }
 }
 
@@ -802,7 +801,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn forward_of_an_invalid_status_should_be_a_bad_gateway() {
+            async fn forward_of_an_invalid_status_should_be_unknown() {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 platform.request.set_response("", output(1000, ""));
@@ -811,7 +810,7 @@ mod tests {
                 let response = forwarded(&platform, Body::empty(), 1024).await;
 
                 // THEN
-                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(response.status(), StatusCode::from_u16(520).unwrap());
             }
 
             #[tokio::test]
@@ -844,7 +843,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn forward_of_another_transport_error_should_be_a_bad_gateway() {
+            async fn forward_of_another_transport_error_should_be_unknown() {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 platform
@@ -855,7 +854,7 @@ mod tests {
                 let response = forwarded(&platform, Body::empty(), 1024).await;
 
                 // THEN
-                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(response.status(), StatusCode::from_u16(520).unwrap());
                 assert_eq!(platform.request.calls().len(), 1);
                 assert!(
                     text(response)
@@ -865,8 +864,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn forward_failing_before_its_reply_should_be_a_bad_gateway_without_sending_it_again()
-             {
+            async fn forward_failing_before_its_reply_should_be_unknown_without_sending_it_again() {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 platform
@@ -877,8 +875,36 @@ mod tests {
                 let response = forwarded(&platform, Body::empty(), 1024).await;
 
                 // THEN
-                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(response.status(), StatusCode::from_u16(520).unwrap());
                 assert_eq!(platform.request.calls().len(), 1);
+                assert!(
+                    text(response)
+                        .await
+                        .starts_with("forward to leader failed: ")
+                );
+            }
+
+            #[tokio::test]
+            async fn forward_of_a_panicking_request_should_be_unknown() {
+                // GIVEN
+                struct Panicking;
+                impl agplatform::interceptor::Interceptor<agplatform::HttpRequest> for Panicking {
+                    fn handle<'a>(
+                        &'a self,
+                        _next: agplatform::interceptor::Next<'a, agplatform::HttpRequest>,
+                    ) -> agplatform::BoxFuture<'a, agplatform::Result<RequestOutput>>
+                    {
+                        panic!("request panicked")
+                    }
+                }
+                let platform = Arc::new(test_platform());
+                agplatform::Request::add_interceptor(&platform.request, Panicking);
+
+                // WHEN
+                let response = forwarded(&platform, Body::empty(), 1024).await;
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::from_u16(520).unwrap());
                 assert!(
                     text(response)
                         .await

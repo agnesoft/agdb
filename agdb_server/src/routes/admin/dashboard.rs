@@ -87,6 +87,8 @@ pub(crate) async fn get<P: ServerPlatform>(
          (status = 404, description = "user not found"),
          (status = 409, description = "dashboard already exists"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -115,6 +117,8 @@ pub(crate) async fn add<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn save<P: ServerPlatform>(
@@ -145,6 +149,8 @@ pub(crate) async fn save<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
          (status = 409, description = "target dashboard already exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rename<P: ServerPlatform>(
@@ -171,6 +177,8 @@ pub(crate) async fn rename<P: ServerPlatform>(
          (status = 204, description = "dashboard removed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -197,6 +205,8 @@ pub(crate) async fn remove<P: ServerPlatform>(
          (status = 201, description = "dashboard made public / private"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn public<P: ServerPlatform>(

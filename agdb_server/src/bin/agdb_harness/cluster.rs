@@ -274,7 +274,8 @@ mod tests {
 
     mod wait_for_statuses_until {
         #[tokio::test]
-        async fn wait_for_statuses_until_should_retry_unsettled_nodes_and_respect_its_deadline() {
+        async fn wait_for_statuses_until_should_retry_unsettled_nodes_until_its_deadline_and_fail_on_errors()
+         {
             use super::super::*;
             use axum::http::StatusCode;
             use axum::response::IntoResponse;

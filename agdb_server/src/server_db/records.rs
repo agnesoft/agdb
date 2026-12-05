@@ -230,7 +230,7 @@ fn user_query(username: &str) -> SearchQuery {
         .query()
 }
 
-fn db_query(name: &DbName) -> SearchQuery {
+pub(super) fn db_query(name: &DbName) -> SearchQuery {
     QueryBuilder::search()
         .from(DBS)
         .where_()

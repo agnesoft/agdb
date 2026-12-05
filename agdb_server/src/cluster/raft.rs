@@ -108,6 +108,7 @@ pub enum ClusterError {
     NotLeader { leader: Option<u64> },
     NoMajority,
     LeadershipLost,
+    Interrupted,
     ResultUnknown { index: u64 },
     TooLarge,
     Busy,

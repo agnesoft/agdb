@@ -1,6 +1,10 @@
 //! The files of a database in a snapshot: whether it exists, its kind and stamp, then the
 //! database, its backup and the day files of both audits, each tagged with its role. Unpacking lays them out under another
 //! data directory, from where `resync_db` installs them.
+//!
+//! A database that cannot be opened is written as it is on disk: its file and write-ahead log
+//! instead of a copy and no stamp. It is installed the same way and stays unavailable where it does
+//! not open either.
 
 use crate::archive::Reader;
 use crate::archive::Writer;
@@ -8,10 +12,13 @@ use crate::config::Config;
 use crate::config::default_config;
 use crate::db_pool::DbName;
 use crate::db_pool::DbPool;
+use crate::db_pool::Slot;
+use crate::db_pool::close;
 use crate::db_pool::db_audit_dir;
 use crate::db_pool::db_backup_audit_dir;
 use crate::db_pool::db_backup_file;
 use crate::db_pool::db_file;
+use crate::db_pool::remove_db_files;
 use crate::server_error::ServerResult;
 use crate::server_error::storage_error;
 use crate::server_state::ServerPlatform;
@@ -29,42 +36,68 @@ use std::sync::Arc;
 
 const ABSENT: u64 = 0;
 const PRESENT: u64 = 1;
+const UNAVAILABLE: u64 = 2;
 const END: u64 = 0;
 const MAIN: u64 = 1;
 const BACKUP: u64 = 2;
 const AUDIT: u64 = 3;
 const BACKUP_AUDIT: u64 = 4;
+const WAL: u64 = 5;
 
 /// The kind and stamp of an unpacked database.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Unpacked {
     pub(crate) kind: DbKind,
     pub(crate) stamp: u64,
+    pub(crate) unavailable: bool,
 }
 
 impl<P: ServerPlatform> DbPool<P> {
-    /// Writes the files of the database or its absence, `None` if the pool does not hold it. The
-    /// database is copied through `temp`.
     pub(crate) async fn snapshot_db<W: Write>(
         &self,
         name: &DbName,
         temp: &Path,
         out: &mut Writer<W>,
     ) -> ServerResult<Option<u64>> {
-        let Some(user_db) = self.pool.read().await.get(name).cloned() else {
-            out.u64(ABSENT)?;
-            return Ok(None);
-        };
+        let unavailable = self.pool.read().await.get(name).map(|slot| match slot {
+            Slot::Broken(kind, _) => Some(*kind),
+            _ => None,
+        });
+        let (owner, db) = (name.owner.as_str(), name.db.as_str());
         let fs = self.fs();
-        let stamp = user_db.stamp()?;
-        out.u64(PRESENT)?;
-        out.u64(kind_tag(user_db.1))?;
-        out.u64(stamp)?;
 
-        user_db.0.backup(&temp.to_string_lossy())?;
-        let copied = write_file(fs, out, MAIN, "", temp);
-        remove_any(fs, temp)?;
-        copied?;
+        let stamp = match unavailable {
+            None => {
+                out.u64(ABSENT)?;
+                return Ok(None);
+            }
+            Some(Some(kind)) => {
+                out.u64(UNAVAILABLE)?;
+                out.u64(kind_tag(kind))?;
+                for (role, path) in [
+                    (MAIN, db_file(owner, db, &self.config)),
+                    (WAL, db_file(owner, &format!(".{db}"), &self.config)),
+                ] {
+                    if fs.exists(&path)? {
+                        write_file(fs, out, role, "", &path)?;
+                    }
+                }
+                None
+            }
+            Some(None) => {
+                let user_db = self.db(owner, db).await?;
+                let stamp = user_db.stamp()?;
+                out.u64(PRESENT)?;
+                out.u64(kind_tag(user_db.1))?;
+                out.u64(stamp)?;
+
+                user_db.0.backup(&temp.to_string_lossy())?;
+                let copied = write_file(fs, out, MAIN, "", temp);
+                remove_any(fs, temp)?;
+                copied?;
+                Some(stamp)
+            }
+        };
 
         let backup = db_backup_file(&name.owner, &name.db, &self.config);
         if fs.exists(&backup)? {
@@ -84,18 +117,22 @@ impl<P: ServerPlatform> DbPool<P> {
         }
 
         out.u64(END)?;
-        Ok(Some(stamp))
+        Ok(stamp)
     }
 
-    /// Installs the database unpacked under `root` in place of the current one.
     pub(crate) async fn install_db(
         &self,
         name: &DbName,
-        kind: DbKind,
+        unpacked: &Unpacked,
         root: &Path,
     ) -> ServerResult {
-        self.resync_db(&name.owner, &name.db, kind, root, &self.config)
-            .await
+        if unpacked.unavailable {
+            self.install_unavailable_db(&name.owner, &name.db, unpacked.kind, root)
+                .await
+        } else {
+            self.resync_db(&name.owner, &name.db, unpacked.kind, root, &self.config)
+                .await
+        }
     }
 
     /// The names of the held databases, sorted.
@@ -112,23 +149,18 @@ impl<P: ServerPlatform> DbPool<P> {
 
     /// Closes every held database and removes its files.
     pub(crate) async fn purge_all(&self) -> ServerResult {
-        let names: Vec<DbName> = self
-            .pool
-            .write()
-            .await
-            .drain()
-            .map(|(name, _)| name)
-            .collect();
-        for name in names {
-            purge_files(self.fs(), &name, &self.config)?;
+        let slots: Vec<_> = self.pool.write().await.drain().collect();
+        for (name, slot) in slots {
+            close(slot).await;
+            remove_db_files(self.fs(), &name.owner, &name.db, &self.config)?;
         }
         Ok(())
     }
 
     /// Closes the database, if held, and removes its files.
     pub(crate) async fn purge_db(&self, name: &DbName) -> ServerResult {
-        self.pool.write().await.remove(name);
-        purge_files(self.fs(), name, &self.config)
+        self.close_db(name).await;
+        remove_db_files(self.fs(), &name.owner, &name.db, &self.config)
     }
 }
 
@@ -147,14 +179,16 @@ pub(crate) fn unpack_db<R: Read>(
     root: &Path,
 ) -> ServerResult<Option<Unpacked>> {
     let root = &root_config(root);
-    purge_files(fs, name, root)?;
+    remove_db_files(fs, &name.owner, &name.db, root)?;
 
-    if input.u64()? == ABSENT {
+    let tag = input.u64()?;
+    if tag == ABSENT {
         return Ok(None);
     }
 
+    let unavailable = tag == UNAVAILABLE;
     let kind = kind_of(input.u64()?)?;
-    let stamp = input.u64()?;
+    let stamp = if unavailable { 0 } else { input.u64()? };
     let (owner, db) = (name.owner.as_str(), name.db.as_str());
 
     loop {
@@ -167,6 +201,7 @@ pub(crate) fn unpack_db<R: Read>(
             .map_err(|_| storage_error("snapshot file name is not utf-8"))?;
         let path = match role {
             MAIN => db_file(owner, db, root),
+            WAL => db_file(owner, &format!(".{db}"), root),
             BACKUP => db_backup_file(owner, db, root),
             AUDIT => db_audit_dir(owner, db, root).join(file_name(&file)?),
             BACKUP_AUDIT => db_backup_audit_dir(owner, db, root).join(file_name(&file)?),
@@ -183,23 +218,11 @@ pub(crate) fn unpack_db<R: Read>(
         out.sync_all()?;
     }
 
-    Ok(Some(Unpacked { kind, stamp }))
-}
-
-fn purge_files(fs: &impl Fs, name: &DbName, config: &Config) -> ServerResult {
-    let (owner, db) = (name.owner.as_str(), name.db.as_str());
-
-    for path in [
-        db_file(owner, db, config),
-        db_file(owner, &format!(".{db}"), config),
-        db_backup_file(owner, db, config),
-        db_audit_dir(owner, db, config),
-        db_backup_audit_dir(owner, db, config),
-    ] {
-        remove_any(fs, &path)?;
-    }
-
-    Ok(())
+    Ok(Some(Unpacked {
+        kind,
+        stamp,
+        unavailable,
+    }))
 }
 
 fn write_file<W: Write>(
@@ -479,13 +502,20 @@ mod tests {
                         unpack_db(&target.platform.fs, &mut input, &name(), root).unwrap();
                     target
                         .db_pool
-                        .install_db(&name(), kind, root)
+                        .install_db(&name(), unpacked.as_ref().unwrap(), root)
                         .await
                         .unwrap();
 
                     // THEN
                     assert_eq!(stamp, Some(3));
-                    assert_eq!(unpacked, Some(Unpacked { kind, stamp: 3 }));
+                    assert_eq!(
+                        unpacked,
+                        Some(Unpacked {
+                            kind,
+                            stamp: 3,
+                            unavailable: false
+                        })
+                    );
                     assert_eq!(target.db_pool.db_stamp(&name()).await.unwrap(), Some(3));
                     assert_eq!(nodes(&target).await, 2);
                     assert_eq!(
@@ -551,6 +581,181 @@ mod tests {
                 assert!(!state.platform.fs.exists(&stale).unwrap());
             }
 
+            async fn unavailable(kind: DbKind) -> ServerState<TestPlatform> {
+                let state = seeded(kind).await;
+                state.db_pool.pool.write().await.insert(
+                    name(),
+                    crate::db_pool::Slot::Broken(kind, "lost".to_string()),
+                );
+                state
+            }
+
+            fn wal(state: &ServerState<TestPlatform>) -> PathBuf {
+                db_file("alice", ".db", &state.config)
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_of_an_unavailable_db_should_install_its_files_on_another_node() {
+                for kind in [DbKind::Memory, DbKind::File] {
+                    // GIVEN
+                    let source = unavailable(kind).await;
+                    let target = test_state().await;
+                    let root = Path::new("/unpacked");
+
+                    // WHEN
+                    let (stamp, data) = snapshot(&source).await;
+                    let mut input = Reader::new(&data[..]).unwrap();
+                    let unpacked = unpack_db(&target.platform.fs, &mut input, &name(), root)
+                        .unwrap()
+                        .unwrap();
+                    target
+                        .db_pool
+                        .install_db(&name(), &unpacked, root)
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(stamp, None);
+                    assert_eq!(
+                        unpacked,
+                        Unpacked {
+                            kind,
+                            stamp: 0,
+                            unavailable: true
+                        }
+                    );
+                    assert_eq!(nodes(&target).await, 2);
+                    assert_eq!(
+                        target.db_pool.audit("alice", "db").await.unwrap().0.len(),
+                        1
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_of_an_unavailable_db_with_a_short_output_should_report_the_write_error()
+             {
+                // GIVEN
+                let state = unavailable(DbKind::File).await;
+                let (_, complete) = snapshot(&state).await;
+
+                for capacity in [8, 16, 24, complete.len() - 8] {
+                    // WHEN
+                    let mut out = Writer::new(SnapshotOutput::new(capacity)).unwrap();
+                    let error = state
+                        .db_pool
+                        .snapshot_db(&name(), Path::new("/snapshot.tmp"), &mut out)
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert!(!error.is_deterministic(), "capacity {capacity}: {error:?}");
+                }
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_of_a_busy_db_should_fail_as_busy() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                state
+                    .db_pool
+                    .pool
+                    .write()
+                    .await
+                    .insert(name(), crate::db_pool::Slot::Busy(DbKind::File));
+                let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
+
+                // WHEN
+                let error = state
+                    .db_pool
+                    .snapshot_db(&name(), Path::new("/snapshot.tmp"), &mut out)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert_eq!(error.description, "db busy: alice/db");
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_of_an_unopenable_db_should_install_it_unavailable_on_another_node()
+            {
+                // GIVEN
+                let source = unavailable(DbKind::File).await;
+                source.platform.fs.write(wal(&source), b"wal").unwrap();
+                let target = test_state().await;
+                let root = Path::new("/unpacked");
+                let (_, data) = snapshot(&source).await;
+                let mut input = Reader::new(&data[..]).unwrap();
+                let unpacked = unpack_db(&target.platform.fs, &mut input, &name(), root)
+                    .unwrap()
+                    .unwrap();
+                let main = db_file("alice", "db", &target.config);
+                target.platform.fs.set_io_error(
+                    FsOp::Open,
+                    &main,
+                    std::io::ErrorKind::PermissionDenied,
+                );
+
+                // WHEN
+                target
+                    .db_pool
+                    .install_db(&name(), &unpacked, root)
+                    .await
+                    .unwrap();
+
+                // THEN
+                let error = target.db_pool.db_stamp(&name()).await.unwrap();
+                assert_eq!(error, None);
+                assert!(target.db_pool.names().await.contains(&name()));
+                target.platform.fs.clear_faults();
+                assert_eq!(
+                    target.platform.fs.read(&main).unwrap(),
+                    source
+                        .platform
+                        .fs
+                        .read(db_file("alice", "db", &source.config))
+                        .unwrap()
+                );
+                assert_eq!(target.platform.fs.read(wal(&target)).unwrap(), b"wal");
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_of_an_unavailable_db_with_failed_file_operations_should_allow_retry()
+             {
+                // GIVEN
+                let source = unavailable(DbKind::File).await;
+                let main = db_file("alice", "db", &source.config);
+                for op in [FsOp::Open, FsOp::Metadata] {
+                    source.platform.fs.set_io_error(
+                        op,
+                        &main,
+                        std::io::ErrorKind::PermissionDenied,
+                    );
+                    let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
+
+                    // WHEN
+                    let error = source
+                        .db_pool
+                        .snapshot_db(&name(), Path::new("/snapshot.tmp"), &mut out)
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert!(!error.is_deterministic());
+                    source.platform.fs.clear_faults();
+                }
+                let (_, data) = snapshot(&source).await;
+                let mut input = Reader::new(&data[..]).unwrap();
+                let unpacked = unpack_db(
+                    &source.platform.fs,
+                    &mut input,
+                    &name(),
+                    Path::new("/unpacked"),
+                )
+                .unwrap();
+                assert!(unpacked.unwrap().unavailable);
+            }
+
             #[tokio::test]
             async fn snapshot_db_failing_copy_should_fail_and_remove_the_copy() {
                 // GIVEN
@@ -598,6 +803,42 @@ mod tests {
                     !fs.exists(db_audit_dir("alice", "db", &state.config))
                         .unwrap()
                 );
+            }
+
+            #[tokio::test]
+            async fn purge_db_should_remove_the_leftovers_of_failed_writes() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let config = &state.config;
+                let swap = crate::db_pool::db_swap_file("alice", "db", config);
+                let restore_swap = crate::db_pool::db_restore_swap_file("alice", "db", config);
+                let audit_swap = crate::db_pool::db_audit_swap_dir("alice", "db", config);
+                let leftovers = [
+                    crate::utilities::swap_marker(&swap),
+                    swap,
+                    crate::utilities::swap_marker(&restore_swap),
+                    restore_swap,
+                    crate::utilities::swap_marker(&audit_swap),
+                    audit_swap.join("1"),
+                    crate::db_pool::db_restore_file("alice", "db", config),
+                    crate::db_pool::db_backup_temp_file("alice", "db", config),
+                    crate::db_pool::db_resync_temp_file("alice", "db", config),
+                    crate::db_pool::db_audit_legacy_file("alice", "db", config),
+                    crate::db_pool::db_backup_audit_legacy_file("alice", "db", config),
+                ];
+                let fs = &state.platform.fs;
+                for path in &leftovers {
+                    fs.create_dir_all(path.parent().unwrap()).unwrap();
+                    fs.write(path, "x").unwrap();
+                }
+
+                // WHEN
+                state.db_pool.purge_db(&name()).await.unwrap();
+
+                // THEN
+                for path in &leftovers {
+                    assert!(!fs.exists(path).unwrap(), "{}", path.display());
+                }
             }
         }
 
@@ -700,7 +941,8 @@ mod tests {
                     unpacked,
                     Unpacked {
                         kind: DbKind::Memory,
-                        stamp: 1
+                        stamp: 1,
+                        unavailable: false
                     }
                 );
                 assert_eq!(fs.read(&file).unwrap(), b"x");

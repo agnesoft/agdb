@@ -2,6 +2,9 @@
 //! written with its effect. A barrier stamps the server db as a whole, so the
 //! effective stamp of a resource is the higher of its own and the barrier. An
 //! abandoned log is accepted by stamping its resources as they are.
+//!
+//! A user db that cannot be opened is stamped in the catalog like a removed one, and once open
+//! again its stamp is the higher of its own and the catalog's.
 
 use crate::action::Access;
 use crate::action::ClusterAction;
@@ -26,9 +29,8 @@ pub(crate) async fn stamp<P: ServerPlatform>(
     db_pool: &DbPool<P>,
     resource: &Resource,
 ) -> ServerResult<u64> {
-    Ok(own_stamp(db, db_pool, resource)
-        .await?
-        .max(db.barrier_stamp().await?))
+    let barrier = db.barrier_stamp().await?;
+    Ok(own_stamp(db, db_pool, resource).await?.max(barrier))
 }
 
 pub(crate) async fn stamped<P: ServerPlatform>(
@@ -93,7 +95,7 @@ async fn own_stamp<P: ServerPlatform>(
     if let Resource::Db(name) = resource
         && let Some(stamp) = db_pool.db_stamp(name).await?
     {
-        return Ok(stamp);
+        return Ok(stamp.max(catalog_stamp(db, resource).await?));
     }
 
     catalog_stamp(db, resource).await
@@ -197,6 +199,24 @@ mod tests {
 
             // THEN
             assert!(!error.is_deterministic());
+        }
+
+        #[tokio::test]
+        async fn stamp_of_a_db_with_an_unreadable_catalog_stamp_should_report_the_storage_error() {
+            // GIVEN
+            let state = applied(vec![(1, user_add("alice")), (2, db_add())]).await;
+            let resource = Resource::Db(DbName::new("alice", "db"));
+
+            // WHEN
+            let (result, failed) = crate::server_db::fail_query_after(
+                0,
+                stamp(&state.server_db, &state.db_pool, &resource),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert!(!result.unwrap_err().is_deterministic());
         }
 
         #[tokio::test]
@@ -472,6 +492,70 @@ mod tests {
             // THEN
             assert_eq!(own_stamps(&state, &resources).await, vec![5; 6]);
             assert_eq!(state.server_db.user_count().await.unwrap(), users);
+        }
+
+        async fn unavailable() -> (ServerState<TestPlatform>, DbName) {
+            let state = applied(vec![
+                (1, user_add("alice")),
+                (
+                    2,
+                    DbAdd {
+                        owner: "alice".into(),
+                        db: "db".into(),
+                        db_type: DbKind::File,
+                    }
+                    .into(),
+                ),
+            ])
+            .await;
+            let name = DbName::new("alice", "db");
+            state.db_pool.pool.write().await.insert(
+                name.clone(),
+                crate::db_pool::Slot::Broken(DbKind::File, "lost".to_string()),
+            );
+            (state, name)
+        }
+
+        #[tokio::test]
+        async fn accept_of_an_unavailable_db_should_stamp_it() {
+            // GIVEN
+            let (state, name) = unavailable().await;
+            let resource = Resource::Db(name);
+
+            // WHEN
+            accept(&state.server_db, &state.db_pool, &resource, 5)
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(
+                stamp(&state.server_db, &state.db_pool, &resource)
+                    .await
+                    .unwrap(),
+                5
+            );
+        }
+
+        #[tokio::test]
+        async fn accept_of_an_unavailable_db_should_keep_its_stamp_once_reopened() {
+            // GIVEN
+            let (state, name) = unavailable().await;
+            let resource = Resource::Db(name.clone());
+            accept(&state.server_db, &state.db_pool, &resource, 5)
+                .await
+                .unwrap();
+
+            // WHEN
+            state.db_pool.reopen_db("alice", "db").await.unwrap();
+
+            // THEN
+            assert_eq!(state.db_pool.db_stamp(&name).await.unwrap(), Some(2));
+            assert_eq!(
+                stamp(&state.server_db, &state.db_pool, &resource)
+                    .await
+                    .unwrap(),
+                5
+            );
         }
 
         #[tokio::test]

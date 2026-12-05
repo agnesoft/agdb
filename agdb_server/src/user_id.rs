@@ -58,22 +58,20 @@ pub(crate) struct UserName(pub(crate) String);
 pub(crate) struct UserAgent(pub(crate) String);
 
 impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserToken {
-    type Rejection = StatusCode;
+    type Rejection = ServerError;
 
     async fn from_request_parts(
         parts: &mut Parts,
         state: &ServerState<P>,
     ) -> Result<Self, Self::Rejection> {
-        let bearer: TypedHeader<Authorization<Bearer>> =
-            parts.extract().await.map_err(unauthorized)?;
-        let token = utilities::unquote(bearer.token());
+        let token = bearer(parts).await?;
         let id = state
             .server_db
-            .user_id_from_token(token)
+            .user_id_from_token(&token)
             .await
-            .map_err(unauthorized)?;
+            .map_err(rejected)?;
         fill_slot(parts, id);
-        Ok(Self(token.to_string()))
+        Ok(Self(token))
     }
 }
 
@@ -84,16 +82,14 @@ impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserName {
         parts: &mut Parts,
         state: &ServerState<P>,
     ) -> Result<Self, Self::Rejection> {
-        if let Ok(bearer) = parts.extract::<TypedHeader<Authorization<Bearer>>>().await {
-            let server_db = &state.server_db;
-            let id = server_db
-                .user_id_from_token(utilities::unquote(bearer.token()))
-                .await?;
-            fill_slot(parts, id);
-            return Ok(UserName(server_db.user_name(id).await?));
-        }
-
-        Ok(Self("".to_string()))
+        let token = bearer(parts).await?;
+        let server_db = &state.server_db;
+        let id = server_db
+            .user_id_from_token(&token)
+            .await
+            .map_err(rejected)?;
+        fill_slot(parts, id);
+        Ok(UserName(server_db.user_name(id).await?))
     }
 }
 
@@ -115,40 +111,37 @@ where
 }
 
 impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for UserId {
-    type Rejection = StatusCode;
+    type Rejection = ServerError;
 
     async fn from_request_parts(
         parts: &mut Parts,
         state: &ServerState<P>,
     ) -> Result<Self, Self::Rejection> {
-        let bearer: TypedHeader<Authorization<Bearer>> =
-            parts.extract().await.map_err(unauthorized)?;
+        let token = bearer(parts).await?;
         let id = state
             .server_db
-            .user_id_from_token(utilities::unquote(bearer.token()))
+            .user_id_from_token(&token)
             .await
-            .map_err(unauthorized)?;
+            .map_err(rejected)?;
         fill_slot(parts, id);
         Ok(Self(id))
     }
 }
 
 impl<P: ServerPlatform> FromRequestParts<ServerState<P>> for AdminId {
-    type Rejection = StatusCode;
+    type Rejection = ServerError;
 
     async fn from_request_parts(
         parts: &mut Parts,
         state: &ServerState<P>,
     ) -> Result<Self, Self::Rejection> {
-        let bearer: TypedHeader<Authorization<Bearer>> =
-            parts.extract().await.map_err(unauthorized)?;
-
+        let token = bearer(parts).await?;
         let admin = state
             .server_db
-            .admin_id(utilities::unquote(bearer.token()))
+            .admin_id(&token)
             .await
-            .map_err(unauthorized)?
-            .ok_or_else(|| unauthorized(()))?;
+            .map_err(rejected)?
+            .ok_or_else(unauthorized)?;
         fill_slot(parts, admin);
 
         Ok(Self())
@@ -160,21 +153,33 @@ where
     S: Send + Sync,
     Config: FromRef<S>,
 {
-    type Rejection = StatusCode;
+    type Rejection = ServerError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let expected_token = &Config::from_ref(state).cluster_token;
-        let bearer: TypedHeader<Authorization<Bearer>> =
-            parts.extract().await.map_err(unauthorized)?;
+        if bearer(parts).await? != Config::from_ref(state).cluster_token {
+            return Err(unauthorized());
+        }
 
-        (expected_token == utilities::unquote(bearer.token()))
-            .then_some(Self())
-            .ok_or(StatusCode::UNAUTHORIZED)
+        Ok(Self())
     }
 }
 
-fn unauthorized<E>(_: E) -> StatusCode {
-    StatusCode::UNAUTHORIZED
+async fn bearer(parts: &mut Parts) -> Result<String, ServerError> {
+    let bearer: TypedHeader<Authorization<Bearer>> =
+        parts.extract().await.map_err(|_| unauthorized())?;
+    Ok(utilities::unquote(bearer.token()).to_string())
+}
+
+pub(crate) fn rejected(error: ServerError) -> ServerError {
+    if error.is_deterministic() {
+        unauthorized()
+    } else {
+        error
+    }
+}
+
+fn unauthorized() -> ServerError {
+    ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized")
 }
 
 #[cfg(test)]
@@ -202,6 +207,70 @@ mod tests {
             .await
             .unwrap();
         (state, id)
+    }
+
+    async fn rejection<T>(state: &ServerState<TestPlatform>, token: Option<&str>) -> ServerError
+    where
+        T: FromRequestParts<ServerState<TestPlatform>, Rejection = ServerError>,
+    {
+        let (mut parts, slot) = parts_with_slot(token.unwrap_or_default());
+        if token.is_none() {
+            parts.headers.remove(axum::http::header::AUTHORIZATION);
+        }
+        let rejection = T::from_request_parts(&mut parts, state)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(slot.get(), None);
+        rejection
+    }
+
+    async fn unauthorized_without_a_valid_token<T>()
+    where
+        T: FromRequestParts<ServerState<TestPlatform>, Rejection = ServerError>,
+    {
+        // GIVEN
+        let (state, id) = state_with_token().await;
+        state
+            .server_db
+            .save_token(id, "expired", "agent".to_string(), String::new())
+            .await
+            .unwrap();
+        state.platform.clock.advance(std::time::Duration::from_secs(
+            state.config.token_expiry_seconds + 1,
+        ));
+        state
+            .server_db
+            .save_token(id, "token", "agent".to_string(), String::new())
+            .await
+            .unwrap();
+
+        for token in [None, Some("unknown"), Some("expired")] {
+            // WHEN
+            let rejection = rejection::<T>(&state, token).await;
+
+            // THEN
+            assert_eq!(rejection.status, StatusCode::UNAUTHORIZED, "{token:?}");
+        }
+    }
+
+    async fn catalog_failure_reported<T>()
+    where
+        T: FromRequestParts<ServerState<TestPlatform>, Rejection = ServerError>,
+    {
+        // GIVEN
+        let (state, _) = state_with_token().await;
+
+        // WHEN
+        let (rejection, failed) =
+            crate::server_db::fail_query_after(0, rejection::<T>(&state, Some("token"))).await;
+
+        // THEN
+        assert!(failed);
+        assert_eq!(
+            rejection.status,
+            StatusCode::from(crate::error_code::ErrorCode::StorageError)
+        );
     }
 
     fn parts_with_slot(token: &str) -> (Parts, UserSlot) {
@@ -262,16 +331,13 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn from_request_parts_invalid_token_should_leave_the_slot_empty() {
-                let (state, _) = state_with_token().await;
-                let (mut parts, slot) = parts_with_slot("bad");
+            async fn from_request_parts_without_a_valid_token_should_be_unauthorized() {
+                unauthorized_without_a_valid_token::<UserId>().await;
+            }
 
-                UserId::from_request_parts(&mut parts, &state)
-                    .await
-                    .err()
-                    .unwrap();
-
-                assert_eq!(slot.get(), None);
+            #[tokio::test]
+            async fn from_request_parts_with_a_failing_catalog_should_report_the_storage_error() {
+                catalog_failure_reported::<UserId>().await;
             }
         }
     }
@@ -295,21 +361,13 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn from_request_parts_without_a_valid_token_should_leave_the_slot_empty() {
-                // GIVEN
-                let (state, _) = state_with_token().await;
-                let (unknown, unknown_slot) = parts_with_slot("unknown");
-                let (mut missing, missing_slot) = parts_with_slot("token");
-                missing.headers.remove(axum::http::header::AUTHORIZATION);
+            async fn from_request_parts_without_a_valid_token_should_be_unauthorized() {
+                unauthorized_without_a_valid_token::<UserToken>().await;
+            }
 
-                // WHEN
-                for (mut parts, slot) in [(unknown, unknown_slot), (missing, missing_slot)] {
-                    let result = UserToken::from_request_parts(&mut parts, &state).await;
-
-                    // THEN
-                    assert_eq!(result.err(), Some(StatusCode::UNAUTHORIZED));
-                    assert_eq!(slot.get(), None);
-                }
+            #[tokio::test]
+            async fn from_request_parts_with_a_failing_catalog_should_report_the_storage_error() {
+                catalog_failure_reported::<UserToken>().await;
             }
         }
     }
@@ -333,7 +391,19 @@ mod tests {
 
                 // THEN
                 assert!(accepted.is_ok());
-                assert_eq!(rejected.err(), Some(StatusCode::UNAUTHORIZED));
+                assert_eq!(rejected.err().unwrap().status, StatusCode::UNAUTHORIZED);
+            }
+
+            #[tokio::test]
+            async fn from_request_parts_without_a_token_should_be_unauthorized() {
+                // GIVEN
+                let (state, _) = state_with_token().await;
+
+                // WHEN
+                let rejection = rejection::<ClusterId>(&state, None).await;
+
+                // THEN
+                assert_eq!(rejection.status, StatusCode::UNAUTHORIZED);
             }
         }
     }
@@ -358,33 +428,13 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn from_request_parts_unknown_token_should_leave_the_slot_empty() {
-                // GIVEN
-                let (state, _) = state_with_token().await;
-                let (mut parts, slot) = parts_with_slot("unknown");
-
-                // WHEN
-                let error = UserName::from_request_parts(&mut parts, &state)
-                    .await
-                    .err()
-                    .unwrap();
-
-                // THEN
-                assert_eq!(error.status, StatusCode::NOT_FOUND);
-                assert_eq!(slot.get(), None);
+            async fn from_request_parts_without_a_valid_token_should_be_unauthorized() {
+                unauthorized_without_a_valid_token::<UserName>().await;
             }
 
             #[tokio::test]
-            async fn from_request_parts_without_a_bearer_should_return_an_empty_name() {
-                let (state, _) = state_with_token().await;
-                let (mut parts, ()) = Request::new(()).into_parts();
-                let slot = UserSlot::new();
-                parts.extensions.insert(slot.clone());
-                let name = UserName::from_request_parts(&mut parts, &state)
-                    .await
-                    .unwrap();
-                assert!(name.0.is_empty());
-                assert_eq!(slot.get(), None);
+            async fn from_request_parts_with_a_failing_catalog_should_report_the_storage_error() {
+                catalog_failure_reported::<UserName>().await;
             }
 
             #[tokio::test]
@@ -441,16 +491,22 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn from_request_parts_non_admin_should_leave_the_slot_empty() {
+            async fn from_request_parts_non_admin_should_be_unauthorized() {
                 let (state, _) = state_with_token().await;
-                let (mut parts, slot) = parts_with_slot("token");
 
-                AdminId::from_request_parts(&mut parts, &state)
-                    .await
-                    .err()
-                    .unwrap();
+                let rejection = rejection::<AdminId>(&state, Some("token")).await;
 
-                assert_eq!(slot.get(), None);
+                assert_eq!(rejection.status, StatusCode::UNAUTHORIZED);
+            }
+
+            #[tokio::test]
+            async fn from_request_parts_without_a_valid_token_should_be_unauthorized() {
+                unauthorized_without_a_valid_token::<AdminId>().await;
+            }
+
+            #[tokio::test]
+            async fn from_request_parts_with_a_failing_catalog_should_report_the_storage_error() {
+                catalog_failure_reported::<AdminId>().await;
             }
         }
     }

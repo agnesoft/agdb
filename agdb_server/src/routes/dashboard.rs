@@ -105,7 +105,7 @@ pub(crate) async fn add_dashboard<P: ServerPlatform>(
     validate_name(&name)?;
     validate_config(&config)?;
 
-    if server_db.dashboard(&owner, &name).await.is_ok() {
+    if server_db.dashboard_exists(&owner, &name).await? {
         return Err(dashboard_exists(&name));
     }
 
@@ -153,7 +153,7 @@ pub(crate) async fn rename_dashboard<P: ServerPlatform>(
 ) -> ServerResult<(StatusCode, CommitIndexHeader)> {
     validate_name(&new_name)?;
 
-    if server_db.dashboard(&owner, &new_name).await.is_ok() {
+    if server_db.dashboard_exists(&owner, &new_name).await? {
         return Err(dashboard_exists(&new_name));
     }
 
@@ -264,6 +264,8 @@ pub(crate) async fn get<P: ServerPlatform>(
          (status = 403, description = "cannot add dashboard to another user"),
          (status = 409, description = "dashboard already exists"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -296,6 +298,8 @@ pub(crate) async fn add<P: ServerPlatform>(
          (status = 403, description = "write rights required"),
          (status = 404, description = "dashboard not found"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn save<P: ServerPlatform>(
@@ -333,6 +337,8 @@ pub(crate) async fn save<P: ServerPlatform>(
          (status = 403, description = "owner only"),
          (status = 404, description = "dashboard not found"),
          (status = 409, description = "target dashboard already exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rename<P: ServerPlatform>(
@@ -366,6 +372,8 @@ pub(crate) async fn rename<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "owner only"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -399,6 +407,8 @@ pub(crate) async fn remove<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "owner only"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn public<P: ServerPlatform>(
@@ -460,6 +470,135 @@ mod tests {
         #[test]
         fn validate_config_too_large_should_be_rejected() {
             assert!(validate_config(&"x".repeat(MAX_DASHBOARD_CONFIG + 1)).is_err());
+        }
+    }
+
+    mod add_dashboard {
+        use super::*;
+        use crate::error_code::ErrorCode;
+        use crate::server_db::fail_query_after;
+        use crate::server_state::test_state;
+
+        #[tokio::test]
+        async fn add_dashboard_with_a_failing_catalog_should_report_the_storage_error() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let (result, failed) = fail_query_after(
+                0,
+                add_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    "ops".into(),
+                    "{}".into(),
+                ),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert_eq!(
+                result.unwrap_err().status,
+                StatusCode::from(ErrorCode::StorageError)
+            );
+        }
+
+        #[tokio::test]
+        async fn add_dashboard_should_add_a_valid_new_dashboard_only() {
+            // GIVEN
+            let state = test_state().await;
+            let add = |name: &str, config: String| {
+                add_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    name.into(),
+                    config,
+                )
+            };
+
+            // WHEN
+            let added = add("ops", "{}".into()).await;
+            let taken = add("ops", "{}".into()).await;
+            let invalid = add("a/b", "{}".into()).await;
+            let too_large = add("big", "x".repeat(MAX_DASHBOARD_CONFIG + 1)).await;
+
+            // THEN
+            assert_eq!(added.unwrap().0, StatusCode::CREATED);
+            assert_eq!(taken.unwrap_err().status, dashboard_exists("ops").status);
+            assert_eq!(invalid.unwrap_err().status, StatusCode::BAD_REQUEST);
+            assert_eq!(too_large.unwrap_err().status, StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    mod rename_dashboard {
+        use super::*;
+        use crate::error_code::ErrorCode;
+        use crate::server_db::fail_query_after;
+        use crate::server_state::test_state;
+
+        #[tokio::test]
+        async fn rename_dashboard_with_a_failing_catalog_should_report_the_storage_error() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let (result, failed) = fail_query_after(
+                0,
+                rename_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    "ops".into(),
+                    "ops2".into(),
+                ),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert_eq!(
+                result.unwrap_err().status,
+                StatusCode::from(ErrorCode::StorageError)
+            );
+        }
+
+        #[tokio::test]
+        async fn rename_dashboard_should_rename_to_a_valid_free_name_only() {
+            // GIVEN
+            let state = test_state().await;
+            for name in ["ops", "dev"] {
+                add_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    name.into(),
+                    "{}".into(),
+                )
+                .await
+                .unwrap();
+            }
+            let rename = |new_name: &str| {
+                rename_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    "ops".into(),
+                    new_name.into(),
+                )
+            };
+
+            // WHEN
+            let taken = rename("dev").await;
+            let invalid = rename("a/b").await;
+            let renamed = rename("ops2").await;
+
+            // THEN
+            assert_eq!(taken.unwrap_err().status, dashboard_exists("dev").status);
+            assert_eq!(invalid.unwrap_err().status, StatusCode::BAD_REQUEST);
+            assert_eq!(renamed.unwrap().0, StatusCode::CREATED);
         }
     }
 }

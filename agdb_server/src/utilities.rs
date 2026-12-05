@@ -361,6 +361,22 @@ pub(crate) fn until(mut done: impl AsyncFnMut() -> bool) -> impl Future<Output =
 }
 
 #[cfg(test)]
+pub(crate) async fn without_blocking_workers<T>(operation: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let stopped = runtime.handle().clone();
+    runtime.shutdown_background();
+    let mut operation = std::pin::pin!(operation);
+
+    std::future::poll_fn(|cx| {
+        let _entered = stopped.enter();
+        operation.as_mut().poll(cx)
+    })
+    .await
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use agplatform::Platform;

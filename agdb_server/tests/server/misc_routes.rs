@@ -651,48 +651,69 @@ async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
     Ok(())
 }
 
-async fn startup_rejects_an_unopenable_database_in_the_catalog() -> Result<(), TestError> {
+async fn startup_rejects_an_unreadable_database_catalog() -> Result<(), TestError> {
     // GIVEN
     let fixture = TestDir::new()?;
     let catalog = fixture.dir.join("catalog.agdb");
     let db = agdb::DbFile::new(&catalog.to_string_lossy())?;
     db.exec_mut(QueryBuilder::insert().nodes().aliases("dbs").query())?;
-    let database = db.exec_mut(
+    let junk = db.exec_mut(
         QueryBuilder::insert()
             .nodes()
-            .values([[
-                ("owner", "alice").into(),
-                ("db", "blocked").into(),
-                ("db_type", "file").into(),
-                ("backup", 0).into(),
-                ("created", 1).into(),
-            ]])
+            .values([[("junk", 1).into()]])
             .query(),
     )?;
-    db.exec_mut(
-        QueryBuilder::insert()
-            .edges()
-            .from("dbs")
-            .to(database)
-            .query(),
-    )?;
+    db.exec_mut(QueryBuilder::insert().edges().from("dbs").to(junk).query())?;
     drop(db);
     let catalog = platform().fs().read(&catalog)?;
     let catalog_file = format!("{SERVER_DATA_DIR}/agdb_server.agdb");
-    let blocked = format!("{SERVER_DATA_DIR}/alice/blocked/file");
 
     // WHEN
-    let error = failed_start(
-        &default_config(),
-        &[(&catalog_file, &catalog), (&blocked, b"")],
-    )
-    .await?;
+    let error = failed_start(&default_config(), &[(&catalog_file, &catalog)]).await?;
 
     // THEN
-    assert!(
-        error.contains("Failed to create database") && error.contains("blocked"),
-        "{error}"
+    assert!(error.contains("Key 'db' not found"), "{error}");
+    Ok(())
+}
+
+async fn startup_with_an_unopenable_database_should_serve_it_as_unavailable() -> anyhow::Result<()>
+{
+    // GIVEN
+    let mut server = TestServerImpl::new().await?;
+    let mut client = AgdbApi::new(
+        ReqwestClient::with_client(reqwest_client()),
+        &server.address,
     );
+    client.user_login(ADMIN, ADMIN).await?;
+    client.admin_db_add(ADMIN, "blocked", DbKind::File).await?;
+    client.admin_db_add(ADMIN, "open", DbKind::File).await?;
+    client.admin_shutdown().await?;
+    server.wait().await?;
+    let blocked = Path::new(&server.dir)
+        .join(SERVER_DATA_DIR)
+        .join(ADMIN)
+        .join("blocked");
+    platform().fs().remove_file(&blocked)?;
+    platform().fs().create_dir_all(blocked.join("file"))?;
+
+    // WHEN
+    server.restart()?;
+    wait_for_ready(&client).await?;
+    client.user_login(ADMIN, ADMIN).await?;
+
+    // THEN
+    let count = [QueryBuilder::select().node_count().query().into()];
+    let error = client
+        .admin_db_exec(ADMIN, "blocked", &count)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, 503, "{}", error.description);
+    assert!(
+        error.description.contains("blocked"),
+        "{}",
+        error.description
+    );
+    assert_eq!(client.admin_db_exec(ADMIN, "open", &count).await?.0, 200);
     Ok(())
 }
 
@@ -802,7 +823,8 @@ pub(super) const TESTS: &[Test] = tests![
     openapi,
     harness_usage,
     startup_rejects_an_invalid_data_directory_cluster_log_or_static_root,
-    startup_rejects_an_unopenable_database_in_the_catalog,
+    startup_rejects_an_unreadable_database_catalog,
+    startup_with_an_unopenable_database_should_serve_it_as_unavailable,
     #[cfg(feature = "tls")]
     startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses,
     admin_db_missing_owner,

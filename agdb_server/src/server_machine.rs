@@ -4,13 +4,15 @@
 //! output compared across the nodes and any other error faults the resources it writes.
 //!
 //! A leader abandons a faulted entry once the abandon commits, nothing is retried: its resources
-//! are stamped as they are and it fails with a storage error, or with 503 if even the stamps fail
+//! are stamped as they are and it fails with a storage error, or with 520 if even the stamps fail
 //! as it may then take effect when replayed. The other nodes take the leader's copy of them.
 //!
 //! A snapshot copies each user db under its lock, so no entry changes it meanwhile, and the server
 //! db last. The cut is consistent per resource, an entry that ran between two copies replays above
 //! the stamps and faults the part it finds stamped. A resource snapshot is its stamp followed by
 //! the files of a user db or the record of a server db resource, absent if it does not exist.
+//! A user db is reopened before it is copied, one that still does not open is copied as its files
+//! and installed unavailable.
 
 use crate::action::Access;
 use crate::action::ClusterAction;
@@ -22,9 +24,11 @@ use crate::cluster::state_machine::MachineError;
 use crate::cluster::state_machine::Outcome;
 use crate::cluster::state_machine::StateMachine;
 use crate::config::Config;
+use crate::db_pool::DbLock;
 use crate::db_pool::DbName;
 use crate::db_pool::DbPool;
 use crate::db_pool::snapshot::unpack_db;
+use crate::error_code::ErrorCode;
 use crate::logger::truncate;
 use crate::server_db::SERVER_DB_FILE;
 use crate::server_db::ServerDb;
@@ -43,15 +47,11 @@ use agplatform::Fs;
 use agplatform::OpenWriteOptions;
 use agplatform::Platform;
 use agplatform::WriteFile;
-use axum::http::StatusCode;
-use std::collections::HashMap;
 use std::io::BufReader;
 use std::io::BufWriter;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::Mutex;
 use tokio::runtime::Handle;
 
 pub(crate) type Output = Result<ClusterActionResult, ServerError>;
@@ -61,14 +61,12 @@ const DB: u64 = 1;
 const SERVER: u64 = 2;
 pub(crate) const INSTALL_DIR: &str = ".install";
 
-type DbLock = Arc<tokio::sync::Mutex<()>>;
 type SnapshotWriter<F> = Writer<BufWriter<<F as Fs>::WriteHandle>>;
 
 pub(crate) struct ServerMachine<P: ServerPlatform> {
     server_db: ServerDb<P>,
     db_pool: DbPool<P>,
     runtime: Handle,
-    locks: Mutex<HashMap<DbName, DbLock>>,
 }
 
 impl<P: ServerPlatform> ServerMachine<P> {
@@ -77,17 +75,11 @@ impl<P: ServerPlatform> ServerMachine<P> {
             server_db,
             db_pool,
             runtime,
-            locks: Mutex::new(HashMap::new()),
         }
     }
 
     fn lock(&self, name: &DbName) -> DbLock {
-        self.locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(name.clone())
-            .or_default()
-            .clone()
+        self.db_pool.db_lock(name)
     }
 
     fn fs(&self) -> &P::Fs {
@@ -155,7 +147,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
                     e.description
                 );
                 return Outcome::Failed(Err(ServerError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
+                    ErrorCode::UnknownOutcome.into(),
                     "the action faulted and its resources could not be stamped, it may still take effect when replayed",
                 )));
             }
@@ -182,6 +174,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
         for name in self.db_pool.names().await {
             let _guard = self.lock(&name).lock_owned().await;
+            let _ = self.db_pool.reopen_db(&name.owner, &name.db).await;
             out.u64(DB)?;
             out.bytes(&name.serialize())?;
             self.db_pool.snapshot_db(&name, &temp, &mut out).await?;
@@ -249,7 +242,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
         for (name, unpacked) in dbs {
             match unpacked {
-                Some(unpacked) => self.db_pool.install_db(&name, unpacked.kind, root).await?,
+                Some(unpacked) => self.db_pool.install_db(&name, &unpacked, root).await?,
                 None => self.db_pool.purge_db(&name).await?,
             }
         }
@@ -258,6 +251,10 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn snapshot_resource_async(&self, resource: &Resource, path: &Path) -> ServerResult<u64> {
+        let _guards = self.lock_dbs(std::slice::from_ref(resource)).await;
+        if let Resource::Db(name) = resource {
+            let _ = self.db_pool.reopen_db(&name.owner, &name.db).await;
+        }
         let stamp = stamp(&self.server_db, &self.db_pool, resource).await?;
         let out = snapshot_writer(self.fs(), path)?;
         self.write_resource(path, resource, stamp, out).await?;
@@ -337,8 +334,14 @@ impl<P: ServerPlatform> ServerMachine<P> {
     ) -> ServerResult {
         match unpack_db(self.fs(), input, name, root)? {
             Some(unpacked) => {
-                self.db_pool.install_db(name, unpacked.kind, root).await?;
-                self.db_pool.set_db_stamp(name, stamp).await
+                self.db_pool.install_db(name, &unpacked, root).await?;
+                if self.db_pool.is_open(name).await {
+                    self.db_pool.set_db_stamp(name, stamp).await
+                } else {
+                    self.server_db
+                        .set_tombstone(&Resource::Db(name.clone()), stamp)
+                        .await
+                }
             }
             None => {
                 self.db_pool.purge_db(name).await?;
@@ -705,6 +708,22 @@ mod tests {
         )
         .await;
         state
+    }
+
+    async fn set_unopenable(state: &ServerState<TestPlatform>, name: &DbName) {
+        set_unavailable(state, name).await;
+        let fs = &state.platform.fs;
+        fs.write(format!("/data/{}/{}", name.owner, name.db), b"garbage")
+            .unwrap();
+        fs.remove_file(format!("/data/{}/.{}", name.owner, name.db))
+            .unwrap();
+    }
+
+    async fn set_unavailable(state: &ServerState<TestPlatform>, name: &DbName) {
+        state.db_pool.pool.write().await.insert(
+            name.clone(),
+            crate::db_pool::Slot::Broken(DbKind::File, "lost".to_string()),
+        );
     }
 
     mod server_machine {
@@ -1161,7 +1180,7 @@ mod tests {
                 }
 
                 #[tokio::test]
-                async fn abandon_with_a_failing_stamp_should_fail_as_unavailable() {
+                async fn abandon_with_a_failing_stamp_should_fail_as_unknown() {
                     // GIVEN
                     let state = test_state().await;
                     let machine = machine(&state);
@@ -1175,7 +1194,7 @@ mod tests {
                     let abandoned = abandon(&machine, 2, db_add("alice")).await;
 
                     // THEN
-                    assert_eq!(abandoned, Applied::Err(503, UNSTAMPED.to_string()));
+                    assert_eq!(abandoned, Applied::Err(520, UNSTAMPED.to_string()));
                 }
             }
 
@@ -1261,6 +1280,83 @@ mod tests {
                     assert!(!target.platform.fs.exists("/data/.install").unwrap());
                     assert!(!target.platform.fs.exists("/data/eve/db").unwrap());
                     assert!(!source.platform.fs.exists("/snapshot.copy").unwrap());
+                }
+
+                #[tokio::test]
+                async fn snapshot_of_an_unopenable_db_should_install_it_unavailable_on_another_node()
+                 {
+                    // GIVEN
+                    let (source, target) = (source().await, other().await);
+                    let file = DbName::new("alice", "file");
+                    set_unopenable(&source, &file).await;
+
+                    // WHEN
+                    blocking(&machine(&source), |m| m.snapshot(Path::new("/snapshot")))
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    transfer(&source, &target, "/snapshot");
+                    blocking(&machine(&target), |m| m.install(Path::new("/snapshot")))
+                        .await
+                        .unwrap();
+                    assert_eq!(target.db_pool.db_stamp(&file).await.unwrap(), None);
+                    assert!(target.db_pool.names().await.contains(&file));
+                    assert_eq!(
+                        target.platform.fs.read("/data/alice/file").unwrap(),
+                        b"garbage"
+                    );
+                }
+
+                #[tokio::test]
+                async fn snapshot_of_an_unavailable_db_should_reopen_it() {
+                    // GIVEN
+                    let (source, target) = (source().await, other().await);
+                    let file = DbName::new("alice", "file");
+                    set_unavailable(&source, &file).await;
+
+                    // WHEN
+                    blocking(&machine(&source), |m| m.snapshot(Path::new("/snapshot")))
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    transfer(&source, &target, "/snapshot");
+                    blocking(&machine(&target), |m| m.install(Path::new("/snapshot")))
+                        .await
+                        .unwrap();
+                    assert_eq!(summary(&target).await, summary(&source).await);
+                    assert_eq!(target.db_pool.db_stamp(&file).await.unwrap(), Some(21));
+                }
+
+                #[tokio::test]
+                async fn snapshot_of_an_unavailable_db_with_unreadable_files_should_fail_as_a_fault_and_allow_retry()
+                 {
+                    // GIVEN
+                    let state = source().await;
+                    let machine = machine(&state);
+                    let file = DbName::new("alice", "file");
+                    set_unavailable(&state, &file).await;
+                    state.platform.fs.set_io_error(
+                        FsOp::Open,
+                        "/data/alice/file",
+                        ErrorKind::PermissionDenied,
+                    );
+
+                    // WHEN
+                    let error = machine
+                        .snapshot_async(Path::new("/snapshot"))
+                        .await
+                        .unwrap_err();
+                    state.platform.fs.clear_faults();
+
+                    // THEN
+                    assert!(!error.is_deterministic(), "{error:?}");
+                    machine
+                        .snapshot_async(Path::new("/snapshot"))
+                        .await
+                        .unwrap();
+                    assert_eq!(state.db_pool.db_stamp(&file).await.unwrap(), Some(21));
                 }
 
                 #[tokio::test]
@@ -1635,6 +1731,114 @@ mod tests {
                     assert_eq!(&stamps[..4], &[9, 23, 3, 0]);
                     assert!(!source.platform.fs.exists("/resource.copy").unwrap());
                     assert!(!target.platform.fs.exists("/data/.install").unwrap());
+                }
+
+                #[tokio::test]
+                async fn snapshot_resource_of_an_unavailable_db_should_reopen_it() {
+                    // GIVEN
+                    let (source, target) = (source().await, other().await);
+                    set_unavailable(&source, &DbName::new("alice", "file")).await;
+
+                    // WHEN
+                    let stamps = resync(&source, &target, all()).await;
+
+                    // THEN
+                    assert_eq!(summary(&target).await, summary(&source).await);
+                    assert_eq!(stamps[7], 21);
+                }
+
+                #[tokio::test]
+                async fn snapshot_resource_of_an_unavailable_db_with_unreadable_files_should_fail_as_a_fault_and_allow_retry()
+                 {
+                    // GIVEN
+                    let state = source().await;
+                    let machine = machine(&state);
+                    let file = DbName::new("alice", "file");
+                    let resource = Resource::Db(file.clone());
+                    let path = Path::new("/resource");
+                    set_unavailable(&state, &file).await;
+                    state.platform.fs.set_io_error(
+                        FsOp::Open,
+                        "/data/alice/file",
+                        ErrorKind::PermissionDenied,
+                    );
+
+                    // WHEN
+                    let error = machine
+                        .snapshot_resource_async(&resource, path)
+                        .await
+                        .unwrap_err();
+                    state.platform.fs.clear_faults();
+
+                    // THEN
+                    assert!(!error.is_deterministic(), "{error:?}");
+                    assert_eq!(
+                        machine
+                            .snapshot_resource_async(&resource, path)
+                            .await
+                            .unwrap(),
+                        21
+                    );
+                }
+
+                #[tokio::test]
+                async fn snapshot_resource_of_an_unopenable_db_should_install_it_unavailable_with_its_stamp()
+                 {
+                    // GIVEN
+                    let (source, target) = (source().await, source().await);
+                    let file = DbName::new("alice", "file");
+                    let resource = Resource::Db(file.clone());
+                    set_unopenable(&source, &file).await;
+                    accept(&source.server_db, &source.db_pool, &resource, 40)
+                        .await
+                        .unwrap();
+
+                    // WHEN
+                    let stamps = resync(&source, &target, vec![resource.clone()]).await;
+
+                    // THEN
+                    assert_eq!(stamps, vec![40]);
+                    assert_eq!(
+                        stamp(&target.server_db, &target.db_pool, &resource)
+                            .await
+                            .unwrap(),
+                        40
+                    );
+                    assert_eq!(target.db_pool.db_stamp(&file).await.unwrap(), None);
+                    assert_eq!(
+                        target.platform.fs.read("/data/alice/file").unwrap(),
+                        b"garbage"
+                    );
+                }
+
+                #[tokio::test]
+                async fn snapshot_resource_of_a_db_should_wait_for_its_lock() {
+                    // GIVEN
+                    let state = source().await;
+                    let machine = machine(&state);
+                    let file = DbName::new("alice", "file");
+                    let lock = state.db_pool.db_lock(&file).lock_owned().await;
+                    let snapshot = tokio::spawn({
+                        let machine = machine.clone();
+                        async move {
+                            machine
+                                .snapshot_resource_async(
+                                    &Resource::Db(file),
+                                    Path::new("/resource"),
+                                )
+                                .await
+                        }
+                    });
+                    for _ in 0..10 {
+                        tokio::task::yield_now().await;
+                    }
+                    assert!(!snapshot.is_finished());
+
+                    // WHEN
+                    drop(lock);
+
+                    // THEN
+                    assert_eq!(snapshot.await.unwrap().unwrap(), 21);
                 }
 
                 #[tokio::test]

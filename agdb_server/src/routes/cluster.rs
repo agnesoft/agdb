@@ -167,6 +167,8 @@ pub(crate) async fn snapshot<P: ServerPlatform>(
          (status = 201, description = "user logged out"),
          (status = 401, description = "admin only"),
          (status = 404, description = "user not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn admin_logout<P: ServerPlatform>(
@@ -200,6 +202,8 @@ pub(crate) async fn admin_logout<P: ServerPlatform>(
     responses(
          (status = 201, description = "users logged out"),
          (status = 401, description = "admin only"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn admin_logout_all<P: ServerPlatform>(
@@ -219,6 +223,8 @@ pub(crate) async fn admin_logout_all<P: ServerPlatform>(
     responses(
          (status = 200, description = "login successful", body = String),
          (status = 401, description = "invalid credentials"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn login<P: ServerPlatform>(
@@ -255,7 +261,9 @@ pub(crate) async fn login<P: ServerPlatform>(
     ),
     responses(
          (status = 201, description = "user logged out"),
-         (status = 401, description = "invalid credentials")
+         (status = 401, description = "invalid credentials"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn logout<P: ServerPlatform>(

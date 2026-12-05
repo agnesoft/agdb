@@ -94,7 +94,7 @@ fn init_error(msg: &str) -> ServerError {
 
 fn serve<'a>(studio: &'a StudioFiles, path: &str) -> ServerResult<StudioResponse<'a>> {
     let files = studio.get().ok_or(ServerError::new(
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::SERVICE_UNAVAILABLE,
         "studio files not initialized",
     ))?;
     let requested = if path.ends_with("index.html") {
@@ -106,7 +106,7 @@ fn serve<'a>(studio: &'a StudioFiles, path: &str) -> ServerResult<StudioResponse
     let file = requested
         .or_else(|| files.get("index.html"))
         .ok_or(ServerError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::NOT_FOUND,
             "index.html not found",
         ))?;
     Ok((
@@ -163,8 +163,8 @@ mod tests {
             // THEN
             assert_eq!(uninitialized.description, "studio files not initialized");
             assert_eq!(missing.description, "index.html not found");
-            assert_eq!(uninitialized.status, StatusCode::INTERNAL_SERVER_ERROR);
-            assert_eq!(missing.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(uninitialized.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(missing.status, StatusCode::NOT_FOUND);
         }
 
         #[test]

@@ -64,7 +64,7 @@ impl<P: Platform> MemoryStorageImpl<P> {
     /// Constructs the storage `name` loading the file `name` from the file
     /// system of the `platform` if it exists, see [`StorageData::new()`].
     pub fn with_platform(platform: Arc<P>, name: &str) -> Result<Self, DbError> {
-        let buffer = if let Ok(true) = platform.fs().exists(name) {
+        let buffer = if !name.is_empty() && platform.fs().exists(name)? {
             platform.fs().read(name)?
         } else {
             vec![]
@@ -268,11 +268,28 @@ mod tests {
             #[test]
             fn with_platform_unknown_file_should_be_empty() {
                 let platform = platform();
+
+                assert!(open(&platform).is_empty());
+            }
+
+            #[test]
+            fn with_platform_empty_name_should_be_empty() {
+                let storage =
+                    MemoryStorageImpl::with_platform(Arc::new(PlatformImpl::default()), "")
+                        .unwrap();
+
+                assert!(storage.is_empty());
+            }
+
+            #[test]
+            fn with_platform_lookup_failure_should_fail() {
+                let platform = platform();
+                platform.fs().write(NAME, [1, 2]).unwrap();
                 platform
                     .fs()
                     .set_io_error(FsOp::Metadata, NAME, ErrorKind::Other);
 
-                assert!(open(&platform).is_empty());
+                assert!(MemoryStorageImpl::with_platform(platform.clone(), NAME).is_err());
             }
 
             #[test]

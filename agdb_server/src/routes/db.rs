@@ -15,6 +15,8 @@ use crate::action::db_rename::DbRename;
 use crate::action::db_restore::DbRestore;
 use crate::action::db_rollback::DbRollback;
 use crate::cluster::Cluster;
+use crate::cluster::cluster_error;
+use crate::cluster::raft::ClusterError;
 use crate::db_pool::DbName;
 use crate::db_pool::DbPool;
 use crate::db_pool::audit;
@@ -24,11 +26,12 @@ use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResponse;
+use crate::server_error::ServerResult;
 use crate::server_error::permission_denied;
 use crate::server_state::ServerPlatform;
 use crate::user_id::UserId;
+use crate::utilities::now_secs;
 use crate::utilities::required_role;
-use crate::utilities::unix_secs;
 use crate::wire::Negotiated;
 use agdb::DbId;
 use agdb_api::DbAudit;
@@ -89,12 +92,11 @@ pub(crate) async fn clear_database<P: ServerPlatform>(
             resource,
         })
         .await?;
-    let size = db_pool
+    let database = server_db.user_db(user, &name.owner, &name.db).await?;
+    db_pool
         .db_size(&name.owner, &name.db)
         .await
-        .unwrap_or_default();
-    let database = server_db.user_db(user, &name.owner, &name.db).await?;
-    Ok(database_response(index, name, database, role, size))
+        .map(|size| database_response(index, name, database, role, size))
 }
 
 pub(crate) async fn optimize_database<P: ServerPlatform>(
@@ -154,6 +156,8 @@ fn database_response(
          (status = 403, description = "cannot add db to another user"),
          (status = 465, description = "db already exists"),
          (status = 467, description = "db invalid"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -233,6 +237,8 @@ pub(crate) async fn audit<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must be a db admin"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn audit_trim<P: ServerPlatform>(
@@ -254,7 +260,7 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
                 owner,
                 db,
                 first_day: audit::first_kept_day(
-                    unix_secs(cluster.platform.clock())?,
+                    now_secs(cluster.platform.clock()),
                     request.keep_days,
                 ),
             },
@@ -277,6 +283,8 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must be a db admin / memory db cannot have backup"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn backup<P: ServerPlatform>(
@@ -311,6 +319,8 @@ pub(crate) async fn backup<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must be a db admin"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn clear<P: ServerPlatform>(
@@ -355,6 +365,8 @@ pub(crate) async fn clear<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must be a db admin"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn convert<P: ServerPlatform>(
@@ -405,6 +417,8 @@ pub(crate) async fn convert<P: ServerPlatform>(
          (status = 404, description = "user / db not found"),
          (status = 465, description = "target db exists"),
          (status = 467, description = "invalid db"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn copy<P: ServerPlatform>(
@@ -453,6 +467,8 @@ pub(crate) async fn copy<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "user must be a db owner"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn delete<P: ServerPlatform>(
@@ -533,6 +549,8 @@ pub(crate) async fn exec<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must have at least write role"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn exec_mut<P: ServerPlatform>(
@@ -583,13 +601,15 @@ pub(crate) async fn execute_mutating_queries<P: ServerPlatform>(
     cluster: &Cluster<P>,
     action: DbExec,
 ) -> ServerResponse<(u64, Vec<agdb::QueryResult>)> {
-    cluster.exec(action).await.map(query_results)
+    cluster.exec(action).await.and_then(query_results)
 }
 
-fn query_results((index, result): (u64, ClusterActionResult)) -> (u64, Vec<agdb::QueryResult>) {
+fn query_results(
+    (index, result): (u64, ClusterActionResult),
+) -> ServerResult<(u64, Vec<agdb::QueryResult>)> {
     match result {
-        ClusterActionResult::QueryResults(results) => (index, results),
-        ClusterActionResult::None => (0, Vec::new()),
+        ClusterActionResult::QueryResults(results) => Ok((index, results)),
+        ClusterActionResult::None => Err(cluster_error(ClusterError::ResultUnknown { index })),
     }
 }
 
@@ -609,30 +629,19 @@ pub(crate) async fn list<P: ServerPlatform>(
     State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Vec<ServerDatabase>>)> {
     let databases = server_db.user_dbs(user.0).await?;
-    let mut sizes = Vec::with_capacity(databases.len());
+    let mut dbs = Vec::with_capacity(databases.len());
 
-    for (_, db) in &databases {
-        sizes.push(db_pool.db_size(&db.owner, &db.db).await.unwrap_or(0));
+    for (role, db) in databases {
+        dbs.push(ServerDatabase {
+            size: db_pool.db_size(&db.owner, &db.db).await.unwrap_or(0),
+            db: db.db,
+            owner: db.owner,
+            db_type: db.db_type,
+            role,
+            backup: db.backup,
+            created: db.created,
+        });
     }
-
-    let dbs = databases
-        .into_iter()
-        .zip(sizes)
-        .filter_map(|((role, db), size)| {
-            if size != 0 {
-                return Some(ServerDatabase {
-                    db: db.db,
-                    owner: db.owner,
-                    db_type: db.db_type,
-                    role,
-                    backup: db.backup,
-                    size,
-                    created: db.created,
-                });
-            }
-            None
-        })
-        .collect();
 
     Ok((StatusCode::OK, Json(dbs)))
 }
@@ -651,6 +660,8 @@ pub(crate) async fn list<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must have write permissions"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn optimize<P: ServerPlatform>(
@@ -684,6 +695,8 @@ pub(crate) async fn optimize<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "user must be a db owner"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -722,6 +735,8 @@ pub(crate) async fn remove<P: ServerPlatform>(
          (status = 404, description = "user / db not found"),
          (status = 465, description = "target db exists"),
          (status = 467, description = "invalid db"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rename<P: ServerPlatform>(
@@ -776,6 +791,8 @@ pub(crate) async fn rename<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must be a db admin"),
          (status = 404, description = "backup not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn restore<P: ServerPlatform>(
@@ -809,6 +826,8 @@ pub(crate) async fn restore<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must be a db admin"),
          (status = 404, description = "backup not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rollback<P: ServerPlatform>(
@@ -894,15 +913,23 @@ mod tests {
         use super::*;
 
         #[test]
-        fn query_results_should_use_the_commit_index_only_for_a_query_result() {
+        fn query_results_should_answer_the_results_with_their_commit_index() {
             let results = vec![agdb::QueryResult::default()];
+
+            let answered =
+                query_results((5, ClusterActionResult::QueryResults(results.clone()))).unwrap();
+
+            assert_eq!(answered, (5, results));
+        }
+
+        #[test]
+        fn query_results_without_results_should_report_them_lost() {
+            let error = query_results((5, ClusterActionResult::None)).unwrap_err();
+
+            assert_eq!(error.status, StatusCode::from_u16(521).unwrap());
             assert_eq!(
-                query_results((5, ClusterActionResult::QueryResults(results.clone()))),
-                (5, results)
-            );
-            assert_eq!(
-                query_results((5, ClusterActionResult::None)),
-                (0, Vec::new())
+                error.description,
+                "the request was committed at index 5, its result is lost on this node"
             );
         }
     }
@@ -911,32 +938,52 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn list_with_missing_local_storage_should_skip_the_database() {
+        async fn list_with_a_failing_catalog_should_report_the_storage_error() {
+            // GIVEN
             let state = prepared().await;
             let owner = state.server_db.user_id("alice").await.unwrap();
-            let list = || {
+
+            // WHEN
+            let (response, failed) = fail_query_after(
+                0,
                 super::list(
                     UserId(owner),
                     State(state.db_pool.clone()),
                     State(state.server_db.clone()),
-                )
-            };
+                ),
+            )
+            .await;
 
-            let (_, Json(before)) = list().await.unwrap();
-            let (response, failed) = fail_query_after(0, list()).await;
+            // THEN
             assert!(failed);
-            assert!(!response.unwrap_err().is_deterministic());
+            assert_eq!(
+                response.unwrap_err().status,
+                StatusCode::from(ErrorCode::StorageError)
+            );
+        }
 
+        #[tokio::test]
+        async fn list_with_missing_local_storage_should_report_the_database_without_a_size() {
+            // GIVEN
+            let state = prepared().await;
+            let owner = state.server_db.user_id("alice").await.unwrap();
             state.db_pool.remove_db("alice", "mydb").await.unwrap();
-            let (_, Json(after)) = list().await.unwrap();
-            assert_eq!(before.len(), 1);
-            assert!(after.is_empty());
-            assert!(
-                state
-                    .server_db
-                    .user_db_id(owner, "alice", "mydb")
-                    .await
-                    .is_ok()
+
+            // WHEN
+            let (_, Json(list)) = super::list(
+                UserId(owner),
+                State(state.db_pool.clone()),
+                State(state.server_db.clone()),
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            assert_eq!(
+                list.iter()
+                    .map(|db| (db.owner.as_str(), db.db.as_str(), db.size))
+                    .collect::<Vec<_>>(),
+                vec![("alice", "mydb", 0)]
             );
         }
     }

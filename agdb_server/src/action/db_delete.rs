@@ -21,7 +21,7 @@ impl Action for DbDelete {
         db_pool: DbPool<P>,
     ) -> ServerResult<ClusterActionResult> {
         let user_id = db.user_id(&self.owner).await?;
-        db.remove_db(user_id, &self.owner, &self.db).await?;
+        db.delete_db(user_id, &self.owner, &self.db).await?;
         db_pool.delete_db(&self.owner, &self.db).await?;
         Ok(ClusterActionResult::None)
     }

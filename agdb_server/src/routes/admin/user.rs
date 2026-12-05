@@ -37,6 +37,8 @@ use axum::http::StatusCode;
          (status = 461, description = "password too short (<8)"),
          (status = 462, description = "name too short (<3)"),
          (status = 463, description = "user exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -80,6 +82,8 @@ pub(crate) async fn add<P: ServerPlatform>(
          (status = 201, description = "password changed"),
          (status = 401, description = "unauthorized"),
          (status = 464, description = "user not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn change_password<P: ServerPlatform>(
@@ -179,6 +183,8 @@ pub(crate) async fn logout_all<P: ServerPlatform>(
          (status = 204, description = "user deleted", body = Vec<UserStatus>),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn delete<P: ServerPlatform>(

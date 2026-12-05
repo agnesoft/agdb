@@ -41,20 +41,28 @@ impl Action for DbAdd {
             };
         }
 
-        let backup = db_pool.add_db(&self.owner, &self.db, self.db_type).await?;
+        let fresh = db_pool.is_fresh(&self.owner, &self.db)?;
+        let added = async {
+            let backup = db_pool.add_db(&self.owner, &self.db, self.db_type).await?;
+            db.insert_db(
+                owner,
+                Database {
+                    db_id: None,
+                    db: self.db.clone(),
+                    owner: self.owner.clone(),
+                    db_type: self.db_type,
+                    backup,
+                    created: now_secs(db_pool.platform.clock()),
+                },
+            )
+            .await
+        }
+        .await;
 
-        db.insert_db(
-            owner,
-            Database {
-                db_id: None,
-                db: self.db,
-                owner: self.owner,
-                db_type: self.db_type,
-                backup,
-                created: now_secs(db_pool.platform.clock()),
-            },
-        )
-        .await?;
+        if let Err(e) = added {
+            db_pool.discard_db(&db, &self.owner, &self.db, fresh).await;
+            return Err(e);
+        }
 
         Ok(ClusterActionResult::None)
     }

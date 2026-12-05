@@ -20,12 +20,8 @@
     <a href="https://agdb.agnesoft.com/api-docs/rust"><img width="25" src="https://agdb.agnesoft.com/images/rust.png" alt="rust"></a>
     <a href="https://agdb.agnesoft.com/api-docs/typescript"><img width="25" src="https://agdb.agnesoft.com/images/ts.png" alt="ts"></a>
     <a href="https://agdb.agnesoft.com/api-docs/typescript"><img width="25" src="https://agdb.agnesoft.com/images/js.png" alt="js"></a>
-    <a href="https://agdb.agnesoft.com/api-docs/php"><img width="45" src="https://agdb.agnesoft.com/images/php.svg" alt="js"></a>
+    <a href="https://agdb.agnesoft.com/api-docs/php"><img width="45" src="https://agdb.agnesoft.com/images/php.svg" alt="php"></a>
     <a href="https://agdb.agnesoft.com/api-docs/python"><img width="25" src="https://agdb.agnesoft.com/images/python.png" alt="python"></a>
-    <img width="25" src="https://agdb.agnesoft.com/images/java.png" alt="java">
-    <img width="25" src="https://agdb.agnesoft.com/images/c.png" alt="c">
-    <img width="25" src="https://agdb.agnesoft.com/images/cpp.png" alt="cpp">
-    <img width="25" src="https://agdb.agnesoft.com/images/csharp.png" alt="csharp">
 </p>
 
 <p align="center">
@@ -87,9 +83,10 @@ Technical features:
 - [Server mode](https://agdb.agnesoft.com/docs/references/server)
 - [Cluster mode](https://agdb.agnesoft.com/docs/references/server#cluster)
 - In-built TLS support
-- [OpenAPI clients](https://agdb.agnesoft.com/api-docs/openapi) in any programming language
-- [Cloud](https://agdb.agnesoft.com/enterprise/cloud) hosted SaaS database
-- _Db itself has no dependencies_
+- [API clients](https://agdb.agnesoft.com/api-docs/openapi) for Rust, TypeScript, PHP and Python, and an OpenAPI specification for any other language
+- [Studio](https://agdb.agnesoft.com/docs/guides/how-to-use-studio) web interface served by the server
+- [Cloud](https://agdb.agnesoft.com/enterprise/cloud) hosted database (available on request)
+- _Db itself has no third-party runtime dependencies_
 
 ## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;At a glance [Db]
 
@@ -102,7 +99,7 @@ Basic usage demonstrating creating a database, inserting graph elements with dat
 ```rs
 use agdb::{Db, DbId, QueryBuilder, DbType};
 
-let mut db = Db::new("db_file.agdb")?;
+let db = Db::new("db_file.agdb")?;
 
 db.exec_mut(QueryBuilder::insert().nodes().aliases("users").query())?;
 
@@ -125,7 +122,7 @@ db.exec_mut(
 
 This code creates a database called `db_file.agdb` with a simple graph of 4 nodes. The first node is aliased `users` and 3 user nodes for Alice, Bob and John are then connected with edges to the `users` node. The arbitrary `name` property is attached to the user nodes. Rather than inserting values directly with keys (which is also possible) we use our own type and derive from `agdb::DbType` to allow it to be used with the database.
 
-You can select the graph elements (both nodes & edges) with their ids to get them back with their associated data (key-value properties). Let's select our users and convert the result into the list (notice we select only values relevant to our `User` type with passing `User::db_keys()`):
+You can select the graph elements (both nodes & edges) with their ids to get them back with their associated data (key-value properties). Let's select our users and convert the result into the list (notice we select only values relevant to our `User` type with `elements::<User>()`):
 
 ```rs
 let users: Vec<User> = db
@@ -186,25 +183,25 @@ For database concepts and primitive data types see [concepts](https://agdb.agnes
 
 ### agdb
 
-| Feature | Default | Description                                                                                                            |
-| ------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
-| derive  | yes     | Enables the `DbType`, `DbElement`, `DbValue`, and related derive macros for user-defined graph data.                   |
-| openapi | no      | Enables `utoipa` `ToSchema` support so query structs can be exported to OpenAPI/Swagger schema JSON.                   |
-| serde   | no      | Enables serialization/deserialization of queries and `QueryResult` using [`serde`](https://github.com/serde-rs/serde). |
+| Feature | Default | Description                                                                                                               |
+| ------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
+| derive  | yes     | Enables the `DbType`, `DbElement`, `DbValue`, and related derive macros for user-defined graph data.                      |
+| openapi | no      | Enables `utoipa` `ToSchema` support so query structs can be exported to OpenAPI/Swagger schema JSON.                      |
+| serde   | no      | Enables serialization/deserialization of queries and `QueryResult` using [`serde`](https://github.com/serde-rs/serde).    |
 | regex   | no      | Enables regex comparisons for string matching in `where_().key(...).regex(...)` conditions (`Comparison::Regex` variant). |
 
 ### agdb_api
 
-| Feature     | Default | Description                                                                                             |
-| ----------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| tls         | no      | Enables Rust TLS support for the underlying [`reqwest`](https://github.com/seanmonstar/reqwest) client. |
+| Feature | Default | Description                                                                                               |
+| ------- | ------- | --------------------------------------------------------------------------------------------------------- |
+| tls     | no      | Enables TLS (HTTPS) support in the underlying [`reqwest`](https://github.com/seanmonstar/reqwest) client. |
 
 ### agdb_server
 
 | Feature | Default | Description                                                                    |
 | ------- | ------- | ------------------------------------------------------------------------------ |
 | tls     | no      | Enables TLS support via `rustls`. On Windows requires MSVC and CMake to build. |
-| studio  | no      | Embeds the `agdb_studio` UI into the server at the `/studio` route.            |
+| studio  | no      | Embeds the `agdb_studio` UI into the server at the `/studio/` route.           |
 
 ## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Agnesoft Crates
 
@@ -222,12 +219,12 @@ Standalone crates developed in this repository, independent of agdb:
 flowchart TD;
     A[Embedded or server?] --> Embedded
     A --> B[Client or hosting?]
-    Embedded --> Studio[<a href='https://agdb.agnesoft.com/docs/references/studio'>Studio</a>]
     Embedded --> Queries[<a href='https://agdb.agnesoft.com/docs/references/queries'>Queries</a>]
+    Embedded --> Examples[<a href='https://agdb.agnesoft.com/docs/examples'>Examples</a>]
+    Client --> Studio[<a href='https://agdb.agnesoft.com/docs/references/studio'>Studio</a>]
     B --> Client
     B --> Hosting
     Client --> API[<a href='https://agdb.agnesoft.com/api-docs/openapi'>API</a>]
-    Client --> Studio
     Client --> Queries
     Hosting --> Server[<a href='https://agdb.agnesoft.com/docs/references/server'>Server</a>]
     Hosting --> Cloud[<a href='https://agdb.agnesoft.com/enterprise/cloud'>Cloud</a>]
@@ -239,12 +236,10 @@ The following are planned features:
 
 | Feature               | Description                                                                                                                                          |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Agdb Studio           | Graphical interface to `agdb`                                                                                                                        |
-| Python Client         | Convenience client using bindings genereated from OpenAPI.                                                                                           |
-| Java Client           | Convenience client using bindings genereated from OpenAPI.                                                                                           |
-| C# Client             | Convenience client using bindings genereated from OpenAPI.                                                                                           |
-| C Client              | Convenience client using bindings genereated from OpenAPI.                                                                                           |
-| C++ Client            | Convenience client using bindings genereated from OpenAPI.                                                                                           |
+| Java Client           | Convenience client using bindings generated from OpenAPI.                                                                                            |
+| C# Client             | Convenience client using bindings generated from OpenAPI.                                                                                            |
+| C Client              | Convenience client using bindings generated from OpenAPI.                                                                                            |
+| C++ Client            | Convenience client using bindings generated from OpenAPI.                                                                                            |
 | Agdb Playground       | Free public cloud-based playground to tinker with `agdb`.                                                                                            |
 | #\[no_std]            | The `agdb` does not require any dependencies and thus should be (in theory) `no_std` friendly but it will likely require some development & testing. |
 | Public Cloud Offering | Commercial & supported `agdb` instance hosted in a public cloud.                                                                                     |
@@ -260,6 +255,8 @@ The following are planned features:
 - [Concepts](https://agdb.agnesoft.com/docs/guides/concepts)
 
 - [Efficient agdb](https://agdb.agnesoft.com/docs/references/efficient-agdb)
+
+- [Examples](https://agdb.agnesoft.com/docs/examples)
 
 - [Guides](https://agdb.agnesoft.com/docs/guides)
 

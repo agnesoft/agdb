@@ -1,0 +1,12 @@
+{
+  "name": "agdb_api_python",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "format": "uv run ruff format src tests examples",
+    "format:check": "uv run ruff format --check src tests examples",
+    "lint:check": "uv run ruff check src tests examples && uv run mypy",
+    "examples": "cargo build -r -p agdb_server && cargo run -r -p agdb_server --bin agdb_harness -- uv run python examples/server_client/main.py",
+    "test": "cargo build -r -p agdb_server && cargo run -r -p agdb_server --bin agdb_harness -- uv run pytest --cov --cov-report=term --cov-report=html:coverage --cov-report=xml:coverage/coverage-final.xml"
+  }
+}

@@ -20,6 +20,8 @@ use crate::api_types::UserCredentials;
 use crate::http_client::HttpClient;
 use agdb::QueryResult;
 use agdb::QueryType;
+use percent_encoding::NON_ALPHANUMERIC;
+use percent_encoding::utf8_percent_encode;
 
 pub trait AgdbApiClient: HttpClient {}
 
@@ -92,7 +94,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<DashboardConfig, ()>(
-                &self.url(&format!("/admin/dashboard/{owner}/{name}/add")),
+                &self.url(&format!(
+                    "/admin/dashboard/{}/{}/add",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
@@ -117,7 +123,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Dashboard)> {
         self.client
             .get(
-                &self.url(&format!("/admin/dashboard/{owner}/{name}")),
+                &self.url(&format!(
+                    "/admin/dashboard/{}/{}",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 &self.token,
             )
             .await
@@ -154,7 +164,9 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .put::<()>(
                 &self.url(&format!(
-                    "/admin/dashboard/{owner}/{name}/public?public={is_public}"
+                    "/admin/dashboard/{}/{}/public?public={is_public}",
+                    Self::encoded(owner),
+                    Self::encoded(name)
                 )),
                 None,
                 &self.token,
@@ -173,7 +185,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_dashboard_remove(&self, owner: &str, name: &str) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/admin/dashboard/{owner}/{name}/remove")),
+                &self.url(&format!(
+                    "/admin/dashboard/{}/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 &self.token,
             )
             .await
@@ -198,7 +214,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .client
             .post::<(), ()>(
                 &self.url(&format!(
-                    "/admin/dashboard/{owner}/{name}/rename?new_name={new_name}"
+                    "/admin/dashboard/{}/{}/rename?new_name={}",
+                    Self::encoded(owner),
+                    Self::encoded(name),
+                    Self::encoded(new_name)
                 )),
                 None,
                 &self.token,
@@ -223,7 +242,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<u16> {
         self.client
             .put(
-                &self.url(&format!("/admin/dashboard/{owner}/{name}/save")),
+                &self.url(&format!(
+                    "/admin/dashboard/{}/{}/save",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
@@ -251,7 +274,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .put::<()>(
                 &self.url(&format!(
-                    "/admin/dashboard/{owner}/{name}/user/{username}/add?db_role={db_role}"
+                    "/admin/dashboard/{}/{}/user/{}/add?db_role={db_role}",
+                    Self::encoded(owner),
+                    Self::encoded(name),
+                    Self::encoded(username)
                 )),
                 None,
                 &self.token,
@@ -274,7 +300,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Vec<DbUser>)> {
         self.client
             .get(
-                &self.url(&format!("/admin/dashboard/{owner}/{name}/user/list")),
+                &self.url(&format!(
+                    "/admin/dashboard/{}/{}/user/list",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 &self.token,
             )
             .await
@@ -297,7 +327,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .delete(
                 &self.url(&format!(
-                    "/admin/dashboard/{owner}/{name}/user/{username}/remove"
+                    "/admin/dashboard/{}/{}/user/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(name),
+                    Self::encoded(username)
                 )),
                 &self.token,
             )
@@ -316,7 +349,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/admin/db/{owner}/{db}/add?db_type={db_type}")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/add?db_type={db_type}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -334,7 +371,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_db_audit(&self, owner: &str, db: &str) -> AgdbApiResult<(u16, DbAudit)> {
         self.client
             .get(
-                &self.url(&format!("/admin/db/{owner}/{db}/audit")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/audit",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 &self.token,
             )
             .await
@@ -358,7 +399,9 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .client
             .post::<(), ()>(
                 &self.url(&format!(
-                    "/admin/db/{owner}/{db}/audit/trim?keep_days={keep_days}"
+                    "/admin/db/{}/{}/audit/trim?keep_days={keep_days}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
                 )),
                 None,
                 &self.token,
@@ -378,7 +421,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/admin/db/{owner}/{db}/backup")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/backup",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -402,7 +449,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, ServerDatabase)> {
         self.client
             .post::<(), ServerDatabase>(
-                &self.url(&format!("/admin/db/{owner}/{db}/clear?resource={resource}")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/clear?resource={resource}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -425,7 +476,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/admin/db/{owner}/{db}/convert?db_type={db_type}")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/convert?db_type={db_type}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -452,7 +507,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .client
             .post::<(), ()>(
                 &self.url(&format!(
-                    "/admin/db/{owner}/{db}/copy?new_owner={new_owner}&new_db={new_db}"
+                    "/admin/db/{}/{}/copy?new_owner={}&new_db={}",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(new_owner),
+                    Self::encoded(new_db)
                 )),
                 None,
                 &self.token,
@@ -471,7 +530,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_db_delete(&self, owner: &str, db: &str) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/admin/db/{owner}/{db}/delete")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/delete",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 &self.token,
             )
             .await
@@ -503,7 +566,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Vec<QueryResult>)> {
         self.client
             .exec(
-                &self.url(&format!("/admin/db/{owner}/{db}/exec")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/exec",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 queries,
                 &self.token,
             )
@@ -536,7 +603,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Vec<QueryResult>)> {
         self.client
             .exec(
-                &self.url(&format!("/admin/db/{owner}/{db}/exec_mut")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/exec_mut",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 queries,
                 &self.token,
             )
@@ -570,7 +641,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, ServerDatabase)> {
         self.client
             .post::<(), ServerDatabase>(
-                &self.url(&format!("/admin/db/{owner}/{db}/optimize")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/optimize",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -593,7 +668,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_db_remove(&self, owner: &str, db: &str) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/admin/db/{owner}/{db}/remove")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 &self.token,
             )
             .await
@@ -618,7 +697,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .client
             .post::<(), ()>(
                 &self.url(&format!(
-                    "/admin/db/{owner}/{db}/rename?new_owner={new_owner}&new_db={new_db}"
+                    "/admin/db/{}/{}/rename?new_owner={}&new_db={}",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(new_owner),
+                    Self::encoded(new_db)
                 )),
                 None,
                 &self.token,
@@ -638,7 +721,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/admin/db/{owner}/{db}/restore")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/restore",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -657,7 +744,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/admin/db/{owner}/{db}/rollback")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/rollback",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -684,7 +775,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .put::<()>(
                 &self.url(&format!(
-                    "/admin/db/{owner}/{db}/user/{username}/add?db_role={db_role}"
+                    "/admin/db/{}/{}/user/{}/add?db_role={db_role}",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(username)
                 )),
                 None,
                 &self.token,
@@ -706,7 +800,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Vec<DbUser>)> {
         self.client
             .get(
-                &self.url(&format!("/admin/db/{owner}/{db}/user/list")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/user/list",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 &self.token,
             )
             .await
@@ -729,7 +827,12 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/admin/db/{owner}/{db}/user/{username}/remove")),
+                &self.url(&format!(
+                    "/admin/db/{}/{}/user/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(username)
+                )),
                 &self.token,
             )
             .await
@@ -811,7 +914,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<UserCredentials, ()>(
-                &self.url(&format!("/admin/user/{username}/add")),
+                &self.url(&format!("/admin/user/{}/add", Self::encoded(username))),
                 Some(UserCredentials {
                     password: password.to_string(),
                 }),
@@ -835,7 +938,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<u16> {
         self.client
             .put::<UserCredentials>(
-                &self.url(&format!("/admin/user/{username}/change_password")),
+                &self.url(&format!(
+                    "/admin/user/{}/change_password",
+                    Self::encoded(username)
+                )),
                 Some(UserCredentials {
                     password: password.to_string(),
                 }),
@@ -868,7 +974,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/admin/user/{username}/logout")),
+                &self.url(&format!("/admin/user/{}/logout", Self::encoded(username))),
                 None,
                 &self.token,
             )
@@ -891,7 +997,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/admin/user/{username}/logout?session={session}")),
+                &self.url(&format!(
+                    "/admin/user/{}/logout?session={}",
+                    Self::encoded(username),
+                    Self::encoded(session)
+                )),
                 None,
                 &self.token,
             )
@@ -925,7 +1035,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_user_delete(&self, username: &str) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/admin/user/{username}/delete")),
+                &self.url(&format!("/admin/user/{}/delete", Self::encoded(username))),
                 &self.token,
             )
             .await
@@ -942,7 +1052,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/cluster/admin/user/{username}/logout")),
+                &self.url(&format!(
+                    "/cluster/admin/user/{}/logout",
+                    Self::encoded(username)
+                )),
                 None,
                 &self.token,
             )
@@ -966,7 +1079,9 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .client
             .post::<(), ()>(
                 &self.url(&format!(
-                    "/cluster/admin/user/{username}/logout?session={session}"
+                    "/cluster/admin/user/{}/logout?session={}",
+                    Self::encoded(username),
+                    Self::encoded(session)
                 )),
                 None,
                 &self.token,
@@ -1100,7 +1215,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/cluster/user/logout?session={session}")),
+                &self.url(&format!(
+                    "/cluster/user/logout?session={}",
+                    Self::encoded(session)
+                )),
                 None,
                 &self.token,
             )
@@ -1133,7 +1251,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<DashboardConfig, ()>(
-                &self.url(&format!("/dashboard/{owner}/{name}/add")),
+                &self.url(&format!(
+                    "/dashboard/{}/{}/add",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
@@ -1154,7 +1276,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn dashboard_get(&self, owner: &str, name: &str) -> AgdbApiResult<(u16, Dashboard)> {
         self.client
             .get(
-                &self.url(&format!("/dashboard/{owner}/{name}")),
+                &self.url(&format!(
+                    "/dashboard/{}/{}",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 &self.token,
             )
             .await
@@ -1192,7 +1318,9 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .put::<()>(
                 &self.url(&format!(
-                    "/dashboard/{owner}/{name}/public?public={is_public}"
+                    "/dashboard/{}/{}/public?public={is_public}",
+                    Self::encoded(owner),
+                    Self::encoded(name)
                 )),
                 None,
                 &self.token,
@@ -1211,7 +1339,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn dashboard_remove(&self, owner: &str, name: &str) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/dashboard/{owner}/{name}/remove")),
+                &self.url(&format!(
+                    "/dashboard/{}/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 &self.token,
             )
             .await
@@ -1235,7 +1367,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .client
             .post::<(), ()>(
                 &self.url(&format!(
-                    "/dashboard/{owner}/{name}/rename?new_name={new_name}"
+                    "/dashboard/{}/{}/rename?new_name={}",
+                    Self::encoded(owner),
+                    Self::encoded(name),
+                    Self::encoded(new_name)
                 )),
                 None,
                 &self.token,
@@ -1260,7 +1395,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<u16> {
         self.client
             .put(
-                &self.url(&format!("/dashboard/{owner}/{name}/save")),
+                &self.url(&format!(
+                    "/dashboard/{}/{}/save",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
@@ -1288,7 +1427,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .put::<()>(
                 &self.url(&format!(
-                    "/dashboard/{owner}/{name}/user/{username}/add?db_role={db_role}"
+                    "/dashboard/{}/{}/user/{}/add?db_role={db_role}",
+                    Self::encoded(owner),
+                    Self::encoded(name),
+                    Self::encoded(username)
                 )),
                 None,
                 &self.token,
@@ -1311,7 +1453,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Vec<DbUser>)> {
         self.client
             .get(
-                &self.url(&format!("/dashboard/{owner}/{name}/user/list")),
+                &self.url(&format!(
+                    "/dashboard/{}/{}/user/list",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 &self.token,
             )
             .await
@@ -1334,7 +1480,12 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/dashboard/{owner}/{name}/user/{username}/remove")),
+                &self.url(&format!(
+                    "/dashboard/{}/{}/user/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(name),
+                    Self::encoded(username)
+                )),
                 &self.token,
             )
             .await
@@ -1353,7 +1504,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/db/{owner}/{db}/add?db_type={db_type}")),
+                &self.url(&format!(
+                    "/db/{}/{}/add?db_type={db_type}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -1371,7 +1526,14 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized, `404` user or database not found.
     pub async fn db_audit(&self, owner: &str, db: &str) -> AgdbApiResult<(u16, DbAudit)> {
         self.client
-            .get(&self.url(&format!("/db/{owner}/{db}/audit")), &self.token)
+            .get(
+                &self.url(&format!(
+                    "/db/{}/{}/audit",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
+                &self.token,
+            )
             .await
     }
 
@@ -1389,7 +1551,9 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .client
             .post::<(), ()>(
                 &self.url(&format!(
-                    "/db/{owner}/{db}/audit/trim?keep_days={keep_days}"
+                    "/db/{}/{}/audit/trim?keep_days={keep_days}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
                 )),
                 None,
                 &self.token,
@@ -1411,7 +1575,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/db/{owner}/{db}/backup")),
+                &self.url(&format!(
+                    "/db/{}/{}/backup",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -1435,7 +1603,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, ServerDatabase)> {
         self.client
             .post::<(), ServerDatabase>(
-                &self.url(&format!("/db/{owner}/{db}/clear?resource={resource}")),
+                &self.url(&format!(
+                    "/db/{}/{}/clear?resource={resource}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -1454,7 +1626,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/db/{owner}/{db}/convert?db_type={db_type}")),
+                &self.url(&format!(
+                    "/db/{}/{}/convert?db_type={db_type}",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -1475,7 +1651,12 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/db/{owner}/{db}/copy?new_db={new_db}")),
+                &self.url(&format!(
+                    "/db/{}/{}/copy?new_db={}",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(new_db)
+                )),
                 None,
                 &self.token,
             )
@@ -1493,7 +1674,14 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized, `403` owner only, `404` database not found.
     pub async fn db_delete(&self, owner: &str, db: &str) -> AgdbApiResult<u16> {
         self.client
-            .delete(&self.url(&format!("/db/{owner}/{db}/delete")), &self.token)
+            .delete(
+                &self.url(&format!(
+                    "/db/{}/{}/delete",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
+                &self.token,
+            )
             .await
     }
 
@@ -1524,7 +1712,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Vec<QueryResult>)> {
         self.client
             .exec(
-                &self.url(&format!("/db/{owner}/{db}/exec")),
+                &self.url(&format!(
+                    "/db/{}/{}/exec",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 queries,
                 &self.token,
             )
@@ -1558,7 +1750,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<(u16, Vec<QueryResult>)> {
         self.client
             .exec(
-                &self.url(&format!("/db/{owner}/{db}/exec_mut")),
+                &self.url(&format!(
+                    "/db/{}/{}/exec_mut",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 queries,
                 &self.token,
             )
@@ -1600,7 +1796,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn db_optimize(&self, owner: &str, db: &str) -> AgdbApiResult<(u16, ServerDatabase)> {
         self.client
             .post::<(), ServerDatabase>(
-                &self.url(&format!("/db/{owner}/{db}/optimize")),
+                &self.url(&format!(
+                    "/db/{}/{}/optimize",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -1618,7 +1818,14 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized, `403` owner only, `404` database not found.
     pub async fn db_remove(&self, owner: &str, db: &str) -> AgdbApiResult<u16> {
         self.client
-            .delete(&self.url(&format!("/db/{owner}/{db}/remove")), &self.token)
+            .delete(
+                &self.url(&format!(
+                    "/db/{}/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
+                &self.token,
+            )
             .await
     }
 
@@ -1634,7 +1841,12 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/db/{owner}/{db}/rename?new_db={new_db}")),
+                &self.url(&format!(
+                    "/db/{}/{}/rename?new_db={}",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(new_db)
+                )),
                 None,
                 &self.token,
             )
@@ -1654,7 +1866,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/db/{owner}/{db}/restore")),
+                &self.url(&format!(
+                    "/db/{}/{}/restore",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -1674,7 +1890,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         Ok(self
             .client
             .post::<(), ()>(
-                &self.url(&format!("/db/{owner}/{db}/rollback")),
+                &self.url(&format!(
+                    "/db/{}/{}/rollback",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 None,
                 &self.token,
             )
@@ -1700,7 +1920,10 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .put::<()>(
                 &self.url(&format!(
-                    "/db/{owner}/{db}/user/{username}/add?db_role={db_role}"
+                    "/db/{}/{}/user/{}/add?db_role={db_role}",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(username)
                 )),
                 None,
                 &self.token,
@@ -1718,7 +1941,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn db_user_list(&self, owner: &str, db: &str) -> AgdbApiResult<(u16, Vec<DbUser>)> {
         self.client
             .get(
-                &self.url(&format!("/db/{owner}/{db}/user/list")),
+                &self.url(&format!(
+                    "/db/{}/{}/user/list",
+                    Self::encoded(owner),
+                    Self::encoded(db)
+                )),
                 &self.token,
             )
             .await
@@ -1740,7 +1967,12 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ) -> AgdbApiResult<u16> {
         self.client
             .delete(
-                &self.url(&format!("/db/{owner}/{db}/user/{username}/remove")),
+                &self.url(&format!(
+                    "/db/{}/{}/user/{}/remove",
+                    Self::encoded(owner),
+                    Self::encoded(db),
+                    Self::encoded(username)
+                )),
                 &self.token,
             )
             .await
@@ -1847,7 +2079,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn user_logout_session(&self, session: &str) -> AgdbApiResult<u16> {
         self.client
             .post::<(), ()>(
-                &self.url(&format!("/user/logout?session={session}")),
+                &self.url(&format!("/user/logout?session={}", Self::encoded(session))),
                 None,
                 &self.token,
             )
@@ -1916,7 +2148,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn user_home_dashboard_set(&self, owner: &str, name: &str) -> AgdbApiResult<u16> {
         self.client
             .put::<()>(
-                &self.url(&format!("/user/home_dashboard?owner={owner}&name={name}")),
+                &self.url(&format!(
+                    "/user/home_dashboard?owner={}&name={}",
+                    Self::encoded(owner),
+                    Self::encoded(name)
+                )),
                 None,
                 &self.token,
             )
@@ -1938,6 +2174,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
 
     fn url(&self, uri: &str) -> String {
         format!("{}{uri}", self.base_url)
+    }
+
+    /// The name as a path segment or a query value of a URL.
+    fn encoded(name: &str) -> String {
+        utf8_percent_encode(name, NON_ALPHANUMERIC).to_string()
     }
 }
 

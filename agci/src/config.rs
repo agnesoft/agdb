@@ -90,15 +90,18 @@ pub(crate) enum Toolchain {
     Rust,
     Node,
     Php,
+    /// uv, the Python of the project.
+    Python,
     /// `cargo llvm-cov`.
     Coverage,
 }
 
 impl Toolchain {
-    pub(crate) const ALL: [Toolchain; 4] = [
+    pub(crate) const ALL: [Toolchain; 5] = [
         Toolchain::Rust,
         Toolchain::Node,
         Toolchain::Php,
+        Toolchain::Python,
         Toolchain::Coverage,
     ];
 }

@@ -43,15 +43,7 @@ class CurlClient extends HttpClient
         mixed $json,
         ?string $token
     ): array {
-        // The path segments are the raw values of the caller, cURL takes
-        // neither the spaces nor the control bytes.
-        $url =
-            preg_replace_callback(
-                "/[^\\x21-\\x7E]/",
-                fn($m) => rawurlencode($m[0]),
-                $uri
-            ) ?? $uri;
-        $ch = curl_init($url);
+        $ch = curl_init($uri);
 
         if ($ch === false) {
             throw new AgdbApiError(500, "Failed to initialize cURL");

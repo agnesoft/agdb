@@ -167,9 +167,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/dashboard/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $name .
+                        rawurlencode($name) .
                         "/add",
                     new DashboardConfig(config: $config),
                     $this->token
@@ -186,7 +186,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . "/admin/dashboard/" . $owner . "/" . $name, $this->token)));
+        ) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . "/admin/dashboard/" . rawurlencode($owner) . "/" . rawurlencode($name), $this->token)));
     }
 
     /**
@@ -219,9 +219,9 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/admin/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/public?public=" .
                 ($is_public ? "true" : "false"),
             null,
@@ -237,9 +237,9 @@ class AgdbApi
         return $this->client->delete(
             $this->base_url .
                 "/admin/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/remove",
             $this->token
         );
@@ -258,11 +258,11 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/dashboard/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $name .
+                        rawurlencode($name) .
                         "/rename?new_name=" .
-                        $new_name,
+                        rawurlencode($new_name),
                     null,
                     $this->token
                 )
@@ -281,9 +281,9 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/admin/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/save",
             new DashboardConfig(config: $config),
             $this->token
@@ -302,11 +302,11 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/admin/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/add?db_role=" .
                 DbUserRole_to_string($db_role),
             null,
@@ -330,9 +330,9 @@ class AgdbApi
                 $this->client->get(
                     $this->base_url .
                         "/admin/dashboard/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $name .
+                        rawurlencode($name) .
                         "/user/list",
                     $this->token
                 )
@@ -351,11 +351,11 @@ class AgdbApi
         return $this->client->delete(
             $this->base_url .
                 "/admin/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/remove",
             $this->token
         );
@@ -374,9 +374,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/add?db_type=" .
                         DbKind_to_string($db_type),
                     null,
@@ -394,7 +394,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . $owner . "/" . $db . "/audit", $this->token)));
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/audit", $this->token)));
     }
 
     /**
@@ -410,9 +410,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/audit/trim?keep_days=" .
                         $keep_days,
                     null,
@@ -429,7 +429,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/backup", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/backup", null, $this->token)))[0];
     }
 
     /**
@@ -449,9 +449,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/clear?resource=" .
                         DbResource_to_string($resource),
                     null,
@@ -474,9 +474,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/convert?db_type=" .
                         DbKind_to_string($db_type),
                     null,
@@ -500,13 +500,13 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/copy?new_owner=" .
-                        $new_owner .
+                        rawurlencode($new_owner) .
                         "&new_db=" .
-                        $new_db,
+                        rawurlencode($new_db),
                     null,
                     $this->token
                 )
@@ -520,7 +520,12 @@ class AgdbApi
     public function admin_db_delete(string $owner, string $db): int
     {
         return $this->client->delete(
-            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/delete",
+            $this->base_url .
+                "/admin/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/delete",
             $this->token
         );
     }
@@ -536,7 +541,12 @@ class AgdbApi
         array $queries
     ): array {
         return $this->client->exec(
-            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/exec",
+            $this->base_url .
+                "/admin/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/exec",
             $queries,
             $this->token
         );
@@ -553,7 +563,12 @@ class AgdbApi
         array $queries
     ): array {
         return $this->client->exec(
-            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/exec_mut",
+            $this->base_url .
+                "/admin/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/exec_mut",
             $queries,
             $this->token
         );
@@ -586,7 +601,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/optimize", null, $this->token)));
+        ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/admin/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/optimize", null, $this->token)));
     }
 
     /**
@@ -595,7 +610,12 @@ class AgdbApi
     public function admin_db_remove(string $owner, string $db): int
     {
         return $this->client->delete(
-            $this->base_url . "/admin/db/" . $owner . "/" . $db . "/remove",
+            $this->base_url .
+                "/admin/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/remove",
             $this->token
         );
     }
@@ -614,13 +634,13 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/rename?new_owner=" .
-                        $new_owner .
+                        rawurlencode($new_owner) .
                         "&new_db=" .
-                        $new_db,
+                        rawurlencode($new_db),
                     null,
                     $this->token
                 )
@@ -635,7 +655,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/restore", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/restore", null, $this->token)))[0];
     }
 
     /**
@@ -645,7 +665,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . $owner . "/" . $db . "/rollback", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/rollback", null, $this->token)))[0];
     }
 
     /**
@@ -660,11 +680,11 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/admin/db/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $db .
+                rawurlencode($db) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/add?db_role=" .
                 DbUserRole_to_string($db_role),
             null,
@@ -680,7 +700,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . $owner . "/" . $db . "/user/list", $this->token)));
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/admin/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/user/list", $this->token)));
     }
 
     /**
@@ -694,11 +714,11 @@ class AgdbApi
         return $this->client->delete(
             $this->base_url .
                 "/admin/db/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $db .
+                rawurlencode($db) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/remove",
             $this->token
         );
@@ -776,7 +796,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . $username . "/add", new UserCredentials(password: $password), $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . rawurlencode($username) . "/add", new UserCredentials(password: $password), $this->token)))[0];
     }
 
     /**
@@ -787,7 +807,10 @@ class AgdbApi
         string $password
     ): int {
         return $this->client->put(
-            $this->base_url . "/admin/user/" . $username . "/change_password",
+            $this->base_url .
+                "/admin/user/" .
+                rawurlencode($username) .
+                "/change_password",
             new UserCredentials(password: $password),
             $this->token
         );
@@ -819,7 +842,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . $username . "/logout", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/admin/user/" . rawurlencode($username) . "/logout", null, $this->token)))[0];
     }
 
     /**
@@ -834,9 +857,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/admin/user/" .
-                        $username .
+                        rawurlencode($username) .
                         "/logout?session=" .
-                        $session,
+                        rawurlencode($session),
                     null,
                     $this->token
                 )
@@ -866,7 +889,10 @@ class AgdbApi
     public function admin_user_delete(string $username): int
     {
         return $this->client->delete(
-            $this->base_url . "/admin/user/" . $username . "/delete",
+            $this->base_url .
+                "/admin/user/" .
+                rawurlencode($username) .
+                "/delete",
             $this->token
         );
     }
@@ -878,7 +904,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/cluster/admin/user/" . $username . "/logout", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/cluster/admin/user/" . rawurlencode($username) . "/logout", null, $this->token)))[0];
     }
 
     /**
@@ -893,9 +919,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/cluster/admin/user/" .
-                        $username .
+                        rawurlencode($username) .
                         "/logout?session=" .
-                        $session,
+                        rawurlencode($session),
                     null,
                     $this->token
                 )
@@ -1001,7 +1027,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/cluster/user/logout?session=" . $session, null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/cluster/user/logout?session=" . rawurlencode($session), null, $this->token)))[0];
     }
 
     /**
@@ -1033,9 +1059,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/dashboard/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $name .
+                        rawurlencode($name) .
                         "/add",
                     new DashboardConfig(config: $config),
                     $this->token
@@ -1052,7 +1078,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . "/dashboard/" . $owner . "/" . $name, $this->token)));
+        ) => [json_int($a[0] ?? null), Dashboard::fromJson($a[1] ?? null)])(json_array($this->client->get($this->base_url . "/dashboard/" . rawurlencode($owner) . "/" . rawurlencode($name), $this->token)));
     }
 
     /**
@@ -1085,9 +1111,9 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/public?public=" .
                 ($is_public ? "true" : "false"),
             null,
@@ -1101,7 +1127,12 @@ class AgdbApi
     public function dashboard_remove(string $owner, string $name): int
     {
         return $this->client->delete(
-            $this->base_url . "/dashboard/" . $owner . "/" . $name . "/remove",
+            $this->base_url .
+                "/dashboard/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($name) .
+                "/remove",
             $this->token
         );
     }
@@ -1119,11 +1150,11 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/dashboard/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $name .
+                        rawurlencode($name) .
                         "/rename?new_name=" .
-                        $new_name,
+                        rawurlencode($new_name),
                     null,
                     $this->token
                 )
@@ -1140,7 +1171,12 @@ class AgdbApi
         string $config
     ): int {
         return $this->client->put(
-            $this->base_url . "/dashboard/" . $owner . "/" . $name . "/save",
+            $this->base_url .
+                "/dashboard/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($name) .
+                "/save",
             new DashboardConfig(config: $config),
             $this->token
         );
@@ -1158,11 +1194,11 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/add?db_role=" .
                 DbUserRole_to_string($db_role),
             null,
@@ -1178,7 +1214,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/dashboard/" . $owner . "/" . $name . "/user/list", $this->token)));
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/dashboard/" . rawurlencode($owner) . "/" . rawurlencode($name) . "/user/list", $this->token)));
     }
 
     /**
@@ -1192,11 +1228,11 @@ class AgdbApi
         return $this->client->delete(
             $this->base_url .
                 "/dashboard/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $name .
+                rawurlencode($name) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/remove",
             $this->token
         );
@@ -1209,7 +1245,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/add?db_type=" . DbKind_to_string($db_type), null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/add?db_type=" . DbKind_to_string($db_type), null, $this->token)))[0];
     }
 
     /**
@@ -1220,7 +1256,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . $owner . "/" . $db . "/audit", $this->token)));
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryAudit::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/audit", $this->token)));
     }
 
     /**
@@ -1236,9 +1272,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/audit/trim?keep_days=" .
                         $keep_days,
                     null,
@@ -1255,7 +1291,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/backup", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/backup", null, $this->token)))[0];
     }
 
     /**
@@ -1275,9 +1311,9 @@ class AgdbApi
                 $this->client->post(
                     $this->base_url .
                         "/db/" .
-                        $owner .
+                        rawurlencode($owner) .
                         "/" .
-                        $db .
+                        rawurlencode($db) .
                         "/clear?resource=" .
                         DbResource_to_string($resource),
                     null,
@@ -1294,7 +1330,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/convert?db_type=" . DbKind_to_string($db_type), null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/convert?db_type=" . DbKind_to_string($db_type), null, $this->token)))[0];
     }
 
     /**
@@ -1304,7 +1340,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/copy?new_db=" . $new_db, null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/copy?new_db=" . rawurlencode($new_db), null, $this->token)))[0];
     }
 
     /**
@@ -1313,7 +1349,12 @@ class AgdbApi
     public function db_delete(string $owner, string $db): int
     {
         return $this->client->delete(
-            $this->base_url . "/db/" . $owner . "/" . $db . "/delete",
+            $this->base_url .
+                "/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/delete",
             $this->token
         );
     }
@@ -1326,7 +1367,12 @@ class AgdbApi
     public function db_exec(string $owner, string $db, array $queries): array
     {
         return $this->client->exec(
-            $this->base_url . "/db/" . $owner . "/" . $db . "/exec",
+            $this->base_url .
+                "/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/exec",
             $queries,
             $this->token
         );
@@ -1343,7 +1389,12 @@ class AgdbApi
         array $queries
     ): array {
         return $this->client->exec(
-            $this->base_url . "/db/" . $owner . "/" . $db . "/exec_mut",
+            $this->base_url .
+                "/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/exec_mut",
             $queries,
             $this->token
         );
@@ -1373,7 +1424,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/optimize", null, $this->token)));
+        ) => [json_int($a[0] ?? null), ServerDatabase::fromJson($a[1] ?? null)])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/optimize", null, $this->token)));
     }
 
     /**
@@ -1382,7 +1433,12 @@ class AgdbApi
     public function db_remove(string $owner, string $db): int
     {
         return $this->client->delete(
-            $this->base_url . "/db/" . $owner . "/" . $db . "/remove",
+            $this->base_url .
+                "/db/" .
+                rawurlencode($owner) .
+                "/" .
+                rawurlencode($db) .
+                "/remove",
             $this->token
         );
     }
@@ -1394,7 +1450,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/rename?new_db=" . $new_db, null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/rename?new_db=" . rawurlencode($new_db), null, $this->token)))[0];
     }
 
     /**
@@ -1404,7 +1460,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/restore", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/restore", null, $this->token)))[0];
     }
 
     /**
@@ -1414,7 +1470,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . $owner . "/" . $db . "/rollback", null, $this->token)))[0];
+        ) => [json_int($a[0] ?? null), null])(json_array($this->client->post($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/rollback", null, $this->token)))[0];
     }
 
     /**
@@ -1429,11 +1485,11 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/db/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $db .
+                rawurlencode($db) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/add?db_role=" .
                 DbUserRole_to_string($db_role),
             null,
@@ -1449,7 +1505,7 @@ class AgdbApi
     {
         return (fn(
             array $a
-        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . $owner . "/" . $db . "/user/list", $this->token)));
+        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, DbUser::fromJson(...))])(json_array($this->client->get($this->base_url . "/db/" . rawurlencode($owner) . "/" . rawurlencode($db) . "/user/list", $this->token)));
     }
 
     /**
@@ -1463,11 +1519,11 @@ class AgdbApi
         return $this->client->delete(
             $this->base_url .
                 "/db/" .
-                $owner .
+                rawurlencode($owner) .
                 "/" .
-                $db .
+                rawurlencode($db) .
                 "/user/" .
-                $username .
+                rawurlencode($username) .
                 "/remove",
             $this->token
         );
@@ -1570,7 +1626,9 @@ class AgdbApi
             (fn(array $a) => [json_int($a[0] ?? null), null])(
                 json_array(
                     $this->client->post(
-                        $this->base_url . "/user/logout?session=" . $session,
+                        $this->base_url .
+                            "/user/logout?session=" .
+                            rawurlencode($session),
                         null,
                         $this->token
                     )
@@ -1634,9 +1692,9 @@ class AgdbApi
         return $this->client->put(
             $this->base_url .
                 "/user/home_dashboard?owner=" .
-                $owner .
+                rawurlencode($owner) .
                 "&name=" .
-                $name,
+                rawurlencode($name),
             null,
             $this->token
         );

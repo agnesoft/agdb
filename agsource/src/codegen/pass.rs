@@ -40,7 +40,6 @@ pub use resolve::subst;
 pub use tag_results::TagResults;
 pub use tag_results::snake_case;
 pub use throw_errors::ThrowErrors;
-pub use trait_dicts::DERIVED;
 pub use trait_dicts::TraitDicts;
 pub use trait_dicts::dict_field;
 pub use trait_dicts::dict_global;

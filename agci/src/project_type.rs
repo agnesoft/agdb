@@ -254,6 +254,7 @@ impl Hook {
 pub(crate) enum Registry {
     CratesIo,
     Npm,
+    PyPi,
 }
 
 impl Registry {
@@ -261,6 +262,7 @@ impl Registry {
         match self {
             Registry::CratesIo => "crates.io",
             Registry::Npm => "npm",
+            Registry::PyPi => "PyPI",
         }
     }
 
@@ -275,6 +277,7 @@ impl Registry {
         let url = match self {
             Registry::CratesIo => format!("https://crates.io/api/v1/crates/{package}/{version}"),
             Registry::Npm => format!("https://registry.npmjs.org/{package}/{version}"),
+            Registry::PyPi => format!("https://pypi.org/pypi/{package}/{version}/json"),
         };
 
         match request
@@ -293,6 +296,8 @@ impl Registry {
 /// Publishing a package of a release.
 pub(crate) struct Publish {
     pub(crate) registry: Registry,
+    /// The name in the registry.
+    pub(crate) name: String,
     /// The version that ends up in the registry.
     pub(crate) version: String,
     pub(crate) steps: Vec<Step>,
@@ -322,6 +327,10 @@ mod tests {
             "GET https://registry.npmjs.org/@agnesoft/agdb_api/1.0.0",
             RequestOutput::status(200),
         );
+        platform.request.set_response(
+            "GET https://pypi.org/pypi/agdb_api/1.0.0/json",
+            RequestOutput::status(200),
+        );
 
         assert!(
             Registry::CratesIo
@@ -341,6 +350,16 @@ mod tests {
         assert!(
             !Registry::Npm
                 .published(&platform, "@agnesoft/agdb_api", "2.0.0")
+                .unwrap()
+        );
+        assert!(
+            Registry::PyPi
+                .published(&platform, "agdb_api", "1.0.0")
+                .unwrap()
+        );
+        assert!(
+            !Registry::PyPi
+                .published(&platform, "agdb_api", "2.0.0")
                 .unwrap()
         );
         assert_eq!(

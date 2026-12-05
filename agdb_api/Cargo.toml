@@ -23,6 +23,7 @@ reqwest = { workspace = true, default-features = false, features = [
     "http2",
     "json",
 ] }
+percent-encoding.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 utoipa.workspace = true

@@ -162,6 +162,8 @@ importers:
         specifier: 'catalog:'
         version: 3.9.10
 
+  agdb_api/python: {}
+
   agdb_api/typescript:
     devDependencies:
       '@eslint/js':

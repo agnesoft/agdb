@@ -191,6 +191,10 @@ pub enum Intrinsic {
     Remove,
     /// `str::repeat`.
     Repeat,
+    /// `percent_encoding::utf8_percent_encode` with `NON_ALPHANUMERIC`, the
+    /// arg: a target may leave the unreserved characters of the URLs as they
+    /// are.
+    PercentEncode,
     /// `assert!(condition)`, the arg; the message is left out.
     Assert,
     /// `assert_eq!(left, right)`, the args; the message is left out.
@@ -712,18 +716,34 @@ impl Module {
             })
     }
 
-    /// The one class implementing the trait, the type the values of the
-    /// callers of a reflective trait become (see [`K::Fields`]).
+    /// The one class implementing the trait other than the
+    /// [test types](Module::test_types), the type the values of the callers
+    /// of a reflective trait become (see [`K::Fields`]).
     pub fn fields_of(&self, trait_: &str) -> Option<&str> {
         let mut impls = self
             .classes
             .values()
-            .filter(|c| c.trait_impls.contains_key(trait_));
+            .filter(|c| !self.test_types.contains(&c.name) && c.trait_impls.contains_key(trait_));
 
         match (impls.next(), impls.next()) {
             (Some(c), None) => Some(&c.name),
             _ => None,
         }
+    }
+
+    /// The (trait, type, impl) of the [`Module::dicts`] of the
+    /// [test types](Module::test_types) with an impl.
+    pub fn test_dicts(&self) -> impl Iterator<Item = (&str, &str, &[Func])> {
+        self.dicts
+            .iter()
+            .filter(|(_, of)| self.test_types.contains(of))
+            .filter_map(|(tr, of)| {
+                Some((
+                    tr.as_str(),
+                    of.as_str(),
+                    self.classes.get(of)?.trait_impls.get(tr)?.as_slice(),
+                ))
+            })
     }
 
     /// The functions of the classes, their trait impls, the enums and the
@@ -1199,6 +1219,29 @@ mod tests {
                 );
                 assert_eq!(m.classes["D"], d);
                 assert_eq!(m.opaque, BTreeMap::from([("C".into(), "api".into())]));
+            }
+        }
+
+        mod test_dicts {
+            use super::*;
+
+            #[test]
+            fn test_dicts_should_be_the_dictionaries_of_the_test_types_with_an_impl() {
+                let mut m = with(Ty::Bool);
+                let mut d = m.classes["C"].clone();
+                d.name = "D".into();
+                d.trait_impls.insert("Tr".into(), d.methods.clone());
+                m.classes.insert("D".into(), d.clone());
+                m.classes.insert("N".into(), d.clone());
+                m.test_types = ["C", "D", "X"].into_iter().map(String::from).collect();
+                m.dicts = ["C", "D", "N", "X"]
+                    .into_iter()
+                    .map(|of| ("Tr".to_owned(), of.to_owned()))
+                    .collect();
+
+                let dicts: Vec<(&str, &str, &[Func])> = m.test_dicts().collect();
+
+                assert_eq!(dicts, [("Tr", "D", d.methods.as_slice())]);
             }
         }
 

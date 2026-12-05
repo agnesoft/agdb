@@ -9,7 +9,7 @@ The Agnesoft Graph Database (aka agdb) is an embedded/server graph database writ
 | `agdb_server` | HTTP server wrapping `agdb` with REST API, auth, multi-tenancy, backup/restore, and optional Raft cluster       |
 | `agdb_api`    | Rust client SDK for `agdb_server` (also ships shared request/response types used by all language clients)       |
 
-API client packages are available for Rust, TypeScript, and PHP. The OpenAPI specification is located at `agdb_server/openapi.json`.
+API client packages are available for Rust, TypeScript, PHP and Python. The OpenAPI specification is located at `agdb_server/openapi.json`.
 
 The repository also hosts crates outside the agdb ecosystem, each documented in its own `README.md`. All but `agci` (internal) are published:
 
@@ -32,6 +32,7 @@ For code in `agplatform`, `agbench`, `agsource` and `agtestcheck`:
 - Install pnpm: `npm i -g pnpm`. This assumes `npm` is installed & available.
 - Install PHP and Composer. Only needed for PHP API client. Use the `php-composer-setup` skill in `.github/skills/php-composer-setup/SKILL.md`.
 - Install playwright: `pnpm exec playwright install`. Only for TypeScript functional tests.
+- Install uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`. Only needed for Python API client (uv fetches the Python of the project).
 
 # Available commands
 
@@ -46,7 +47,7 @@ For code in `agplatform`, `agbench`, `agsource` and `agtestcheck`:
 - Test package with coverage: `cargo llvm-cov -p <package> --show-missing-lines`
 - Test all: `cargo test -r --all-features`
 - Test debug: `cargo test --all-features -p <package>`
-- Test agdb_server: `cargo test -p agdb_server --all-features`. Its `tests` target has its own runner (`harness = false`, `tests/runner.rs`) that starts the shared server and cluster first; register each test in its module's `tests![...]`. The TS/PHP tests get the same setup from `cargo run -p agdb_server --bin agdb_harness -- <command>` (the `agdb_server` binary must be built).
+- Test agdb_server: `cargo test -p agdb_server --all-features`. Its `tests` target has its own runner (`harness = false`, `tests/runner.rs`) that starts the shared server and cluster first; register each test in its module's `tests![...]`. The TS/PHP/Python tests get the same setup from `cargo run -p agdb_server --bin agdb_harness -- <command>` (the `agdb_server` binary must be built).
 - Lint package: `cargo clippy --all-features -p <package>`
 - Lint all: `cargo clippy --all-features`
 - Check test structure: `cargo run -p agtestcheck -- test-check <dir|file.rs>`
@@ -61,7 +62,7 @@ For code in `agplatform`, `agbench`, `agsource` and `agtestcheck`:
 - Format: `pnpm run format --filter <package>`
 - Test: `pnpm run test --filter <package>`
 - Run functional tests: `pnpm run test:functional --filter <package>`
-- Run examples against a fresh server: `pnpm run examples --filter <package>` (`@agnesoft/agdb_api`, `agdb_api_php`)
+- Run examples against a fresh server: `pnpm run examples --filter <package>` (`@agnesoft/agdb_api`, `agdb_api_php`, `agdb_api_python`)
 - Lint: `pnpm run lint --filter <package>`
 
 ## PHP
@@ -69,6 +70,12 @@ For code in `agplatform`, `agbench`, `agsource` and `agtestcheck`:
 - Test with coverage: `pnpm run test --filter agdb_api_php`
 - Lint: `pnpm run lint:check --filter agdb_api_php`
 - Format: `pnpm run format --filter agdb_api_php`
+
+## Python
+
+- Test with coverage: `pnpm run test --filter agdb_api_python`
+- Lint (ruff and mypy): `pnpm run lint:check --filter agdb_api_python`
+- Format: `pnpm run format --filter agdb_api_python`
 
 ## CI
 

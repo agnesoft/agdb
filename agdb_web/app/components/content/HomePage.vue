@@ -159,7 +159,7 @@ const ctaLinks = [
 
     <UPageSection
       title="Use it from any language"
-      description="Official clients for Rust, TypeScript and PHP. Generate a client for any other language from the OpenAPI specification."
+      description="Official clients for Rust, TypeScript, PHP and Python. Generate a client for any other language from the OpenAPI specification."
     >
       <LanguageIcons />
     </UPageSection>

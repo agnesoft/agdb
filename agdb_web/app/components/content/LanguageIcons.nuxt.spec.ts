@@ -27,7 +27,13 @@ describe("LanguageIcons", () => {
     expect(php.exists()).toBe(true);
     expect(python.exists()).toBe(true);
 
-    const imgs = wrapper.findAll("img");
-    expect(imgs.length).toBeGreaterThan(3);
+    const alts = wrapper.findAll("img").map((img) => img.attributes("alt"));
+    expect(alts).toEqual([
+      "Rust client",
+      "TypeScript client",
+      "JavaScript client",
+      "PHP client",
+      "Python client",
+    ]);
   });
 });

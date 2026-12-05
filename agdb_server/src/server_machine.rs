@@ -24,10 +24,15 @@ use crate::cluster::state_machine::MachineError;
 use crate::cluster::state_machine::Outcome;
 use crate::cluster::state_machine::StateMachine;
 use crate::config::Config;
-use crate::db_pool::DbLock;
-use crate::db_pool::DbName;
-use crate::db_pool::DbPool;
-use crate::db_pool::snapshot::unpack_db;
+use crate::db_files::DbFiles;
+use crate::db_files::DbName;
+use crate::db_files::Held;
+use crate::db_files::locks::ALL;
+use crate::db_files::locks::LockSet;
+use crate::db_files::locks::Part;
+use crate::db_files::snapshot::Unpacked;
+use crate::db_files::snapshot::unpack_db;
+use crate::db_files::write_all;
 use crate::error_code::ErrorCode;
 use crate::logger::truncate;
 use crate::server_db::SERVER_DB_FILE;
@@ -49,7 +54,6 @@ use agplatform::Platform;
 use agplatform::WriteFile;
 use std::io::BufReader;
 use std::io::BufWriter;
-use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use tokio::runtime::Handle;
@@ -59,51 +63,26 @@ pub(crate) type Output = Result<ClusterActionResult, ServerError>;
 const END: u64 = 0;
 const DB: u64 = 1;
 const SERVER: u64 = 2;
-pub(crate) const INSTALL_DIR: &str = ".install";
 
 type SnapshotWriter<F> = Writer<BufWriter<<F as Fs>::WriteHandle>>;
 
 pub(crate) struct ServerMachine<P: ServerPlatform> {
     server_db: ServerDb<P>,
-    db_pool: DbPool<P>,
+    db_files: DbFiles<P>,
     runtime: Handle,
 }
 
 impl<P: ServerPlatform> ServerMachine<P> {
-    pub(crate) fn new(server_db: ServerDb<P>, db_pool: DbPool<P>, runtime: Handle) -> Self {
+    pub(crate) fn new(server_db: ServerDb<P>, db_files: DbFiles<P>, runtime: Handle) -> Self {
         Self {
             server_db,
-            db_pool,
+            db_files,
             runtime,
         }
     }
 
-    fn lock(&self, name: &DbName) -> DbLock {
-        self.db_pool.db_lock(name)
-    }
-
     fn fs(&self) -> &P::Fs {
-        self.db_pool.platform.fs()
-    }
-
-    fn data_dir(&self) -> PathBuf {
-        PathBuf::from(&self.db_pool.config.data_dir)
-    }
-
-    async fn lock_dbs(&self, write: &[Resource]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
-        let mut dbs: Vec<&DbName> = write
-            .iter()
-            .filter_map(|resource| match resource {
-                Resource::Db(name) => Some(name),
-                _ => None,
-            })
-            .collect();
-        dbs.sort();
-        let mut guards = vec![];
-        for name in dbs {
-            guards.push(self.lock(name).lock_owned().await);
-        }
-        guards
+        self.db_files.platform.fs()
     }
 
     async fn apply_async(
@@ -112,9 +91,12 @@ impl<P: ServerPlatform> ServerMachine<P> {
         action: &ClusterAction,
     ) -> (Outcome<Resource, Output>, Option<String>) {
         let write = writes(action);
-        let _guards = self.lock_dbs(&write).await;
+        let held = self
+            .db_files
+            .acquire(action.locks(&self.db_files).await)
+            .await;
 
-        match stamped(&self.server_db, &self.db_pool, index, action).await {
+        match stamped(&self.server_db, &held, index, action).await {
             Ok(Stamped::None) => {}
             Ok(Stamped::All) => return (Outcome::Skipped, None),
             Ok(Stamped::Some(below)) => {
@@ -125,7 +107,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
         match action
             .clone()
-            .exec(index, self.server_db.clone(), self.db_pool.clone())
+            .exec(index, self.server_db.clone(), &held)
             .await
         {
             Ok(result) => (Outcome::Done(Ok(result)), None),
@@ -136,13 +118,24 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
     async fn abandon_async(&self, index: u64, action: &ClusterAction) -> Outcome<Resource, Output> {
         let write = writes(action);
-        let _guards = self.lock_dbs(&write).await;
+        let held = self
+            .db_files
+            .acquire(action.locks(&self.db_files).await)
+            .await;
 
         for resource in &write {
-            if let Err(e) = accept(&self.server_db, &self.db_pool, resource, index).await {
+            let accepted = match resource {
+                Resource::Db(name) => held.accept_db(name).await,
+                _ => Ok(()),
+            };
+            let accepted = match accepted {
+                Ok(()) => accept(&self.server_db, &held, resource, index).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = accepted {
                 crate::error!(
                     "[{}] {} at {index} abandoned unstamped, its stamps failed: {}",
-                    self.db_pool.config.cluster_node_id,
+                    self.db_files.config.cluster_node_id,
                     action.name(),
                     e.description
                 );
@@ -155,7 +148,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
         crate::error!(
             "[{}] {} at {index} abandoned after a fault, its resources are accepted as they are: {write:?}",
-            self.db_pool.config.cluster_node_id,
+            self.db_files.config.cluster_node_id,
             action.name()
         );
         Outcome::Failed(Err(storage_error(
@@ -168,16 +161,26 @@ impl<P: ServerPlatform> ServerMachine<P> {
             .await
     }
 
+    async fn hold_db(&self, name: &DbName) -> Held<P> {
+        if !self.db_files.is_open(name).await {
+            let held = self
+                .db_files
+                .acquire(write_all(std::slice::from_ref(name)))
+                .await;
+            let _ = held.recover_db(name).await;
+        }
+        self.db_files.acquire(LockSet::new().read(name, &ALL)).await
+    }
+
     async fn write_snapshot(&self, path: &Path, mut out: SnapshotWriter<P::Fs>) -> ServerResult {
         let fs = self.fs();
         let temp = copy_path(path);
 
-        for name in self.db_pool.names().await {
-            let _guard = self.lock(&name).lock_owned().await;
-            let _ = self.db_pool.reopen_db(&name.owner, &name.db).await;
+        for name in self.db_files.names().await {
+            let held = self.hold_db(&name).await;
             out.u64(DB)?;
             out.bytes(&name.serialize())?;
-            self.db_pool.snapshot_db(&name, &temp, &mut out).await?;
+            held.snapshot_db(&name, &temp, &mut out).await?;
         }
 
         out.u64(SERVER)?;
@@ -197,15 +200,20 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn install_async(&self, path: &Path) -> ServerResult {
-        let root = self.data_dir().join(INSTALL_DIR);
-        remove_any(self.fs(), &root)?;
-        self.fs().create_dir_all(&root)?;
-        let installed = self.install_from(path, &root).await;
-        remove_any(self.fs(), &root)?;
-        installed
+        let staged = self.db_files.stage(vec![]).await?;
+        let dbs = match self.unpack(path, &staged.root) {
+            Ok(dbs) => dbs,
+            Err(e) => return Err(self.db_files.discard(staged, e).await),
+        };
+        let mut names = self.db_files.names().await;
+        names.extend(dbs.iter().map(|(name, _)| name.clone()));
+        names.sort();
+        names.dedup();
+        let held = self.db_files.acquire(write_all(&names)).await;
+        held.install_all(staged, &names, &dbs).await
     }
 
-    async fn install_from(&self, path: &Path, root: &Path) -> ServerResult {
+    fn unpack(&self, path: &Path, root: &Path) -> ServerResult<Vec<(DbName, Option<Unpacked>)>> {
         let fs = self.fs();
         let mut input = snapshot_reader(fs, path)?;
         let server = root.join(SERVER_DB_FILE);
@@ -234,35 +242,24 @@ impl<P: ServerPlatform> ServerMachine<P> {
             return Err(storage_error("snapshot without the server db"));
         }
 
-        self.db_pool.purge_all().await?;
-        self.server_db
-            .replace(&server, &self.data_dir().join(SERVER_DB_FILE))
-            .await?;
-        self.db_pool.reload(&self.server_db).await?;
-
-        for (name, unpacked) in dbs {
-            match unpacked {
-                Some(unpacked) => self.db_pool.install_db(&name, &unpacked, root).await?,
-                None => self.db_pool.purge_db(&name).await?,
-            }
-        }
-
-        Ok(())
+        Ok(dbs)
     }
 
     async fn snapshot_resource_async(&self, resource: &Resource, path: &Path) -> ServerResult<u64> {
-        let _guards = self.lock_dbs(std::slice::from_ref(resource)).await;
-        if let Resource::Db(name) = resource {
-            let _ = self.db_pool.reopen_db(&name.owner, &name.db).await;
-        }
-        let stamp = stamp(&self.server_db, &self.db_pool, resource).await?;
+        let held = match resource {
+            Resource::Db(name) => self.hold_db(name).await,
+            _ => self.db_files.acquire(LockSet::new()).await,
+        };
+        let stamp = stamp(&self.server_db, &held, resource).await?;
         let out = snapshot_writer(self.fs(), path)?;
-        self.write_resource(path, resource, stamp, out).await?;
+        self.write_resource(&held, path, resource, stamp, out)
+            .await?;
         Ok(stamp)
     }
 
     async fn write_resource(
         &self,
+        held: &Held<P>,
         path: &Path,
         resource: &Resource,
         stamp: u64,
@@ -272,9 +269,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
         match resource {
             Resource::Db(name) => {
-                self.db_pool
-                    .snapshot_db(name, &copy_path(path), &mut out)
-                    .await?;
+                held.snapshot_db(name, &copy_path(path), &mut out).await?;
             }
             Resource::User(name) => {
                 out.bytes(&self.server_db.user_record(name).await?.serialize())?
@@ -302,11 +297,16 @@ impl<P: ServerPlatform> ServerMachine<P> {
 
         match resource {
             Resource::Db(name) => {
-                let root = self.data_dir().join(INSTALL_DIR);
-                remove_any(self.fs(), &root)?;
-                let installed = self.install_db(name, &mut input, &root, stamp).await;
-                remove_any(self.fs(), &root)?;
-                installed
+                let staged = self.db_files.stage(vec![name.clone()]).await?;
+                let unpacked = match unpack_db(self.fs(), &mut input, name, &staged.root) {
+                    Ok(unpacked) => unpacked,
+                    Err(e) => return Err(self.db_files.discard(staged, e).await),
+                };
+                let held = self
+                    .db_files
+                    .acquire(write_all(std::slice::from_ref(name)))
+                    .await;
+                held.install_db(staged, name, unpacked, stamp).await
             }
             Resource::User(name) => {
                 let record = decode(&input.bytes()?)?;
@@ -325,31 +325,13 @@ impl<P: ServerPlatform> ServerMachine<P> {
         }
     }
 
-    async fn install_db<R: Read>(
-        &self,
-        name: &DbName,
-        input: &mut Reader<R>,
-        root: &Path,
-        stamp: u64,
-    ) -> ServerResult {
-        match unpack_db(self.fs(), input, name, root)? {
-            Some(unpacked) => {
-                self.db_pool.install_db(name, &unpacked, root).await?;
-                if self.db_pool.is_open(name).await {
-                    self.db_pool.set_db_stamp(name, stamp).await
-                } else {
-                    self.server_db
-                        .set_tombstone(&Resource::Db(name.clone()), stamp)
-                        .await
-                }
-            }
-            None => {
-                self.db_pool.purge_db(name).await?;
-                self.server_db
-                    .set_tombstone(&Resource::Db(name.clone()), stamp)
-                    .await
-            }
-        }
+    async fn stamp_async(&self, resource: &Resource) -> ServerResult<u64> {
+        let locks = match resource {
+            Resource::Db(name) => LockSet::new().read(name, &[Part::Db]),
+            _ => LockSet::new(),
+        };
+        let held = self.db_files.acquire(locks).await;
+        stamp(&self.server_db, &held, resource).await
     }
 }
 
@@ -367,12 +349,12 @@ impl<P: ServerPlatform> StateMachine<ClusterAction> for ServerMachine<P> {
     }
 
     fn apply(&self, index: u64, action: &ClusterAction) -> Outcome<Resource, Output> {
-        let clock = self.db_pool.platform.clock();
+        let clock = self.db_files.platform.clock();
         let start = clock.instant();
         let (outcome, cause) = self.runtime.block_on(self.apply_async(index, action));
         let duration_us = clock.instant().duration_since(start).as_micros();
         log_outcome(
-            &self.db_pool.config,
+            &self.db_files.config,
             (action.name(), index, duration_us),
             &outcome,
             cause,
@@ -386,7 +368,7 @@ impl<P: ServerPlatform> StateMachine<ClusterAction> for ServerMachine<P> {
 
     fn stamp(&self, resource: &Resource) -> Result<u64, MachineError> {
         self.runtime
-            .block_on(stamp(&self.server_db, &self.db_pool, resource))
+            .block_on(self.stamp_async(resource))
             .map_err(machine_error)
     }
 
@@ -510,6 +492,7 @@ mod tests {
     use crate::action::tests::cluster_action::exec::cases;
     use crate::action::tests::cluster_action::exec::prepared;
     use crate::action::user_add::UserAdd;
+    use crate::db_files::testing::add_files;
     use crate::server_db::fail_query_after;
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
@@ -530,7 +513,7 @@ mod tests {
     fn machine(state: &ServerState<TestPlatform>) -> Arc<ServerMachine<TestPlatform>> {
         Arc::new(ServerMachine::new(
             state.server_db.clone(),
-            state.db_pool.clone(),
+            state.db_files.clone(),
             Handle::current(),
         ))
     }
@@ -614,7 +597,7 @@ mod tests {
 
     /// Everything replicated, comparable between nodes.
     async fn summary(state: &ServerState<TestPlatform>) -> String {
-        let (db, pool) = (&state.server_db, &state.db_pool);
+        let (db, pool) = (&state.server_db, &state.db_files);
         let mut summary = vec![format!("barrier {}", db.barrier_stamp().await.unwrap())];
         for user in ["alice", "bob", "carol", "dave", "eve"] {
             summary.push(format!(
@@ -720,10 +703,7 @@ mod tests {
     }
 
     async fn set_unavailable(state: &ServerState<TestPlatform>, name: &DbName) {
-        state.db_pool.pool.write().await.insert(
-            name.clone(),
-            crate::db_pool::Slot::Broken(DbKind::File, "lost".to_string()),
-        );
+        state.db_files.close(name, DbKind::File, "lost");
     }
 
     mod server_machine {
@@ -798,13 +778,16 @@ mod tests {
                     Resource::DbMeta(DbName::new("alice", "mydb")),
                     Resource::Dashboard("alice".into(), "dash".into()),
                 ] {
-                    let stamp = stamp(&state.server_db, &state.db_pool, &resource)
+                    let stamp = stamp(&state.server_db, &state.db_files, &resource)
                         .await
                         .unwrap();
+                    let held = state.db_files.acquire(LockSet::new()).await;
 
                     // WHEN
                     check_writes(&state, path, async |out| {
-                        machine.write_resource(path, &resource, stamp, out).await
+                        machine
+                            .write_resource(&held, path, &resource, stamp, out)
+                            .await
                     })
                     .await;
 
@@ -872,37 +855,30 @@ mod tests {
                 let (source, target) = (prepared().await, prepared().await);
                 let name = DbName::new("alice", "mydb");
                 let machine = machine(&source);
-                let guard = machine.lock(&name).lock_owned().await;
+                let guard = source
+                    .db_files
+                    .acquire(write_all(std::slice::from_ref(&name)))
+                    .await;
                 let mut pending = std::pin::pin!(machine.snapshot_async(Path::new("/snapshot")));
                 let first_poll =
                     std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx)))
                         .await;
                 assert!(first_poll.is_pending());
-                source.db_pool.purge_db(&name).await.unwrap();
+                let alice = source
+                    .server_db
+                    .find_user_id("alice")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                guard
+                    .delete_db(&name, async || {
+                        source.server_db.delete_db(alice, "alice", "mydb").await
+                    })
+                    .await
+                    .unwrap();
                 drop(guard);
                 pending.await.unwrap();
                 transfer(&source, &target, "/snapshot");
-
-                // WHEN the stale audit directory of the removed database cannot be removed
-                let stale_target = test_state().await;
-                let dir =
-                    crate::db_pool::db_backup_audit_dir("alice", "mydb", &stale_target.config);
-                stale_target.platform.fs.create_dir_all(&dir).unwrap();
-                stale_target.platform.fs.set_io_error(
-                    FsOp::Remove,
-                    &dir,
-                    ErrorKind::PermissionDenied,
-                );
-                transfer(&source, &stale_target, "/snapshot");
-                let failed = blocking(&super::machine(&stale_target), |m| {
-                    m.install(Path::new("/snapshot"))
-                })
-                .await
-                .unwrap_err();
-
-                // THEN
-                assert!(failed.0.contains("simulated Remove failure"), "{failed:?}");
-                assert!(stale_target.platform.fs.exists(&dir).unwrap());
 
                 // WHEN
                 let installed = blocking(&super::machine(&target), |m| {
@@ -912,7 +888,7 @@ mod tests {
 
                 // THEN
                 assert_eq!(installed, Ok(()));
-                assert!(target.db_pool.names().await.is_empty());
+                assert!(target.db_files.names().await.is_empty());
             }
         }
 
@@ -1056,12 +1032,13 @@ mod tests {
                     let state = test_state().await;
                     let machine = machine(&state);
                     apply(&machine, 1, user_add("alice")).await;
-                    state
-                        .db_pool
-                        .at(2)
-                        .add_db("alice", "db", DbKind::Memory)
-                        .await
-                        .unwrap();
+                    add_files(
+                        &state.db_files,
+                        2,
+                        &DbName::new("alice", "db"),
+                        DbKind::Memory,
+                    )
+                    .await;
 
                     // WHEN
                     let applied = apply(&machine, 2, db_add("alice")).await;
@@ -1103,9 +1080,9 @@ mod tests {
                     // GIVEN
                     let state = prepared().await;
                     let machine = machine(&state);
-                    let guard = machine
-                        .lock(&DbName::new("alice", "mydb"))
-                        .lock_owned()
+                    let guard = state
+                        .db_files
+                        .acquire(write_all(&[DbName::new("alice", "mydb")]))
                         .await;
                     let pending = {
                         let machine = machine.clone();
@@ -1138,12 +1115,13 @@ mod tests {
                     let state = test_state().await;
                     let machine = machine(&state);
                     apply(&machine, 1, user_add("alice")).await;
-                    state
-                        .db_pool
-                        .at(2)
-                        .add_db("alice", "db", DbKind::Memory)
-                        .await
-                        .unwrap();
+                    add_files(
+                        &state.db_files,
+                        2,
+                        &DbName::new("alice", "db"),
+                        DbKind::Memory,
+                    )
+                    .await;
 
                     // WHEN
                     let abandoned = abandon(&machine, 2, db_add("alice")).await;
@@ -1177,6 +1155,21 @@ mod tests {
                         apply(&machine, 3, db_add("alice")).await,
                         Applied::Ok(String::new())
                     );
+                }
+
+                #[tokio::test]
+                async fn abandon_with_an_unreadable_journal_should_fail_as_unknown() {
+                    // GIVEN
+                    let state = test_state().await;
+                    let machine = machine(&state);
+                    apply(&machine, 1, user_add("alice")).await;
+                    crate::db_files::testing::corrupt_journal(&state.db_files);
+
+                    // WHEN
+                    let abandoned = abandon(&machine, 2, db_add("alice")).await;
+
+                    // THEN
+                    assert_eq!(abandoned, Applied::Err(520, UNSTAMPED.to_string()));
                 }
 
                 #[tokio::test]
@@ -1218,6 +1211,22 @@ mod tests {
 
                     // THEN
                     assert_eq!(stamps, [Ok(2), Ok(3)]);
+                }
+
+                #[tokio::test]
+                async fn stamp_of_a_db_should_be_its_own_stamp() {
+                    // GIVEN
+                    let state = test_state().await;
+                    let machine = machine(&state);
+                    apply(&machine, 1, user_add("alice")).await;
+                    let name = DbName::new("alice", "db");
+                    add_files(&state.db_files, 2, &name, DbKind::File).await;
+
+                    // WHEN
+                    let stamp = machine.stamp_async(&Resource::Db(name)).await;
+
+                    // THEN
+                    assert_eq!(stamp.unwrap(), 2);
                 }
             }
 
@@ -1276,7 +1285,7 @@ mod tests {
                     assert_eq!(installed, Ok(()));
                     assert_eq!(summary(&target).await, summary(&source).await);
                     let file = DbName::new("alice", "file");
-                    assert_eq!(target.db_pool.db_stamp(&file).await.unwrap(), Some(21));
+                    assert_eq!(target.db_files.db_stamp(&file).await.unwrap(), Some(21));
                     assert!(!target.platform.fs.exists("/data/.install").unwrap());
                     assert!(!target.platform.fs.exists("/data/eve/db").unwrap());
                     assert!(!source.platform.fs.exists("/snapshot.copy").unwrap());
@@ -1300,8 +1309,8 @@ mod tests {
                     blocking(&machine(&target), |m| m.install(Path::new("/snapshot")))
                         .await
                         .unwrap();
-                    assert_eq!(target.db_pool.db_stamp(&file).await.unwrap(), None);
-                    assert!(target.db_pool.names().await.contains(&file));
+                    assert_eq!(target.db_files.db_stamp(&file).await.unwrap(), None);
+                    assert!(target.db_files.names().await.contains(&file));
                     assert_eq!(
                         target.platform.fs.read("/data/alice/file").unwrap(),
                         b"garbage"
@@ -1326,7 +1335,7 @@ mod tests {
                         .await
                         .unwrap();
                     assert_eq!(summary(&target).await, summary(&source).await);
-                    assert_eq!(target.db_pool.db_stamp(&file).await.unwrap(), Some(21));
+                    assert_eq!(target.db_files.db_stamp(&file).await.unwrap(), Some(21));
                 }
 
                 #[tokio::test]
@@ -1356,7 +1365,7 @@ mod tests {
                         .snapshot_async(Path::new("/snapshot"))
                         .await
                         .unwrap();
-                    assert_eq!(state.db_pool.db_stamp(&file).await.unwrap(), Some(21));
+                    assert_eq!(state.db_files.db_stamp(&file).await.unwrap(), Some(21));
                 }
 
                 #[tokio::test]
@@ -1387,54 +1396,52 @@ mod tests {
             mod install {
                 use super::*;
 
+                fn staging_is_empty(state: &ServerState<TestPlatform>) -> bool {
+                    let fs = &state.platform.fs;
+                    !fs.exists("/data/.staging").unwrap()
+                        || fs.read_dir("/data/.staging").unwrap().next().is_none()
+                }
+
                 #[tokio::test]
-                async fn install_with_failed_staging_io_should_keep_the_state_and_allow_retry() {
+                async fn install_with_failed_file_operations_should_keep_or_finish_and_allow_retry()
+                {
                     // GIVEN
-                    let (source, target) = (source().await, other().await);
+                    let source = source().await;
                     let path = Path::new("/snapshot");
                     machine(&source).snapshot_async(path).await.unwrap();
-                    transfer(&source, &target, "/snapshot");
-                    let machine = machine(&target);
-                    let before = summary(&target).await;
+                    let expected = summary(&source).await;
 
-                    target.platform.fs.create_dir_all("/data/.install").unwrap();
-                    target.platform.fs.set_io_error(
-                        FsOp::Remove,
-                        "/data/.install",
-                        ErrorKind::PermissionDenied,
-                    );
-                    let error = machine.install_async(path).await.unwrap_err();
-                    target.platform.fs.clear_faults();
-                    assert!(!error.is_deterministic());
-                    assert_eq!(summary(&target).await, before);
-                    assert!(target.platform.fs.exists("/data/.install").unwrap());
-
-                    for (operation, file) in [
-                        (FsOp::CreateDir, "/data/.install"),
-                        (FsOp::Open, "/snapshot"),
-                        (FsOp::Open, "/data/.install/agdb_server.agdb"),
-                        (FsOp::SyncAll, "/data/.install/agdb_server.agdb"),
+                    for prefix in [
+                        "/snapshot",
+                        "/data/.staging",
+                        "/data/alice",
+                        "/data/agdb_server.agdb",
+                        "/data/agdb_server.journal",
                     ] {
+                        let target = other().await;
+                        transfer(&source, &target, "/snapshot");
+                        let machine = machine(&target);
+                        let before = summary(&target).await;
+
                         // WHEN
-                        target.platform.fs.set_io_error(
-                            operation,
-                            file,
-                            ErrorKind::PermissionDenied,
-                        );
-                        let error = machine.install_async(path).await.unwrap_err();
-                        target.platform.fs.clear_faults();
+                        let failed = crate::db_files::testing::sweep(
+                            &target.platform.fs,
+                            prefix,
+                            async || machine.install_async(path).await,
+                            async || {
+                                // THEN
+                                target.db_files.retry_pending().await.unwrap();
+                                let after = summary(&target).await;
+                                assert!(after == before || after == expected, "{prefix}");
+                            },
+                        )
+                        .await;
 
                         // THEN
-                        assert!(!error.is_deterministic(), "{operation:?} {file}: {error:?}");
-                        assert_eq!(summary(&target).await, before);
-                        assert!(!target.platform.fs.exists("/data/.install").unwrap());
+                        assert!(failed > 0, "{prefix}");
+                        assert_eq!(summary(&target).await, expected);
+                        assert!(staging_is_empty(&target));
                     }
-
-                    // WHEN
-                    machine.install_async(path).await.unwrap();
-
-                    // THEN
-                    assert_eq!(summary(&target).await, summary(&source).await);
                 }
 
                 #[tokio::test]
@@ -1476,46 +1483,12 @@ mod tests {
                         // THEN
                         assert!(installed.is_err());
                         assert_eq!(summary(&target).await, before);
-                        assert!(!target.platform.fs.exists("/data/.install").unwrap());
+                        assert!(staging_is_empty(&target));
                     }
                 }
 
                 #[tokio::test]
-                async fn install_with_failed_cleanup_or_publication_should_report_the_storage_error()
-                 {
-                    // GIVEN
-                    let source = source().await;
-                    let path = Path::new("/snapshot");
-                    machine(&source).snapshot_async(path).await.unwrap();
-
-                    for (operation, file) in [
-                        (FsOp::Remove, "/data/.install"),
-                        (FsOp::Metadata, "/data/eve/db"),
-                        (FsOp::Open, "/data/agdb_server.replacing"),
-                    ] {
-                        let target = other().await;
-                        transfer(&source, &target, "/snapshot");
-                        let machine = machine(&target);
-
-                        // WHEN
-                        target.platform.fs.set_io_error(
-                            operation,
-                            file,
-                            ErrorKind::PermissionDenied,
-                        );
-                        let error = machine.install_async(path).await.expect_err(file);
-                        target.platform.fs.clear_faults();
-
-                        // THEN
-                        assert!(!error.is_deterministic(), "{operation:?} {file}: {error:?}");
-                        machine.install_async(path).await.unwrap();
-                        assert_eq!(summary(&target).await, summary(&source).await);
-                        assert!(!target.platform.fs.exists("/data/.install").unwrap());
-                    }
-                }
-
-                #[tokio::test]
-                async fn install_with_failed_reopen_or_database_install_should_allow_retry() {
+                async fn install_with_a_failed_reload_should_allow_retry() {
                     // GIVEN
                     let source = source().await;
                     let path = Path::new("/snapshot");
@@ -1530,22 +1503,13 @@ mod tests {
                     // THEN
                     assert!(failed);
                     assert!(!result.unwrap_err().is_deterministic());
-                    assert!(!target.platform.fs.exists("/data/.install").unwrap());
+                    assert!(staging_is_empty(&target));
 
                     // WHEN
-                    target.platform.fs.set_io_error(
-                        FsOp::CreateDir,
-                        "/data/alice/backups/.swap",
-                        ErrorKind::PermissionDenied,
-                    );
-                    let error = machine.install_async(path).await.unwrap_err();
-                    target.platform.fs.clear_faults();
+                    machine.install_async(path).await.unwrap();
 
                     // THEN
-                    assert!(!error.is_deterministic());
-                    machine.install_async(path).await.unwrap();
                     assert_eq!(summary(&target).await, summary(&source).await);
-                    assert!(!target.platform.fs.exists("/data/.install").unwrap());
                 }
             }
 
@@ -1789,7 +1753,7 @@ mod tests {
                     let file = DbName::new("alice", "file");
                     let resource = Resource::Db(file.clone());
                     set_unopenable(&source, &file).await;
-                    accept(&source.server_db, &source.db_pool, &resource, 40)
+                    accept(&source.server_db, &source.db_files, &resource, 40)
                         .await
                         .unwrap();
 
@@ -1799,12 +1763,12 @@ mod tests {
                     // THEN
                     assert_eq!(stamps, vec![40]);
                     assert_eq!(
-                        stamp(&target.server_db, &target.db_pool, &resource)
+                        stamp(&target.server_db, &target.db_files, &resource)
                             .await
                             .unwrap(),
                         40
                     );
-                    assert_eq!(target.db_pool.db_stamp(&file).await.unwrap(), None);
+                    assert_eq!(target.db_files.db_stamp(&file).await.unwrap(), None);
                     assert_eq!(
                         target.platform.fs.read("/data/alice/file").unwrap(),
                         b"garbage"
@@ -1817,7 +1781,10 @@ mod tests {
                     let state = source().await;
                     let machine = machine(&state);
                     let file = DbName::new("alice", "file");
-                    let lock = state.db_pool.db_lock(&file).lock_owned().await;
+                    let lock = state
+                        .db_files
+                        .acquire(write_all(std::slice::from_ref(&file)))
+                        .await;
                     let snapshot = tokio::spawn({
                         let machine = machine.clone();
                         async move {
@@ -1877,7 +1844,7 @@ mod tests {
                     assert_eq!(&stamps[..3], &[30, 30, 31]);
                     assert_eq!(summary(&target).await, summary(&source).await);
                     assert_eq!(
-                        target.db_pool.names().await,
+                        target.db_files.names().await,
                         vec![DbName::new("alice", "file")]
                     );
                 }
@@ -1887,7 +1854,7 @@ mod tests {
                 use super::*;
 
                 #[tokio::test]
-                async fn install_resource_with_inaccessible_staging_should_report_the_error_and_allow_retry()
+                async fn install_resource_with_failed_file_operations_should_report_the_error_and_allow_retry()
                  {
                     // GIVEN
                     let source = source().await;
@@ -1906,38 +1873,33 @@ mod tests {
                         .await
                         .unwrap();
                     transfer(&source, &target, "/resource");
-                    target.platform.fs.create_dir_all("/data/.install").unwrap();
 
-                    for cleanup_before in [true, false] {
-                        let error = Some(ErrorKind::PermissionDenied);
-                        let faults = if cleanup_before {
-                            [error, None]
-                        } else {
-                            [None, error]
-                        };
-                        target
-                            .platform
-                            .fs
-                            .set_io_errors(FsOp::Remove, "/data/.install", faults);
-
+                    for prefix in ["/resource", "/data/.staging", "/data/alice"] {
                         // WHEN
-                        let failed = machine
-                            .install_resource_async(&resource, path)
-                            .await
-                            .unwrap_err();
-                        target.platform.fs.clear_faults();
+                        let failed = crate::db_files::testing::sweep(
+                            &target.platform.fs,
+                            prefix,
+                            async || machine.install_resource_async(&resource, path).await,
+                            async || {
+                                // THEN
+                                target.db_files.retry_pending().await.unwrap();
+                            },
+                        )
+                        .await;
 
                         // THEN
-                        assert!(!failed.is_deterministic());
-                        assert!(target.platform.fs.exists("/data/.install").unwrap());
+                        assert!(failed > 0, "{prefix}");
+                        assert_eq!(target.db_files.db_stamp(&name).await.unwrap(), Some(stamp));
+                        assert!(
+                            target
+                                .platform
+                                .fs
+                                .read_dir("/data/.staging")
+                                .unwrap()
+                                .next()
+                                .is_none()
+                        );
                     }
-
-                    machine
-                        .install_resource_async(&resource, path)
-                        .await
-                        .unwrap();
-                    assert_eq!(target.db_pool.db_stamp(&name).await.unwrap(), Some(stamp));
-                    assert!(!target.platform.fs.exists("/data/.install").unwrap());
                 }
 
                 #[tokio::test]
@@ -1979,7 +1941,7 @@ mod tests {
                         .install_resource_async(&resource, path)
                         .await
                         .unwrap();
-                    assert!(!target.db_pool.names().await.contains(&name));
+                    assert!(!target.db_files.names().await.contains(&name));
                     assert_eq!(target.server_db.tombstone(resource).await.unwrap(), stamp);
                     assert_eq!(stamp, 42);
                 }

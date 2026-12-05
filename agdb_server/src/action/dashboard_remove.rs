@@ -1,4 +1,4 @@
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
@@ -18,7 +18,7 @@ impl Action for DashboardRemove {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        _db_pool: DbPool<P>,
+        _db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         db.remove_dashboard(&self.owner, &self.name).await?;
         Ok(ClusterActionResult::None)

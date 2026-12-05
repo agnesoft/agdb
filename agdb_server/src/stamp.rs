@@ -9,7 +9,7 @@
 use crate::action::Access;
 use crate::action::ClusterAction;
 use crate::action::Resource;
-use crate::db_pool::DbPool;
+use crate::db_files::DbFiles;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
@@ -26,16 +26,16 @@ pub(crate) enum Stamped {
 
 pub(crate) async fn stamp<P: ServerPlatform>(
     db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     resource: &Resource,
 ) -> ServerResult<u64> {
     let barrier = db.barrier_stamp().await?;
-    Ok(own_stamp(db, db_pool, resource).await?.max(barrier))
+    Ok(own_stamp(db, db_files, resource).await?.max(barrier))
 }
 
 pub(crate) async fn stamped<P: ServerPlatform>(
     db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     index: u64,
     action: &ClusterAction,
 ) -> ServerResult<Stamped> {
@@ -50,7 +50,7 @@ pub(crate) async fn stamped<P: ServerPlatform>(
     let mut below = vec![];
 
     for resource in &holders {
-        if own_stamp(db, db_pool, resource).await? < index {
+        if own_stamp(db, db_files, resource).await? < index {
             below.push(resource.clone());
         }
     }
@@ -66,15 +66,15 @@ pub(crate) async fn stamped<P: ServerPlatform>(
 
 pub(crate) async fn accept<P: ServerPlatform>(
     db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     resource: &Resource,
     index: u64,
 ) -> ServerResult {
     if let Resource::Db(name) = resource
-        && let Some(stamp) = db_pool.db_stamp(name).await?
+        && let Some(stamp) = db_files.db_stamp(name).await?
     {
         return if stamp < index {
-            db_pool.set_db_stamp(name, index).await
+            db_files.set_db_stamp(name, index).await
         } else {
             Ok(())
         };
@@ -89,11 +89,11 @@ pub(crate) async fn accept<P: ServerPlatform>(
 
 async fn own_stamp<P: ServerPlatform>(
     db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     resource: &Resource,
 ) -> ServerResult<u64> {
     if let Resource::Db(name) = resource
-        && let Some(stamp) = db_pool.db_stamp(name).await?
+        && let Some(stamp) = db_files.db_stamp(name).await?
     {
         return Ok(stamp.max(catalog_stamp(db, resource).await?));
     }
@@ -121,7 +121,7 @@ mod tests {
     use crate::action::db_delete::DbDelete;
     use crate::action::remove_all_tokens::RemoveAllTokens;
     use crate::action::user_add::UserAdd;
-    use crate::db_pool::DbName;
+    use crate::db_files::DbName;
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
     use agdb_api::DbKind;
@@ -151,7 +151,7 @@ mod tests {
         let state = test_state().await;
         for (index, action) in actions {
             action
-                .exec(index, state.server_db.clone(), state.db_pool.clone())
+                .exec_locked(index, state.server_db.clone(), state.db_files.clone())
                 .await
                 .unwrap();
         }
@@ -163,7 +163,7 @@ mod tests {
         index: u64,
         action: &ClusterAction,
     ) -> Stamped {
-        stamped(&state.server_db, &state.db_pool, index, action)
+        stamped(&state.server_db, &state.db_files, index, action)
             .await
             .unwrap()
     }
@@ -193,7 +193,7 @@ mod tests {
             let resource = Resource::Db(DbName::new("alice", "db"));
 
             // WHEN
-            let error = stamp(&state.server_db, &state.db_pool, &resource)
+            let error = stamp(&state.server_db, &state.db_files, &resource)
                 .await
                 .unwrap_err();
 
@@ -210,7 +210,7 @@ mod tests {
             // WHEN
             let (result, failed) = crate::server_db::fail_query_after(
                 0,
-                stamp(&state.server_db, &state.db_pool, &resource),
+                stamp(&state.server_db, &state.db_files, &resource),
             )
             .await;
 
@@ -250,7 +250,7 @@ mod tests {
                 Resource::User("bob".to_string()),
             ] {
                 stamps.push(
-                    stamp(&state.server_db, &state.db_pool, &resource)
+                    stamp(&state.server_db, &state.db_files, &resource)
                         .await
                         .unwrap(),
                 );
@@ -268,7 +268,7 @@ mod tests {
             // WHEN
             let stamp = stamp(
                 &state.server_db,
-                &state.db_pool,
+                &state.db_files,
                 &Resource::User("alice".to_string()),
             )
             .await
@@ -288,7 +288,7 @@ mod tests {
             let state = with_faulted_barrier().await;
 
             // WHEN
-            let error = stamped(&state.server_db, &state.db_pool, 30, &db_add())
+            let error = stamped(&state.server_db, &state.db_files, 30, &db_add())
                 .await
                 .unwrap_err();
 
@@ -340,12 +340,13 @@ mod tests {
         async fn stamped_of_some_holders_should_be_the_unstamped_ones() {
             // GIVEN
             let state = applied(vec![(1, user_add("alice"))]).await;
-            state
-                .db_pool
-                .at(2)
-                .add_db("alice", "db", DbKind::Memory)
-                .await
-                .unwrap();
+            crate::db_files::testing::add_files(
+                &state.db_files,
+                2,
+                &DbName::new("alice", "db"),
+                DbKind::Memory,
+            )
+            .await;
 
             // WHEN
             let stamped = stamped_at(&state, 2, &db_add()).await;
@@ -395,7 +396,7 @@ mod tests {
             // WHEN
             let (result, failed) = crate::server_db::fail_query_after(
                 0,
-                accept(&state.server_db, &state.db_pool, &resource, 2),
+                accept(&state.server_db, &state.db_files, &resource, 2),
             )
             .await;
 
@@ -425,30 +426,30 @@ mod tests {
             let resource = Resource::Db(name.clone());
             state.platform.fs.set_io_error(
                 FsOp::Write,
-                crate::db_pool::db_file("alice", "db", &state.config),
+                crate::db_files::db_file("alice", "db", &state.config),
                 ErrorKind::StorageFull,
             );
-            assert!(state.db_pool.set_db_stamp(&name, 3).await.is_err());
+            assert!(state.db_files.set_db_stamp(&name, 3).await.is_err());
 
             // WHEN
-            let error = accept(&state.server_db, &state.db_pool, &resource, 4)
+            let error = accept(&state.server_db, &state.db_files, &resource, 4)
                 .await
                 .unwrap_err();
 
             // THEN
             assert!(!error.is_deterministic());
             assert!(
-                stamp(&state.server_db, &state.db_pool, &resource)
+                stamp(&state.server_db, &state.db_files, &resource)
                     .await
                     .is_err()
             );
             state.platform.fs.clear_faults();
-            state.db_pool.set_db_stamp(&name, 3).await.unwrap();
-            accept(&state.server_db, &state.db_pool, &resource, 4)
+            state.db_files.set_db_stamp(&name, 3).await.unwrap();
+            accept(&state.server_db, &state.db_files, &resource, 4)
                 .await
                 .unwrap();
             assert_eq!(
-                stamp(&state.server_db, &state.db_pool, &resource)
+                stamp(&state.server_db, &state.db_files, &resource)
                     .await
                     .unwrap(),
                 4
@@ -459,7 +460,7 @@ mod tests {
             let mut stamps = vec![];
             for resource in resources {
                 stamps.push(
-                    own_stamp(&state.server_db, &state.db_pool, resource)
+                    own_stamp(&state.server_db, &state.db_files, resource)
                         .await
                         .unwrap(),
                 );
@@ -484,7 +485,7 @@ mod tests {
 
             // WHEN
             for resource in &resources {
-                accept(&state.server_db, &state.db_pool, resource, 5)
+                accept(&state.server_db, &state.db_files, resource, 5)
                     .await
                     .unwrap();
             }
@@ -509,10 +510,7 @@ mod tests {
             ])
             .await;
             let name = DbName::new("alice", "db");
-            state.db_pool.pool.write().await.insert(
-                name.clone(),
-                crate::db_pool::Slot::Broken(DbKind::File, "lost".to_string()),
-            );
+            state.db_files.close(&name, DbKind::File, "lost");
             (state, name)
         }
 
@@ -523,13 +521,13 @@ mod tests {
             let resource = Resource::Db(name);
 
             // WHEN
-            accept(&state.server_db, &state.db_pool, &resource, 5)
+            accept(&state.server_db, &state.db_files, &resource, 5)
                 .await
                 .unwrap();
 
             // THEN
             assert_eq!(
-                stamp(&state.server_db, &state.db_pool, &resource)
+                stamp(&state.server_db, &state.db_files, &resource)
                     .await
                     .unwrap(),
                 5
@@ -541,17 +539,23 @@ mod tests {
             // GIVEN
             let (state, name) = unavailable().await;
             let resource = Resource::Db(name.clone());
-            accept(&state.server_db, &state.db_pool, &resource, 5)
+            accept(&state.server_db, &state.db_files, &resource, 5)
                 .await
                 .unwrap();
 
             // WHEN
-            state.db_pool.reopen_db("alice", "db").await.unwrap();
+            state
+                .db_files
+                .acquire(crate::db_files::write_all(std::slice::from_ref(&name)))
+                .await
+                .recover_db(&name)
+                .await
+                .unwrap();
 
             // THEN
-            assert_eq!(state.db_pool.db_stamp(&name).await.unwrap(), Some(2));
+            assert_eq!(state.db_files.db_stamp(&name).await.unwrap(), Some(2));
             assert_eq!(
-                stamp(&state.server_db, &state.db_pool, &resource)
+                stamp(&state.server_db, &state.db_files, &resource)
                     .await
                     .unwrap(),
                 5
@@ -571,7 +575,7 @@ mod tests {
 
             // WHEN
             for resource in &resources {
-                accept(&state.server_db, &state.db_pool, resource, 3)
+                accept(&state.server_db, &state.db_files, resource, 3)
                     .await
                     .unwrap();
             }

@@ -17,9 +17,9 @@ use crate::action::db_rollback::DbRollback;
 use crate::cluster::Cluster;
 use crate::cluster::cluster_error;
 use crate::cluster::raft::ClusterError;
-use crate::db_pool::DbName;
-use crate::db_pool::DbPool;
-use crate::db_pool::audit;
+use crate::db_files::DbFiles;
+use crate::db_files::DbName;
+use crate::db_files::audit;
 use crate::error_code::ErrorCode;
 use crate::server_db::Database;
 use crate::server_db::ServerDb;
@@ -79,7 +79,7 @@ pub struct AuditTrimParam {
 pub(crate) async fn clear_database<P: ServerPlatform>(
     cluster: &Cluster<P>,
     server_db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     user: DbId,
     name: DbName,
     role: DbUserRole,
@@ -93,7 +93,7 @@ pub(crate) async fn clear_database<P: ServerPlatform>(
         })
         .await?;
     let database = server_db.user_db(user, &name.owner, &name.db).await?;
-    db_pool
+    db_files
         .db_size(&name.owner, &name.db)
         .await
         .map(|size| database_response(index, name, database, role, size))
@@ -101,7 +101,7 @@ pub(crate) async fn clear_database<P: ServerPlatform>(
 
 pub(crate) async fn optimize_database<P: ServerPlatform>(
     cluster: &Cluster<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     name: DbName,
     database: Database,
     role: DbUserRole,
@@ -112,7 +112,7 @@ pub(crate) async fn optimize_database<P: ServerPlatform>(
             db: name.db.clone(),
         })
         .await?;
-    db_pool
+    db_files
         .db_size(&name.owner, &name.db)
         .await
         .map(|size| database_response(index, name, database, role, size))
@@ -213,13 +213,13 @@ pub(crate) async fn add<P: ServerPlatform>(
 )]
 pub(crate) async fn audit<P: ServerPlatform>(
     user: UserId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<DbAudit>)> {
     server_db.user_db_id(user.0, &owner, &db).await?;
 
-    Ok((StatusCode::OK, Json(db_pool.audit(&owner, &db).await?)))
+    Ok((StatusCode::OK, Json(db_files.audit(&owner, &db).await?)))
 }
 
 #[utoipa::path(post,
@@ -326,7 +326,7 @@ pub(crate) async fn backup<P: ServerPlatform>(
 pub(crate) async fn clear<P: ServerPlatform>(
     user: UserId,
     State(cluster): State<Cluster<P>>,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<ServerDatabaseResource>,
@@ -341,7 +341,7 @@ pub(crate) async fn clear<P: ServerPlatform>(
     clear_database(
         &cluster,
         &server_db,
-        &db_pool,
+        &db_files,
         user.0,
         DbName { owner, db },
         role,
@@ -509,7 +509,7 @@ pub(crate) async fn delete<P: ServerPlatform>(
 )]
 pub(crate) async fn exec<P: ServerPlatform>(
     user: UserId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     Negotiated {
@@ -524,7 +524,7 @@ pub(crate) async fn exec<P: ServerPlatform>(
             "mutable queries not allowed, use exec_mut endpoint",
         ));
     }
-    let results = db_pool.exec(&owner, &db, queries).await?;
+    let results = db_files.exec(&owner, &db, queries).await?;
     Ok((
         StatusCode::OK,
         Negotiated {
@@ -555,7 +555,7 @@ pub(crate) async fn exec<P: ServerPlatform>(
 )]
 pub(crate) async fn exec_mut<P: ServerPlatform>(
     user: UserId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
@@ -572,7 +572,7 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
     }
 
     let (commit_index, results) = if required_role == DbUserRole::Read {
-        (0, db_pool.exec(&owner, &db, queries).await?)
+        (0, db_files.exec(&owner, &db, queries).await?)
     } else {
         let username = server_db.user_name(user.0).await?;
         execute_mutating_queries(
@@ -625,7 +625,7 @@ fn query_results(
 )]
 pub(crate) async fn list<P: ServerPlatform>(
     user: UserId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Vec<ServerDatabase>>)> {
     let databases = server_db.user_dbs(user.0).await?;
@@ -633,7 +633,7 @@ pub(crate) async fn list<P: ServerPlatform>(
 
     for (role, db) in databases {
         dbs.push(ServerDatabase {
-            size: db_pool.db_size(&db.owner, &db.db).await.unwrap_or(0),
+            size: db_files.db_size(&db.owner, &db.db).await.unwrap_or(0),
             db: db.db,
             owner: db.owner,
             db_type: db.db_type,
@@ -666,7 +666,7 @@ pub(crate) async fn list<P: ServerPlatform>(
 )]
 pub(crate) async fn optimize<P: ServerPlatform>(
     user: UserId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
@@ -678,7 +678,7 @@ pub(crate) async fn optimize<P: ServerPlatform>(
         return Err(permission_denied("write rights required"));
     }
 
-    optimize_database(&cluster, &db_pool, DbName { owner, db }, database, role).await
+    optimize_database(&cluster, &db_files, DbName { owner, db }, database, role).await
 }
 
 #[utoipa::path(delete,
@@ -871,7 +871,7 @@ mod tests {
             let owner = state.server_db.user_id("alice").await.unwrap();
             assert!(
                 !state
-                    .db_pool
+                    .db_files
                     .audit("alice", "mydb")
                     .await
                     .unwrap()
@@ -885,7 +885,7 @@ mod tests {
                 clear_database(
                     &state.cluster,
                     &state.server_db,
-                    &state.db_pool,
+                    &state.db_files,
                     owner,
                     DbName::new("alice", "mydb"),
                     DbUserRole::Admin,
@@ -899,7 +899,7 @@ mod tests {
             assert!(!response.unwrap_err().is_deterministic());
             assert!(
                 state
-                    .db_pool
+                    .db_files
                     .audit("alice", "mydb")
                     .await
                     .unwrap()
@@ -948,7 +948,7 @@ mod tests {
                 0,
                 super::list(
                     UserId(owner),
-                    State(state.db_pool.clone()),
+                    State(state.db_files.clone()),
                     State(state.server_db.clone()),
                 ),
             )
@@ -967,12 +967,19 @@ mod tests {
             // GIVEN
             let state = prepared().await;
             let owner = state.server_db.user_id("alice").await.unwrap();
-            state.db_pool.remove_db("alice", "mydb").await.unwrap();
+            let mydb = DbName::new("alice", "mydb");
+            state
+                .db_files
+                .acquire(crate::db_files::write_all(std::slice::from_ref(&mydb)))
+                .await
+                .remove_db(&mydb)
+                .await
+                .unwrap();
 
             // WHEN
             let (_, Json(list)) = super::list(
                 UserId(owner),
-                State(state.db_pool.clone()),
+                State(state.db_files.clone()),
                 State(state.server_db.clone()),
             )
             .await
@@ -1000,12 +1007,12 @@ mod tests {
             let audit = || {
                 super::audit(
                     UserId(owner),
-                    State(state.db_pool.clone()),
+                    State(state.db_files.clone()),
                     State(state.server_db.clone()),
                     Path(("alice".into(), "mydb".into())),
                 )
             };
-            let dir = crate::db_pool::db_audit_dir("alice", "mydb", &state.config);
+            let dir = crate::db_files::db_audit_dir("alice", "mydb", &state.config);
 
             // WHEN
             let (response, failed) = fail_query_after(0, audit()).await;

@@ -4,12 +4,10 @@
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
 use crate::utilities::civil_from_unix_days;
-use crate::utilities::finish_swap_entries;
 use crate::utilities::is_not_found;
 use crate::utilities::move_entry;
 use crate::utilities::remove_any;
 use crate::utilities::rename_durable;
-use crate::utilities::swap_entries;
 use crate::utilities::sync_parents;
 use agdb_api::QueryAudit;
 use agplatform::Fs;
@@ -200,31 +198,10 @@ pub(crate) fn sync(fs: &impl Fs, src: &Path, dst: &Path) -> ServerResult {
     Ok(())
 }
 
-/// Swaps the audit directories `a` and `b` through `temp`, see
-/// [`swap_entries`].
-pub(crate) fn swap(fs: &impl Fs, a: &Path, b: &Path, temp: &Path) -> ServerResult {
-    swap_entries(fs, a, b, temp)
-}
-
-/// Completes a [`swap`] that stopped midway and left `temp` behind.
-pub(crate) fn finish_swap(fs: &impl Fs, a: &Path, b: &Path, temp: &Path) -> ServerResult {
-    finish_swap_entries(fs, a, b, temp)
-}
-
 pub(crate) fn rename(fs: &impl Fs, src: &Path, dst: &Path) -> ServerResult {
     remove(fs, dst)?;
     if fs.exists(src)? {
         move_entry(fs, src, dst)?;
-    }
-
-    Ok(())
-}
-
-/// Removes the audit file of the previous format, leaving a directory of the
-/// same name (the audit of a database named `{db}.log`) in place.
-pub(crate) fn remove_legacy(fs: &impl Fs, path: &Path) -> ServerResult {
-    if is_file(fs, path) {
-        fs.remove_file(path)?;
     }
 
     Ok(())
@@ -471,7 +448,6 @@ fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utilities::swap_marker;
     use agdb::QueryBuilder;
     use agplatform::Platform;
     use agplatform::TestFs;
@@ -1218,201 +1194,6 @@ mod tests {
         }
     }
 
-    mod swap {
-        use super::*;
-
-        #[test]
-        fn swap_should_exchange_the_dirs() {
-            let p = platform();
-            put(&p.fs, "/a", &[DAY_2020_01_01]);
-            put(&p.fs, "/b", &[DAY_2020_01_02]);
-
-            swap(
-                &p.fs,
-                Path::new("/a"),
-                Path::new("/b"),
-                Path::new("/swap/a"),
-            )
-            .unwrap();
-
-            assert_eq!(timestamps(&p.fs, "/a"), [DAY_2020_01_02]);
-            assert_eq!(timestamps(&p.fs, "/b"), [DAY_2020_01_01]);
-            assert!(!p.fs.exists("/swap/a").unwrap());
-        }
-
-        #[test]
-        fn swap_with_one_side_missing_should_move_the_other() {
-            let p = platform();
-            put(&p.fs, "/a", &[DAY_2020_01_01]);
-
-            swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap();
-
-            assert!(!p.fs.exists("/a").unwrap());
-            assert_eq!(timestamps(&p.fs, "/b"), [DAY_2020_01_01]);
-        }
-
-        #[test]
-        fn swap_with_both_sides_missing_should_succeed() {
-            let p = platform();
-
-            swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap();
-
-            assert!(!p.fs.exists("/temp").unwrap());
-        }
-
-        #[test]
-        fn swap_with_an_unmarked_leftover_should_remove_it_and_swap() {
-            // GIVEN: a copy of a dir left by an interrupted swap that had not written its marker
-            let p = platform();
-            put(&p.fs, "/temp", &[DAY_2020_01_01]);
-            put(&p.fs, "/a", &[DAY_2020_01_02]);
-            put(&p.fs, "/b", &[DAY_2020_01_03]);
-
-            // WHEN
-            swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap();
-
-            // THEN: the leftover is gone and the dirs are exchanged
-            assert!(!p.fs.exists("/temp").unwrap());
-            assert_eq!(timestamps(&p.fs, "/a"), [DAY_2020_01_03]);
-            assert_eq!(timestamps(&p.fs, "/b"), [DAY_2020_01_02]);
-        }
-
-        #[test]
-        fn swap_crash_at_any_call_should_keep_both_dirs() {
-            // GIVEN: a call that fails
-            for op in [FsOp::Rename, FsOp::SyncDir, FsOp::CreateDir, FsOp::Metadata] {
-                for before in 0..20 {
-                    let p = platform();
-                    put(&p.fs, "/a", &[DAY_2020_01_01]);
-                    put(&p.fs, "/b", &[DAY_2020_01_02]);
-                    p.fs.sync();
-                    p.fs.set_entries_durable(false);
-                    p.fs.set_io_errors(
-                        op,
-                        "",
-                        (0..before).map(|_| None).chain([Some(Kind::Interrupted)]),
-                    );
-
-                    // WHEN: the system crashes there
-                    let result = swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/s/a"));
-                    p.fs.crash();
-                    p.fs.clear_faults();
-                    finish_swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/s/a"))
-                        .unwrap();
-
-                    // THEN: no day is lost
-                    let mut found = timestamps(&p.fs, "/a");
-                    found.extend(timestamps(&p.fs, "/b"));
-                    found.sort();
-                    assert_eq!(found, [DAY_2020_01_01, DAY_2020_01_02], "{op:?} {before}");
-                    assert!(!p.fs.exists("/s/a").unwrap(), "{op:?} {before}");
-
-                    if result.is_ok() {
-                        break;
-                    }
-                }
-            }
-        }
-
-        #[test]
-        fn swap_interrupted_after_each_move_should_be_finished_by_finish_swap() {
-            for completed in 0..3 {
-                let p = platform();
-                put(&p.fs, "/a", &[DAY_2020_01_01]);
-                put(&p.fs, "/b", &[DAY_2020_01_02]);
-                p.fs.set_io_errors(
-                    FsOp::Rename,
-                    "",
-                    (0..completed)
-                        .map(|_| None)
-                        .chain([Some(Kind::Interrupted)]),
-                );
-
-                swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/s/a")).unwrap_err();
-                p.fs.clear_faults();
-                finish_swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/s/a")).unwrap();
-                swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/s/a")).unwrap();
-
-                let a = timestamps(&p.fs, "/a");
-                let b = timestamps(&p.fs, "/b");
-                assert_eq!(a.len() + b.len(), 2, "completed {completed}");
-                assert!(!p.fs.exists("/s/a").unwrap());
-            }
-        }
-
-        #[test]
-        fn swap_exists_failure_should_fail() {
-            let p = platform();
-            p.fs.set_io_error(FsOp::Metadata, "/temp", Kind::PermissionDenied);
-
-            swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap_err();
-        }
-    }
-
-    mod finish_swap {
-        use super::*;
-
-        #[test]
-        fn finish_swap_without_a_leftover_should_do_nothing() {
-            let p = platform();
-            put(&p.fs, "/a", &[DAY_2020_01_01]);
-
-            finish_swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap();
-
-            assert_eq!(timestamps(&p.fs, "/a"), [DAY_2020_01_01]);
-        }
-
-        #[test]
-        fn finish_swap_without_the_marker_should_put_the_first_dir_back() {
-            let p = platform();
-            put(&p.fs, "/temp", &[DAY_2020_01_01]);
-            put(&p.fs, "/b", &[DAY_2020_01_02]);
-
-            finish_swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap();
-
-            assert_eq!(timestamps(&p.fs, "/a"), [DAY_2020_01_01]);
-            assert_eq!(timestamps(&p.fs, "/b"), [DAY_2020_01_02]);
-            assert!(!p.fs.exists("/temp").unwrap());
-        }
-
-        #[test]
-        fn finish_swap_with_the_marker_should_complete_the_swap() {
-            let p = platform();
-            put(&p.fs, "/temp", &[DAY_2020_01_01]);
-            put(&p.fs, "/b", &[DAY_2020_01_02]);
-            p.fs.write(swap_marker(Path::new("/temp")), "").unwrap();
-
-            finish_swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap();
-
-            assert_eq!(timestamps(&p.fs, "/a"), [DAY_2020_01_02]);
-            assert_eq!(timestamps(&p.fs, "/b"), [DAY_2020_01_01]);
-            assert!(!p.fs.exists("/temp").unwrap());
-        }
-
-        #[test]
-        fn finish_swap_after_the_second_move_should_complete_the_swap() {
-            let p = platform();
-            put(&p.fs, "/temp", &[DAY_2020_01_01]);
-            put(&p.fs, "/a", &[DAY_2020_01_02]);
-
-            finish_swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap();
-
-            assert_eq!(timestamps(&p.fs, "/a"), [DAY_2020_01_02]);
-            assert_eq!(timestamps(&p.fs, "/b"), [DAY_2020_01_01]);
-        }
-
-        #[test]
-        fn finish_swap_failure_should_fail() {
-            let p = platform();
-            put(&p.fs, "/temp", &[DAY_2020_01_01]);
-            p.fs.set_io_error(FsOp::Rename, "", Kind::PermissionDenied);
-
-            finish_swap(&p.fs, Path::new("/a"), Path::new("/b"), Path::new("/temp")).unwrap_err();
-
-            assert_eq!(timestamps(&p.fs, "/temp"), [DAY_2020_01_01]);
-        }
-    }
-
     mod rename {
         use super::*;
 
@@ -1458,41 +1239,19 @@ mod tests {
 
             assert_eq!(timestamps(&p.fs, "/src"), [DAY_2020_01_01]);
         }
-    }
-
-    mod remove_legacy {
-        use super::*;
 
         #[test]
-        fn remove_legacy_should_remove_a_file_and_keep_a_dir() {
+        fn rename_failing_removal_of_the_target_should_fail_and_keep_both() {
             let p = platform();
-            write(&p.fs, "/db.log", "[]");
-            put(&p.fs, "/db.log.log", &[DAY_2020_01_01]);
+            put(&p.fs, "/src", &[DAY_2020_01_01]);
+            put(&p.fs, "/dst", &[DAY_2020_01_02]);
+            p.fs.set_io_error(FsOp::Remove, "/dst", Kind::PermissionDenied);
 
-            remove_legacy(&p.fs, Path::new("/db.log")).unwrap();
-            remove_legacy(&p.fs, Path::new("/db.log.log")).unwrap();
-            remove_legacy(&p.fs, Path::new("/missing")).unwrap();
+            rename(&p.fs, Path::new("/src"), Path::new("/dst")).unwrap_err();
 
-            assert!(!p.fs.exists("/db.log").unwrap());
-            assert_eq!(timestamps(&p.fs, "/db.log.log"), [DAY_2020_01_01]);
-        }
-
-        #[test]
-        fn remove_legacy_failure_should_fail() {
-            let p = platform();
-            write(&p.fs, "/db.log", "[]");
-            p.fs.set_io_error(FsOp::Remove, "/db.log", Kind::PermissionDenied);
-
-            remove_legacy(&p.fs, Path::new("/db.log")).unwrap_err();
-        }
-
-        #[test]
-        fn remove_legacy_failing_fs_should_fail() {
-            let p = platform();
-            write(&p.fs, "/db.log", "[]");
-            p.fs.set_io_error(FsOp::Remove, "/db.log", Kind::Other);
-
-            remove_legacy(&p.fs, Path::new("/db.log")).unwrap_err();
+            p.fs.clear_faults();
+            assert_eq!(timestamps(&p.fs, "/src"), [DAY_2020_01_01]);
+            assert_eq!(timestamps(&p.fs, "/dst"), [DAY_2020_01_02]);
         }
     }
 

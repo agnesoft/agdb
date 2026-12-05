@@ -16,6 +16,40 @@
     }
   ],
   "paths": {
+    "/api/v1/admin/backup": {
+      "post": {
+        "tags": [
+          "agdb"
+        ],
+        "operationId": "admin_backup",
+        "responses": {
+          "200": {
+            "description": "databases, server db and cluster log of this node backed up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminBackup"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "471": {
+            "description": "storage error"
+          },
+          "503": {
+            "description": "a backup of this node is already running"
+          }
+        },
+        "security": [
+          {
+            "Token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/dashboard/list": {
       "get": {
         "tags": [
@@ -1697,6 +1731,9 @@
           },
           "401": {
             "description": "unauthorized"
+          },
+          "471": {
+            "description": "storage error"
           }
         },
         "security": [
@@ -4178,6 +4215,33 @@
   },
   "components": {
     "schemas": {
+      "AdminBackup": {
+        "type": "object",
+        "description": "The backup of the node written by the admin backup endpoint: its size in bytes, the time it\ncompleted (Unix seconds) and the databases that were unavailable and copied as their files.",
+        "required": [
+          "size",
+          "time",
+          "unavailable"
+        ],
+        "properties": {
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AdminOptimize": {
         "type": "object",
         "description": "The server database and the cluster log of the node, optimized by the admin optimize endpoint.",

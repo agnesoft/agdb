@@ -61,13 +61,19 @@ use crate::action::remove_user_tokens_except::RemoveUserTokensExcept;
 use crate::action::save_user_token::SaveUserToken;
 use crate::action::user_add::UserAdd;
 use crate::action::user_delete::UserDelete;
-use crate::db_pool::DbName;
-use crate::db_pool::DbPool;
+use crate::db_files::DbFiles;
+use crate::db_files::DbName;
+use crate::db_files::Held;
+use crate::db_files::locks::ALL;
+use crate::db_files::locks::LockSet;
+use crate::db_files::locks::Part;
+use crate::db_files::write_all;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use agdb::QueryResult;
+use agdb_api::DbResource;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -159,7 +165,7 @@ pub(crate) trait Action: Sized {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult>;
 }
 
@@ -287,46 +293,114 @@ impl ClusterAction {
         }
     }
 
-    /// Executes the log at `index`, stamping what it writes with the index.
+    pub(crate) async fn locks<P: ServerPlatform>(&self, db_files: &DbFiles<P>) -> LockSet {
+        let name = |owner: &str, db: &str| DbName::new(owner, db);
+        let set = LockSet::new();
+        match self {
+            Self::DbAdd(a) => set.write(&name(&a.owner, &a.db), &ALL),
+            Self::DbBackup(a) => {
+                let x = name(&a.owner, &a.db);
+                set.read(&x, &[Part::Db, Part::Audit])
+                    .write(&x, &[Part::Backup, Part::BackupAudit])
+            }
+            Self::DbClear(a) => {
+                let x = name(&a.owner, &a.db);
+                match a.resource {
+                    DbResource::All => set.write(&x, &ALL),
+                    DbResource::Db => set.write(&x, &[Part::Db]),
+                    DbResource::Audit => set.read(&x, &[Part::Db]).write(&x, &[Part::Audit]),
+                    DbResource::Backup => set
+                        .read(&x, &[Part::Db])
+                        .write(&x, &[Part::Backup, Part::BackupAudit]),
+                }
+            }
+            Self::DbConvert(a) => {
+                let x = name(&a.owner, &a.db);
+                set.write(&x, &[Part::Db]).read(&x, &[Part::Backup])
+            }
+            Self::DbCopy(a) => set
+                .read(&name(&a.owner, &a.db), &[Part::Db, Part::Audit])
+                .write(&name(&a.new_owner, &a.new_db), &ALL),
+            Self::DbDelete(a) => set.write(&name(&a.owner, &a.db), &ALL),
+            Self::DbRemove(a) => set.write(&name(&a.owner, &a.db), &[Part::Db]),
+            Self::DbExec(a) => {
+                let x = name(&a.owner, &a.db);
+                set.read(&x, &[Part::Db]).write(&x, &[Part::Audit])
+            }
+            Self::DbOptimize(a) => set.read(&name(&a.owner, &a.db), &[Part::Db]),
+            Self::DbRollback(a) => set.write(&name(&a.owner, &a.db), &ALL),
+            Self::DbRestore(a) => {
+                let x = name(&a.owner, &a.db);
+                set.write(&x, &[Part::Db, Part::Audit])
+                    .read(&x, &[Part::Backup, Part::BackupAudit])
+            }
+            Self::DbRename(a) => set
+                .write(&name(&a.owner, &a.db), &ALL)
+                .write(&name(&a.new_owner, &a.new_db), &ALL),
+            Self::DbAuditTrim(a) => {
+                let x = name(&a.owner, &a.db);
+                set.read(&x, &[Part::Db])
+                    .write(&x, &[Part::Audit, Part::BackupAudit])
+            }
+            Self::UserDelete(a) => {
+                let mut owned = db_files.names().await;
+                owned.retain(|name| name.owner == a.user);
+                write_all(&owned)
+            }
+            _ => set,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn exec_locked<P: ServerPlatform>(
+        self,
+        index: u64,
+        db: ServerDb<P>,
+        db_files: DbFiles<P>,
+    ) -> ServerResult<ClusterActionResult> {
+        let held = db_files.acquire(self.locks(&db_files).await).await;
+        self.exec(index, db, &held).await
+    }
+
     pub(crate) async fn exec<P: ServerPlatform>(
         self,
         index: u64,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        held: &Held<P>,
     ) -> ServerResult<ClusterActionResult> {
-        let (db, db_pool) = (db.at(index), db_pool.at(index));
+        let (db, db_files) = (db.at(index), held.at(index));
         match self {
-            ClusterAction::UserAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::SaveUserToken(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserTokens(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserTokensExcept(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserSession(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveAllTokens(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserToken(action) => action.exec(db, db_pool).await,
-            ClusterAction::ChangePassword(action) => action.exec(db, db_pool).await,
-            ClusterAction::UserDelete(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbBackup(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbClear(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbConvert(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbCopy(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbDelete(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbExec(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbOptimize(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRollback(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRestore(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRename(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbUserAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbUserRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardSave(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardRename(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardUserAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardUserRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardHomeSet(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardPublicSet(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbAuditTrim(action) => action.exec(db, db_pool).await,
+            ClusterAction::UserAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::SaveUserToken(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserTokens(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserTokensExcept(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserSession(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveAllTokens(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserToken(action) => action.exec(db, db_files).await,
+            ClusterAction::ChangePassword(action) => action.exec(db, db_files).await,
+            ClusterAction::UserDelete(action) => action.exec(db, db_files).await,
+            ClusterAction::DbAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::DbBackup(action) => action.exec(db, db_files).await,
+            ClusterAction::DbClear(action) => action.exec(db, db_files).await,
+            ClusterAction::DbConvert(action) => action.exec(db, db_files).await,
+            ClusterAction::DbCopy(action) => action.exec(db, db_files).await,
+            ClusterAction::DbDelete(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DbExec(action) => action.exec(db, db_files).await,
+            ClusterAction::DbOptimize(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRollback(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRestore(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRename(action) => action.exec(db, db_files).await,
+            ClusterAction::DbUserAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::DbUserRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardSave(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardRename(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardUserAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardUserRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardHomeSet(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardPublicSet(action) => action.exec(db, db_files).await,
+            ClusterAction::DbAuditTrim(action) => action.exec(db, db_files).await,
             ClusterAction::Noop => Ok(ClusterActionResult::None),
         }
     }
@@ -651,7 +725,7 @@ pub(crate) mod tests {
 
                 for db in state.server_db.dbs().await.unwrap() {
                     let content = state
-                        .db_pool
+                        .db_files
                         .exec(
                             &db.owner,
                             &db.db,
@@ -761,7 +835,7 @@ pub(crate) mod tests {
                 for (index, action) in (1..).zip(setup_actions()) {
                     let name = action.name();
                     action
-                        .exec(index, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(index, state.server_db.clone(), state.db_files.clone())
                         .await
                         .expect(name);
                 }
@@ -965,14 +1039,14 @@ pub(crate) mod tests {
                     // WHEN
                     let first = action
                         .clone()
-                        .exec(INDEX, once.server_db.clone(), once.db_pool.clone())
+                        .exec_locked(INDEX, once.server_db.clone(), once.db_files.clone())
                         .await;
                     let _ = action
                         .clone()
-                        .exec(INDEX, twice.server_db.clone(), twice.db_pool.clone())
+                        .exec_locked(INDEX, twice.server_db.clone(), twice.db_files.clone())
                         .await;
                     let _ = action
-                        .exec(INDEX, twice.server_db.clone(), twice.db_pool.clone())
+                        .exec_locked(INDEX, twice.server_db.clone(), twice.db_files.clone())
                         .await;
 
                     // THEN
@@ -999,12 +1073,12 @@ pub(crate) mod tests {
                     // WHEN
                     action
                         .clone()
-                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                         .await
                         .expect(name);
 
                     // THEN
-                    let stamped = stamped(&state.server_db, &state.db_pool, INDEX, &action)
+                    let stamped = stamped(&state.server_db, &state.db_files, INDEX, &action)
                         .await
                         .unwrap();
                     assert_eq!(stamped, expected, "{name}");
@@ -1048,7 +1122,7 @@ pub(crate) mod tests {
                     // WHEN
                     let result = action
                         .clone()
-                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                         .await;
 
                     // THEN
@@ -1058,7 +1132,7 @@ pub(crate) mod tests {
                     );
                     assert_eq!(fingerprint(&state).await, before, "{name}");
                     assert_eq!(
-                        stamped(&state.server_db, &state.db_pool, INDEX, &action)
+                        stamped(&state.server_db, &state.db_files, INDEX, &action)
                             .await
                             .unwrap(),
                         Stamped::None,
@@ -1068,12 +1142,184 @@ pub(crate) mod tests {
                     // AND
                     assert!(
                         action
-                            .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                            .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                             .await
                             .is_ok(),
                         "{name}: retry failed"
                     );
                 }
+            }
+
+            fn unstamped(fingerprint: &str) -> String {
+                fingerprint
+                    .split("String(\"stamp\"), value: U64(")
+                    .enumerate()
+                    .map(|(i, part)| {
+                        if i == 0 {
+                            part
+                        } else {
+                            part.trim_start_matches(|c: char| c.is_ascii_digit())
+                        }
+                    })
+                    .collect()
+            }
+
+            fn as_kind(action: ClusterAction, kind: agdb_api::DbKind) -> ClusterAction {
+                match action {
+                    ClusterAction::DbAdd(mut add) => {
+                        add.db_type = kind;
+                        add.into()
+                    }
+                    ClusterAction::DbCopy(mut copy) => {
+                        copy.db_type = kind;
+                        copy.into()
+                    }
+                    ClusterAction::DbConvert(mut convert) => {
+                        convert.db_type = match kind {
+                            agdb_api::DbKind::Memory => agdb_api::DbKind::Mapped,
+                            agdb_api::DbKind::Mapped => agdb_api::DbKind::File,
+                            agdb_api::DbKind::File => agdb_api::DbKind::Memory,
+                        };
+                        convert.into()
+                    }
+                    action => action,
+                }
+            }
+
+            async fn prepared_as(
+                kind: agdb_api::DbKind,
+            ) -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
+            {
+                let state = crate::server_state::test_state().await;
+                for (index, action) in (1..).zip(setup_actions()) {
+                    as_kind(action, kind)
+                        .exec_locked(index, state.server_db.clone(), state.db_files.clone())
+                        .await
+                        .unwrap();
+                }
+                state
+            }
+
+            async fn exec_with_failed_file_operations(kind: agdb_api::DbKind) {
+                let clears = [
+                    agdb_api::DbResource::Db,
+                    agdb_api::DbResource::Audit,
+                    agdb_api::DbResource::Backup,
+                ]
+                .map(|resource| {
+                    ClusterAction::from(DbClear {
+                        owner: "alice".into(),
+                        db: "mydb".into(),
+                        resource,
+                    })
+                });
+                let actions = cases()
+                    .into_iter()
+                    .chain(clears)
+                    .filter(|action| {
+                        matches!(
+                            action,
+                            ClusterAction::DbAdd(_)
+                                | ClusterAction::DbAuditTrim(_)
+                                | ClusterAction::DbBackup(_)
+                                | ClusterAction::DbClear(_)
+                                | ClusterAction::DbConvert(_)
+                                | ClusterAction::DbCopy(_)
+                                | ClusterAction::DbDelete(_)
+                                | ClusterAction::DbExec(_)
+                                | ClusterAction::DbOptimize(_)
+                                | ClusterAction::DbRename(_)
+                                | ClusterAction::DbRestore(_)
+                                | ClusterAction::DbRollback(_)
+                                | ClusterAction::UserDelete(_)
+                        )
+                    })
+                    .map(|action| as_kind(action, kind));
+
+                for action in actions {
+                    // GIVEN
+                    let name = action.name();
+                    let clean = prepared_as(kind).await;
+                    let before = fingerprint(&clean).await;
+                    action
+                        .clone()
+                        .exec_locked(INDEX, clean.server_db.clone(), clean.db_files.clone())
+                        .await
+                        .expect(name);
+                    let expected = fingerprint(&clean).await;
+
+                    for prefix in [
+                        "/data/alice",
+                        "/data/bob",
+                        "/data/.staging",
+                        "/data/agdb_server.journal",
+                    ] {
+                        for op in crate::db_files::testing::FS_OPS {
+                            for failing in 0..1000 {
+                                let state = prepared_as(kind).await;
+                                state.platform.fs.set_io_errors(
+                                    op,
+                                    prefix,
+                                    (0..failing)
+                                        .map(|_| None)
+                                        .chain([Some(std::io::ErrorKind::Other)]),
+                                );
+
+                                // WHEN
+                                let result = action
+                                    .clone()
+                                    .exec_locked(
+                                        INDEX,
+                                        state.server_db.clone(),
+                                        state.db_files.clone(),
+                                    )
+                                    .await
+                                    .map(|_| ());
+
+                                // THEN
+                                state.platform.fs.clear_faults();
+                                let at = format!(
+                                    "{kind:?} {name} {prefix} {op:?} {failing}: {result:?}"
+                                );
+                                state.db_files.retry_pending().await.expect(&at);
+                                let after = fingerprint(&state).await;
+                                assert!(
+                                    unstamped(&after) == unstamped(&before)
+                                        || unstamped(&after) == unstamped(&expected),
+                                    "{at}"
+                                );
+                                assert!(
+                                    crate::db_files::testing::pending_records(&state.db_files)
+                                        .is_empty(),
+                                    "{at}"
+                                );
+                                if result.is_ok() {
+                                    assert_eq!(after, expected, "{at}");
+                                    break;
+                                }
+                                assert!(!result.unwrap_err().is_deterministic(), "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_on_a_memory_db_with_failed_file_operations_should_keep_or_finish_and_allow_retry()
+             {
+                exec_with_failed_file_operations(agdb_api::DbKind::Memory).await;
+            }
+
+            #[tokio::test]
+            async fn exec_on_a_mapped_db_with_failed_file_operations_should_keep_or_finish_and_allow_retry()
+             {
+                exec_with_failed_file_operations(agdb_api::DbKind::Mapped).await;
+            }
+
+            #[tokio::test]
+            async fn exec_on_a_file_db_with_failed_file_operations_should_keep_or_finish_and_allow_retry()
+             {
+                exec_with_failed_file_operations(agdb_api::DbKind::File).await;
             }
 
             #[tokio::test]
@@ -1088,10 +1334,10 @@ pub(crate) mod tests {
                         // WHEN
                         let (result, failed) = crate::server_db::fail_query_after(
                             query,
-                            action.clone().exec(
+                            action.clone().exec_locked(
                                 INDEX,
                                 state.server_db.clone(),
-                                state.db_pool.clone(),
+                                state.db_files.clone(),
                             ),
                         )
                         .await;
@@ -1131,7 +1377,7 @@ pub(crate) mod tests {
                 // THEN
                 assert_eq!(error.status, StatusCode::from(ErrorCode::UserExists));
                 assert_eq!(
-                    stamped(&state.server_db, &state.db_pool, INDEX, &action_copy)
+                    stamped(&state.server_db, &state.db_files, INDEX, &action_copy)
                         .await
                         .unwrap(),
                     Stamped::None
@@ -1157,7 +1403,7 @@ pub(crate) mod tests {
                 // THEN
                 assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
                 assert_eq!(
-                    stamped(&state.server_db, &state.db_pool, INDEX, &action_copy)
+                    stamped(&state.server_db, &state.db_files, INDEX, &action_copy)
                         .await
                         .unwrap(),
                     Stamped::None
@@ -1182,19 +1428,19 @@ pub(crate) mod tests {
                     // WHEN
                     let (result, failed) = crate::server_db::fail_query_after(
                         query,
-                        action.exec(INDEX, state.server_db.clone(), state.db_pool.clone()),
+                        action.exec_locked(INDEX, state.server_db.clone(), state.db_files.clone()),
                     )
                     .await;
 
                     // THEN
                     if !failed {
                         result.unwrap();
-                        assert!(state.db_pool.db_stamp(&name).await.unwrap().is_some());
+                        assert!(state.db_files.db_stamp(&name).await.unwrap().is_some());
                         break;
                     }
                     assert!(result.is_err());
                     assert_eq!(
-                        state.db_pool.db_stamp(&name).await.unwrap(),
+                        state.db_files.db_stamp(&name).await.unwrap(),
                         None,
                         "{query}"
                     );
@@ -1220,14 +1466,14 @@ pub(crate) mod tests {
 
                 // WHEN
                 let error = action
-                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                    .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                     .await
                     .err()
                     .unwrap();
 
                 // THEN
                 assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
-                assert_eq!(state.server_db.deleted_dbs().await.unwrap(), vec![]);
+                assert!(crate::db_files::testing::pending_records(&state.db_files).is_empty());
             }
 
             #[tokio::test]
@@ -1242,7 +1488,7 @@ pub(crate) mod tests {
                         db_type: agdb_api::DbKind::Mapped,
                     }
                     .into();
-                    add.exec(index, state.server_db.clone(), state.db_pool.clone())
+                    add.exec_locked(index, state.server_db.clone(), state.db_files.clone())
                         .await
                         .unwrap();
                     let remove: ClusterAction = DbRemove {
@@ -1251,7 +1497,7 @@ pub(crate) mod tests {
                     }
                     .into();
                     remove
-                        .exec(index + 1, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(index + 1, state.server_db.clone(), state.db_files.clone())
                         .await
                         .unwrap();
                     state
@@ -1270,7 +1516,7 @@ pub(crate) mod tests {
                     // WHEN
                     let (result, failed) = crate::server_db::fail_query_after(
                         query,
-                        action.exec(INDEX, state.server_db.clone(), state.db_pool.clone()),
+                        action.exec_locked(INDEX, state.server_db.clone(), state.db_files.clone()),
                     )
                     .await;
 
@@ -1285,13 +1531,12 @@ pub(crate) mod tests {
                     }
                     assert!(result.is_err());
                     assert_eq!(
-                        state.db_pool.db_stamp(&name).await.unwrap(),
+                        state.db_files.db_stamp(&name).await.unwrap(),
                         None,
                         "{query}"
                     );
-                    assert_eq!(
-                        state.server_db.deleted_dbs().await.unwrap(),
-                        vec![],
+                    assert!(
+                        crate::db_files::testing::pending_records(&state.db_files).is_empty(),
                         "{query}"
                     );
                     query += 1;
@@ -1332,9 +1577,11 @@ pub(crate) mod tests {
                 loop {
                     let (result, failed) = crate::server_db::fail_query_after(
                         query,
-                        action
-                            .clone()
-                            .exec(INDEX, state.server_db.clone(), state.db_pool.clone()),
+                        action.clone().exec_locked(
+                            INDEX,
+                            state.server_db.clone(),
+                            state.db_files.clone(),
+                        ),
                     )
                     .await;
                     let error = result.err().expect(name);
@@ -1352,7 +1599,7 @@ pub(crate) mod tests {
             async fn exec_with_failed_database_file_operations_should_report_the_storage_fault() {
                 // GIVEN
                 let (owner, db) = ("alice".to_string(), "mydb".to_string());
-                let cases: [(ClusterAction, FsOp, &str); 5] = [
+                let cases: [(ClusterAction, FsOp, &str); 3] = [
                     (
                         DbBackup {
                             owner: owner.clone(),
@@ -1360,7 +1607,7 @@ pub(crate) mod tests {
                         }
                         .into(),
                         FsOp::Open,
-                        "/data/alice/backups/.swap/mydb.new",
+                        "/data/.staging",
                     ),
                     (
                         DbClear {
@@ -1382,20 +1629,6 @@ pub(crate) mod tests {
                         FsOp::Open,
                         "/data/alice/mydb",
                     ),
-                    (
-                        DbDelete {
-                            owner: owner.clone(),
-                            db: db.clone(),
-                        }
-                        .into(),
-                        FsOp::Remove,
-                        "/data/alice/backups/mydb.bak",
-                    ),
-                    (
-                        UserDelete { user: owner }.into(),
-                        FsOp::Remove,
-                        "/data/alice",
-                    ),
                 ];
 
                 for (action, operation, path) in cases {
@@ -1409,7 +1642,7 @@ pub(crate) mod tests {
 
                     // WHEN
                     let error = action
-                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                         .await
                         .err()
                         .expect(name);
@@ -1427,7 +1660,7 @@ pub(crate) mod tests {
                 let owner = "alice";
                 let db = "mydb";
                 let target = "blocked";
-                let path = crate::db_pool::db_file(owner, target, &state.config);
+                let path = crate::db_files::db_file(owner, target, &state.config);
                 state.platform.fs.write(&path, b"existing file").unwrap();
                 let actions = [
                     ClusterAction::from(DbCopy {
@@ -1448,7 +1681,7 @@ pub(crate) mod tests {
                 for action in actions {
                     // WHEN
                     let error = action
-                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                         .await
                         .err()
                         .unwrap();
@@ -1468,7 +1701,7 @@ pub(crate) mod tests {
                 let state = prepared().await;
                 let owner = "alice";
                 let db = "mydb";
-                let backup = crate::db_pool::db_backup_file(owner, db, &state.config);
+                let backup = crate::db_files::db_backup_file(owner, db, &state.config);
                 state.platform.fs.remove_file(backup).unwrap();
                 let actions = [
                     ClusterAction::from(DbRestore {
@@ -1484,7 +1717,7 @@ pub(crate) mod tests {
                 for action in actions {
                     // WHEN
                     let error = action
-                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                         .await
                         .err()
                         .unwrap();
@@ -1496,7 +1729,7 @@ pub(crate) mod tests {
                 let queries =
                     agdb_api::Queries(vec![QueryBuilder::select().node_count().query().into()]);
                 assert_eq!(
-                    state.db_pool.exec(owner, db, queries).await.unwrap()[0].result,
+                    state.db_files.exec(owner, db, queries).await.unwrap()[0].result,
                     1
                 );
             }
@@ -1505,14 +1738,21 @@ pub(crate) mod tests {
             async fn exec_db_remove_of_a_database_missing_from_the_pool_should_report_not_found() {
                 // GIVEN
                 let state = prepared().await;
-                state.db_pool.remove_db("alice", "mydb").await.unwrap();
+                let mydb = DbName::new("alice", "mydb");
+                state
+                    .db_files
+                    .acquire(crate::db_files::write_all(std::slice::from_ref(&mydb)))
+                    .await
+                    .remove_db(&mydb)
+                    .await
+                    .unwrap();
 
                 // WHEN
                 let error = ClusterAction::from(DbRemove {
                     owner: "alice".into(),
                     db: "mydb".into(),
                 })
-                .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                 .await
                 .err()
                 .unwrap();
@@ -1549,7 +1789,7 @@ pub(crate) mod tests {
                 for (index, action) in (INDEX..).zip(actions) {
                     // WHEN
                     action
-                        .exec(index, db.clone(), state.db_pool.clone())
+                        .exec_locked(index, db.clone(), state.db_files.clone())
                         .await
                         .unwrap();
 

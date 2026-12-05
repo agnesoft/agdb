@@ -1,7 +1,8 @@
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
+use crate::db_files::DbName;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
@@ -21,11 +22,15 @@ impl Action for DbExec {
     async fn exec<P: ServerPlatform>(
         self,
         _db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         Ok(ClusterActionResult::QueryResults(
-            db_pool
-                .exec_mut(&self.owner, &self.db, &self.user, self.queries)
+            db_files
+                .exec_mut(
+                    &DbName::new(&self.owner, &self.db),
+                    &self.user,
+                    self.queries,
+                )
                 .await?,
         ))
     }

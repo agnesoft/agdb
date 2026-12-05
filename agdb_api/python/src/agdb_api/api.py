@@ -567,6 +567,13 @@ class AgdbApi:
             AdminOptimize.from_json,
         )
 
+    def admin_backup(self) -> tuple[int, AdminBackup]:
+        return json_pair(
+            self.client.post(self._base_url + "/admin/backup", None, self.token),
+            json_int,
+            AdminBackup.from_json,
+        )
+
     def admin_status(self) -> tuple[int, AdminStatus]:
         return json_pair(
             self.client.get(self._base_url + "/admin/status", self.token),

@@ -13,9 +13,9 @@ use crate::action::db_restore::DbRestore;
 use crate::action::db_rollback::DbRollback;
 use crate::cluster::Cluster;
 use crate::config::Config;
-use crate::db_pool::DbName;
-use crate::db_pool::DbPool;
-use crate::db_pool::audit;
+use crate::db_files::DbFiles;
+use crate::db_files::DbName;
+use crate::db_files::audit;
 use crate::error_code::ErrorCode;
 use crate::routes::db::AuditTrimParam;
 use crate::routes::db::DbTypeParam;
@@ -117,14 +117,14 @@ pub(crate) async fn add<P: ServerPlatform>(
 )]
 pub(crate) async fn audit<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<DbAudit>)> {
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    Ok((StatusCode::OK, Json(db_pool.audit(&owner, &db).await?)))
+    Ok((StatusCode::OK, Json(db_files.audit(&owner, &db).await?)))
 }
 
 #[utoipa::path(post,
@@ -221,7 +221,7 @@ pub(crate) async fn backup<P: ServerPlatform>(
 )]
 pub(crate) async fn clear<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
@@ -233,7 +233,7 @@ pub(crate) async fn clear<P: ServerPlatform>(
     clear_database(
         &cluster,
         &server_db,
-        &db_pool,
+        &db_files,
         owner_id,
         DbName { owner, db },
         role,
@@ -389,7 +389,7 @@ pub(crate) async fn delete<P: ServerPlatform>(
 )]
 pub(crate) async fn exec<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     Path((owner, db)): Path<(String, String)>,
     Negotiated {
         value: queries,
@@ -402,7 +402,7 @@ pub(crate) async fn exec<P: ServerPlatform>(
             "mutable queries not allowed, use exec_mut endpoint",
         ));
     }
-    let results = db_pool.exec(&owner, &db, queries).await?;
+    let results = db_files.exec(&owner, &db, queries).await?;
     Ok((
         StatusCode::OK,
         Negotiated {
@@ -432,7 +432,7 @@ pub(crate) async fn exec<P: ServerPlatform>(
 )]
 pub(crate) async fn exec_mut<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
     Path((owner, db)): Path<(String, String)>,
@@ -444,7 +444,7 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
     let required_role = required_role(&queries);
 
     let (commit_index, results) = if required_role == DbUserRole::Read {
-        (0, db_pool.exec(&owner, &db, queries).await?)
+        (0, db_files.exec(&owner, &db, queries).await?)
     } else {
         crate::routes::db::execute_mutating_queries(
             &cluster,
@@ -480,7 +480,7 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
 )]
 pub(crate) async fn list<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Vec<ServerDatabase>>)> {
     let databases = server_db.dbs().await?;
@@ -488,7 +488,7 @@ pub(crate) async fn list<P: ServerPlatform>(
 
     for db in databases {
         dbs.push(ServerDatabase {
-            size: db_pool.db_size(&db.owner, &db.db).await.unwrap_or(0),
+            size: db_files.db_size(&db.owner, &db.db).await.unwrap_or(0),
             db: db.db,
             owner: db.owner,
             db_type: db.db_type,
@@ -519,7 +519,7 @@ pub(crate) async fn list<P: ServerPlatform>(
 )]
 pub(crate) async fn optimize<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
@@ -528,7 +528,7 @@ pub(crate) async fn optimize<P: ServerPlatform>(
     let database = server_db.user_db(owner_id, &owner, &db).await?;
     let role = server_db.user_db_role(owner_id, &owner, &db).await?;
 
-    optimize_database(&cluster, &db_pool, DbName { owner, db }, database, role).await
+    optimize_database(&cluster, &db_files, DbName { owner, db }, database, role).await
 }
 
 #[utoipa::path(delete,

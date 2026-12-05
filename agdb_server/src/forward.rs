@@ -70,6 +70,8 @@ const REDIRECT_PATHS: [&str; 19] = [
     "/trim",
 ];
 
+const NODE_PATHS: [&str; 2] = ["/api/v1/admin/backup", "/api/v1/admin/optimize"];
+
 type Chunks = tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>;
 
 pub(crate) struct Forward<P> {
@@ -266,7 +268,7 @@ impl<P: ServerPlatform> Forward<P> {
 fn is_redirect_path(request: &Request) -> bool {
     let path = request.uri().path();
 
-    !path.ends_with("/admin/optimize")
+    !NODE_PATHS.iter().any(|node| path.ends_with(node))
         && REDIRECT_PATHS.iter().any(|pattern| path.ends_with(pattern))
         || (path.ends_with("/logout") && path.contains("/cluster/admin/user/"))
         // Setting and clearing it are writes, getting it is not.

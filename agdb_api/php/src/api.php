@@ -771,6 +771,26 @@ class AgdbApi
     }
 
     /**
+     * @return array{int, AdminBackup}
+     * @phpstan-impure
+     */
+    public function admin_backup(): array
+    {
+        return (fn(array $a) => [
+            json_int($a[0] ?? null),
+            AdminBackup::fromJson($a[1] ?? null),
+        ])(
+            json_array(
+                $this->client->post(
+                    $this->base_url . "/admin/backup",
+                    null,
+                    $this->token
+                )
+            )
+        );
+    }
+
+    /**
      * @return array{int, AdminStatus}
      * @phpstan-impure
      */

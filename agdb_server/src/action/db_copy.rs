@@ -1,8 +1,9 @@
+use crate::db_files::DbName;
 use crate::server_state::ServerPlatform;
 use crate::utilities::now_secs;
 use agplatform::Platform;
 
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
@@ -27,7 +28,7 @@ impl Action for DbCopy {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         let new_owner_id = db.user_id(&self.new_owner).await?;
 
@@ -47,21 +48,28 @@ impl Action for DbCopy {
                 Err(ErrorCode::DbExists.into())
             };
         }
-        db_pool
-            .copy_db(&self.owner, &self.db, &self.new_owner, &self.new_db)
+        let created = now_secs(db_files.platform.clock());
+        db_files
+            .copy_db(
+                &DbName::new(&self.owner, &self.db),
+                &DbName::new(&self.new_owner, &self.new_db),
+                async || {
+                    db.insert_db(
+                        new_owner_id,
+                        Database {
+                            db_id: None,
+                            db: self.new_db.clone(),
+                            owner: self.new_owner.clone(),
+                            db_type: self.db_type,
+                            backup: 0,
+                            created,
+                        },
+                    )
+                    .await
+                    .map(|_| ())
+                },
+            )
             .await?;
-        db.insert_db(
-            new_owner_id,
-            Database {
-                db_id: None,
-                db: self.new_db,
-                owner: self.new_owner,
-                db_type: self.db_type,
-                backup: 0,
-                created: now_secs(db_pool.platform.clock()),
-            },
-        )
-        .await?;
         Ok(ClusterActionResult::None)
     }
 }

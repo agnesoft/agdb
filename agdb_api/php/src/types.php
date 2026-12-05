@@ -107,6 +107,41 @@ function json_variant(mixed $json): array
     );
 }
 
+/**
+ * The backup of the node written by the admin backup endpoint: its size in bytes, the time it
+ * completed (Unix seconds) and the databases that were unavailable and copied as their files.
+ */
+class AdminBackup implements \JsonSerializable
+{
+    /**
+     * @param array<string> $unavailable
+     */
+    public function __construct(
+        public int $size,
+        public int $time,
+        public array $unavailable
+    ) {}
+
+    public function jsonSerialize(): mixed
+    {
+        return [
+            "size" => $this->size,
+            "time" => $this->time,
+            "unavailable" => $this->unavailable,
+        ];
+    }
+
+    public static function fromJson(mixed $json): self
+    {
+        $a = json_array($json);
+        return new self(
+            size: json_int($a["size"] ?? null),
+            time: json_int($a["time"] ?? null),
+            unavailable: json_list($a["unavailable"] ?? null, json_string(...))
+        );
+    }
+}
+
 /** The server database and the cluster log of the node, optimized by the admin optimize endpoint. */
 class AdminOptimize implements \JsonSerializable
 {

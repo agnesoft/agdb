@@ -1,7 +1,7 @@
 use crate::api::Api;
 use crate::cluster::Cluster;
 use crate::config::Config;
-use crate::db_pool::DbPool;
+use crate::db_files::DbFiles;
 use crate::forward;
 use crate::logger;
 use crate::routes;
@@ -24,7 +24,7 @@ use utoipa_rapidoc::RapiDoc;
 pub(crate) fn app<P: ServerPlatform>(
     cluster: Cluster<P>,
     config: Config,
-    db_pool: DbPool<P>,
+    db_files: DbFiles<P>,
     server_db: ServerDb<P>,
     shutdown_sender: Sender<()>,
     platform: Arc<P>,
@@ -35,7 +35,7 @@ pub(crate) fn app<P: ServerPlatform>(
     router(
         cluster,
         config,
-        db_pool,
+        db_files,
         server_db,
         shutdown_sender,
         platform,
@@ -45,7 +45,7 @@ pub(crate) fn app<P: ServerPlatform>(
 pub(crate) fn router<P: ServerPlatform>(
     cluster: Cluster<P>,
     config: Config,
-    db_pool: DbPool<P>,
+    db_files: DbFiles<P>,
     server_db: ServerDb<P>,
     shutdown_sender: Sender<()>,
     platform: Arc<P>,
@@ -58,13 +58,14 @@ pub(crate) fn router<P: ServerPlatform>(
     let state = ServerState {
         cluster,
         config,
-        db_pool,
+        db_files,
         server_db,
         shutdown_sender,
         platform,
     };
 
     let api_v1 = Router::new()
+        .route("/admin/backup", routing::post(routes::admin::backup::<P>))
         .route(
             "/admin/optimize",
             routing::post(routes::admin::optimize::<P>),
@@ -435,7 +436,7 @@ mod tests {
                 app(
                     state.cluster.clone(),
                     state.config.clone(),
-                    state.db_pool.clone(),
+                    state.db_files.clone(),
                     state.server_db.clone(),
                     state.shutdown_sender.clone(),
                     state.platform.clone(),
@@ -469,7 +470,7 @@ mod tests {
             router(
                 state.cluster.clone(),
                 state.config.clone(),
-                state.db_pool.clone(),
+                state.db_files.clone(),
                 state.server_db.clone(),
                 state.shutdown_sender.clone(),
                 state.platform.clone(),
@@ -1083,7 +1084,7 @@ mod tests {
             // GIVEN
             let state = crate::action::tests::cluster_action::exec::prepared().await;
             let app = admin_router(&state).await;
-            let dir = crate::db_pool::db_audit_dir("alice", "mydb", &state.config);
+            let dir = crate::db_files::db_audit_dir("alice", "mydb", &state.config);
             state.platform.fs.set_io_error(
                 agplatform::test_platform::test_fs::FsOp::ReadDir,
                 dir,
@@ -1120,7 +1121,7 @@ mod tests {
                 state.cluster.exec(action).await.expect(name);
             }
             let app = admin_router(&state).await;
-            let audit = state.db_pool.audit("alice", "mydb").await.unwrap();
+            let audit = state.db_files.audit("alice", "mydb").await.unwrap();
             assert!(!audit.0.is_empty());
             state
                 .platform
@@ -1147,7 +1148,7 @@ mod tests {
                 assert!(response.headers().contains_key("commit-index"));
             }
             assert_eq!(
-                state.db_pool.audit("alice", "mydb").await.unwrap().0,
+                state.db_files.audit("alice", "mydb").await.unwrap().0,
                 audit.0
             );
         }

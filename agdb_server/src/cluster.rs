@@ -61,7 +61,7 @@ use crate::cluster::transport::Transport;
 use crate::config::Config;
 use crate::config::cluster_config;
 use crate::config::server_storage;
-use crate::db_pool::DbPool;
+use crate::db_files::DbFiles;
 use crate::error_code::ErrorCode;
 use crate::forward::Forward;
 use crate::server_db::ServerDb;
@@ -69,7 +69,6 @@ use crate::server_db::ServerStorage;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
-use crate::server_machine::INSTALL_DIR;
 use crate::server_machine::Output;
 use crate::server_machine::ServerMachine;
 use crate::server_state::ServerPlatform;
@@ -187,9 +186,9 @@ impl<P: ServerPlatform> Drop for ClusterImpl<P> {
 pub(crate) async fn new<P: ServerPlatform>(
     config: &Config,
     server_db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
 ) -> ServerResult<Cluster<P>> {
-    let platform = db_pool.platform.clone();
+    let platform = db_files.platform.clone();
     set_tls_root(platform.as_ref(), config)?;
     let peers = config
         .cluster
@@ -197,7 +196,7 @@ pub(crate) async fn new<P: ServerPlatform>(
         .map(|address| format!("{}/api/v1/cluster", base_url(address)))
         .collect();
     let transport = HttpTransport::new(platform.clone(), peers, Some(config.cluster_token.clone()));
-    start(config, server_db, db_pool, transport, runner_runtime).await
+    start(config, server_db, db_files, transport, runner_runtime).await
 }
 
 fn runner_runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -232,15 +231,14 @@ fn is_legacy_log(fs: &impl Fs, path: &Path) -> ServerResult<bool> {
 pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resource>>(
     config: &Config,
     server_db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     transport: X,
     runtime: fn() -> std::io::Result<tokio::runtime::Runtime>,
 ) -> ServerResult<Cluster<P>> {
-    let platform = db_pool.platform.clone();
+    let platform = db_files.platform.clone();
     let fs = platform.fs();
     let data_dir = Path::new(&config.data_dir);
     let dir = data_dir.join(CLUSTER_DIR);
-    remove_any(fs, &data_dir.join(INSTALL_DIR))?;
 
     let path = data_dir.join(LOG_FILE);
 
@@ -260,7 +258,7 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     let chunk_size = cluster_config.chunk_size;
     let machine = ServerMachine::new(
         server_db.clone(),
-        db_pool.clone(),
+        db_files.clone(),
         tokio::runtime::Handle::current(),
     );
     let (node, run) = Node::start(Parts {
@@ -528,20 +526,20 @@ pub(crate) mod tests {
             let server_db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
                 .await
                 .unwrap();
-            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+            let db_files = crate::db_files::new(platform.clone(), config.clone(), &server_db)
                 .await
                 .unwrap();
             let cluster = start(
                 &config,
                 &server_db,
-                &db_pool,
+                &db_files,
                 transport.clone(),
                 runner_runtime,
             )
             .await
             .unwrap();
             states.push(ServerState {
-                db_pool,
+                db_files,
                 config,
                 cluster,
                 server_db,
@@ -677,7 +675,12 @@ pub(crate) mod tests {
             async fn exec_waiting_for_a_committed_action_should_time_out_without_cancelling_it() {
                 // GIVEN
                 let state = test_state().await;
-                let pool_guard = state.db_pool.pool.write().await;
+                let pool_guard = state
+                    .db_files
+                    .acquire(crate::db_files::write_all(&[crate::db_files::DbName::new(
+                        "admin", "db",
+                    )]))
+                    .await;
                 let index = state.cluster.status().commit + 1;
                 let cluster = state.cluster.clone();
                 let proposal = tokio::spawn(async move { cluster.exec(db_add()).await });
@@ -699,7 +702,7 @@ pub(crate) mod tests {
             }
 
             async fn node_count(node: &ServerState<TestPlatform>) -> u64 {
-                node.db_pool
+                node.db_files
                     .exec(
                         "admin",
                         "db",
@@ -942,13 +945,13 @@ pub(crate) mod tests {
             let server_db = crate::server_db::new(platform.clone(), &config, receiver)
                 .await
                 .unwrap();
-            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+            let db_files = crate::db_files::new(platform.clone(), config.clone(), &server_db)
                 .await
                 .unwrap();
 
             // WHEN
             let transport = HttpTransport::new(platform, vec![], None);
-            let result = start(&config, &server_db, &db_pool, transport, || {
+            let result = start(&config, &server_db, &db_files, transport, || {
                 Err(std::io::Error::other("runner runtime unavailable"))
             })
             .await;
@@ -956,7 +959,7 @@ pub(crate) mod tests {
             // THEN
             let error = result.err().unwrap();
             assert!(error.description.contains("runner runtime unavailable"));
-            let cluster = new(&config, &server_db, &db_pool).await.unwrap();
+            let cluster = new(&config, &server_db, &db_files).await.unwrap();
             cluster.shutdown().await;
         }
     }
@@ -974,10 +977,10 @@ pub(crate) mod tests {
             let server_db = crate::server_db::new(platform.clone(), &config, receiver)
                 .await
                 .unwrap();
-            let db_pool = crate::db_pool::new(platform, config.clone(), &server_db)
+            let db_files = crate::db_files::new(platform, config.clone(), &server_db)
                 .await
                 .unwrap();
-            new(&config, &server_db, &db_pool).await.map(|_| ())
+            new(&config, &server_db, &db_files).await.map(|_| ())
         }
 
         #[cfg(feature = "tls")]
@@ -1113,40 +1116,6 @@ pub(crate) mod tests {
         }
 
         #[tokio::test]
-        async fn new_with_an_unremovable_install_directory_should_report_the_storage_error() {
-            // GIVEN
-            crate::password::init(None);
-            let platform = Arc::new(test_platform());
-            let config = Arc::new(ConfigImpl {
-                data_dir: "/data".into(),
-                ..crate::config::default_config()
-            });
-            let (_shutdown, receiver) = tokio::sync::broadcast::channel(1);
-            let server_db = crate::server_db::new(platform.clone(), &config, receiver)
-                .await
-                .unwrap();
-            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
-                .await
-                .unwrap();
-            let install = Path::new(&config.data_dir).join(INSTALL_DIR);
-            platform.fs.create_dir_all(&install).unwrap();
-            platform
-                .fs
-                .set_io_error(FsOp::Remove, &install, std::io::ErrorKind::PermissionDenied);
-
-            // WHEN
-            let error = new(&config, &server_db, &db_pool).await.err().unwrap();
-
-            // THEN
-            assert!(!error.is_deterministic());
-            assert!(platform.fs.exists(&install).unwrap());
-            platform.fs.clear_faults();
-            let cluster = new(&config, &server_db, &db_pool).await.unwrap();
-            assert!(!platform.fs.exists(&install).unwrap());
-            cluster.shutdown().await;
-        }
-
-        #[tokio::test]
         async fn new_with_an_unwritable_log_should_report_the_log_error() {
             // GIVEN
             let platform = Arc::new(test_platform());
@@ -1203,14 +1172,14 @@ pub(crate) mod tests {
         }
 
         #[tokio::test]
-        async fn new_should_reset_a_legacy_log_and_remove_the_install_dir() {
+        async fn new_should_reset_a_legacy_log() {
             // GIVEN
             let platform = Arc::new(test_platform());
             let config: Config = Arc::new(ConfigImpl {
                 data_dir: "/data".to_string(),
                 ..crate::config::default_config()
             });
-            platform.fs.create_dir_all("/data/.install").unwrap();
+            platform.fs.create_dir_all("/data").unwrap();
             platform
                 .fs
                 .write("/data/agdb_server.log", words(&[0, 8, 1, 1, 8, 0]))
@@ -1230,7 +1199,6 @@ pub(crate) mod tests {
             assert!(added.is_ok());
             assert!(platform.fs.exists("/data/agdb_server.log").unwrap());
             assert!(!is_legacy_log(platform.fs(), Path::new("/data/agdb_server.log")).unwrap());
-            assert!(!platform.fs.exists("/data/.install").unwrap());
         }
 
         #[tokio::test]

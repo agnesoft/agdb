@@ -1,5 +1,5 @@
-use crate::db_pool::ErrorCode;
-use crate::db_pool::ServerError;
+use crate::db_files::ErrorCode;
+use crate::db_files::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_error::is_storage;
 use crate::server_error::storage_error;
@@ -118,6 +118,16 @@ impl<P: ServerPlatform> UserDb<P> {
             t.set_stamp(stamp);
             Ok(())
         })
+    }
+
+    pub(crate) fn swap_stamp(&self, stamp: u64) -> ServerResult<u64> {
+        self.0
+            .transaction_mut(|t| -> Result<u64, DbError> {
+                let previous = t.stamp();
+                t.set_stamp(stamp);
+                Ok(previous)
+            })
+            .map_err(ServerError::from)
     }
 
     pub(crate) fn optimize_storage(&self) -> ServerResult<()> {

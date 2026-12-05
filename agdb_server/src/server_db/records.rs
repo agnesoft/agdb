@@ -23,7 +23,7 @@ use super::query::WriteQuery;
 use super::remove_guest_homes;
 use super::set_tombstone;
 use crate::action::Resource;
-use crate::db_pool::DbName;
+use crate::db_files::DbName;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbElement;
@@ -429,7 +429,7 @@ mod tests {
     async fn run(state: &State, index: u64, actions: Vec<ClusterAction>) {
         for action in actions {
             action
-                .exec(index, state.server_db.clone(), state.db_pool.clone())
+                .exec_locked(index, state.server_db.clone(), state.db_files.clone())
                 .await
                 .unwrap();
         }

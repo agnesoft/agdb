@@ -676,8 +676,7 @@ async fn startup_rejects_an_unreadable_database_catalog() -> Result<(), TestErro
     Ok(())
 }
 
-async fn startup_with_an_unopenable_database_should_serve_it_as_unavailable() -> anyhow::Result<()>
-{
+async fn startup_serves_an_unopenable_database_as_unavailable() -> anyhow::Result<()> {
     // GIVEN
     let mut server = TestServerImpl::new().await?;
     let mut client = AgdbApi::new(
@@ -824,7 +823,7 @@ pub(super) const TESTS: &[Test] = tests![
     harness_usage,
     startup_rejects_an_invalid_data_directory_cluster_log_or_static_root,
     startup_rejects_an_unreadable_database_catalog,
-    startup_with_an_unopenable_database_should_serve_it_as_unavailable,
+    startup_serves_an_unopenable_database_as_unavailable,
     #[cfg(feature = "tls")]
     startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_addresses,
     admin_db_missing_owner,

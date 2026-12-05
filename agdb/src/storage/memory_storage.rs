@@ -274,9 +274,7 @@ mod tests {
 
             #[test]
             fn with_platform_empty_name_should_be_empty() {
-                let storage =
-                    MemoryStorageImpl::with_platform(Arc::new(PlatformImpl::default()), "")
-                        .unwrap();
+                let storage = MemoryStorageImpl::with_platform(platform(), "").unwrap();
 
                 assert!(storage.is_empty());
             }

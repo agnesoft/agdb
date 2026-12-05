@@ -11,7 +11,6 @@ use agplatform::WriteFile;
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
-use std::path::PathBuf;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -98,22 +97,6 @@ pub(crate) fn copy_durable(
     rename_durable(fs, temp, target)
 }
 
-/// Removes `file` if it exists and makes its absence durable.
-pub(crate) fn remove_file_durable(fs: &impl Fs, file: &Path) -> ServerResult {
-    remove_file_if_exists(fs, file)?;
-
-    let dir = file
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-
-    if fs.exists(dir)? {
-        fs.sync_dir(dir)?;
-    }
-
-    Ok(())
-}
-
 /// Removes the file, directory or symlink at `path`, a missing path is fine.
 pub(crate) fn remove_any(fs: &impl Fs, path: &Path) -> ServerResult {
     match fs.symlink_metadata(path) {
@@ -137,80 +120,6 @@ pub(crate) fn is_not_found(error: &agplatform::Error) -> bool {
     error
         .source_as::<std::io::Error>()
         .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-}
-
-/// The marker of a swap through `temp`, see [`swap_entries`].
-pub(crate) fn swap_marker(temp: &Path) -> PathBuf {
-    let mut marker = temp.as_os_str().to_owned();
-    marker.push(".swapping");
-    PathBuf::from(marker)
-}
-
-/// Exchanges the files or directories `x` and `y` through `temp`, so that
-/// [`finish_swap_entries`] completes or undoes it after a crash or failure at
-/// any point, whatever the filesystem made durable of the renames. If only one
-/// of them exists it is moved to the other name.
-///
-/// Both exist: `x` is renamed to `temp`, then the marker (see
-/// [`swap_marker`]) is written, it tells the swap is to be completed, not
-/// undone. Then `y` is renamed to `x` and `temp` to `y`, the marker goes last.
-/// The directory of a new name is made durable before that of the old one, so
-/// a name is never lost, but an entry may be seen under both names, which the
-/// marker tells apart: without it `temp` and `x` are the same entry, with it
-/// `x` and `y` are.
-pub(crate) fn swap_entries(fs: &impl Fs, x: &Path, y: &Path, temp: &Path) -> ServerResult {
-    finish_swap_entries(fs, x, y, temp)?;
-
-    match (fs.exists(x)?, fs.exists(y)?) {
-        (false, false) => Ok(()),
-        (true, false) => move_entry(fs, x, y),
-        (false, true) => move_entry(fs, y, x),
-        (true, true) => {
-            let marker = swap_marker(temp);
-            move_entry(fs, x, temp)?;
-            write_synced(fs, &marker, b"")?;
-            sync_parents(fs, &[&marker])?;
-
-            finish_swap_entries(fs, x, y, temp)
-        }
-    }
-}
-
-/// Completes a [`swap_entries`] that stopped midway and left `temp` or its
-/// marker behind. Without the marker the swap is undone, with it completed.
-pub(crate) fn finish_swap_entries(fs: &impl Fs, x: &Path, y: &Path, temp: &Path) -> ServerResult {
-    let marker = swap_marker(temp);
-
-    if fs.exists(&marker)? {
-        if fs.exists(temp)? {
-            match (fs.exists(x)?, fs.exists(y)?) {
-                (false, false) => move_entry(fs, temp, x)?,
-                (false, true) => {
-                    move_entry(fs, y, x)?;
-                    move_entry(fs, temp, y)?;
-                }
-                (true, true) => {
-                    remove_any(fs, y)?;
-                    move_entry(fs, temp, y)?;
-                }
-                (true, false) => move_entry(fs, temp, y)?,
-            }
-        }
-
-        fs.remove_file(&marker)?;
-        sync_parents(fs, &[&marker])?;
-    } else if fs.exists(temp)? {
-        match (fs.exists(x)?, fs.exists(y)?) {
-            (false, _) => move_entry(fs, temp, x)?,
-            (true, false) => move_entry(fs, temp, y)?,
-            (true, true) => {
-                remove_any(fs, temp)?;
-                sync_parents(fs, &[temp])?;
-            }
-        }
-    }
-
-    Ok(())
 }
 
 /// Renames `source` to `target` like [`rename_durable`], creating the
@@ -550,14 +459,6 @@ mod tests {
         platform
     }
 
-    fn fault(platform: &TestPlatform, op: FsOp, before: usize) {
-        platform.fs.set_io_errors(
-            op,
-            "",
-            (0..before).map(|_| None).chain([Some(ErrorKind::Other)]),
-        );
-    }
-
     mod write_synced {
         use super::*;
 
@@ -685,6 +586,30 @@ mod tests {
         }
 
         #[test]
+        fn copy_durable_failing_open_should_keep_the_target() {
+            // GIVEN
+            let platform = strict(test_platform());
+            platform.fs.write("/source", "new").unwrap();
+            platform.fs.write("/target", "old").unwrap();
+            platform.fs.sync();
+            platform
+                .fs
+                .set_io_errors(FsOp::Open, "/copy", [None, Some(ErrorKind::Other)]);
+
+            // WHEN
+            let result = copy_durable(
+                platform.fs(),
+                Path::new("/source"),
+                Path::new("/target"),
+                Path::new("/copy"),
+            );
+
+            // THEN
+            result.unwrap_err();
+            assert_eq!(platform.fs.read_to_string("/target").unwrap(), "old");
+        }
+
+        #[test]
         fn copy_durable_failing_sync_should_keep_the_target() {
             // GIVEN
             let platform = strict(test_platform());
@@ -706,55 +631,6 @@ mod tests {
             // THEN
             result.unwrap_err();
             assert_eq!(platform.fs.read_to_string("/target").unwrap(), "old");
-        }
-    }
-
-    mod remove_file_durable {
-        use super::*;
-
-        #[test]
-        fn remove_file_durable_should_survive_a_crash() {
-            // GIVEN
-            let platform = strict(test_platform());
-            platform.fs.create_dir_all("/a").unwrap();
-            platform.fs.write("/a/f", "content").unwrap();
-            platform.fs.sync();
-
-            // WHEN
-            remove_file_durable(platform.fs(), Path::new("/a/f")).unwrap();
-            platform.fs.crash();
-
-            // THEN
-            assert!(!platform.fs.exists("/a/f").unwrap());
-        }
-
-        #[test]
-        fn remove_file_durable_should_make_an_earlier_unsynced_removal_durable() {
-            // GIVEN: a removal that was not synced
-            let platform = strict(test_platform());
-            platform.fs.create_dir_all("/a").unwrap();
-            platform.fs.write("/a/f", "content").unwrap();
-            platform.fs.sync();
-            platform.fs.remove_file("/a/f").unwrap();
-
-            // WHEN
-            remove_file_durable(platform.fs(), Path::new("/a/f")).unwrap();
-            platform.fs.crash();
-
-            // THEN
-            assert!(!platform.fs.exists("/a/f").unwrap());
-        }
-
-        #[test]
-        fn remove_file_durable_in_a_missing_dir_should_be_fine() {
-            // GIVEN
-            let platform = strict(test_platform());
-
-            // WHEN
-            let result = remove_file_durable(platform.fs(), Path::new("/a/f"));
-
-            // THEN
-            assert!(result.is_ok());
         }
     }
 
@@ -877,328 +753,6 @@ mod tests {
             assert!(is_not_found(&missing));
             assert!(!is_not_found(&denied));
             assert!(!is_not_found(&agplatform::Error::fs("other")));
-        }
-    }
-
-    mod swap_marker {
-        use super::*;
-
-        #[test]
-        fn swap_marker_should_append_a_suffix_to_the_temp_name() {
-            assert_eq!(
-                swap_marker(Path::new("/swap/db.bak")),
-                Path::new("/swap/db.bak.swapping")
-            );
-        }
-    }
-
-    /// The entries `x` and `y` holding `x` and `y`, files or directories with
-    /// a file `f`, and `temp` next to a directory `swap` that exists.
-    fn pair(dirs: bool) -> TestPlatform {
-        let platform = test_platform();
-        platform.fs.create_dir("/swap").unwrap();
-
-        for name in ["x", "y"] {
-            if dirs {
-                write(&platform.fs, &format!("/{name}/f"), name);
-            } else {
-                write(&platform.fs, &format!("/{name}"), name);
-            }
-        }
-
-        strict(platform)
-    }
-
-    fn held(platform: &TestPlatform, dirs: bool) -> (String, String) {
-        let read = |name: &str| {
-            let path = if dirs {
-                format!("/{name}/f")
-            } else {
-                format!("/{name}")
-            };
-
-            platform.fs.read_to_string(path).unwrap()
-        };
-
-        (read("x"), read("y"))
-    }
-
-    const X: &str = "/x";
-    const Y: &str = "/y";
-    const TEMP: &str = "/swap/temp";
-    const CALLS: [FsOp; 8] = [
-        FsOp::Rename,
-        FsOp::SyncDir,
-        FsOp::CreateDir,
-        FsOp::Open,
-        FsOp::Write,
-        FsOp::SyncAll,
-        FsOp::Remove,
-        FsOp::Metadata,
-    ];
-
-    mod swap_entries {
-        use super::*;
-
-        #[test]
-        fn swap_entries_relative_paths_should_move_a_single_entry() {
-            // GIVEN
-            let platform = test_platform();
-            platform.fs.write("x", "x").unwrap();
-
-            // WHEN
-            let result = swap_entries(
-                platform.fs(),
-                Path::new("x"),
-                Path::new("y"),
-                Path::new("temp"),
-            );
-
-            // THEN
-            assert!(result.is_ok(), "{result:?}");
-            assert_eq!(platform.fs.read_to_string("y").unwrap(), "x");
-        }
-
-        #[test]
-        fn swap_entries_should_exchange_files_and_dirs() {
-            for dirs in [false, true] {
-                let platform = pair(dirs);
-
-                swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP)).unwrap();
-
-                assert_eq!(held(&platform, dirs), ("y".to_string(), "x".to_string()));
-                assert!(!platform.fs.exists(TEMP).unwrap());
-                assert!(!platform.fs.exists(swap_marker(Path::new(TEMP))).unwrap());
-            }
-        }
-
-        #[test]
-        fn swap_entries_should_survive_a_crash_after_it() {
-            for dirs in [false, true] {
-                let platform = pair(dirs);
-                swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP)).unwrap();
-
-                platform.fs.crash();
-
-                assert_eq!(held(&platform, dirs), ("y".to_string(), "x".to_string()));
-            }
-        }
-
-        #[test]
-        fn swap_entries_leftover_with_marker_and_only_temp_should_restore_it_as_the_first() {
-            // GIVEN: a swap that stopped with both names gone
-            let platform = test_platform();
-            write(&platform.fs, TEMP, "x");
-            write(&platform.fs, "/swap/temp.swapping", "");
-
-            // WHEN
-            finish_swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP))
-                .unwrap();
-
-            // THEN
-            assert_eq!(platform.fs.read_to_string(X).unwrap(), "x");
-            assert!(!platform.fs.exists(TEMP).unwrap());
-            assert!(!platform.fs.exists(swap_marker(Path::new(TEMP))).unwrap());
-        }
-
-        #[test]
-        fn swap_entries_leftover_without_marker_and_only_the_first_should_restore_temp_as_the_second()
-         {
-            let platform = test_platform();
-            write(&platform.fs, X, "x");
-            write(&platform.fs, TEMP, "y");
-
-            finish_swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP))
-                .unwrap();
-
-            assert_eq!(platform.fs.read_to_string(Y).unwrap(), "y");
-            assert!(!platform.fs.exists(TEMP).unwrap());
-        }
-
-        #[test]
-        fn swap_entries_leftover_with_marker_and_only_temp_failing_move_should_fail() {
-            let platform = test_platform();
-            write(&platform.fs, TEMP, "x");
-            write(&platform.fs, "/swap/temp.swapping", "");
-            platform.fs.set_io_error(FsOp::Rename, "", ErrorKind::Other);
-
-            finish_swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP))
-                .unwrap_err();
-        }
-
-        #[test]
-        fn swap_entries_leftover_without_marker_and_only_the_first_failing_move_should_fail() {
-            let platform = test_platform();
-            write(&platform.fs, X, "x");
-            write(&platform.fs, TEMP, "y");
-            platform.fs.set_io_error(FsOp::Rename, "", ErrorKind::Other);
-
-            finish_swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP))
-                .unwrap_err();
-        }
-
-        #[test]
-        fn swap_entries_with_the_second_missing_should_move_the_first() {
-            let platform = test_platform();
-            write(&platform.fs, "/x", "x");
-
-            swap_entries(
-                platform.fs(),
-                Path::new(X),
-                Path::new("/new/y"),
-                Path::new(TEMP),
-            )
-            .unwrap();
-
-            assert!(!platform.fs.exists("/x").unwrap());
-            assert_eq!(platform.fs.read_to_string("/new/y").unwrap(), "x");
-        }
-
-        #[test]
-        fn swap_entries_with_the_first_missing_should_move_the_second() {
-            let platform = test_platform();
-            write(&platform.fs, "/y", "y");
-
-            swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP)).unwrap();
-
-            assert!(!platform.fs.exists("/y").unwrap());
-            assert_eq!(platform.fs.read_to_string("/x").unwrap(), "y");
-        }
-
-        #[test]
-        fn swap_entries_with_both_sides_missing_should_do_nothing() {
-            let platform = test_platform();
-
-            swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP)).unwrap();
-
-            assert!(!platform.fs.exists("/swap").unwrap());
-        }
-
-        #[test]
-        fn swap_entries_should_finish_a_leftover_first() {
-            // GIVEN: a swap that stopped after its first step
-            let platform = pair(false);
-            platform.fs.rename(X, TEMP).unwrap();
-            platform.fs.write(swap_marker(Path::new(TEMP)), "").unwrap();
-
-            // WHEN
-            swap_entries(platform.fs(), Path::new(X), Path::new(Y), Path::new(TEMP)).unwrap();
-
-            // THEN: it was completed, then the entries swapped again
-            assert_eq!(held(&platform, false), ("x".to_string(), "y".to_string()));
-        }
-
-        #[test]
-        fn swap_entries_should_be_recoverable_after_a_failure_or_crash_at_every_call() {
-            for dirs in [false, true] {
-                for op in CALLS {
-                    for before in 0..40 {
-                        // GIVEN: a call that fails
-                        let platform = pair(dirs);
-                        fault(&platform, op, before);
-
-                        // WHEN: the swap fails there and the system crashes
-                        let result = swap_entries(
-                            platform.fs(),
-                            Path::new(X),
-                            Path::new(Y),
-                            Path::new(TEMP),
-                        );
-                        platform.fs.crash();
-                        platform.fs.clear_faults();
-
-                        // THEN: the next start completes or undoes the swap
-                        let name = format!("{dirs} {op:?} {before}");
-                        finish_swap_entries(
-                            platform.fs(),
-                            Path::new(X),
-                            Path::new(Y),
-                            Path::new(TEMP),
-                        )
-                        .unwrap();
-                        let (x, y) = held(&platform, dirs);
-                        assert!(
-                            (x.as_str(), y.as_str()) == ("x", "y")
-                                || (x.as_str(), y.as_str()) == ("y", "x"),
-                            "{name}: {x} {y}"
-                        );
-                        assert!(!platform.fs.exists(TEMP).unwrap(), "{name}");
-                        assert!(
-                            !platform.fs.exists(swap_marker(Path::new(TEMP))).unwrap(),
-                            "{name}"
-                        );
-
-                        if result.is_ok() {
-                            assert_eq!((x.as_str(), y.as_str()), ("y", "x"), "{name}");
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        #[test]
-        fn swap_entries_recovery_interrupted_at_every_call_should_be_recoverable() {
-            for dirs in [false, true] {
-                for first in [FsOp::Rename, FsOp::SyncDir, FsOp::SyncAll] {
-                    for before in 0..12 {
-                        let mut swapped = false;
-
-                        for op in CALLS {
-                            for again in 0..12 {
-                                // GIVEN: a swap interrupted by a crash, its recovery too
-                                let platform = pair(dirs);
-                                fault(&platform, first, before);
-                                swapped = swap_entries(
-                                    platform.fs(),
-                                    Path::new(X),
-                                    Path::new(Y),
-                                    Path::new(TEMP),
-                                )
-                                .is_ok();
-                                platform.fs.crash();
-                                platform.fs.clear_faults();
-                                fault(&platform, op, again);
-                                let recovered = finish_swap_entries(
-                                    platform.fs(),
-                                    Path::new(X),
-                                    Path::new(Y),
-                                    Path::new(TEMP),
-                                );
-                                platform.fs.crash();
-                                platform.fs.clear_faults();
-
-                                // WHEN: the recovery runs once more
-                                finish_swap_entries(
-                                    platform.fs(),
-                                    Path::new(X),
-                                    Path::new(Y),
-                                    Path::new(TEMP),
-                                )
-                                .unwrap();
-
-                                // THEN: nothing was lost
-                                let name = format!("{dirs} {first:?} {before} {op:?} {again}");
-                                let (x, y) = held(&platform, dirs);
-                                assert!(
-                                    (x.as_str(), y.as_str()) == ("x", "y")
-                                        || (x.as_str(), y.as_str()) == ("y", "x"),
-                                    "{name}: {x} {y}"
-                                );
-                                assert!(!platform.fs.exists(TEMP).unwrap(), "{name}");
-
-                                if recovered.is_ok() {
-                                    break;
-                                }
-                            }
-                        }
-
-                        if swapped {
-                            break;
-                        }
-                    }
-                }
-            }
         }
     }
 

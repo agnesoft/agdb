@@ -173,6 +173,10 @@ enum Event<T, R, O> {
         ok: bool,
     },
     Fetched(Option<Vec<Entry<T, R>>>),
+    HoldLog {
+        hold: bool,
+        done: oneshot::Sender<()>,
+    },
     Shutdown,
 }
 
@@ -234,6 +238,11 @@ impl<T: Data, R: crate::cluster::log_store::Key, O: Send + 'static> Node<T, R, O
 
     pub fn status(&self) -> watch::Receiver<Status<R>> {
         self.status.clone()
+    }
+
+    pub async fn hold_log(&self, hold: bool) -> bool {
+        let (done, held) = oneshot::channel();
+        self.inbox.send(Event::HoldLog { hold, done }).is_ok() && held.await.is_ok()
     }
 
     pub fn shutdown(&self) {
@@ -768,6 +777,10 @@ where
             Event::Refetch => {
                 self.refetching = false;
                 self.commit();
+            }
+            Event::HoldLog { hold, done } => {
+                self.step(Input::HoldLog { hold });
+                let _ = done.send(());
             }
             Event::Shutdown => return false,
         }
@@ -2269,6 +2282,28 @@ mod tests {
 
                 // THEN
                 assert_eq!(reply, None);
+            }
+        }
+
+        mod hold_log {
+            use super::*;
+
+            #[tokio::test]
+            async fn hold_log_should_be_acknowledged_until_shutdown() {
+                // GIVEN
+                let cluster = Cluster::new(1);
+                let node = cluster.node(0);
+
+                // WHEN
+                let held = node.hold_log(true).await;
+                let released = node.hold_log(false).await;
+
+                // THEN
+                assert!(held);
+                assert!(released);
+                cluster.stop(0);
+                cluster.advance(10 * MS).await;
+                assert!(!node.hold_log(true).await);
             }
         }
     }

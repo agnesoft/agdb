@@ -109,6 +109,7 @@ from .query_builder import (
     try_into_DbValue,
 )
 from .types import (
+    AdminBackup,
     AdminOptimize,
     AdminStatus,
     Amend,
@@ -249,6 +250,7 @@ __all__ = [
     "MAX_TOKEN_EXPIRY_SECONDS",
     "MIN_TOKEN_EXPIRY_SECONDS",
     "SALT_LEN",
+    "AdminBackup",
     "AdminOptimize",
     "AdminStatus",
     "AgdbApi",

@@ -1,6 +1,6 @@
 use crate::action::Resource;
 use crate::config::Config;
-use crate::db_pool::DbName;
+use crate::db_files::DbName;
 use crate::password::Password;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
@@ -166,7 +166,6 @@ pub(crate) const SERVER_DB_FILE: &str = "agdb_server.agdb";
 const SESSION: &str = "session";
 const STAMP: &str = "stamp";
 const TOMBSTONE: &str = "tombstone";
-const PURGE: &str = "purge";
 const LEGACY_CLUSTER_LOG: &str = "cluster_log";
 const LEGACY_COMMITTED: &str = "committed";
 const LEGACY_EXECUTED: &str = "executed";
@@ -412,9 +411,6 @@ impl<P: ServerPlatform> ServerDb<P> {
         if self.index != 0 {
             for resource in resources {
                 set_tombstone(t, resource, self.index)?;
-                if matches!(resource, Resource::Db(_)) {
-                    mark_purge(t, resource, false)?;
-                }
             }
         }
         Ok(())
@@ -447,6 +443,9 @@ impl<P: ServerPlatform> ServerDb<P> {
         let fs = self.platform.fs();
         let temp = file.with_extension("replacing");
         let live = file.with_extension("replaced");
+        if Path::new(&self.db.filename()) != file {
+            self.db.restore(&file.to_string_lossy())?;
+        }
         copy_durable(fs, source, &temp, &live)?;
         let valid = ServerStorage::with_platform(self.platform.clone(), &temp.to_string_lossy())
             .and_then(DbImpl::with_data)
@@ -1148,53 +1147,14 @@ impl<P: ServerPlatform> ServerDb<P> {
     }
 
     pub(crate) async fn remove_db(&self, user: DbId, owner: &str, db: &str) -> ServerResult<()> {
-        self.unregister_db(user, owner, db, false)
+        self.unregister_db(user, owner, db)
     }
 
     pub(crate) async fn delete_db(&self, user: DbId, owner: &str, db: &str) -> ServerResult<()> {
-        self.unregister_db(user, owner, db, true)
+        self.unregister_db(user, owner, db)
     }
 
-    pub(crate) async fn deleted_dbs(&self) -> ServerResult<Vec<DbName>> {
-        self.db.transaction(|t| -> ServerResult<Vec<DbName>> {
-            let marked = t.query(
-                QueryBuilder::select()
-                    .ids(
-                        QueryBuilder::search()
-                            .elements()
-                            .where_()
-                            .key(PURGE)
-                            .value(true)
-                            .query(),
-                    )
-                    .query(),
-            )?;
-            let mut deleted = vec![];
-            for name in marked.elements.iter().filter_map(tombstone_db) {
-                if t.query(records::db_query(&name))?.result == 0 {
-                    deleted.push(name);
-                }
-            }
-            Ok(deleted)
-        })
-    }
-
-    pub(crate) async fn mark_deleted(&self, name: &DbName) -> ServerResult<()> {
-        self.db.transaction_mut(|t| {
-            let resource = Resource::Db(name.clone());
-            if t.query(tombstone_query(&resource))?.result == 0 {
-                set_tombstone(t, &resource, 0)?;
-            }
-            mark_purge(t, &resource, true)
-        })
-    }
-
-    pub(crate) async fn purged(&self, name: &DbName) -> ServerResult<()> {
-        self.db
-            .transaction_mut(|t| mark_purge(t, &Resource::Db(name.clone()), false))
-    }
-
-    fn unregister_db(&self, user: DbId, owner: &str, db: &str, delete: bool) -> ServerResult<()> {
+    fn unregister_db(&self, user: DbId, owner: &str, db: &str) -> ServerResult<()> {
         self.db.transaction_mut(|t| {
             let db_id = t
                 .query(find_user_db_query(user, owner, db))?
@@ -1205,13 +1165,7 @@ impl<P: ServerPlatform> ServerDb<P> {
 
             t.query_mut(QueryBuilder::remove().ids(db_id).query())?;
             let name = DbName::new(owner, db);
-            self.bury(
-                t,
-                &[Resource::Db(name.clone()), Resource::DbMeta(name.clone())],
-            )?;
-            if delete {
-                mark_purge(t, &Resource::Db(name), true)?;
-            }
+            self.bury(t, &[Resource::Db(name.clone()), Resource::DbMeta(name)])?;
             Ok(())
         })
     }
@@ -1839,32 +1793,6 @@ fn tombstone_query(resource: &Resource) -> SearchQuery {
         .index(TOMBSTONE)
         .value(AgdbSerialize::serialize(resource))
         .query()
-}
-
-fn mark_purge<S: agdb::StorageData>(
-    t: &mut TransactionMut<S>,
-    resource: &Resource,
-    purge: bool,
-) -> ServerResult<()> {
-    t.query_mut(
-        QueryBuilder::insert()
-            .values_uniform([(PURGE, purge).into()])
-            .ids(tombstone_query(resource))
-            .query(),
-    )?;
-    Ok(())
-}
-
-fn tombstone_db(element: &DbElement) -> Option<DbName> {
-    element
-        .values
-        .iter()
-        .find(|kv| kv.key == TOMBSTONE.into())
-        .and_then(|kv| Resource::deserialize(kv.value.bytes().ok()?).ok())
-        .and_then(|resource| match resource {
-            Resource::Db(name) => Some(name),
-            _ => None,
-        })
 }
 
 fn set_tombstone<S: agdb::StorageData>(
@@ -3780,155 +3708,6 @@ mod tests {
             }
         }
 
-        mod deleted_dbs {
-            use super::*;
-
-            #[tokio::test]
-            async fn deleted_dbs_should_list_the_deleted_dbs_neither_added_again_nor_removed_since()
-            {
-                // GIVEN
-                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let alice = db.at(1).insert_user(user("alice")).await.unwrap();
-                for name in ["deleted", "added", "removed", "renamed", "delete_removed"] {
-                    db.at(2)
-                        .insert_db(alice, database("alice", name))
-                        .await
-                        .unwrap();
-                }
-                let mut renamed = db.user_db(alice, "alice", "renamed").await.unwrap();
-                renamed.db = "other".to_string();
-
-                // WHEN
-                db.at(3).delete_db(alice, "alice", "deleted").await.unwrap();
-                db.at(4).delete_db(alice, "alice", "added").await.unwrap();
-                db.at(5)
-                    .insert_db(alice, database("alice", "added"))
-                    .await
-                    .unwrap();
-                db.at(6).remove_db(alice, "alice", "removed").await.unwrap();
-                db.at(7)
-                    .delete_db(alice, "alice", "delete_removed")
-                    .await
-                    .unwrap();
-                db.at(8)
-                    .insert_db(alice, database("alice", "delete_removed"))
-                    .await
-                    .unwrap();
-                db.at(9)
-                    .remove_db(alice, "alice", "delete_removed")
-                    .await
-                    .unwrap();
-                db.at(10)
-                    .delete_db(alice, "alice", "renamed")
-                    .await
-                    .unwrap();
-                db.at(11)
-                    .insert_db(alice, database("alice", "renamed"))
-                    .await
-                    .unwrap();
-                db.at(12)
-                    .rename_db(&DbName::new("alice", "renamed"), &renamed, None)
-                    .await
-                    .unwrap();
-                db.set_stamp(&Resource::Db(DbName::new("alice", "deleted")), 13)
-                    .await
-                    .unwrap();
-
-                // THEN
-                assert_eq!(
-                    db.deleted_dbs().await.unwrap(),
-                    vec![DbName::new("alice", "deleted")]
-                );
-            }
-
-            #[tokio::test]
-            async fn deleted_dbs_should_skip_a_purged_db_and_an_unreadable_mark() {
-                // GIVEN
-                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let alice = db.at(1).insert_user(user("alice")).await.unwrap();
-                db.at(2)
-                    .insert_db(alice, database("alice", "db"))
-                    .await
-                    .unwrap();
-                db.at(3).delete_db(alice, "alice", "db").await.unwrap();
-                db.db
-                    .transaction_mut(|t| {
-                        for tombstone in [
-                            agdb::DbValue::from(vec![255_u8]),
-                            agdb::DbValue::from(1_u64),
-                            AgdbSerialize::serialize(&Resource::User("alice".to_string())).into(),
-                        ] {
-                            t.query_mut(
-                                QueryBuilder::insert()
-                                    .nodes()
-                                    .values([[(TOMBSTONE, tombstone).into(), (PURGE, true).into()]])
-                                    .query(),
-                            )
-                            .unwrap();
-                        }
-                        Ok::<(), ServerError>(())
-                    })
-                    .unwrap();
-
-                // WHEN
-                let name = DbName::new("alice", "db");
-                fail_each_query(&db, || db.purged(&name)).await;
-
-                // THEN
-                assert_eq!(db.deleted_dbs().await.unwrap(), vec![]);
-            }
-
-            #[tokio::test]
-            async fn deleted_dbs_with_an_unreadable_catalog_should_report_the_storage_error() {
-                // GIVEN
-                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let alice = db.at(1).insert_user(user("alice")).await.unwrap();
-                db.at(2)
-                    .insert_db(alice, database("alice", "db"))
-                    .await
-                    .unwrap();
-                db.at(3).delete_db(alice, "alice", "db").await.unwrap();
-
-                // WHEN
-                let deleted = fail_each_query(&db, || db.deleted_dbs()).await;
-
-                // THEN
-                assert_eq!(deleted, vec![DbName::new("alice", "db")]);
-            }
-        }
-
-        mod mark_deleted {
-            use super::*;
-
-            #[tokio::test]
-            async fn mark_deleted_should_list_the_db_keeping_its_stamp() {
-                // GIVEN
-                let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
-                let alice = db.at(1).insert_user(user("alice")).await.unwrap();
-                db.at(2)
-                    .insert_db(alice, database("alice", "removed"))
-                    .await
-                    .unwrap();
-                db.at(3).remove_db(alice, "alice", "removed").await.unwrap();
-                let (removed, never) = (
-                    DbName::new("alice", "removed"),
-                    DbName::new("alice", "never"),
-                );
-
-                // WHEN
-                fail_each_query(&db, || db.mark_deleted(&removed)).await;
-                fail_each_query(&db, || db.mark_deleted(&never)).await;
-
-                // THEN
-                assert_eq!(
-                    db.deleted_dbs().await.unwrap(),
-                    vec![removed.clone(), never.clone()]
-                );
-                assert_eq!(db.tombstone(Resource::Db(removed)).await.unwrap(), 3);
-                assert_eq!(db.tombstone(Resource::Db(never)).await.unwrap(), 0);
-            }
-        }
-
         mod replace {
             use super::*;
             use agplatform::test_platform::test_fs::FsOp;
@@ -3973,6 +3752,38 @@ mod tests {
                 db.replace(source, file).await.unwrap();
                 assert!(db.find_user_id("alice").await.unwrap().is_none());
                 assert!(db.find_user_id("bob").await.unwrap().is_some());
+            }
+
+            #[tokio::test]
+            async fn replace_after_a_failed_reopen_should_switch_back_and_allow_retry() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let file = Path::new(FILE);
+                let source = Path::new("/replacement.agdb");
+                let replacement =
+                    ServerDb::new(platform.clone(), source.to_str().unwrap(), 3600).unwrap();
+                replacement.insert_user(user("bob")).await.unwrap();
+                drop(replacement);
+                let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
+                db.insert_user(user("alice")).await.unwrap();
+                let error = Some(std::io::ErrorKind::PermissionDenied);
+                platform
+                    .fs
+                    .set_io_errors(FsOp::Open, file, [error, error, None]);
+
+                // WHEN
+                let failed = db.replace(source, file).await;
+                let retried = db.replace(source, file).await;
+                let replaced = db.replace(source, file).await;
+
+                // THEN
+                assert!(failed.is_err());
+                assert!(retried.is_err());
+                replaced.unwrap();
+                assert_eq!(db.db.filename(), FILE);
+                assert!(db.find_user_id("alice").await.unwrap().is_none());
+                assert!(db.find_user_id("bob").await.unwrap().is_some());
+                assert!(!platform.fs.exists(file.with_extension("replaced")).unwrap());
             }
 
             #[tokio::test]

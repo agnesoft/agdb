@@ -209,6 +209,9 @@ pub enum Input<T, R> {
         resource: R,
         ok: bool,
     },
+    HoldLog {
+        hold: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -886,6 +889,7 @@ pub struct Raft<T, R> {
     faults: Vec<Fault<R>>,
     needs_snapshot: bool,
     view: Option<LeaderView>,
+    hold: Option<u64>,
     _data: std::marker::PhantomData<T>,
 }
 
@@ -929,6 +933,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             faults: vec![],
             needs_snapshot: false,
             view: None,
+            hold: None,
             config,
             _data: std::marker::PhantomData,
         }
@@ -972,6 +977,7 @@ impl<T: Data, R: Key> Raft<T, R> {
                     self.faults.retain(|f| f.resource != resource);
                 }
             }
+            Input::HoldLog { hold } => self.hold = hold.then(|| self.prunable()),
         }
 
         self.expire(now, out);
@@ -2729,6 +2735,9 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
 
         to = to.min(applying);
+        if let Some(hold) = self.hold {
+            to = to.min(hold);
+        }
         let first = self.log.first.index;
         to = to.min(first + MAX_PRUNE);
         let term = match self.log.term_at(to) {
@@ -7495,6 +7504,27 @@ mod tests {
                 assert!(writes(&few).is_empty());
                 assert_eq!(writes(&enough), vec![vec![LogOp::Prune { to: id(6, 1) }]]);
                 assert_eq!(h.raft.status().first, id(6, 1));
+            }
+
+            #[test]
+            fn prune_while_the_log_is_held_should_keep_the_entries_past_the_hold_until_released() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 0);
+                h.raft.config.max_log_entries = 4;
+                let (_, effects) = h.message(0, 1, append(id(0, 0), entries(1, 10, 1), 10));
+                h.persist(&effects);
+                h.step(Input::Applied { index: 4 });
+                h.step(Input::HoldLog { hold: true });
+
+                // WHEN
+                let held = h.step(Input::Applied { index: 10 });
+                h.persist(&held);
+                h.step(Input::HoldLog { hold: false });
+                let released = h.step(Input::Applied { index: 10 });
+
+                // THEN
+                assert_eq!(writes(&held), vec![vec![LogOp::Prune { to: id(4, 1) }]]);
+                assert_eq!(writes(&released), vec![vec![LogOp::Prune { to: id(6, 1) }]]);
             }
 
             #[test]

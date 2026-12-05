@@ -380,7 +380,7 @@ mod tests {
         crate::app::router(
             state.cluster.clone(),
             state.config.clone(),
-            state.db_pool.clone(),
+            state.db_files.clone(),
             state.server_db.clone(),
             state.shutdown_sender.clone(),
             state.platform.clone(),

@@ -1,7 +1,8 @@
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
+use crate::db_files::DbName;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
@@ -20,15 +21,20 @@ impl Action for DbConvert {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         let user = db.user_id(&self.owner).await?;
         let mut database = db.user_db(user, &self.owner, &self.db).await?;
-        db_pool
-            .convert_db(&self.owner, &self.db, database.db_type, self.db_type)
-            .await?;
+        let from = database.db_type;
         database.db_type = self.db_type;
-        db.save_db(&database).await?;
+        db_files
+            .convert_db(
+                &DbName::new(&self.owner, &self.db),
+                from,
+                self.db_type,
+                async || db.save_db(&database).await,
+            )
+            .await?;
         Ok(ClusterActionResult::None)
     }
 }

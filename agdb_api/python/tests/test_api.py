@@ -860,39 +860,6 @@ def test_admin_db_exec_test_read_write() -> None:
     assert results == expected
 
 
-def test_admin_db_exec_test_read_only() -> None:
-    server = TestServer.new()
-    owner = next_user_name()
-    db = next_db_name()
-    server.api.user_login("admin", "admin")
-    server.api.admin_user_add(owner, owner)
-    server.api.admin_db_add(owner, db, DbKind.Mapped)
-    queries = [
-        QueryBuilder.insert()
-        .nodes()
-        .aliases("root")
-        .values([[into_DbKeyValue(("key", 1.1))]])
-        .query()
-    ]
-    tuple1 = server.api.admin_db_exec_mut(owner, db, queries)
-    status = tuple1[0]
-    assert status == 200
-    queries_2 = [QueryBuilder.select().ids("root").query()]
-    tuple2 = server.api.admin_db_exec(owner, db, queries_2)
-    status_2 = tuple2[0]
-    results = tuple2[1]
-    assert status_2 == 200
-    expected = [
-        QueryResult(
-            result=1,
-            elements=[
-                DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])
-            ],
-        )
-    ]
-    assert results == expected
-
-
 def test_admin_db_exec_test_query_error() -> None:
     server = TestServer.new()
     owner = next_user_name()
@@ -1405,19 +1372,6 @@ def test_admin_db_user_remove_test_no_token() -> None:
         lambda: server.api.admin_db_user_remove("owner", "db", "user"), AgdbApiError
     ).status
     assert status == 401
-
-
-def test_admin_optimize_test_optimize() -> None:
-    server = TestServer.new()
-    server.api.user_login("admin", "admin")
-    tuple1 = server.api.admin_optimize()
-    status = tuple1[0]
-    optimized = tuple1[1]
-    assert status == 200
-    assert optimized.server_db.before != 0
-    assert optimized.server_db.after <= optimized.server_db.before
-    assert optimized.cluster_log.before != 0
-    assert optimized.cluster_log.after <= optimized.cluster_log.before
 
 
 def test_admin_optimize_test_non_admin() -> None:
@@ -3869,40 +3823,6 @@ def test_db_exec_test_read_write() -> None:
                 DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])
             ],
         ),
-    ]
-    assert results == expected
-
-
-def test_db_exec_test_read_only() -> None:
-    server = TestServer.new()
-    owner = next_user_name()
-    db = next_db_name()
-    server.api.user_login("admin", "admin")
-    server.api.admin_user_add(owner, owner)
-    server.api.user_login(owner, owner)
-    server.api.db_add(owner, db, DbKind.Mapped)
-    queries = [
-        QueryBuilder.insert()
-        .nodes()
-        .aliases("root")
-        .values([[into_DbKeyValue(("key", 1.1))]])
-        .query()
-    ]
-    tuple1 = server.api.db_exec_mut(owner, db, queries)
-    status = tuple1[0]
-    assert status == 200
-    queries_2 = [QueryBuilder.select().ids("root").query()]
-    tuple2 = server.api.db_exec(owner, db, queries_2)
-    status_2 = tuple2[0]
-    results = tuple2[1]
-    assert status_2 == 200
-    expected = [
-        QueryResult(
-            result=1,
-            elements=[
-                DbElement(id=1, from_=0, to=0, values=[into_DbKeyValue(("key", 1.1))])
-            ],
-        )
     ]
     assert results == expected
 

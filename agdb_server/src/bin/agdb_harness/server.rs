@@ -350,14 +350,8 @@ impl TestServerImpl {
         let api = api_for_test(&api_address);
 
         let deadline = tokio::time::Instant::now() + timeout;
-        let failed_start = loop {
-            let status = tokio::time::timeout_at(deadline, api.status()).await;
-
-            if let Some(exit) = process.try_wait().await {
-                break Ok(Start::Exited(exit));
-            }
-
-            if matches!(status, Ok(Ok(200))) {
+        let failed_start = match Self::wait_ready(&api, &mut process, deadline).await {
+            Ok(None) => {
                 return Ok(Start::Running(Box::new(Self {
                     dir,
                     data_dir,
@@ -365,20 +359,40 @@ impl TestServerImpl {
                     process: Some(process),
                 })));
             }
+            Ok(Some(exit)) => Ok(Start::Exited(exit)),
+            Err(status) => Err(TestError::new(format!(
+                "Server '{api_address}' did not become ready: {status}"
+            ))),
+        };
+
+        process.kill().await;
+        Self::remove_dir_if_exists(platform().fs(), Path::new(&dir)).and(failed_start)
+    }
+
+    async fn wait_ready(
+        api: &AgdbApi<ReqwestClient>,
+        process: &mut ServerProcess,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<String>, String> {
+        loop {
+            let status = tokio::time::timeout_at(deadline, api.status()).await;
+
+            if let Some(exit) = process.try_wait().await {
+                return Ok(Some(exit));
+            }
+
+            if matches!(status, Ok(Ok(200))) {
+                return Ok(None);
+            }
 
             if tokio::time::Instant::now() >= deadline {
-                break Err(TestError::new(format!(
-                    "Server '{api_address}' did not become ready: {status:?}"
-                )));
+                return Err(format!("{status:?}"));
             }
             tokio::time::sleep_until(
                 (tokio::time::Instant::now() + READY_POLL_INTERVAL).min(deadline),
             )
             .await;
-        };
-
-        process.kill().await;
-        Self::remove_dir_if_exists(platform().fs(), Path::new(&dir)).and(failed_start)
+        }
     }
 
     /// A port the OS reports free, never the same twice in this process.

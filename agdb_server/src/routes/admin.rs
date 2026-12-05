@@ -2,6 +2,7 @@ pub(crate) mod dashboard;
 pub(crate) mod db;
 pub(crate) mod user;
 
+use crate::cluster::Cluster;
 use crate::config::Config;
 use crate::logger;
 use crate::server_db::ServerDb;
@@ -13,8 +14,13 @@ use crate::utilities::get_size;
 #[cfg(target_os = "linux")]
 use crate::utilities::process_memory as get_process_memory;
 use crate::utilities::unix_secs;
+use agdb::DbError;
+use agdb::DbImpl;
+use agdb::StorageData;
+use agdb_api::AdminOptimize;
 use agdb_api::AdminStatus;
 use agdb_api::LogLevelFilter;
+use agdb_api::StorageOptimized;
 #[cfg(target_os = "windows")]
 use agplatform::Fs;
 use agplatform::Platform;
@@ -52,6 +58,41 @@ pub(crate) async fn shutdown(
         Ok(_) => StatusCode::ACCEPTED,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+
+#[utoipa::path(post,
+    path = "/api/v1/admin/optimize",
+    operation_id = "admin_optimize",
+    tag = "agdb",
+    security(("Token" = [])),
+    responses(
+         (status = 200, description = "server db and cluster log of this node optimized", body = AdminOptimize),
+         (status = 401, description = "unauthorized"),
+    )
+)]
+pub(crate) async fn optimize<P: ServerPlatform>(
+    _admin_id: AdminId,
+    State(server_db): State<ServerDb<P>>,
+    State(cluster): State<Cluster<P>>,
+) -> ServerResponse<(StatusCode, Json<AdminOptimize>)> {
+    let optimized = tokio::task::spawn_blocking(move || -> Result<AdminOptimize, DbError> {
+        Ok(AdminOptimize {
+            server_db: optimized(&server_db.db)?,
+            cluster_log: optimized(cluster.log.database())?,
+        })
+    })
+    .await??;
+
+    Ok((StatusCode::OK, Json(optimized)))
+}
+
+fn optimized<S: StorageData>(db: &DbImpl<S>) -> Result<StorageOptimized, DbError> {
+    let before = db.size();
+    db.optimize_storage()?;
+    Ok(StorageOptimized {
+        before,
+        after: db.size(),
+    })
 }
 
 #[utoipa::path(get,
@@ -166,6 +207,32 @@ mod tests {
             let status = shutdown(AdminId(), State(shutdown_sender)).await;
 
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    mod optimize {
+        use super::*;
+
+        #[tokio::test]
+        async fn optimize_should_report_the_sizes_of_the_server_db_and_the_cluster_log() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let (status, Json(optimized)) = optimize(
+                AdminId(),
+                State(state.server_db.clone()),
+                State(state.cluster.clone()),
+            )
+            .await
+            .unwrap();
+
+            // THEN
+            assert_eq!(status, StatusCode::OK);
+            assert_ne!(optimized.server_db.before, 0);
+            assert!(optimized.server_db.after <= optimized.server_db.before);
+            assert_ne!(optimized.cluster_log.before, 0);
+            assert!(optimized.cluster_log.after <= optimized.cluster_log.before);
         }
     }
 

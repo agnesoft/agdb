@@ -65,6 +65,10 @@ pub(crate) fn router<P: ServerPlatform>(
     };
 
     let api_v1 = Router::new()
+        .route(
+            "/admin/optimize",
+            routing::post(routes::admin::optimize::<P>),
+        )
         .route("/admin/shutdown", routing::post(routes::admin::shutdown))
         .route("/admin/status", routing::get(routes::admin::status::<P>))
         .route(

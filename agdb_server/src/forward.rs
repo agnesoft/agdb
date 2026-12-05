@@ -1,8 +1,10 @@
 //! Forwarding to the leader. The leader serves the writes, a follower passes them on and answers
 //! with the reply of the leader once it applied the write itself, so a client reads its writes on
 //! any node. A node repairing its state, i.e. installing a snapshot or with faulted resources,
-//! passes on the reads too. A request is sent again only if it could not connect, and fails with
-//! 503 if it never reached the leader and 502 if it may have.
+//! passes on the reads too. A request is sent again only if it could not connect. It fails with 503
+//! if it never reached the leader and 502 if it may have. The hop-by-hop headers of the reply of
+//! the leader are not passed on. The admin optimize of
+//! the storage of the node itself is served by every node.
 
 use crate::cluster::base_url;
 use crate::cluster::repairing;
@@ -30,9 +32,20 @@ use tokio::sync::oneshot;
 
 const APPLIED_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(60);
-const FORWARD_CONNECT_ATTEMPTS: u32 = 3;
-const FORWARD_CONNECT_BACKOFF: Duration = Duration::from_millis(200);
+const FORWARD_ATTEMPTS: u32 = 3;
+const FORWARD_BACKOFF: Duration = Duration::from_millis(200);
 const FORWARD_CHUNKS: usize = 16;
+
+const HOP_BY_HOP_HEADERS: [&str; 8] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
 
 const REDIRECT_PATHS: [&str; 19] = [
     "/add",
@@ -173,19 +186,15 @@ impl<P: ServerPlatform> Forward<P> {
                         );
                     }
 
-                    let connect = e
-                        .source_as::<TransportError>()
-                        .is_some_and(|e| e.kind() == TransportErrorKind::Connect);
+                    let connect = e.source_as::<TransportError>().map(TransportError::kind)
+                        == Some(TransportErrorKind::Connect);
 
-                    if connect && attempt < FORWARD_CONNECT_ATTEMPTS {
+                    if connect && attempt < FORWARD_ATTEMPTS {
                         crate::warn!(
-                            "[{local_index}] Forward to the leader failed to connect (attempt {attempt}/{FORWARD_CONNECT_ATTEMPTS}): {}",
+                            "[{local_index}] Forward to the leader failed (attempt {attempt}/{FORWARD_ATTEMPTS}): {}",
                             error_chain(&e)
                         );
-                        self.platform
-                            .clock()
-                            .sleep(FORWARD_CONNECT_BACKOFF * attempt)
-                            .await;
+                        self.platform.clock().sleep(FORWARD_BACKOFF * attempt).await;
                         attempt += 1;
                     } else if connect {
                         return Err(error_response(
@@ -201,6 +210,10 @@ impl<P: ServerPlatform> Forward<P> {
                 }
             }
         };
+
+        for name in HOP_BY_HOP_HEADERS {
+            response_headers.remove(name);
+        }
 
         let mut response = Response::builder().status(status);
 
@@ -252,7 +265,8 @@ impl<P: ServerPlatform> Forward<P> {
 fn is_redirect_path(request: &Request) -> bool {
     let path = request.uri().path();
 
-    REDIRECT_PATHS.iter().any(|pattern| path.ends_with(pattern))
+    !path.ends_with("/admin/optimize")
+        && REDIRECT_PATHS.iter().any(|pattern| path.ends_with(pattern))
         || (path.ends_with("/logout") && path.contains("/cluster/admin/user/"))
         // Setting and clearing it are writes, getting it is not.
         || (path.ends_with("/user/home_dashboard") && request.method() != Method::GET)
@@ -450,6 +464,43 @@ mod tests {
             assert_eq!(text(response).await, "cluster is not ready yet");
         }
 
+        #[tokio::test]
+        async fn forward_to_leader_of_the_admin_optimize_should_serve_it_locally() {
+            // GIVEN
+            let state = crate::server_state::test_state_with(ConfigImpl {
+                data_dir: "/data".to_string(),
+                cluster: ["localhost:3000", "localhost:3001", "localhost:3002"]
+                    .map(str::to_string)
+                    .to_vec(),
+                ..crate::config::default_config()
+            })
+            .await;
+            let router = axum::Router::new()
+                .route(
+                    "/api/v1/admin/optimize",
+                    axum::routing::post(|| async { "served" }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(state);
+
+            // WHEN
+            let response = router
+                .oneshot(
+                    Request::post("/api/v1/admin/optimize")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(text(response).await, "served");
+        }
+
         async fn repairing_follower() -> ServerState<TestPlatform> {
             let nodes = local_cluster(3).await;
             nodes[0]
@@ -604,6 +655,29 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn forward_should_drop_the_hop_by_hop_headers_of_the_response() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let mut ok = output(200, "");
+                ok.headers
+                    .insert("transfer-encoding", "chunked".parse().unwrap());
+                ok.headers
+                    .insert("connection", "keep-alive".parse().unwrap());
+                ok.headers
+                    .insert("content-type", "application/json".parse().unwrap());
+                platform.request.set_chunks("", ok, [b"\"token\"".to_vec()]);
+
+                // WHEN
+                let response = forwarded(&platform, Body::empty(), 1024).await;
+
+                // THEN
+                assert!(!response.headers().contains_key("transfer-encoding"));
+                assert!(!response.headers().contains_key("connection"));
+                assert_eq!(response.headers()["content-type"], "application/json");
+                assert_eq!(text(response).await, "\"token\"");
+            }
+
+            #[tokio::test]
             async fn forward_of_an_error_status_should_answer_with_it() {
                 // GIVEN
                 let platform = Arc::new(test_platform());
@@ -643,20 +717,15 @@ mod tests {
                 };
 
                 // WHEN
-                for _ in 1..FORWARD_CONNECT_ATTEMPTS {
+                for _ in 1..FORWARD_ATTEMPTS {
                     until(async || platform.clock.sleepers() > 0).await;
-                    platform
-                        .clock
-                        .advance(FORWARD_CONNECT_BACKOFF * FORWARD_CONNECT_ATTEMPTS);
+                    platform.clock.advance(FORWARD_BACKOFF * FORWARD_ATTEMPTS);
                 }
                 let response = pending.await.unwrap();
 
                 // THEN
                 assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(
-                    platform.request.calls().len(),
-                    FORWARD_CONNECT_ATTEMPTS as usize
-                );
+                assert_eq!(platform.request.calls().len(), FORWARD_ATTEMPTS as usize);
                 assert!(
                     text(response)
                         .await
@@ -671,6 +740,28 @@ mod tests {
                 platform
                     .request
                     .set_transport_error("", TransportErrorKind::Timeout);
+
+                // WHEN
+                let response = forwarded(&platform, Body::empty(), 1024).await;
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(platform.request.calls().len(), 1);
+                assert!(
+                    text(response)
+                        .await
+                        .starts_with("forward to leader failed: ")
+                );
+            }
+
+            #[tokio::test]
+            async fn forward_failing_before_its_reply_should_be_a_bad_gateway_without_sending_it_again()
+             {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                platform
+                    .request
+                    .set_transport_error("", TransportErrorKind::Other);
 
                 // WHEN
                 let response = forwarded(&platform, Body::empty(), 1024).await;

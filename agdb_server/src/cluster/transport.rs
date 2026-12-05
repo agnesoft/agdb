@@ -8,13 +8,16 @@
 //! timeout without data and abandons it by dropping the future or the sink.
 //!
 //! `HttpTransport` posts the serialized message as `application/octet-stream` to the full URL of
-//! the cluster route of the peer, with a bearer token if one is set. The route of the host decodes
-//! the body, passes it to `Node::handle` and returns the serialized reply. A failed request, a
-//! non-success status or a reply that does not decode is unreachable. It fetches with a get of
+//! the cluster route of the peer, with a bearer token if one is set. A message of a leader names its
+//! sender and term in the `cluster-from` and `cluster-term` headers, known before its body arrives,
+//! a vote or a pre-vote names neither. The route of the host decodes the body, passes it to
+//! `Node::handle` and returns the serialized reply. A failed request, a non-success status or a
+//! reply that does not decode is unreachable. It fetches with a get of
 //! `<route>/snapshot/<id>?offset=<offset>`, the route of the host streaming `snapshot::serve`.
 
 use crate::cluster::log_store::Data;
 use crate::cluster::log_store::Key;
+use crate::cluster::message::Body;
 use crate::cluster::message::Message;
 use crate::cluster::message::Reply;
 use crate::cluster::message::decode;
@@ -27,6 +30,9 @@ use agplatform::Request;
 use agplatform::interceptor::Sink;
 use std::future::Future;
 use tokio::sync::mpsc;
+
+pub(crate) const FROM_HEADER: &str = "cluster-from";
+pub(crate) const TERM_HEADER: &str = "cluster-term";
 
 pub trait Transport<T: Data, R: Key>: Send + Sync + 'static {
     fn send(
@@ -93,8 +99,18 @@ impl<T: Data, R: Key, P: Platform + 'static> Transport<T, R> for HttpTransport<P
             let mut builder = client
                 .map_err(unreachable)?
                 .post(address)
-                .header("content-type", "application/octet-stream")
-                .body(encode(&message));
+                .header("content-type", "application/octet-stream");
+
+            if matches!(
+                message.body,
+                Body::Append { .. } | Body::Snapshot { .. } | Body::Resource { .. }
+            ) {
+                builder = builder
+                    .header(FROM_HEADER, message.from)
+                    .header(TERM_HEADER, message.term);
+            }
+
+            builder = builder.body(encode(&message));
 
             if let Some(token) = token {
                 builder = builder.bearer_auth(token);
@@ -139,8 +155,8 @@ impl<T: Data, R: Key, P: Platform + 'static> Transport<T, R> for HttpTransport<P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::message::Body;
     use crate::cluster::message::LogId;
+    use crate::cluster::message::Outcomes;
     use crate::cluster::message::ReplyBody;
     use agplatform::RequestOutput;
     use agplatform::test_platform::TestPlatform;
@@ -227,6 +243,42 @@ mod tests {
                         calls[0].headers.get("authorization").unwrap(),
                         "Bearer secret"
                     );
+                    assert!(calls[0].headers.get(FROM_HEADER).is_none());
+                    assert!(calls[0].headers.get(TERM_HEADER).is_none());
+                }
+
+                #[test]
+                fn send_of_an_append_should_name_its_sender_and_term() {
+                    // GIVEN
+                    let platform = Arc::new(TestPlatform::default());
+                    platform.request().set_response(
+                        "n1",
+                        RequestOutput {
+                            success: true,
+                            status: 200,
+                            body: encode(&reply()),
+                            ..Default::default()
+                        },
+                    );
+                    let message = Message {
+                        body: Body::Append {
+                            prev: LogId::default(),
+                            entries: vec![],
+                            commit: 0,
+                            outcomes: Outcomes::default(),
+                            view: vec![],
+                        },
+                        ..message()
+                    };
+
+                    // WHEN
+                    let result = block_on(transport(&platform).send(1, message));
+
+                    // THEN
+                    assert_eq!(result, Ok(reply()));
+                    let calls = platform.request().call_details();
+                    assert_eq!(calls[0].headers.get(FROM_HEADER).unwrap(), "0");
+                    assert_eq!(calls[0].headers.get(TERM_HEADER).unwrap(), "2");
                 }
 
                 #[test]

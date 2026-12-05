@@ -30,519 +30,2943 @@ T_DbType = _T_DbType()
 
 
 def test_insert_aliases_ids_ids_alias_id_should_build_query() -> None:
-    assert QueryBuilder.insert().aliases("a").ids(1).query() == QueryType.InsertAlias(InsertAliasesQuery(ids=QueryIds.Ids([QueryId.Id(1)]), aliases=["a"]))
+    assert QueryBuilder.insert().aliases("a").ids(1).query() == QueryType.InsertAlias(
+        InsertAliasesQuery(ids=QueryIds.Ids([QueryId.Id(1)]), aliases=["a"])
+    )
 
 
 def test_insert_aliases_ids_ids_alias_alias_should_build_query() -> None:
-    assert QueryBuilder.insert().aliases("a").ids("b").query() == QueryType.InsertAlias(InsertAliasesQuery(ids=QueryIds.Ids([QueryId.Alias("b")]), aliases=["a"]))
+    assert QueryBuilder.insert().aliases("a").ids("b").query() == QueryType.InsertAlias(
+        InsertAliasesQuery(ids=QueryIds.Ids([QueryId.Alias("b")]), aliases=["a"])
+    )
 
 
 def test_insert_aliases_ids_ids_aliases_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().aliases(["a", "b"]).ids([1, 2]).query() == QueryType.InsertAlias(InsertAliasesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), aliases=["a", "b"]))
+    assert QueryBuilder.insert().aliases(["a", "b"]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertAlias(
+        InsertAliasesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), aliases=["a", "b"]
+        )
+    )
 
 
 def test_insert_aliases_ids_ids_aliases_search_should_build_query() -> None:
-    assert QueryBuilder.insert().aliases(["a", "b"]).ids(QueryBuilder.search().from_(1).where().node().query()).query() == QueryType.InsertAlias(InsertAliasesQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), aliases=["a", "b"]))
+    assert QueryBuilder.insert().aliases(["a", "b"]).ids(
+        QueryBuilder.search().from_(1).where().node().query()
+    ).query() == QueryType.InsertAlias(
+        InsertAliasesQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            aliases=["a", "b"],
+        )
+    )
 
 
-def test_where_node_node_insert_aliases_search_from_where_node_should_build_query() -> None:
-    assert QueryBuilder.insert().aliases(["a", "b"]).search().from_(1).where().node().query() == QueryType.InsertAlias(InsertAliasesQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), aliases=["a", "b"]))
+def test_where_node_node_insert_aliases_search_from_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().aliases(["a", "b"]).search().from_(
+        1
+    ).where().node().query() == QueryType.InsertAlias(
+        InsertAliasesQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            aliases=["a", "b"],
+        )
+    )
 
 
 def test_where_node_node_select_search_from_where_node_should_build_query() -> None:
-    assert QueryBuilder.select().search().from_("a").where().node().query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))))
+    assert QueryBuilder.select().search().from_(
+        "a"
+    ).where().node().query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
-def test_where_node_node_select_elements_search_from_where_node_should_build_query() -> None:
-    assert QueryBuilder.select().elements(E_DbType).search().from_(1).where().node().query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("value")], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("db_element_id"), value=Comparison.Equal(DbValue.String("E")))))], reverse=False))))
+def test_where_node_node_select_elements_search_from_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().elements(E_DbType).search().from_(
+        1
+    ).where().node().query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("value")],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        ),
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.KeyValue(
+                                KeyValueComparison(
+                                    key=DbValue.String("db_element_id"),
+                                    value=Comparison.Equal(DbValue.String("E")),
+                                )
+                            ),
+                        ),
+                    ],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_where_node_node_search_from_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+    assert QueryBuilder.search().from_(1).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_node_node_search_from_order_by_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[DbKeyOrder.Asc(DbValue.String("k"))], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+    assert QueryBuilder.search().from_(1).order_by(
+        [DbKeyOrder.Asc(DbValue.String("k"))]
+    ).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[DbKeyOrder.Asc(DbValue.String("k"))],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_node_node_search_from_limit_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).limit(1).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=1, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+    assert QueryBuilder.search().from_(1).limit(
+        1
+    ).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=1,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_node_node_search_from_offset_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).offset(1).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=1, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+    assert QueryBuilder.search().from_(1).offset(
+        1
+    ).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=1,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_node_node_search_to_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().to(1).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(1), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+    assert QueryBuilder.search().to(1).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(1),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_node_node_search_to_order_by_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().to(1).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(1), limit=0, offset=0, order_by=[DbKeyOrder.Asc(DbValue.String("k"))], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+    assert QueryBuilder.search().to(1).order_by(
+        [DbKeyOrder.Asc(DbValue.String("k"))]
+    ).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(1),
+            limit=0,
+            offset=0,
+            order_by=[DbKeyOrder.Asc(DbValue.String("k"))],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_distance_search_from_where_distance_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().distance(CountComparison.LessThan(3)).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.LessThan(3)))], reverse=False))
+def test_where_distance_distance_search_from_where_distance_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().distance(
+        CountComparison.LessThan(3)
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(CountComparison.LessThan(3)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_distance_distance_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().distance(CountComparison.Equal(2)).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.Equal(2)))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().distance(
+        CountComparison.Equal(2)
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(CountComparison.Equal(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_distance_search_from_where_key_value_comparisons_distance_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").value(Comparison.GreaterThan(DbValue.I64(1))).and_().key("k").value(Comparison.GreaterThanOrEqual(DbValue.I64(2))).and_().key("k").value(Comparison.LessThan(DbValue.I64(3))).and_().key("k").value(Comparison.LessThanOrEqual(DbValue.I64(4))).and_().key("k").value(Comparison.NotEqual(DbValue.I64(5))).and_().distance(CountComparison.LessThanOrEqual(2)).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.GreaterThan(DbValue.I64(1))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.GreaterThanOrEqual(DbValue.I64(2))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.LessThan(DbValue.I64(3))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.LessThanOrEqual(DbValue.I64(4))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.NotEqual(DbValue.I64(5))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.LessThanOrEqual(2)))], reverse=False))
+def test_where_distance_distance_search_from_where_key_value_comparisons_distance_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").value(
+        Comparison.GreaterThan(DbValue.I64(1))
+    ).and_().key("k").value(Comparison.GreaterThanOrEqual(DbValue.I64(2))).and_().key(
+        "k"
+    ).value(Comparison.LessThan(DbValue.I64(3))).and_().key("k").value(
+        Comparison.LessThanOrEqual(DbValue.I64(4))
+    ).and_().key("k").value(Comparison.NotEqual(DbValue.I64(5))).and_().distance(
+        CountComparison.LessThanOrEqual(2)
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.GreaterThan(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.GreaterThanOrEqual(DbValue.I64(2)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.LessThan(DbValue.I64(3)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.LessThanOrEqual(DbValue.I64(4)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.NotEqual(DbValue.I64(5)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(
+                        CountComparison.LessThanOrEqual(2)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_distance_search_from_where_node_and_distance_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().and_().distance(CountComparison.GreaterThanOrEqual(3)).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.GreaterThanOrEqual(3)))], reverse=False))
+def test_where_distance_distance_search_from_where_node_and_distance_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().node().and_().distance(
+        CountComparison.GreaterThanOrEqual(3)
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(
+                        CountComparison.GreaterThanOrEqual(3)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_neighbor_neighbor_search_from_where_neighbor_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().neighbor().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.Equal(2)))], reverse=False))
+def test_where_neighbor_neighbor_search_from_where_neighbor_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(
+        1
+    ).where().neighbor().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(CountComparison.Equal(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_element_element_search_from_where_element_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().element(T_DbType).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Keys([DbValue.String("value1"), DbValue.String("value2")]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().element(
+        T_DbType
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Keys(
+                        [DbValue.String("value1"), DbValue.String("value2")]
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_element_element_id_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().element(E_DbType).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("db_element_id"), value=Comparison.Equal(DbValue.String("E")))))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().element(
+        E_DbType
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("db_element_id"),
+                            value=Comparison.Equal(DbValue.String("E")),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_edge_edge_search_from_where_edge_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge())], reverse=False))
+    assert QueryBuilder.search().from_(1).where().edge().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Edge(),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_edge_edge_search_from_where_node_or_edge_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().or_().edge().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge())], reverse=False))
+    assert QueryBuilder.search().from_(
+        1
+    ).where().node().or_().edge().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.Or,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Edge(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_edge_count_search_from_where_edge_count_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count(CountComparison.GreaterThan(2)).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.GreaterThan(2)))], reverse=False))
+def test_where_edge_count_edge_count_search_from_where_edge_count_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count(
+        CountComparison.GreaterThan(2)
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.GreaterThan(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_edge_count_edge_count_u64_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.Equal(2)))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().edge_count(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.Equal(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_from_edge_count_from_search_from_where_edge_count_from_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_from(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.Equal(1)))], reverse=False))
+def test_where_edge_count_from_edge_count_from_search_from_where_edge_count_from_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_from(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(CountComparison.Equal(1)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_edge_count_from_edge_count_from_u64_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_from(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.Equal(2)))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().edge_count_from(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(CountComparison.Equal(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_edge_count_to_edge_count_to_u64_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_to(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.Equal(2)))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().edge_count_to(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.Equal(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_to_edge_count_to_search_from_where_edge_count_to_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_to(CountComparison.NotEqual(1)).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.NotEqual(1)))], reverse=False))
+def test_where_edge_count_to_edge_count_to_search_from_where_edge_count_to_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_to(
+        CountComparison.NotEqual(1)
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.NotEqual(1)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_keys_keys_search_from_where_keys_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().keys(["k1", "k2"]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Keys([DbValue.String("k1"), DbValue.String("k2")]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().keys(
+        ["k1", "k2"]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Keys(
+                        [DbValue.String("k1"), DbValue.String("k2")]
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_keys_keys_search_from_where_not_keys_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().not_().keys(["k1", "k2"]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.Not, data=QueryConditionData.Keys([DbValue.String("k1"), DbValue.String("k2")]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().not_().keys(
+        ["k1", "k2"]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.Not,
+                    data=QueryConditionData.Keys(
+                        [DbValue.String("k1"), DbValue.String("k2")]
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_keys_keys_search_from_where_beyond_keys_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().beyond().keys(["k"]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.Beyond, data=QueryConditionData.Keys([DbValue.String("k")]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().beyond().keys(
+        ["k"]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.Beyond,
+                    data=QueryConditionData.Keys([DbValue.String("k")]),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_ids_ids_search_from_where_ids_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().ids([1, 2]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Ids([QueryId.Id(1), QueryId.Id(2)]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().ids(
+        [1, 2]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Ids([QueryId.Id(1), QueryId.Id(2)]),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().ids(QueryBuilder.search().from_(2).query()).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Ids([]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().ids(
+        QueryBuilder.search().from_(2).query()
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Ids([]),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_ids_ids_search_from_where_not_ids_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().not_().ids([1, 2]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.Not, data=QueryConditionData.Ids([QueryId.Id(1), QueryId.Id(2)]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().not_().ids(
+        [1, 2]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.Not,
+                    data=QueryConditionData.Ids([QueryId.Id(1), QueryId.Id(2)]),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_ids_ids_search_from_where_not_beyond_ids_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().not_beyond().ids("a").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.NotBeyond, data=QueryConditionData.Ids([QueryId.Alias("a")]))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().not_beyond().ids(
+        "a"
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.NotBeyond,
+                    data=QueryConditionData.Ids([QueryId.Alias("a")]),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_greater_than_distance_greater_than_search_from_where_distance_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().distance_greater_than(3).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.GreaterThan(3)))], reverse=False))
+def test_where_distance_greater_than_distance_greater_than_search_from_where_distance_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().distance_greater_than(
+        3
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(CountComparison.GreaterThan(3)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_greater_than_or_equal_distance_greater_than_or_equal_search_from_where_distance_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().distance_greater_than_or_equal(3).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.GreaterThanOrEqual(3)))], reverse=False))
+def test_where_distance_greater_than_or_equal_distance_greater_than_or_equal_search_from_where_distance_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().distance_greater_than_or_equal(
+        3
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(
+                        CountComparison.GreaterThanOrEqual(3)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_less_than_distance_less_than_search_from_where_distance_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().distance_less_than(3).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.LessThan(3)))], reverse=False))
+def test_where_distance_less_than_distance_less_than_search_from_where_distance_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().distance_less_than(
+        3
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(CountComparison.LessThan(3)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_less_than_or_equal_distance_less_than_or_equal_search_from_where_distance_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().distance_less_than_or_equal(3).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.LessThanOrEqual(3)))], reverse=False))
+def test_where_distance_less_than_or_equal_distance_less_than_or_equal_search_from_where_distance_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().distance_less_than_or_equal(
+        3
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(
+                        CountComparison.LessThanOrEqual(3)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_distance_not_equal_distance_not_equal_search_from_where_distance_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().distance_not_equal(3).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Distance(CountComparison.NotEqual(3)))], reverse=False))
+def test_where_distance_not_equal_distance_not_equal_search_from_where_distance_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().distance_not_equal(
+        3
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Distance(CountComparison.NotEqual(3)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_greater_than_edge_count_greater_than_search_from_where_edge_count_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_greater_than(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.GreaterThan(2)))], reverse=False))
+def test_where_edge_count_greater_than_edge_count_greater_than_search_from_where_edge_count_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_greater_than(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.GreaterThan(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_greater_than_or_equal_edge_count_greater_than_or_equal_search_from_where_edge_count_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_greater_than_or_equal(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.GreaterThanOrEqual(2)))], reverse=False))
+def test_where_edge_count_greater_than_or_equal_edge_count_greater_than_or_equal_search_from_where_edge_count_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_greater_than_or_equal(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(
+                        CountComparison.GreaterThanOrEqual(2)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_less_than_edge_count_less_than_search_from_where_edge_count_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_less_than(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.LessThan(2)))], reverse=False))
+def test_where_edge_count_less_than_edge_count_less_than_search_from_where_edge_count_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_less_than(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.LessThan(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_less_than_or_equal_edge_count_less_than_or_equal_search_from_where_edge_count_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_less_than_or_equal(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.LessThanOrEqual(2)))], reverse=False))
+def test_where_edge_count_less_than_or_equal_edge_count_less_than_or_equal_search_from_where_edge_count_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_less_than_or_equal(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(
+                        CountComparison.LessThanOrEqual(2)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_not_equal_edge_count_not_equal_search_from_where_edge_count_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_not_equal(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.NotEqual(2)))], reverse=False))
+def test_where_edge_count_not_equal_edge_count_not_equal_search_from_where_edge_count_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_not_equal(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.NotEqual(2)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_from_greater_than_edge_count_from_greater_than_search_from_where_edge_count_from_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_from_greater_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.GreaterThan(1)))], reverse=False))
+def test_where_edge_count_from_greater_than_edge_count_from_greater_than_search_from_where_edge_count_from_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_from_greater_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(
+                        CountComparison.GreaterThan(1)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_from_greater_than_or_equal_edge_count_from_greater_than_or_equal_search_from_where_edge_count_from_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_from_greater_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.GreaterThanOrEqual(1)))], reverse=False))
+def test_where_edge_count_from_greater_than_or_equal_edge_count_from_greater_than_or_equal_search_from_where_edge_count_from_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_from_greater_than_or_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(
+                        CountComparison.GreaterThanOrEqual(1)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_from_less_than_edge_count_from_less_than_search_from_where_edge_count_from_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_from_less_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.LessThan(1)))], reverse=False))
+def test_where_edge_count_from_less_than_edge_count_from_less_than_search_from_where_edge_count_from_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_from_less_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(CountComparison.LessThan(1)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_from_less_than_or_equal_edge_count_from_less_than_or_equal_search_from_where_edge_count_from_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_from_less_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.LessThanOrEqual(1)))], reverse=False))
+def test_where_edge_count_from_less_than_or_equal_edge_count_from_less_than_or_equal_search_from_where_edge_count_from_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_from_less_than_or_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(
+                        CountComparison.LessThanOrEqual(1)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_from_not_equal_edge_count_from_not_equal_search_from_where_edge_count_from_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_from_not_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.NotEqual(1)))], reverse=False))
+def test_where_edge_count_from_not_equal_edge_count_from_not_equal_search_from_where_edge_count_from_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_from_not_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(CountComparison.NotEqual(1)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_to_greater_than_edge_count_to_greater_than_search_from_where_edge_count_to_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_to_greater_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.GreaterThan(1)))], reverse=False))
+def test_where_edge_count_to_greater_than_edge_count_to_greater_than_search_from_where_edge_count_to_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_to_greater_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.GreaterThan(1)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_to_greater_than_or_equal_edge_count_to_greater_than_or_equal_search_from_where_edge_count_to_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_to_greater_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.GreaterThanOrEqual(1)))], reverse=False))
+def test_where_edge_count_to_greater_than_or_equal_edge_count_to_greater_than_or_equal_search_from_where_edge_count_to_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_to_greater_than_or_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(
+                        CountComparison.GreaterThanOrEqual(1)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_to_less_than_edge_count_to_less_than_search_from_where_edge_count_to_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_to_less_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.LessThan(1)))], reverse=False))
+def test_where_edge_count_to_less_than_edge_count_to_less_than_search_from_where_edge_count_to_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_to_less_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.LessThan(1)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_to_less_than_or_equal_edge_count_to_less_than_or_equal_search_from_where_edge_count_to_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_to_less_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.LessThanOrEqual(1)))], reverse=False))
+def test_where_edge_count_to_less_than_or_equal_edge_count_to_less_than_or_equal_search_from_where_edge_count_to_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_to_less_than_or_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(
+                        CountComparison.LessThanOrEqual(1)
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_edge_count_to_not_equal_edge_count_to_not_equal_search_from_where_edge_count_to_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().edge_count_to_not_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.NotEqual(1)))], reverse=False))
+def test_where_edge_count_to_not_equal_edge_count_to_not_equal_search_from_where_edge_count_to_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().edge_count_to_not_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.NotEqual(1)),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_id_id_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_(1).to(2).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1)]), to=QueryIds.Ids([QueryId.Id(2)]), ids=QueryIds.Ids([]), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().from_(1).to(
+        2
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1)]),
+            to=QueryIds.Ids([QueryId.Id(2)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_alias_alias_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_("a").to("b").query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Alias("a")]), to=QueryIds.Ids([QueryId.Alias("b")]), ids=QueryIds.Ids([]), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().from_("a").to(
+        "b"
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Alias("a")]),
+            to=QueryIds.Ids([QueryId.Alias("b")]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_alias_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_("a").to([1, 2]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Alias("a")]), to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), ids=QueryIds.Ids([]), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().from_("a").to(
+        [1, 2]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Alias("a")]),
+            to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_([1, 2]).to([2, 3]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]), ids=QueryIds.Ids([]), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().from_([1, 2]).to(
+        [2, 3]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_search_search_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_(QueryBuilder.search().from_("a").where().node().query()).to(QueryBuilder.search().from_("b").where().node().query()).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), to=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("b"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), ids=QueryIds.Ids([]), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().from_(
+        QueryBuilder.search().from_("a").where().node().query()
+    ).to(
+        QueryBuilder.search().from_("b").where().node().query()
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            to=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("b"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_edge_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().ids(0 - 3).from_(1).to(2).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1)]), to=QueryIds.Ids([QueryId.Id(2)]), ids=QueryIds.Ids([QueryId.Id(0 - 3)]), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().ids(0 - 3).from_(1).to(
+        2
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1)]),
+            to=QueryIds.Ids([QueryId.Id(2)]),
+            ids=QueryIds.Ids([QueryId.Id(0 - 3)]),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().ids([0 - 3, 0 - 4]).from_(1).to(2).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1)]), to=QueryIds.Ids([QueryId.Id(2)]), ids=QueryIds.Ids([QueryId.Id(0 - 3), QueryId.Id(0 - 4)]), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().ids([0 - 3, 0 - 4]).from_(1).to(
+        2
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1)]),
+            to=QueryIds.Ids([QueryId.Id(2)]),
+            ids=QueryIds.Ids([QueryId.Id(0 - 3), QueryId.Id(0 - 4)]),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_to_search_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().ids(QueryBuilder.search().from_(1).where().edge().query()).from_(1).to(2).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1)]), to=QueryIds.Ids([QueryId.Id(2)]), ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge())], reverse=False)), values=QueryValues.Single([]), each=False))
+    assert QueryBuilder.insert().edges().ids(
+        QueryBuilder.search().from_(1).where().edge().query()
+    ).from_(1).to(2).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1)]),
+            to=QueryIds.Ids([QueryId.Id(2)]),
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Edge(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            values=QueryValues.Single([]),
+            each=False,
+        )
+    )
 
 
-def test_insert_edges_from_to_each_each_insert_edges_from_to_each_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_([1, 2]).to([2, 3]).each().query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]), ids=QueryIds.Ids([]), values=QueryValues.Single([]), each=True))
+def test_insert_edges_from_to_each_each_insert_edges_from_to_each_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().edges().from_([1, 2]).to(
+        [2, 3]
+    ).each().query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single([]),
+            each=True,
+        )
+    )
 
 
 def test_insert_edges_from_to_values_values_alias_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_("a").to([1, 2]).values([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Alias("a")]), to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), ids=QueryIds.Ids([]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), each=False))
+    assert QueryBuilder.insert().edges().from_("a").to([1, 2]).values(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Alias("a")]),
+            to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            each=False,
+        )
+    )
 
 
 def test_insert_edges_from_to_values_values_search_search_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_(QueryBuilder.search().from_("a").where().node().query()).to(QueryBuilder.search().from_("b").where().node().query()).values([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), to=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("b"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), ids=QueryIds.Ids([]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), each=False))
+    assert QueryBuilder.insert().edges().from_(
+        QueryBuilder.search().from_("a").where().node().query()
+    ).to(QueryBuilder.search().from_("b").where().node().query()).values(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            to=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("b"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            each=False,
+        )
+    )
 
 
-def test_insert_edges_from_to_values_uniform_values_uniform_alias_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_("a").to([1, 2]).values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Alias("a")]), to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), ids=QueryIds.Ids([]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))]), each=False))
+def test_insert_edges_from_to_values_uniform_values_uniform_alias_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().edges().from_("a").to([1, 2]).values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Alias("a")]),
+            to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+            each=False,
+        )
+    )
 
 
-def test_insert_edges_from_to_values_uniform_values_uniform_search_search_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_(QueryBuilder.search().from_("a").where().node().query()).to(QueryBuilder.search().from_("b").where().node().query()).values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), to=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("b"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False)), ids=QueryIds.Ids([]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))]), each=False))
+def test_insert_edges_from_to_values_uniform_values_uniform_search_search_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().edges().from_(
+        QueryBuilder.search().from_("a").where().node().query()
+    ).to(QueryBuilder.search().from_("b").where().node().query()).values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            to=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("b"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.Node(),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+            each=False,
+        )
+    )
 
 
-def test_insert_edges_each_values_values_insert_edges_from_to_each_values_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_([1, 2]).to([2, 3]).each().values([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]), ids=QueryIds.Ids([]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), each=True))
+def test_insert_edges_each_values_values_insert_edges_from_to_each_values_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().edges().from_([1, 2]).to([2, 3]).each().values(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            each=True,
+        )
+    )
 
 
-def test_insert_edges_each_values_uniform_values_uniform_insert_edges_from_to_each_values_uniform_should_build_query() -> None:
-    assert QueryBuilder.insert().edges().from_([1, 2]).to([2, 3]).each().values_uniform([into_DbKeyValue(("k", 1)), into_DbKeyValue((1, 10))]).query() == QueryType.InsertEdges(InsertEdgesQuery(from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]), ids=QueryIds.Ids([]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1)), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))]), each=True))
+def test_insert_edges_each_values_uniform_values_uniform_insert_edges_from_to_each_values_uniform_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().edges().from_([1, 2]).to([2, 3]).each().values_uniform(
+        [into_DbKeyValue(("k", 1)), into_DbKeyValue((1, 10))]
+    ).query() == QueryType.InsertEdges(
+        InsertEdgesQuery(
+            from_=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            to=QueryIds.Ids([QueryId.Id(2), QueryId.Id(3)]),
+            ids=QueryIds.Ids([]),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1)),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+            each=True,
+        )
+    )
 
 
 def test_insert_index_index_insert_index_should_build_query() -> None:
-    assert QueryBuilder.insert().index("key").query() == QueryType.InsertIndex(DbValue.String("key"))
+    assert QueryBuilder.insert().index("key").query() == QueryType.InsertIndex(
+        DbValue.String("key")
+    )
 
 
 def test_insert_element_element_insert_element_should_build_query() -> None:
-    assert QueryBuilder.insert().element(SimpleNamespace(db_id=None, value1="", value2=0)).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(0)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0))]])))
+    assert QueryBuilder.insert().element(
+        SimpleNamespace(db_id=None, value1="", value2=0)
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(0)]),
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0)),
+                    ]
+                ]
+            ),
+        )
+    )
 
 
 def test_insert_elements_elements_insert_elements_should_build_query() -> None:
-    assert QueryBuilder.insert().elements([SimpleNamespace(db_id=None, value1="", value2=0), SimpleNamespace(db_id=None, value1="", value2=0)]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(0), QueryId.Id(0)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0))], [DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0))]])))
+    assert QueryBuilder.insert().elements(
+        [
+            SimpleNamespace(db_id=None, value1="", value2=0),
+            SimpleNamespace(db_id=None, value1="", value2=0),
+        ]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(0), QueryId.Id(0)]),
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0)),
+                    ],
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0)),
+                    ],
+                ]
+            ),
+        )
+    )
 
 
 def test_insert_elements_elements_db_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().elements([SimpleNamespace(db_id=QueryId.Id(42), value1="a", value2=1), SimpleNamespace(db_id=QueryId.Alias("users"), value1="b", value2=2)]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(42), QueryId.Alias("users")]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("a")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("b")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(2))]])))
+    assert QueryBuilder.insert().elements(
+        [
+            SimpleNamespace(db_id=QueryId.Id(42), value1="a", value2=1),
+            SimpleNamespace(db_id=QueryId.Alias("users"), value1="b", value2=2),
+        ]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(42), QueryId.Alias("users")]),
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("a")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(1)),
+                    ],
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("b")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(2)),
+                    ],
+                ]
+            ),
+        )
+    )
 
 
 def test_insert_nodes_count_count_insert_nodes_count_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().count(2).query() == QueryType.InsertNodes(InsertNodesQuery(count=2, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([])))
+    assert QueryBuilder.insert().nodes().count(2).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=2, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([])
+        )
+    )
 
 
 def test_insert_nodes_aliases_aliases_insert_nodes_aliases_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().aliases(["a", "b"]).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Single([]), aliases=["a", "b"], ids=QueryIds.Ids([])))
+    assert QueryBuilder.insert().nodes().aliases(
+        ["a", "b"]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Single([]),
+            aliases=["a", "b"],
+            ids=QueryIds.Ids([]),
+        )
+    )
 
 
 def test_insert_nodes_values_values_insert_nodes_values_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().values([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), aliases=[], ids=QueryIds.Ids([])))
+    assert QueryBuilder.insert().nodes().values(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            aliases=[],
+            ids=QueryIds.Ids([]),
+        )
+    )
 
 
 def test_insert_nodes_values_values_element_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().values(SimpleNamespace(db_id=None, value1="", value2=0)).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0))]]), aliases=[], ids=QueryIds.Ids([])))
+    assert QueryBuilder.insert().nodes().values(
+        SimpleNamespace(db_id=None, value1="", value2=0)
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0)),
+                    ]
+                ]
+            ),
+            aliases=[],
+            ids=QueryIds.Ids([]),
+        )
+    )
 
 
 def test_insert_nodes_values_values_elements_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().values([SimpleNamespace(db_id=None, value1="", value2=0), SimpleNamespace(db_id=None, value1="", value2=0)]).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0))], [DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0))]]), aliases=[], ids=QueryIds.Ids([])))
+    assert QueryBuilder.insert().nodes().values(
+        [
+            SimpleNamespace(db_id=None, value1="", value2=0),
+            SimpleNamespace(db_id=None, value1="", value2=0),
+        ]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0)),
+                    ],
+                    [
+                        DbKeyValue(
+                            key=DbValue.String("value1"), value=DbValue.String("")
+                        ),
+                        DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0)),
+                    ],
+                ]
+            ),
+            aliases=[],
+            ids=QueryIds.Ids([]),
+        )
+    )
 
 
-def test_insert_nodes_count_values_uniform_values_uniform_insert_nodes_count_values_uniform_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().count(2).values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).query() == QueryType.InsertNodes(InsertNodesQuery(count=2, values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))]), aliases=[], ids=QueryIds.Ids([])))
+def test_insert_nodes_count_values_uniform_values_uniform_insert_nodes_count_values_uniform_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().nodes().count(2).values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=2,
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+            aliases=[],
+            ids=QueryIds.Ids([]),
+        )
+    )
 
 
-def test_insert_nodes_aliases_values_values_insert_nodes_aliases_values_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().aliases(["a", "b"]).values([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), aliases=["a", "b"], ids=QueryIds.Ids([])))
+def test_insert_nodes_aliases_values_values_insert_nodes_aliases_values_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().nodes().aliases(["a", "b"]).values(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            aliases=["a", "b"],
+            ids=QueryIds.Ids([]),
+        )
+    )
 
 
-def test_insert_nodes_aliases_values_uniform_values_uniform_insert_nodes_aliases_values_uniform_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().aliases(["a", "b"]).values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))]), aliases=["a", "b"], ids=QueryIds.Ids([])))
+def test_insert_nodes_aliases_values_uniform_values_uniform_insert_nodes_aliases_values_uniform_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().nodes().aliases(["a", "b"]).values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+            aliases=["a", "b"],
+            ids=QueryIds.Ids([]),
+        )
+    )
 
 
 def test_insert_nodes_ids_count_count_id_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids(1).count(1).query() == QueryType.InsertNodes(InsertNodesQuery(count=1, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([QueryId.Id(1)])))
+    assert QueryBuilder.insert().nodes().ids(1).count(
+        1
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=1,
+            values=QueryValues.Single([]),
+            aliases=[],
+            ids=QueryIds.Ids([QueryId.Id(1)]),
+        )
+    )
 
 
 def test_insert_nodes_ids_count_count_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids([1, 2]).count(1).query() == QueryType.InsertNodes(InsertNodesQuery(count=1, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])))
+    assert QueryBuilder.insert().nodes().ids([1, 2]).count(
+        1
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=1,
+            values=QueryValues.Single([]),
+            aliases=[],
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+        )
+    )
 
 
 def test_insert_nodes_ids_count_count_alias_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids("a").count(1).query() == QueryType.InsertNodes(InsertNodesQuery(count=1, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([QueryId.Alias("a")])))
+    assert QueryBuilder.insert().nodes().ids("a").count(
+        1
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=1,
+            values=QueryValues.Single([]),
+            aliases=[],
+            ids=QueryIds.Ids([QueryId.Alias("a")]),
+        )
+    )
 
 
 def test_insert_nodes_ids_count_count_aliases_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids(["a", "b"]).count(1).query() == QueryType.InsertNodes(InsertNodesQuery(count=1, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Ids([QueryId.Alias("a"), QueryId.Alias("b")])))
+    assert QueryBuilder.insert().nodes().ids(["a", "b"]).count(
+        1
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=1,
+            values=QueryValues.Single([]),
+            aliases=[],
+            ids=QueryIds.Ids([QueryId.Alias("a"), QueryId.Alias("b")]),
+        )
+    )
 
 
 def test_insert_nodes_ids_count_count_search_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids(QueryBuilder.search().from_(1).query()).count(1).query() == QueryType.InsertNodes(InsertNodesQuery(count=1, values=QueryValues.Single([]), aliases=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.insert().nodes().ids(
+        QueryBuilder.search().from_(1).query()
+    ).count(1).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=1,
+            values=QueryValues.Single([]),
+            aliases=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
-def test_insert_nodes_ids_aliases_aliases_insert_nodes_ids_aliases_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids("a").aliases("a").query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Single([]), aliases=["a"], ids=QueryIds.Ids([QueryId.Alias("a")])))
+def test_insert_nodes_ids_aliases_aliases_insert_nodes_ids_aliases_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().nodes().ids("a").aliases(
+        "a"
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Single([]),
+            aliases=["a"],
+            ids=QueryIds.Ids([QueryId.Alias("a")]),
+        )
+    )
 
 
-def test_insert_nodes_ids_values_values_insert_nodes_ids_values_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids([1, 2]).values([[into_DbKeyValue(("k", "v"))], [into_DbKeyValue((1, 10))]]).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v"))], [DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))]]), aliases=[], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])))
+def test_insert_nodes_ids_values_values_insert_nodes_ids_values_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().nodes().ids([1, 2]).values(
+        [[into_DbKeyValue(("k", "v"))], [into_DbKeyValue((1, 10))]]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v"))],
+                    [DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))],
+                ]
+            ),
+            aliases=[],
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+        )
+    )
 
 
-def test_insert_nodes_ids_values_uniform_values_uniform_insert_nodes_ids_values_uniform_should_build_query() -> None:
-    assert QueryBuilder.insert().nodes().ids([1, 2]).values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).query() == QueryType.InsertNodes(InsertNodesQuery(count=0, values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))]), aliases=[], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])))
+def test_insert_nodes_ids_values_uniform_values_uniform_insert_nodes_ids_values_uniform_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().nodes().ids([1, 2]).values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).query() == QueryType.InsertNodes(
+        InsertNodesQuery(
+            count=0,
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+            aliases=[],
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_values_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().values([[into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]])))
+    assert QueryBuilder.insert().values(
+        [
+            [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))],
+            [into_DbKeyValue(("k", 2))],
+        ]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                        DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                    ],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_values_ids_search_should_build_query() -> None:
-    assert QueryBuilder.insert().values([[into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))], [into_DbKeyValue(("k", 2))]]).ids(QueryBuilder.search().from_("a").query()).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]])))
+    assert QueryBuilder.insert().values(
+        [
+            [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))],
+            [into_DbKeyValue(("k", 2))],
+        ]
+    ).ids(QueryBuilder.search().from_("a").query()).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                        DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                    ],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+        )
+    )
 
 
-def test_insert_values_ids_ids_insert_values_uniform_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))])))
+def test_insert_values_ids_ids_insert_values_uniform_ids_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+        )
+    )
 
 
-def test_insert_values_ids_ids_insert_values_uniform_ids_search_should_build_query() -> None:
-    assert QueryBuilder.insert().values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).ids(QueryBuilder.search().from_("a").query()).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))])))
+def test_insert_values_ids_ids_insert_values_uniform_ids_search_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).ids(QueryBuilder.search().from_("a").query()).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+        )
+    )
 
 
-def test_insert_values_ids_ids_insert_values_uniform_element_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().values_uniform(SimpleNamespace(db_id=None, value1="", value2=0)).ids(1).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")), DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0))])))
+def test_insert_values_ids_ids_insert_values_uniform_element_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().values_uniform(
+        SimpleNamespace(db_id=None, value1="", value2=0)
+    ).ids(1).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1)]),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")),
+                    DbKeyValue(key=DbValue.String("value2"), value=DbValue.I64(0)),
+                ]
+            ),
+        )
+    )
 
 
-def test_insert_values_ids_ids_insert_values_uniform_converted_values_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().values_uniform([into_DbKeyValue(("bool", True)), into_DbKeyValue(("false", False)), into_DbKeyValue(("strs", ["a", "b"])), into_DbKeyValue(("bools", [True, False])), into_DbKeyValue(("ints", [1, 2])), into_DbKeyValue(("floats", [1.5, 2.5])), into_DbKeyValue(("value", DbValue.U64(1))), into_DbKeyValue(("id", QueryId.Id(1))), into_DbKeyValue(("alias", QueryId.Alias("a")))]).ids(1).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("bool"), value=DbValue.U64(1)), DbKeyValue(key=DbValue.String("false"), value=DbValue.U64(0)), DbKeyValue(key=DbValue.String("strs"), value=DbValue.VecString(["a", "b"])), DbKeyValue(key=DbValue.String("bools"), value=DbValue.VecU64([1, 0])), DbKeyValue(key=DbValue.String("ints"), value=DbValue.VecI64([1, 2])), DbKeyValue(key=DbValue.String("floats"), value=DbValue.VecF64([1.5, 2.5])), DbKeyValue(key=DbValue.String("value"), value=DbValue.U64(1)), DbKeyValue(key=DbValue.String("id"), value=DbValue.I64(1)), DbKeyValue(key=DbValue.String("alias"), value=DbValue.String("a"))])))
+def test_insert_values_ids_ids_insert_values_uniform_converted_values_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().values_uniform(
+        [
+            into_DbKeyValue(("bool", True)),
+            into_DbKeyValue(("false", False)),
+            into_DbKeyValue(("strs", ["a", "b"])),
+            into_DbKeyValue(("bools", [True, False])),
+            into_DbKeyValue(("ints", [1, 2])),
+            into_DbKeyValue(("floats", [1.5, 2.5])),
+            into_DbKeyValue(("value", DbValue.U64(1))),
+            into_DbKeyValue(("id", QueryId.Id(1))),
+            into_DbKeyValue(("alias", QueryId.Alias("a"))),
+        ]
+    ).ids(1).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1)]),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("bool"), value=DbValue.U64(1)),
+                    DbKeyValue(key=DbValue.String("false"), value=DbValue.U64(0)),
+                    DbKeyValue(
+                        key=DbValue.String("strs"), value=DbValue.VecString(["a", "b"])
+                    ),
+                    DbKeyValue(
+                        key=DbValue.String("bools"), value=DbValue.VecU64([1, 0])
+                    ),
+                    DbKeyValue(
+                        key=DbValue.String("ints"), value=DbValue.VecI64([1, 2])
+                    ),
+                    DbKeyValue(
+                        key=DbValue.String("floats"), value=DbValue.VecF64([1.5, 2.5])
+                    ),
+                    DbKeyValue(key=DbValue.String("value"), value=DbValue.U64(1)),
+                    DbKeyValue(key=DbValue.String("id"), value=DbValue.I64(1)),
+                    DbKeyValue(key=DbValue.String("alias"), value=DbValue.String("a")),
+                ]
+            ),
+        )
+    )
 
 
-def test_insert_values_ids_ids_insert_values_uniform_db_values_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().values_uniform([into_DbKeyValue(("bytes", DbValue.Bytes([1]))), into_DbKeyValue(("float", DbValue.F64(1.5))), into_DbKeyValue(("u64s", DbValue.VecU64([1]))), into_DbKeyValue(("f64s", DbValue.VecF64([1.5]))), into_DbKeyValue(("strings", DbValue.VecString(["a"]))), into_DbKeyValue(("values", DbValue.VecDbValue([DbValue.I64(1)])))]).ids(1).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("bytes"), value=DbValue.Bytes([1])), DbKeyValue(key=DbValue.String("float"), value=DbValue.F64(1.5)), DbKeyValue(key=DbValue.String("u64s"), value=DbValue.VecU64([1])), DbKeyValue(key=DbValue.String("f64s"), value=DbValue.VecF64([1.5])), DbKeyValue(key=DbValue.String("strings"), value=DbValue.VecString(["a"])), DbKeyValue(key=DbValue.String("values"), value=DbValue.VecDbValue([DbValue.I64(1)]))])))
+def test_insert_values_ids_ids_insert_values_uniform_db_values_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().values_uniform(
+        [
+            into_DbKeyValue(("bytes", DbValue.Bytes([1]))),
+            into_DbKeyValue(("float", DbValue.F64(1.5))),
+            into_DbKeyValue(("u64s", DbValue.VecU64([1]))),
+            into_DbKeyValue(("f64s", DbValue.VecF64([1.5]))),
+            into_DbKeyValue(("strings", DbValue.VecString(["a"]))),
+            into_DbKeyValue(("values", DbValue.VecDbValue([DbValue.I64(1)]))),
+        ]
+    ).ids(1).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1)]),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("bytes"), value=DbValue.Bytes([1])),
+                    DbKeyValue(key=DbValue.String("float"), value=DbValue.F64(1.5)),
+                    DbKeyValue(key=DbValue.String("u64s"), value=DbValue.VecU64([1])),
+                    DbKeyValue(key=DbValue.String("f64s"), value=DbValue.VecF64([1.5])),
+                    DbKeyValue(
+                        key=DbValue.String("strings"), value=DbValue.VecString(["a"])
+                    ),
+                    DbKeyValue(
+                        key=DbValue.String("values"),
+                        value=DbValue.VecDbValue([DbValue.I64(1)]),
+                    ),
+                ]
+            ),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_amend_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.Add()))
+    assert QueryBuilder.insert().amend(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.Add(),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_amend_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.Add()))
+    assert QueryBuilder.insert().amend_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.Add(),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_amend_or_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend_or([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.AddBitwise(BitwiseOp.Or)))
+    assert QueryBuilder.insert().amend_or(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.AddBitwise(BitwiseOp.Or),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_amend_or_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend_or_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.AddBitwise(BitwiseOp.Or)))
+    assert QueryBuilder.insert().amend_or_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.AddBitwise(BitwiseOp.Or),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_amend_and_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend_and([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.AddBitwise(BitwiseOp.And)))
+    assert QueryBuilder.insert().amend_and(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.AddBitwise(BitwiseOp.And),
+        )
+    )
 
 
-def test_insert_values_ids_ids_insert_amend_and_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend_and_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.AddBitwise(BitwiseOp.And)))
+def test_insert_values_ids_ids_insert_amend_and_uniform_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().amend_and_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.AddBitwise(BitwiseOp.And),
+        )
+    )
 
 
 def test_insert_values_ids_ids_insert_amend_xor_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend_xor([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.AddBitwise(BitwiseOp.Xor)))
+    assert QueryBuilder.insert().amend_xor(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.AddBitwise(BitwiseOp.Xor),
+        )
+    )
 
 
-def test_insert_values_ids_ids_insert_amend_xor_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.insert().amend_xor_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.AddBitwise(BitwiseOp.Xor)))
+def test_insert_values_ids_ids_insert_amend_xor_uniform_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().amend_xor_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.AddBitwise(BitwiseOp.Xor),
+        )
+    )
 
 
 def test_insert_values_ids_ids_remove_amend_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.Remove()))
+    assert QueryBuilder.remove().amend(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.Remove(),
+        )
+    )
 
 
 def test_insert_values_ids_ids_remove_amend_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.Remove()))
+    assert QueryBuilder.remove().amend_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.Remove(),
+        )
+    )
 
 
 def test_insert_values_ids_ids_remove_amend_or_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_or([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.RemoveBitwise(BitwiseOp.Or)))
+    assert QueryBuilder.remove().amend_or(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.RemoveBitwise(BitwiseOp.Or),
+        )
+    )
 
 
 def test_insert_values_ids_ids_remove_amend_or_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_or_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.RemoveBitwise(BitwiseOp.Or)))
+    assert QueryBuilder.remove().amend_or_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.RemoveBitwise(BitwiseOp.Or),
+        )
+    )
 
 
 def test_insert_values_ids_ids_remove_amend_and_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_and([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.RemoveBitwise(BitwiseOp.And)))
+    assert QueryBuilder.remove().amend_and(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.RemoveBitwise(BitwiseOp.And),
+        )
+    )
 
 
-def test_insert_values_ids_ids_remove_amend_and_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_and_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.RemoveBitwise(BitwiseOp.And)))
+def test_insert_values_ids_ids_remove_amend_and_uniform_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.remove().amend_and_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.RemoveBitwise(BitwiseOp.And),
+        )
+    )
 
 
 def test_insert_values_ids_ids_remove_amend_xor_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_xor([[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]]), amend=Amend.RemoveBitwise(BitwiseOp.Xor)))
+    assert QueryBuilder.remove().amend_xor(
+        [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
+    ).ids([1, 2]).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Multi(
+                [
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+            amend=Amend.RemoveBitwise(BitwiseOp.Xor),
+        )
+    )
 
 
-def test_insert_values_ids_ids_remove_amend_xor_uniform_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_xor_uniform([into_DbKeyValue(("k", 1))]).ids([1, 2]).query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.RemoveBitwise(BitwiseOp.Xor)))
+def test_insert_values_ids_ids_remove_amend_xor_uniform_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.remove().amend_xor_uniform([into_DbKeyValue(("k", 1))]).ids(
+        [1, 2]
+    ).query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.RemoveBitwise(BitwiseOp.Xor),
+        )
+    )
 
 
 def test_search_from_from_insert_values_search_from_should_build_query() -> None:
-    assert QueryBuilder.insert().values([[into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))], [into_DbKeyValue(("k", 2))]]).search().from_("a").query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), values=QueryValues.Multi([[DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))], [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))]])))
+    assert QueryBuilder.insert().values(
+        [
+            [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))],
+            [into_DbKeyValue(("k", 2))],
+        ]
+    ).search().from_("a").query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            values=QueryValues.Multi(
+                [
+                    [
+                        DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                        DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                    ],
+                    [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(2))],
+                ]
+            ),
+        )
+    )
 
 
-def test_search_from_from_insert_values_uniform_search_from_should_build_query() -> None:
-    assert QueryBuilder.insert().values_uniform([into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]).search().from_("a").query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")), DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10))])))
+def test_search_from_from_insert_values_uniform_search_from_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.insert().values_uniform(
+        [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
+    ).search().from_("a").query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            values=QueryValues.Single(
+                [
+                    DbKeyValue(key=DbValue.String("k"), value=DbValue.String("v")),
+                    DbKeyValue(key=DbValue.I64(1), value=DbValue.I64(10)),
+                ]
+            ),
+        )
+    )
 
 
 def test_search_from_from_remove_search_from_should_build_query() -> None:
-    assert QueryBuilder.remove().search().from_("a").query() == QueryType.Remove(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.remove().search().from_("a").query() == QueryType.Remove(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Alias("a"),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_search_from_from_remove_values_search_from_should_build_query() -> None:
-    assert QueryBuilder.remove().values(["k1", "k2"]).search().from_("a").query() == QueryType.RemoveValues(SelectValuesQuery(keys=[DbValue.String("k1"), DbValue.String("k2")], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.remove().values(["k1", "k2"]).search().from_(
+        "a"
+    ).query() == QueryType.RemoveValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k1"), DbValue.String("k2")],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_from_from_remove_amend_uniform_search_from_should_build_query() -> None:
-    assert QueryBuilder.remove().amend_uniform([into_DbKeyValue(("k", 1))]).search().from_("a").query() == QueryType.InsertValues(InsertValuesQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), values=QueryValues.Single([DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]), amend=Amend.Remove()))
+    assert QueryBuilder.remove().amend_uniform(
+        [into_DbKeyValue(("k", 1))]
+    ).search().from_("a").query() == QueryType.InsertValues(
+        InsertValuesQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            values=QueryValues.Single(
+                [DbKeyValue(key=DbValue.String("k"), value=DbValue.I64(1))]
+            ),
+            amend=Amend.Remove(),
+        )
+    )
 
 
 def test_search_from_from_select_aliases_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().aliases().search().from_(1).query() == QueryType.SelectAliases(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.select().aliases().search().from_(
+        1
+    ).query() == QueryType.SelectAliases(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Id(1),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_search_from_from_select_edge_count_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().edge_count().search().from_(1).query() == QueryType.SelectEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), from_=True, to=True))
+    assert QueryBuilder.select().edge_count().search().from_(
+        1
+    ).query() == QueryType.SelectEdgeCount(
+        SelectEdgeCountQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            from_=True,
+            to=True,
+        )
+    )
 
 
 def test_search_from_from_select_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().search().from_(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.select().search().from_(1).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_from_from_select_keys_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().keys().search().from_(1).query() == QueryType.SelectKeys(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.select().keys().search().from_(
+        1
+    ).query() == QueryType.SelectKeys(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Id(1),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_search_from_from_select_key_count_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().key_count().search().from_(1).query() == QueryType.SelectKeyCount(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.select().key_count().search().from_(
+        1
+    ).query() == QueryType.SelectKeyCount(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Id(1),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_search_from_from_select_values_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().values(["k", "k2"]).search().from_(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("k"), DbValue.String("k2")], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.select().values(["k", "k2"]).search().from_(
+        1
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k"), DbValue.String("k2")],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_from_from_select_elements_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().elements(E_DbType).search().from_(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("value")], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("db_element_id"), value=Comparison.Equal(DbValue.String("E")))))], reverse=False))))
+    assert QueryBuilder.select().elements(E_DbType).search().from_(
+        1
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("value")],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.KeyValue(
+                                KeyValueComparison(
+                                    key=DbValue.String("db_element_id"),
+                                    value=Comparison.Equal(DbValue.String("E")),
+                                )
+                            ),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_from_from_search_from_should_build_query() -> None:
-    assert QueryBuilder.search().from_("a").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().from_("a").query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Alias("a"),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_search_to_to_select_search_to_should_build_query() -> None:
-    assert QueryBuilder.select().search().to(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(1), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.select().search().to(1).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(0),
+                    destination=QueryId.Id(1),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_to_to_search_to_should_build_query() -> None:
-    assert QueryBuilder.search().to(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(1), limit=0, offset=0, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().to(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(1),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_search_elements_elements_search_elements_should_build_query() -> None:
-    assert QueryBuilder.search().elements().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Elements, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().elements().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Elements,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_remove_aliases_aliases_alias_should_build_query() -> None:
@@ -550,492 +2974,3181 @@ def test_remove_aliases_aliases_alias_should_build_query() -> None:
 
 
 def test_remove_aliases_aliases_aliases_should_build_query() -> None:
-    assert QueryBuilder.remove().aliases(["a", "b"]).query() == QueryType.RemoveAliases(["a", "b"])
+    assert QueryBuilder.remove().aliases(["a", "b"]).query() == QueryType.RemoveAliases(
+        ["a", "b"]
+    )
 
 
 def test_remove_ids_ids_id_should_build_query() -> None:
-    assert QueryBuilder.remove().ids(1).query() == QueryType.Remove(QueryIds.Ids([QueryId.Id(1)]))
+    assert QueryBuilder.remove().ids(1).query() == QueryType.Remove(
+        QueryIds.Ids([QueryId.Id(1)])
+    )
 
 
 def test_remove_ids_ids_alias_should_build_query() -> None:
-    assert QueryBuilder.remove().ids("a").query() == QueryType.Remove(QueryIds.Ids([QueryId.Alias("a")]))
+    assert QueryBuilder.remove().ids("a").query() == QueryType.Remove(
+        QueryIds.Ids([QueryId.Alias("a")])
+    )
 
 
 def test_remove_ids_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().ids([1, 2]).query() == QueryType.Remove(QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]))
+    assert QueryBuilder.remove().ids([1, 2]).query() == QueryType.Remove(
+        QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])
+    )
 
 
 def test_remove_ids_ids_aliases_should_build_query() -> None:
-    assert QueryBuilder.remove().ids(["a", "b"]).query() == QueryType.Remove(QueryIds.Ids([QueryId.Alias("a"), QueryId.Alias("b")]))
+    assert QueryBuilder.remove().ids(["a", "b"]).query() == QueryType.Remove(
+        QueryIds.Ids([QueryId.Alias("a"), QueryId.Alias("b")])
+    )
 
 
 def test_remove_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.remove().ids(QueryBuilder.search().from_("a").query()).query() == QueryType.Remove(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.remove().ids(
+        QueryBuilder.search().from_("a").query()
+    ).query() == QueryType.Remove(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Alias("a"),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_remove_index_index_remove_index_should_build_query() -> None:
-    assert QueryBuilder.remove().index("key").query() == QueryType.RemoveIndex(DbValue.String("key"))
+    assert QueryBuilder.remove().index("key").query() == QueryType.RemoveIndex(
+        DbValue.String("key")
+    )
 
 
 def test_remove_values_ids_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.remove().values(["k1", "k2"]).ids([1, 2]).query() == QueryType.RemoveValues(SelectValuesQuery(keys=[DbValue.String("k1"), DbValue.String("k2")], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])))
+    assert QueryBuilder.remove().values(["k1", "k2"]).ids(
+        [1, 2]
+    ).query() == QueryType.RemoveValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k1"), DbValue.String("k2")],
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+        )
+    )
 
 
 def test_remove_values_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.remove().values(["k1", "k2"]).ids(QueryBuilder.search().from_("a").query()).query() == QueryType.RemoveValues(SelectValuesQuery(keys=[DbValue.String("k1"), DbValue.String("k2")], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.remove().values(["k1", "k2"]).ids(
+        QueryBuilder.search().from_("a").query()
+    ).query() == QueryType.RemoveValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k1"), DbValue.String("k2")],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_select_aliases_ids_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.select().aliases().ids([1, 2]).query() == QueryType.SelectAliases(QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]))
+    assert QueryBuilder.select().aliases().ids(
+        [1, 2]
+    ).query() == QueryType.SelectAliases(QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]))
 
 
 def test_select_aliases_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.select().aliases().ids(QueryBuilder.search().from_(1).query()).query() == QueryType.SelectAliases(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.select().aliases().ids(
+        QueryBuilder.search().from_(1).query()
+    ).query() == QueryType.SelectAliases(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Id(1),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_select_aliases_aliases_select_aliases_should_build_query() -> None:
-    assert QueryBuilder.select().aliases().query() == QueryType.SelectAllAliases(SelectAllAliasesQuery())
+    assert QueryBuilder.select().aliases().query() == QueryType.SelectAllAliases(
+        SelectAllAliasesQuery()
+    )
 
 
 def test_select_edge_count_edge_count_select_edge_count_should_build_query() -> None:
-    assert QueryBuilder.select().edge_count().query() == QueryType.SelectAllEdgeCount(SelectAllEdgeCountQuery())
+    assert QueryBuilder.select().edge_count().query() == QueryType.SelectAllEdgeCount(
+        SelectAllEdgeCountQuery()
+    )
 
 
 def test_select_ids_ids_alias_should_build_query() -> None:
-    assert QueryBuilder.select().ids("a").query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Alias("a")])))
+    assert QueryBuilder.select().ids("a").query() == QueryType.SelectValues(
+        SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Alias("a")]))
+    )
 
 
 def test_select_ids_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.select().ids([1, 2]).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])))
+    assert QueryBuilder.select().ids([1, 2]).query() == QueryType.SelectValues(
+        SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]))
+    )
 
 
 def test_select_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.select().ids(QueryBuilder.search().from_(1).query()).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.select().ids(
+        QueryBuilder.search().from_(1).query()
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_select_ids_ids_query_id_should_build_query() -> None:
-    assert QueryBuilder.select().ids(QueryId.Alias("a")).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Alias("a")])))
+    assert QueryBuilder.select().ids(
+        QueryId.Alias("a")
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Alias("a")]))
+    )
 
 
 def test_select_ids_ids_query_ids_should_build_query() -> None:
-    assert QueryBuilder.select().ids(QueryIds.Ids([QueryId.Id(1), QueryId.Alias("a")])).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Alias("a")])))
+    assert QueryBuilder.select().ids(
+        QueryIds.Ids([QueryId.Id(1), QueryId.Alias("a")])
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Alias("a")])
+        )
+    )
 
 
 def test_select_ids_ids_query_ids_search_should_build_query() -> None:
-    assert QueryBuilder.select().ids(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.select().ids(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Id(1),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_select_indexes_indexes_select_indexes_should_build_query() -> None:
-    assert QueryBuilder.select().indexes().query() == QueryType.SelectIndexes(SelectIndexesQuery())
+    assert QueryBuilder.select().indexes().query() == QueryType.SelectIndexes(
+        SelectIndexesQuery()
+    )
 
 
 def test_select_node_count_node_count_select_node_count_should_build_query() -> None:
-    assert QueryBuilder.select().node_count().query() == QueryType.SelectNodeCount(SelectNodeCountQuery())
+    assert QueryBuilder.select().node_count().query() == QueryType.SelectNodeCount(
+        SelectNodeCountQuery()
+    )
 
 
 def test_select_edge_count_ids_ids_select_edge_count_ids_should_build_query() -> None:
-    assert QueryBuilder.select().edge_count().ids([1, 2]).query() == QueryType.SelectEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), from_=True, to=True))
+    assert QueryBuilder.select().edge_count().ids(
+        [1, 2]
+    ).query() == QueryType.SelectEdgeCount(
+        SelectEdgeCountQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), from_=True, to=True
+        )
+    )
 
 
-def test_select_directed_edge_count_ids_ids_select_edge_count_from_ids_should_build_query() -> None:
-    assert QueryBuilder.select().edge_count_from().ids([1, 2]).query() == QueryType.SelectEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), from_=True, to=False))
+def test_select_directed_edge_count_ids_ids_select_edge_count_from_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().edge_count_from().ids(
+        [1, 2]
+    ).query() == QueryType.SelectEdgeCount(
+        SelectEdgeCountQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), from_=True, to=False
+        )
+    )
 
 
-def test_select_directed_edge_count_ids_ids_select_edge_count_to_ids_should_build_query() -> None:
-    assert QueryBuilder.select().edge_count_to().ids([1, 2]).query() == QueryType.SelectEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), from_=False, to=True))
+def test_select_directed_edge_count_ids_ids_select_edge_count_to_ids_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().edge_count_to().ids(
+        [1, 2]
+    ).query() == QueryType.SelectEdgeCount(
+        SelectEdgeCountQuery(
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]), from_=False, to=True
+        )
+    )
 
 
-def test_select_directed_edge_count_search_search_select_edge_count_from_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().edge_count_from().search().from_(1).query() == QueryType.SelectEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), from_=True, to=False))
+def test_select_directed_edge_count_search_search_select_edge_count_from_search_from_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().edge_count_from().search().from_(
+        1
+    ).query() == QueryType.SelectEdgeCount(
+        SelectEdgeCountQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            from_=True,
+            to=False,
+        )
+    )
 
 
-def test_select_directed_edge_count_search_search_select_edge_count_to_search_from_should_build_query() -> None:
-    assert QueryBuilder.select().edge_count_to().search().from_(1).query() == QueryType.SelectEdgeCount(SelectEdgeCountQuery(ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)), from_=False, to=True))
+def test_select_directed_edge_count_search_search_select_edge_count_to_search_from_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().edge_count_to().search().from_(
+        1
+    ).query() == QueryType.SelectEdgeCount(
+        SelectEdgeCountQuery(
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+            from_=False,
+            to=True,
+        )
+    )
 
 
-def test_search_index_value_value_select_search_index_value_should_build_query() -> None:
-    assert QueryBuilder.select().search().index("age").value(20).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20)))))], reverse=False))))
+def test_search_index_value_value_select_search_index_value_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().search().index("age").value(
+        20
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.Index,
+                    origin=QueryId.Id(0),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[
+                        QueryCondition(
+                            logic=QueryConditionLogic.And,
+                            modifier=QueryConditionModifier.None_,
+                            data=QueryConditionData.KeyValue(
+                                KeyValueComparison(
+                                    key=DbValue.String("age"),
+                                    value=Comparison.Equal(DbValue.I64(20)),
+                                )
+                            ),
+                        )
+                    ],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_index_value_value_search_index_value_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20)))))], reverse=False))
+    assert QueryBuilder.search().index("age").value(20).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_search_from_limit_limit_select_search_from_limit_should_build_query() -> None:
-    assert QueryBuilder.select().search().from_("a").limit(10).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=10, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.select().search().from_("a").limit(
+        10
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=10,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_from_limit_limit_search_from_limit_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).limit(5).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=5, offset=0, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().from_(1).limit(5).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=5,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
-def test_search_from_offset_offset_select_search_from_offset_should_build_query() -> None:
-    assert QueryBuilder.select().search().from_("a").offset(10).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=10, order_by=[], conditions=[], reverse=False))))
+def test_search_from_offset_offset_select_search_from_offset_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().search().from_("a").offset(
+        10
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=10,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_search_from_offset_offset_search_from_offset_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).offset(10).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=10, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().from_(1).offset(10).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=10,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
-def test_search_from_order_by_order_by_select_search_from_order_by_should_build_query() -> None:
-    assert QueryBuilder.select().search().from_("a").order_by(DbKeyOrder.Desc(DbValue.String("age"))).query() == QueryType.SelectValues(SelectValuesQuery(keys=[], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[DbKeyOrder.Desc(DbValue.String("age"))], conditions=[], reverse=False))))
+def test_search_from_order_by_order_by_select_search_from_order_by_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.select().search().from_("a").order_by(
+        DbKeyOrder.Desc(DbValue.String("age"))
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Alias("a"),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[DbKeyOrder.Desc(DbValue.String("age"))],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
-def test_search_from_order_by_order_by_search_from_order_by_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).order_by([DbKeyOrder.Desc(DbValue.String("age")), DbKeyOrder.Asc(DbValue.String("name"))]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[DbKeyOrder.Desc(DbValue.String("age")), DbKeyOrder.Asc(DbValue.String("name"))], conditions=[], reverse=False))
+def test_search_from_order_by_order_by_search_from_order_by_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).order_by(
+        [DbKeyOrder.Desc(DbValue.String("age")), DbKeyOrder.Asc(DbValue.String("name"))]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[
+                DbKeyOrder.Desc(DbValue.String("age")),
+                DbKeyOrder.Asc(DbValue.String("name")),
+            ],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_search_from_to_to_search_from_to_should_build_query() -> None:
-    assert QueryBuilder.search().from_("a").to("b").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Alias("b"), limit=0, offset=0, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().from_("a").to("b").query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Alias("a"),
+            destination=QueryId.Alias("b"),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_select_keys_ids_ids_alias_should_build_query() -> None:
-    assert QueryBuilder.select().keys().ids("a").query() == QueryType.SelectKeys(QueryIds.Ids([QueryId.Alias("a")]))
+    assert QueryBuilder.select().keys().ids("a").query() == QueryType.SelectKeys(
+        QueryIds.Ids([QueryId.Alias("a")])
+    )
 
 
 def test_select_keys_ids_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.select().keys().ids([1, 2]).query() == QueryType.SelectKeys(QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]))
+    assert QueryBuilder.select().keys().ids([1, 2]).query() == QueryType.SelectKeys(
+        QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])
+    )
 
 
 def test_select_keys_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.select().keys().ids(QueryBuilder.search().from_(1).query()).query() == QueryType.SelectKeys(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.select().keys().ids(
+        QueryBuilder.search().from_(1).query()
+    ).query() == QueryType.SelectKeys(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Id(1),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_select_key_count_ids_ids_alias_should_build_query() -> None:
-    assert QueryBuilder.select().key_count().ids("a").query() == QueryType.SelectKeyCount(QueryIds.Ids([QueryId.Alias("a")]))
+    assert QueryBuilder.select().key_count().ids(
+        "a"
+    ).query() == QueryType.SelectKeyCount(QueryIds.Ids([QueryId.Alias("a")]))
 
 
 def test_select_key_count_ids_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.select().key_count().ids([1, 2]).query() == QueryType.SelectKeyCount(QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]))
+    assert QueryBuilder.select().key_count().ids(
+        [1, 2]
+    ).query() == QueryType.SelectKeyCount(QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]))
 
 
 def test_select_key_count_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.select().key_count().ids(QueryBuilder.search().from_(1).query()).query() == QueryType.SelectKeyCount(QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False)))
+    assert QueryBuilder.select().key_count().ids(
+        QueryBuilder.search().from_(1).query()
+    ).query() == QueryType.SelectKeyCount(
+        QueryIds.Search(
+            SearchQuery(
+                algorithm=SearchQueryAlgorithm.BreadthFirst,
+                origin=QueryId.Id(1),
+                destination=QueryId.Id(0),
+                limit=0,
+                offset=0,
+                order_by=[],
+                conditions=[],
+                reverse=False,
+            )
+        )
+    )
 
 
 def test_select_values_ids_ids_alias_should_build_query() -> None:
-    assert QueryBuilder.select().values(["k", "k2"]).ids("a").query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("k"), DbValue.String("k2")], ids=QueryIds.Ids([QueryId.Alias("a")])))
+    assert QueryBuilder.select().values(["k", "k2"]).ids(
+        "a"
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k"), DbValue.String("k2")],
+            ids=QueryIds.Ids([QueryId.Alias("a")]),
+        )
+    )
 
 
 def test_select_values_ids_ids_ids_should_build_query() -> None:
-    assert QueryBuilder.select().values(["k", "k2"]).ids([1, 2]).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("k"), DbValue.String("k2")], ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)])))
+    assert QueryBuilder.select().values(["k", "k2"]).ids(
+        [1, 2]
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k"), DbValue.String("k2")],
+            ids=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
+        )
+    )
 
 
 def test_select_values_ids_ids_search_should_build_query() -> None:
-    assert QueryBuilder.select().values(["k", "k2"]).ids(QueryBuilder.search().from_(1).query()).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("k"), DbValue.String("k2")], ids=QueryIds.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))))
+    assert QueryBuilder.select().values(["k", "k2"]).ids(
+        QueryBuilder.search().from_(1).query()
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k"), DbValue.String("k2")],
+            ids=QueryIds.Search(
+                SearchQuery(
+                    algorithm=SearchQueryAlgorithm.BreadthFirst,
+                    origin=QueryId.Id(1),
+                    destination=QueryId.Id(0),
+                    limit=0,
+                    offset=0,
+                    order_by=[],
+                    conditions=[],
+                    reverse=False,
+                )
+            ),
+        )
+    )
 
 
 def test_select_values_ids_ids_select_values_int_ids_should_build_query() -> None:
-    assert QueryBuilder.select().values(1).ids(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.I64(1)], ids=QueryIds.Ids([QueryId.Id(1)])))
+    assert QueryBuilder.select().values(1).ids(1).query() == QueryType.SelectValues(
+        SelectValuesQuery(keys=[DbValue.I64(1)], ids=QueryIds.Ids([QueryId.Id(1)]))
+    )
 
 
 def test_select_values_ids_ids_select_values_float_ids_should_build_query() -> None:
-    assert QueryBuilder.select().values(1.5).ids(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.F64(1.5)], ids=QueryIds.Ids([QueryId.Id(1)])))
+    assert QueryBuilder.select().values(1.5).ids(1).query() == QueryType.SelectValues(
+        SelectValuesQuery(keys=[DbValue.F64(1.5)], ids=QueryIds.Ids([QueryId.Id(1)]))
+    )
 
 
 def test_select_values_ids_ids_select_values_db_values_ids_should_build_query() -> None:
-    assert QueryBuilder.select().values([DbValue.String("k"), DbValue.I64(1)]).ids(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("k"), DbValue.I64(1)], ids=QueryIds.Ids([QueryId.Id(1)])))
+    assert QueryBuilder.select().values([DbValue.String("k"), DbValue.I64(1)]).ids(
+        1
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("k"), DbValue.I64(1)],
+            ids=QueryIds.Ids([QueryId.Id(1)]),
+        )
+    )
 
 
 def test_select_values_ids_ids_select_element_ids_should_build_query() -> None:
-    assert QueryBuilder.select().element(T_DbType).ids(1).query() == QueryType.SelectValues(SelectValuesQuery(keys=[DbValue.String("value1"), DbValue.String("value2")], ids=QueryIds.Ids([QueryId.Id(1)])))
+    assert QueryBuilder.select().element(T_DbType).ids(
+        1
+    ).query() == QueryType.SelectValues(
+        SelectValuesQuery(
+            keys=[DbValue.String("value1"), DbValue.String("value2")],
+            ids=QueryIds.Ids([QueryId.Id(1)]),
+        )
+    )
 
 
 def test_search_to_from_from_search_to_from_should_build_query() -> None:
-    assert QueryBuilder.search().to("a").from_("b").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("b"), destination=QueryId.Alias("a"), limit=0, offset=0, order_by=[], conditions=[], reverse=True))
+    assert QueryBuilder.search().to("a").from_("b").query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Alias("b"),
+            destination=QueryId.Alias("a"),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=True,
+        )
+    )
 
 
 def test_search_to_offset_offset_search_to_offset_should_build_query() -> None:
-    assert QueryBuilder.search().to(1).offset(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(1), limit=0, offset=1, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().to(1).offset(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(1),
+            limit=0,
+            offset=1,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_search_to_limit_limit_search_to_limit_should_build_query() -> None:
-    assert QueryBuilder.search().to(1).limit(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(0), destination=QueryId.Id(1), limit=1, offset=0, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().to(1).limit(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(1),
+            limit=1,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
-def test_search_algorithm_from_from_search_breadth_first_from_should_build_query() -> None:
-    assert QueryBuilder.search().breadth_first().from_("a").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))
+def test_search_algorithm_from_from_search_breadth_first_from_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().breadth_first().from_("a").query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Alias("a"),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
-def test_search_algorithm_from_from_search_depth_first_from_should_build_query() -> None:
-    assert QueryBuilder.search().depth_first().from_("a").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.DepthFirst, origin=QueryId.Alias("a"), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[], reverse=False))
+def test_search_algorithm_from_from_search_depth_first_from_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().depth_first().from_("a").query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.DepthFirst,
+            origin=QueryId.Alias("a"),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_search_algorithm_to_to_search_depth_first_to_should_build_query() -> None:
-    assert QueryBuilder.search().depth_first().to(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.DepthFirst, origin=QueryId.Id(0), destination=QueryId.Id(1), limit=0, offset=0, order_by=[], conditions=[], reverse=False))
+    assert QueryBuilder.search().depth_first().to(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.DepthFirst,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(1),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
-def test_search_index_value_limit_limit_search_index_value_limit_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).limit(5).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=5, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20)))))], reverse=False))
+def test_search_index_value_limit_limit_search_index_value_limit_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).limit(
+        5
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=5,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_search_index_value_offset_offset_search_index_value_offset_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).offset(5).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=5, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20)))))], reverse=False))
+def test_search_index_value_offset_offset_search_index_value_offset_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).offset(
+        5
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=5,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_search_index_value_order_by_order_by_search_index_value_order_by_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[DbKeyOrder.Asc(DbValue.String("k"))], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20)))))], reverse=False))
+def test_search_index_value_order_by_order_by_search_index_value_order_by_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).order_by(
+        [DbKeyOrder.Asc(DbValue.String("k"))]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[DbKeyOrder.Asc(DbValue.String("k"))],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_select_index_offset_limit_limit_search_index_value_offset_limit_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).offset(5).limit(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=1, offset=5, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20)))))], reverse=False))
+def test_select_index_offset_limit_limit_search_index_value_offset_limit_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).offset(5).limit(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=1,
+            offset=5,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_node_node_search_index_value_offset_limit_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).offset(5).limit(1).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=1, offset=5, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+def test_where_filter_node_node_search_index_value_offset_limit_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).offset(5).limit(
+        1
+    ).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=1,
+            offset=5,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_node_node_search_index_value_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+def test_where_filter_node_node_search_index_value_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_node_node_search_index_value_order_by_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[DbKeyOrder.Asc(DbValue.String("k"))], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+def test_where_filter_node_node_search_index_value_order_by_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).order_by(
+        [DbKeyOrder.Asc(DbValue.String("k"))]
+    ).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[DbKeyOrder.Asc(DbValue.String("k"))],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_node_node_search_index_value_order_by_offset_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).offset(5).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=5, order_by=[DbKeyOrder.Asc(DbValue.String("k"))], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+def test_where_filter_node_node_search_index_value_order_by_offset_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).order_by(
+        [DbKeyOrder.Asc(DbValue.String("k"))]
+    ).offset(5).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=5,
+            order_by=[DbKeyOrder.Asc(DbValue.String("k"))],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_node_node_search_index_value_order_by_limit_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).limit(5).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=5, offset=0, order_by=[DbKeyOrder.Asc(DbValue.String("k"))], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+def test_where_filter_node_node_search_index_value_order_by_limit_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).order_by(
+        [DbKeyOrder.Asc(DbValue.String("k"))]
+    ).limit(5).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=5,
+            offset=0,
+            order_by=[DbKeyOrder.Asc(DbValue.String("k"))],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_node_node_search_index_value_order_by_offset_limit_where_node_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).order_by([DbKeyOrder.Asc(DbValue.String("k"))]).offset(5).limit(5).where().node().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=5, offset=5, order_by=[DbKeyOrder.Asc(DbValue.String("k"))], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node())], reverse=False))
+def test_where_filter_node_node_search_index_value_order_by_offset_limit_where_node_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).order_by(
+        [DbKeyOrder.Asc(DbValue.String("k"))]
+    ).offset(5).limit(5).where().node().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=5,
+            offset=5,
+            order_by=[DbKeyOrder.Asc(DbValue.String("k"))],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_element_element_search_index_value_limit_where_element_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).limit(1).where().element(T_DbType).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=1, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Keys([DbValue.String("value1"), DbValue.String("value2")]))], reverse=False))
+def test_where_filter_element_element_search_index_value_limit_where_element_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).limit(1).where().element(
+        T_DbType
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=1,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Keys(
+                        [DbValue.String("value1"), DbValue.String("value2")]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_filter_element_element_id_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).limit(1).where().element(E_DbType).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=1, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("db_element_id"), value=Comparison.Equal(DbValue.String("E")))))], reverse=False))
+    assert QueryBuilder.search().index("age").value(20).limit(1).where().element(
+        E_DbType
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=1,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("db_element_id"),
+                            value=Comparison.Equal(DbValue.String("E")),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_edge_edge_search_index_value_limit_where_edge_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).limit(1).where().edge().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=1, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge())], reverse=False))
+def test_where_filter_edge_edge_search_index_value_limit_where_edge_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).limit(
+        1
+    ).where().edge().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=1,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Edge(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_edge_edge_search_index_value_where_edge_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge())], reverse=False))
+def test_where_filter_edge_edge_search_index_value_where_edge_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Edge(),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_keys_keys_search_index_value_offset_where_keys_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).offset(5).where().keys(["name", "age"]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=5, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Keys([DbValue.String("name"), DbValue.String("age")]))], reverse=False))
+def test_where_filter_keys_keys_search_index_value_offset_where_keys_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).offset(5).where().keys(
+        ["name", "age"]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=5,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Keys(
+                        [DbValue.String("name"), DbValue.String("age")]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_filter_keys_keys_search_index_value_where_not_keys_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().not_().keys("name").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.Not, data=QueryConditionData.Keys([DbValue.String("name")]))], reverse=False))
+def test_where_filter_keys_keys_search_index_value_where_not_keys_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().not_().keys(
+        "name"
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.Not,
+                    data=QueryConditionData.Keys([DbValue.String("name")]),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_filter_ids_ids_search_index_value_where_ids_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().ids([1, 2]).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Ids([QueryId.Id(1), QueryId.Id(2)]))], reverse=False))
+    assert QueryBuilder.search().index("age").value(20).where().ids(
+        [1, 2]
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Ids([QueryId.Id(1), QueryId.Id(2)]),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_edge_count_search_index_value_where_edge_count_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.Equal(2)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_from_edge_count_from_search_index_value_where_edge_count_from_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count_from(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(CountComparison.Equal(1)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
 
-
-def test_where_filter_edge_count_edge_count_search_index_value_where_edge_count_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.Equal(2)))], reverse=False))
-
-
-def test_where_filter_edge_count_from_edge_count_from_search_index_value_where_edge_count_from_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_from(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.Equal(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_to_edge_count_to_search_index_value_where_edge_count_to_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_to(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.Equal(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_greater_than_edge_count_greater_than_search_index_value_where_edge_count_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_greater_than(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.GreaterThan(2)))], reverse=False))
-
-
-def test_where_filter_edge_count_greater_than_or_equal_edge_count_greater_than_or_equal_search_index_value_where_edge_count_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_greater_than_or_equal(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.GreaterThanOrEqual(2)))], reverse=False))
-
-
-def test_where_filter_edge_count_less_than_edge_count_less_than_search_index_value_where_edge_count_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_less_than(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.LessThan(2)))], reverse=False))
-
-
-def test_where_filter_edge_count_less_than_or_equal_edge_count_less_than_or_equal_search_index_value_where_edge_count_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_less_than_or_equal(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.LessThanOrEqual(2)))], reverse=False))
-
-
-def test_where_filter_edge_count_not_equal_edge_count_not_equal_search_index_value_where_edge_count_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_not_equal(2).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCount(CountComparison.NotEqual(2)))], reverse=False))
-
-
-def test_where_filter_edge_count_from_greater_than_edge_count_from_greater_than_search_index_value_where_edge_count_from_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_from_greater_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.GreaterThan(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_from_greater_than_or_equal_edge_count_from_greater_than_or_equal_search_index_value_where_edge_count_from_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_from_greater_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.GreaterThanOrEqual(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_from_less_than_edge_count_from_less_than_search_index_value_where_edge_count_from_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_from_less_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.LessThan(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_from_less_than_or_equal_edge_count_from_less_than_or_equal_search_index_value_where_edge_count_from_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_from_less_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.LessThanOrEqual(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_from_not_equal_edge_count_from_not_equal_search_index_value_where_edge_count_from_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_from_not_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountFrom(CountComparison.NotEqual(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_to_greater_than_edge_count_to_greater_than_search_index_value_where_edge_count_to_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_to_greater_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.GreaterThan(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_to_greater_than_or_equal_edge_count_to_greater_than_or_equal_search_index_value_where_edge_count_to_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_to_greater_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.GreaterThanOrEqual(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_to_less_than_edge_count_to_less_than_search_index_value_where_edge_count_to_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_to_less_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.LessThan(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_to_less_than_or_equal_edge_count_to_less_than_or_equal_search_index_value_where_edge_count_to_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_to_less_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.LessThanOrEqual(1)))], reverse=False))
-
-
-def test_where_filter_edge_count_to_not_equal_edge_count_to_not_equal_search_index_value_where_edge_count_to_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().edge_count_to_not_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.EdgeCountTo(CountComparison.NotEqual(1)))], reverse=False))
-
-
-def test_where_filter_key_greater_than_greater_than_search_index_value_where_key_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").greater_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.GreaterThan(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_greater_than_or_equal_greater_than_or_equal_search_index_value_where_key_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").greater_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.GreaterThanOrEqual(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_less_than_less_than_search_index_value_where_key_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").less_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.LessThan(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_less_than_or_equal_less_than_or_equal_search_index_value_where_key_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").less_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.LessThanOrEqual(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_not_equal_not_equal_search_index_value_where_key_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").not_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.NotEqual(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_contains_contains_search_index_value_where_key_contains_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").contains(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Contains(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_starts_with_starts_with_search_index_value_where_key_starts_with_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").starts_with(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.StartsWith(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_ends_with_ends_with_search_index_value_where_key_ends_with_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").ends_with(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.EndsWith(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_any_any_search_index_value_where_key_any_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").any(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Any(DbValue.I64(1)))))], reverse=False))
-
-
-def test_where_filter_key_regex_regex_search_index_value_where_key_regex_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().key("k").regex("pattern").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Regex(DbValue.String("pattern")))))], reverse=False))
-
-
-def test_where_filter_logic_operator_end_where_end_where_search_index_value_where_node_and_where_key_value_or_key_value_end_where_should_build_query() -> None:
-    assert QueryBuilder.search().index("age").value(20).where().node().and_().where().key("k").value(1).or_().key("k").value(2).end_where().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.Index, origin=QueryId.Id(0), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("age"), value=Comparison.Equal(DbValue.I64(20))))), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Where([QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Equal(DbValue.I64(1))))), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Equal(DbValue.I64(2)))))]))], reverse=False))
-
-
-def test_search_order_by_offset_offset_search_from_order_by_offset_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).offset(10).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=10, order_by=[DbKeyOrder.Desc(DbValue.String("k"))], conditions=[], reverse=False))
-
-
-def test_search_order_by_limit_limit_search_from_order_by_limit_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).limit(5).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=5, offset=0, order_by=[DbKeyOrder.Desc(DbValue.String("k"))], conditions=[], reverse=False))
-
-
-def test_select_offset_limit_limit_search_from_order_by_offset_limit_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).order_by([DbKeyOrder.Desc(DbValue.String("k"))]).offset(10).limit(5).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=5, offset=10, order_by=[DbKeyOrder.Desc(DbValue.String("k"))], conditions=[], reverse=False))
-
-
-def test_select_offset_limit_limit_search_from_offset_limit_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).offset(10).limit(5).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=5, offset=10, order_by=[], conditions=[], reverse=False))
+def test_where_filter_edge_count_to_edge_count_to_search_index_value_where_edge_count_to_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count_to(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.Equal(1)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_greater_than_edge_count_greater_than_search_index_value_where_edge_count_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count_greater_than(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.GreaterThan(2)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_greater_than_or_equal_edge_count_greater_than_or_equal_search_index_value_where_edge_count_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_greater_than_or_equal(2).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(
+                        CountComparison.GreaterThanOrEqual(2)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_less_than_edge_count_less_than_search_index_value_where_edge_count_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count_less_than(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.LessThan(2)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_less_than_or_equal_edge_count_less_than_or_equal_search_index_value_where_edge_count_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_less_than_or_equal(2).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(
+                        CountComparison.LessThanOrEqual(2)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_not_equal_edge_count_not_equal_search_index_value_where_edge_count_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count_not_equal(
+        2
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCount(CountComparison.NotEqual(2)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_from_greater_than_edge_count_from_greater_than_search_index_value_where_edge_count_from_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_from_greater_than(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(
+                        CountComparison.GreaterThan(1)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_from_greater_than_or_equal_edge_count_from_greater_than_or_equal_search_index_value_where_edge_count_from_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_from_greater_than_or_equal(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(
+                        CountComparison.GreaterThanOrEqual(1)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_from_less_than_edge_count_from_less_than_search_index_value_where_edge_count_from_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_from_less_than(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(CountComparison.LessThan(1)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_from_less_than_or_equal_edge_count_from_less_than_or_equal_search_index_value_where_edge_count_from_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_from_less_than_or_equal(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(
+                        CountComparison.LessThanOrEqual(1)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_from_not_equal_edge_count_from_not_equal_search_index_value_where_edge_count_from_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_from_not_equal(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountFrom(CountComparison.NotEqual(1)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_to_greater_than_edge_count_to_greater_than_search_index_value_where_edge_count_to_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_to_greater_than(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.GreaterThan(1)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_to_greater_than_or_equal_edge_count_to_greater_than_or_equal_search_index_value_where_edge_count_to_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_to_greater_than_or_equal(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(
+                        CountComparison.GreaterThanOrEqual(1)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_to_less_than_edge_count_to_less_than_search_index_value_where_edge_count_to_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count_to_less_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.LessThan(1)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_to_less_than_or_equal_edge_count_to_less_than_or_equal_search_index_value_where_edge_count_to_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().edge_count_to_less_than_or_equal(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(
+                        CountComparison.LessThanOrEqual(1)
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_edge_count_to_not_equal_edge_count_to_not_equal_search_index_value_where_edge_count_to_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().edge_count_to_not_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.EdgeCountTo(CountComparison.NotEqual(1)),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_greater_than_greater_than_search_index_value_where_key_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").greater_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.GreaterThan(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_greater_than_or_equal_greater_than_or_equal_search_index_value_where_key_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key(
+        "k"
+    ).greater_than_or_equal(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.GreaterThanOrEqual(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_less_than_less_than_search_index_value_where_key_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").less_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.LessThan(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_less_than_or_equal_less_than_or_equal_search_index_value_where_key_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key(
+        "k"
+    ).less_than_or_equal(1).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.LessThanOrEqual(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_not_equal_not_equal_search_index_value_where_key_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").not_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.NotEqual(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_contains_contains_search_index_value_where_key_contains_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").contains(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Contains(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_starts_with_starts_with_search_index_value_where_key_starts_with_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").starts_with(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.StartsWith(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_ends_with_ends_with_search_index_value_where_key_ends_with_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").ends_with(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.EndsWith(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_any_any_search_index_value_where_key_any_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").any(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Any(DbValue.I64(1)),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_key_regex_regex_search_index_value_where_key_regex_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(20).where().key("k").regex(
+        "pattern"
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Regex(DbValue.String("pattern")),
+                        )
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_where_filter_logic_operator_end_where_end_where_search_index_value_where_node_and_where_key_value_or_key_value_end_where_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().index("age").value(
+        20
+    ).where().node().and_().where().key("k").value(1).or_().key("k").value(
+        2
+    ).end_where().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.Index,
+            origin=QueryId.Id(0),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("age"),
+                            value=Comparison.Equal(DbValue.I64(20)),
+                        )
+                    ),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Where(
+                        [
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.Equal(DbValue.I64(1)),
+                                    )
+                                ),
+                            ),
+                            QueryCondition(
+                                logic=QueryConditionLogic.Or,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.Equal(DbValue.I64(2)),
+                                    )
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
+
+
+def test_search_order_by_offset_offset_search_from_order_by_offset_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).order_by(
+        [DbKeyOrder.Desc(DbValue.String("k"))]
+    ).offset(10).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=10,
+            order_by=[DbKeyOrder.Desc(DbValue.String("k"))],
+            conditions=[],
+            reverse=False,
+        )
+    )
+
+
+def test_search_order_by_limit_limit_search_from_order_by_limit_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).order_by(
+        [DbKeyOrder.Desc(DbValue.String("k"))]
+    ).limit(5).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=5,
+            offset=0,
+            order_by=[DbKeyOrder.Desc(DbValue.String("k"))],
+            conditions=[],
+            reverse=False,
+        )
+    )
+
+
+def test_select_offset_limit_limit_search_from_order_by_offset_limit_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).order_by(
+        [DbKeyOrder.Desc(DbValue.String("k"))]
+    ).offset(10).limit(5).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=5,
+            offset=10,
+            order_by=[DbKeyOrder.Desc(DbValue.String("k"))],
+            conditions=[],
+            reverse=False,
+        )
+    )
+
+
+def test_select_offset_limit_limit_search_from_offset_limit_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).offset(10).limit(
+        5
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=5,
+            offset=10,
+            order_by=[],
+            conditions=[],
+            reverse=False,
+        )
+    )
 
 
 def test_where_key_value_value_search_from_where_key_value_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").value(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Equal(DbValue.I64(1)))))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().key("k").value(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Equal(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_key_value_value_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").value(Comparison.Equal(DbValue.I64(1))).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Equal(DbValue.I64(1)))))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().key("k").value(
+        Comparison.Equal(DbValue.I64(1))
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Equal(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_key_value_value_regex_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").value(Comparison.Regex(DbValue.String("^a"))).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Regex(DbValue.String("^a")))))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().key("k").value(
+        Comparison.Regex(DbValue.String("^a"))
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Regex(DbValue.String("^a")),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_greater_than_greater_than_search_from_where_key_greater_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").greater_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.GreaterThan(DbValue.I64(1)))))], reverse=False))
+def test_where_key_greater_than_greater_than_search_from_where_key_greater_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").greater_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.GreaterThan(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_greater_than_or_equal_greater_than_or_equal_search_from_where_key_greater_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").greater_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.GreaterThanOrEqual(DbValue.I64(1)))))], reverse=False))
+def test_where_key_greater_than_or_equal_greater_than_or_equal_search_from_where_key_greater_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").greater_than_or_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.GreaterThanOrEqual(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_less_than_less_than_search_from_where_key_less_than_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").less_than(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.LessThan(DbValue.I64(1)))))], reverse=False))
+def test_where_key_less_than_less_than_search_from_where_key_less_than_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").less_than(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.LessThan(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_less_than_or_equal_less_than_or_equal_search_from_where_key_less_than_or_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").less_than_or_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.LessThanOrEqual(DbValue.I64(1)))))], reverse=False))
+def test_where_key_less_than_or_equal_less_than_or_equal_search_from_where_key_less_than_or_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").less_than_or_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.LessThanOrEqual(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_not_equal_not_equal_search_from_where_key_not_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").not_equal(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.NotEqual(DbValue.I64(1)))))], reverse=False))
+def test_where_key_not_equal_not_equal_search_from_where_key_not_equal_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").not_equal(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.NotEqual(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_contains_contains_search_from_where_key_contains_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").contains(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Contains(DbValue.I64(1)))))], reverse=False))
+def test_where_key_contains_contains_search_from_where_key_contains_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").contains(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Contains(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_starts_with_starts_with_search_from_where_key_starts_with_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").starts_with(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.StartsWith(DbValue.I64(1)))))], reverse=False))
+def test_where_key_starts_with_starts_with_search_from_where_key_starts_with_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").starts_with(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.StartsWith(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_key_ends_with_ends_with_search_from_where_key_ends_with_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").ends_with(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.EndsWith(DbValue.I64(1)))))], reverse=False))
+def test_where_key_ends_with_ends_with_search_from_where_key_ends_with_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(1).where().key("k").ends_with(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.EndsWith(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_key_any_any_search_from_where_key_any_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").any(1).query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Any(DbValue.I64(1)))))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().key("k").any(
+        1
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Any(DbValue.I64(1)),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_key_regex_regex_search_from_where_key_regex_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().key("k").regex("pattern").query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Regex(DbValue.String("pattern")))))], reverse=False))
+    assert QueryBuilder.search().from_(1).where().key("k").regex(
+        "pattern"
+    ).query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.KeyValue(
+                        KeyValueComparison(
+                            key=DbValue.String("k"),
+                            value=Comparison.Regex(DbValue.String("pattern")),
+                        )
+                    ),
+                )
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_logic_operator_end_where_end_where_equal_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().or_().where().edge().and_().key("k").value(1).end_where().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.Where([QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Equal(DbValue.I64(1)))))]))], reverse=False))
+    assert QueryBuilder.search().from_(
+        1
+    ).where().node().or_().where().edge().and_().key("k").value(
+        1
+    ).end_where().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.Or,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Where(
+                        [
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.Edge(),
+                            ),
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.Equal(DbValue.I64(1)),
+                                    )
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_logic_operator_end_where_end_where_contains_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().or_().where().edge().and_().key("k").value(Comparison.Contains(DbValue.I64(1))).end_where().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.Where([QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Contains(DbValue.I64(1)))))]))], reverse=False))
+    assert QueryBuilder.search().from_(
+        1
+    ).where().node().or_().where().edge().and_().key("k").value(
+        Comparison.Contains(DbValue.I64(1))
+    ).end_where().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.Or,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Where(
+                        [
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.Edge(),
+                            ),
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.Contains(DbValue.I64(1)),
+                                    )
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_logic_operator_end_where_end_where_contains_list_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().or_().where().edge().and_().key("k").value(Comparison.Contains(DbValue.VecI64([1, 2]))).end_where().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.Where([QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Contains(DbValue.VecI64([1, 2])))))]))], reverse=False))
+def test_where_logic_operator_end_where_end_where_contains_list_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(
+        1
+    ).where().node().or_().where().edge().and_().key("k").value(
+        Comparison.Contains(DbValue.VecI64([1, 2]))
+    ).end_where().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.Or,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Where(
+                        [
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.Edge(),
+                            ),
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.Contains(
+                                            DbValue.VecI64([1, 2])
+                                        ),
+                                    )
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_logic_operator_end_where_end_where_starts_with_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().or_().where().edge().and_().key("k").value(Comparison.StartsWith(DbValue.I64(1))).end_where().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.Where([QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.StartsWith(DbValue.I64(1)))))]))], reverse=False))
+def test_where_logic_operator_end_where_end_where_starts_with_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(
+        1
+    ).where().node().or_().where().edge().and_().key("k").value(
+        Comparison.StartsWith(DbValue.I64(1))
+    ).end_where().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.Or,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Where(
+                        [
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.Edge(),
+                            ),
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.StartsWith(DbValue.I64(1)),
+                                    )
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
-def test_where_logic_operator_end_where_end_where_ends_with_list_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().or_().where().edge().and_().key("k").value(Comparison.EndsWith(DbValue.VecI64([1, 2]))).end_where().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.Where([QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.EndsWith(DbValue.VecI64([1, 2])))))]))], reverse=False))
+def test_where_logic_operator_end_where_end_where_ends_with_list_should_build_query() -> (
+    None
+):
+    assert QueryBuilder.search().from_(
+        1
+    ).where().node().or_().where().edge().and_().key("k").value(
+        Comparison.EndsWith(DbValue.VecI64([1, 2]))
+    ).end_where().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.Or,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Where(
+                        [
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.Edge(),
+                            ),
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.EndsWith(
+                                            DbValue.VecI64([1, 2])
+                                        ),
+                                    )
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )
 
 
 def test_where_logic_operator_end_where_end_where_any_list_should_build_query() -> None:
-    assert QueryBuilder.search().from_(1).where().node().or_().where().edge().and_().key("k").value(Comparison.Any(DbValue.VecI64([1, 2]))).end_where().query() == QueryType.Search(SearchQuery(algorithm=SearchQueryAlgorithm.BreadthFirst, origin=QueryId.Id(1), destination=QueryId.Id(0), limit=0, offset=0, order_by=[], conditions=[QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Node()), QueryCondition(logic=QueryConditionLogic.Or, modifier=QueryConditionModifier.None_, data=QueryConditionData.Where([QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.Edge()), QueryCondition(logic=QueryConditionLogic.And, modifier=QueryConditionModifier.None_, data=QueryConditionData.KeyValue(KeyValueComparison(key=DbValue.String("k"), value=Comparison.Any(DbValue.VecI64([1, 2])))))]))], reverse=False))
+    assert QueryBuilder.search().from_(
+        1
+    ).where().node().or_().where().edge().and_().key("k").value(
+        Comparison.Any(DbValue.VecI64([1, 2]))
+    ).end_where().query() == QueryType.Search(
+        SearchQuery(
+            algorithm=SearchQueryAlgorithm.BreadthFirst,
+            origin=QueryId.Id(1),
+            destination=QueryId.Id(0),
+            limit=0,
+            offset=0,
+            order_by=[],
+            conditions=[
+                QueryCondition(
+                    logic=QueryConditionLogic.And,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Node(),
+                ),
+                QueryCondition(
+                    logic=QueryConditionLogic.Or,
+                    modifier=QueryConditionModifier.None_,
+                    data=QueryConditionData.Where(
+                        [
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.Edge(),
+                            ),
+                            QueryCondition(
+                                logic=QueryConditionLogic.And,
+                                modifier=QueryConditionModifier.None_,
+                                data=QueryConditionData.KeyValue(
+                                    KeyValueComparison(
+                                        key=DbValue.String("k"),
+                                        value=Comparison.Any(DbValue.VecI64([1, 2])),
+                                    )
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+            ],
+            reverse=False,
+        )
+    )

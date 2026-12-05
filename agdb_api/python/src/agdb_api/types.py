@@ -6,12 +6,22 @@ import abc
 import dataclasses
 import enum
 
-from ._runtime import json_bool, json_float, json_int, json_list, json_object, json_str, json_value, json_variant
+from ._runtime import (
+    json_bool,
+    json_float,
+    json_int,
+    json_list,
+    json_object,
+    json_str,
+    json_value,
+    json_variant,
+)
 
 
 @dataclasses.dataclass(kw_only=True)
 class AdminOptimize:
     """The server database and the cluster log of the node, optimized by the admin optimize endpoint."""
+
     server_db: StorageOptimized
     cluster_log: StorageOptimized
 
@@ -33,6 +43,7 @@ class AdminOptimize:
 @dataclasses.dataclass(kw_only=True)
 class AdminStatus:
     """Server-wide status information returned by the admin status endpoint."""
+
     uptime: int
     dbs: int
     users: int
@@ -70,6 +81,7 @@ class Amend(abc.ABC):
     """Amend operation for insert/remove value queries.
     Controls how values are applied to existing properties.
     """
+
     @staticmethod
     def None_() -> Amend_None:
         """Default behavior: overwrite the existing value."""
@@ -181,6 +193,7 @@ class BitwiseOp(enum.Enum):
     For integers (`i64`, `u64`) and bytes the bitwise op is applied directly.
     Other types fall back to `Add` or `Remove` semantics respectively.
     """
+
     And = "And"
     """Bitwise AND (`existing & value`)."""
     Or = "Or"
@@ -199,6 +212,7 @@ class BitwiseOp(enum.Enum):
 @dataclasses.dataclass(kw_only=True)
 class ChangePassword:
     """Request body for changing a user's password."""
+
     password: str
     new_password: str
 
@@ -220,6 +234,7 @@ class ChangePassword:
 @dataclasses.dataclass(kw_only=True)
 class ClusterStatus:
     """Status of a single node in the server cluster."""
+
     address: str
     status: bool
     leader: bool
@@ -264,6 +279,7 @@ class Comparison(abc.ABC):
     allow the vectorized version of the base type. `contains` uses
     universal (AND) semantics while `any` uses existential (OR) semantics.
     """
+
     @staticmethod
     def Equal(value: DbValue) -> Comparison_Equal:
         """property == this"""
@@ -453,6 +469,7 @@ class CountComparison(abc.ABC):
     by `distance()` and `edge_count*()` conditions. Supports
     the usual set of named comparisons: `==, !=, <, <=, >, >=`.
     """
+
     @staticmethod
     def Equal(value: int) -> CountComparison_Equal:
         """property == this"""
@@ -560,6 +577,7 @@ class Dashboard:
     dashboard the user has no role on). A `public` dashboard can be viewed by
     every user.
     """
+
     owner: str
     name: str
     config: str
@@ -593,6 +611,7 @@ class Dashboard:
 @dataclasses.dataclass(kw_only=True)
 class DashboardConfig:
     """Request body for adding or saving a dashboard."""
+
     config: str
 
     def to_json(self) -> object:
@@ -611,6 +630,7 @@ class DashboardConfig:
 @dataclasses.dataclass(kw_only=True)
 class DashboardName:
     """Identifies a dashboard, e.g. the user's home dashboard."""
+
     owner: str
     name: str
 
@@ -635,6 +655,7 @@ class DashboardSummary:
     `member` is false for a public dashboard listed only because it is public
     (the user has no role on it and `role` is read).
     """
+
     owner: str
     name: str
     updated: int
@@ -670,6 +691,7 @@ class DbElement:
     """Database element used in [`QueryResult`]
     that represents a node or an edge.
     """
+
     id: int
     """Element id."""
     from_: int
@@ -700,6 +722,7 @@ class DbElement:
 
 class DbKeyOrder(abc.ABC):
     """Ordering for search queries"""
+
     @staticmethod
     def Asc(value: DbValue) -> DbKeyOrder_Asc:
         """Ascending order (from smallest)"""
@@ -747,6 +770,7 @@ class DbKeyValue:
     or from a bare key which makes it a label
     (value `DbValue::None`).
     """
+
     key: DbValue
     """Key of the property"""
     value: DbValue
@@ -769,6 +793,7 @@ class DbKeyValue:
 
 class DbKind(enum.Enum):
     """Database storage backend kind."""
+
     Memory = "memory"
     Mapped = "mapped"
     File = "file"
@@ -783,6 +808,7 @@ class DbKind(enum.Enum):
 
 class DbResource(enum.Enum):
     """Selects which database resource to operate on (e.g. clear or restore)."""
+
     All = "all"
     Db = "db"
     Audit = "audit"
@@ -799,6 +825,7 @@ class DbResource(enum.Enum):
 @dataclasses.dataclass(kw_only=True)
 class DbUser:
     """A user's access entry for a database."""
+
     username: str
     role: DbUserRole
 
@@ -819,6 +846,7 @@ class DbUser:
 
 class DbUserRole(enum.Enum):
     """Role a user may hold on a database or a dashboard."""
+
     Admin = "admin"
     Write = "write"
     Read = "read"
@@ -843,6 +871,7 @@ class DbValue(abc.ABC):
     Getting the raw value back as string can be done
     with `to_string()` but otherwise requires a `match`.
     """
+
     @staticmethod
     def Bytes(value: list[int]) -> DbValue_Bytes:
         """Byte array, sometimes referred to as blob"""
@@ -1024,6 +1053,7 @@ class InsertAliasesQuery:
 
     The result will contain number of aliases inserted/updated but no elements.
     """
+
     ids: QueryIds
     """Ids to be aliased"""
     aliases: list[str]
@@ -1070,6 +1100,7 @@ class InsertEdgesQuery:
     The result will contain number of edges inserted or updated and elements
     with their ids, origin and destination, but no properties.
     """
+
     from_: QueryIds
     """Origins"""
     to: QueryIds
@@ -1127,6 +1158,7 @@ class InsertNodesQuery:
     The result will contain number of nodes inserted or updated and elements
     with their ids but no properties.
     """
+
     count: int
     """Number of nodes to be inserted."""
     values: QueryValues
@@ -1172,6 +1204,7 @@ class InsertValuesQuery:
 
     NOTE: The result is NOT number of affected elements but individual properties.
     """
+
     ids: QueryIds
     """Ids whose properties should be updated"""
     values: QueryValues
@@ -1206,6 +1239,7 @@ class KeyValueComparison:
     """Comparison of a value stored under specific `key` to
     a value using the comparison operator.
     """
+
     key: DbValue
     """Property key"""
     value: Comparison
@@ -1228,6 +1262,7 @@ class KeyValueComparison:
 
 class LogLevelFilter(enum.Enum):
     """Server-side log level filter."""
+
     Off = "off"
     Error = "error"
     Warn = "warn"
@@ -1246,6 +1281,7 @@ class LogLevelFilter(enum.Enum):
 @dataclasses.dataclass(kw_only=True)
 class QueryAudit:
     """A single entry in the database audit log."""
+
     timestamp: int
     username: str
     query: QueryType
@@ -1272,6 +1308,7 @@ class QueryCondition:
     """Query condition. The condition consists of
     `data`, logic operator and a modifier.
     """
+
     logic: QueryConditionLogic
     """Logic operator (e.g. And, Or)"""
     modifier: QueryConditionModifier
@@ -1300,6 +1337,7 @@ class QueryCondition:
 
 class QueryConditionData(abc.ABC):
     """Query condition data"""
+
     @staticmethod
     def Distance(value: CountComparison) -> QueryConditionData_Distance:
         """Distance from the search origin. Takes count comparison
@@ -1471,6 +1509,7 @@ class QueryConditionData_Where(QueryConditionData):
 
 class QueryConditionLogic(enum.Enum):
     """Logical operator for query conditions"""
+
     And = "And"
     """Logical AND (&&)"""
     Or = "Or"
@@ -1486,6 +1525,7 @@ class QueryConditionLogic(enum.Enum):
 
 class QueryConditionModifier(enum.Enum):
     """Query condition modifier"""
+
     None_ = "None"
     """No modifier"""
     Beyond = "Beyond"
@@ -1514,6 +1554,7 @@ class QueryId(abc.ABC):
     you refer to a database element as numerical
     id or a string alias.
     """
+
     @staticmethod
     def Id(value: int) -> QueryId_Id:
         """Numerical id as [`DbId`]"""
@@ -1561,6 +1602,7 @@ class QueryIds(abc.ABC):
     another query most commonly with the
     select queries.
     """
+
     @staticmethod
     def Ids(value: list[QueryId]) -> QueryIds_Ids:
         """List of [`QueryId`]s"""
@@ -1609,6 +1651,7 @@ class QueryResult:
     `elements` are the list of `DbElement`s
     with database ids and properties (key-value pairs).
     """
+
     result: int
     """Query result"""
     elements: list[DbElement]
@@ -1633,6 +1676,7 @@ class QueryResult:
 
 class QueryType(abc.ABC):
     """Convenience enum for serializing/deserializing queries."""
+
     @staticmethod
     def InsertAlias(value: InsertAliasesQuery) -> QueryType_InsertAlias:
         return QueryType_InsertAlias(value)
@@ -1706,7 +1750,9 @@ class QueryType(abc.ABC):
         return QueryType_SelectValues(value)
 
     @staticmethod
-    def SelectAllEdgeCount(value: SelectAllEdgeCountQuery) -> QueryType_SelectAllEdgeCount:
+    def SelectAllEdgeCount(
+        value: SelectAllEdgeCountQuery,
+    ) -> QueryType_SelectAllEdgeCount:
         return QueryType_SelectAllEdgeCount(value)
 
     @abc.abstractmethod
@@ -1752,7 +1798,9 @@ class QueryType(abc.ABC):
         if tag == "SelectValues":
             return QueryType_SelectValues(SelectValuesQuery.from_json(value))
         if tag == "SelectAllEdgeCount":
-            return QueryType_SelectAllEdgeCount(SelectAllEdgeCountQuery.from_json(value))
+            return QueryType_SelectAllEdgeCount(
+                SelectAllEdgeCountQuery.from_json(value)
+            )
         raise ValueError("unknown variant of QueryType: " + tag)
 
 
@@ -1912,6 +1960,7 @@ class QueryValues(abc.ABC):
     """Helper type distinguishing uniform (`Single`) values
     and multiple (`Multi`) values in database queries.
     """
+
     @staticmethod
     def Single(value: list[DbKeyValue]) -> QueryValues_Single:
         """Single list of properties (key-value pairs)
@@ -1937,7 +1986,9 @@ class QueryValues(abc.ABC):
         if tag == "Single":
             return QueryValues_Single(json_list(value, DbKeyValue.from_json))
         if tag == "Multi":
-            return QueryValues_Multi(json_list(value, lambda x: json_list(x, DbKeyValue.from_json)))
+            return QueryValues_Multi(
+                json_list(value, lambda x: json_list(x, DbKeyValue.from_json))
+            )
         raise ValueError("unknown variant of QueryValues: " + tag)
 
 
@@ -1960,6 +2011,7 @@ class QueryValues_Multi(QueryValues):
 @dataclasses.dataclass(kw_only=True)
 class SearchQuery:
     """Query to search for ids in the database following the graph."""
+
     algorithm: SearchQueryAlgorithm
     """Search algorithm to be used. Will be bypassed for path
     searches that unconditionally use A*.
@@ -2019,6 +2071,7 @@ class SearchQuery:
 
 class SearchQueryAlgorithm(enum.Enum):
     """Search algorithm to be used"""
+
     BreadthFirst = "BreadthFirst"
     """Examines each distance level from the search origin in full
     before continuing with the next level. E.g. when starting at
@@ -2060,6 +2113,7 @@ class SelectAllAliasesQuery:
     of elements with a single property `String("alias")` holding
     the value `String`.
     """
+
     def to_json(self) -> object:
         return {}
 
@@ -2074,6 +2128,7 @@ class SelectAllEdgeCountQuery:
 
     The edge count is returned in `QueryResult::result`.
     """
+
     def to_json(self) -> object:
         return {}
 
@@ -2096,6 +2151,7 @@ class SelectEdgeCountQuery:
     outgoing and once as incoming). Therefore the edge count
     might be greater than number of unique db elements.
     """
+
     ids: QueryIds
     """Ids of the nodes to select edge count for."""
     from_: bool
@@ -2133,6 +2189,7 @@ class SelectIndexesQuery:
     (keys) with `u64` values representing number of indexed values in each
     index.
     """
+
     def to_json(self) -> object:
         return {}
 
@@ -2147,6 +2204,7 @@ class SelectNodeCountQuery:
 
     The node count is returned in `QueryResult::result`.
     """
+
     def to_json(self) -> object:
         return {}
 
@@ -2164,6 +2222,7 @@ class SelectValuesQuery:
     The result will be number of elements and the
     list of elements with the requested properties.
     """
+
     keys: list[DbValue]
     ids: QueryIds
 
@@ -2185,6 +2244,7 @@ class SelectValuesQuery:
 @dataclasses.dataclass(kw_only=True)
 class ServerDatabase:
     """Metadata for a database as seen by the current user."""
+
     db: str
     owner: str
     db_type: DbKind
@@ -2221,6 +2281,7 @@ class ServerDatabase:
 @dataclasses.dataclass(kw_only=True)
 class StorageOptimized:
     """Sizes in bytes of a database file before and after its storage was optimized."""
+
     before: int
     after: int
 
@@ -2242,6 +2303,7 @@ class StorageOptimized:
 @dataclasses.dataclass(kw_only=True)
 class UserCredentials:
     """Payload carrying only a password (e.g. for user creation)."""
+
     password: str
 
     def to_json(self) -> object:
@@ -2260,6 +2322,7 @@ class UserCredentials:
 @dataclasses.dataclass(kw_only=True)
 class UserLogin:
     """Credentials for logging in a user."""
+
     username: str
     password: str
 
@@ -2281,6 +2344,7 @@ class UserLogin:
 @dataclasses.dataclass(kw_only=True)
 class UserSession:
     """An active login session for a user."""
+
     session: str
     agent: str
     created: int
@@ -2308,6 +2372,7 @@ class UserSession:
 @dataclasses.dataclass(kw_only=True)
 class UserStatus:
     """Current status of a user account including active sessions."""
+
     username: str
     login: bool
     admin: bool
@@ -2332,4 +2397,125 @@ class UserStatus:
         )
 
 
-__all__ = ["AdminOptimize", "AdminStatus", "Amend", "Amend_Add", "Amend_AddBitwise", "Amend_None", "Amend_Remove", "Amend_RemoveBitwise", "BitwiseOp", "ChangePassword", "ClusterStatus", "Comparison", "Comparison_Any", "Comparison_Contains", "Comparison_EndsWith", "Comparison_Equal", "Comparison_GreaterThan", "Comparison_GreaterThanOrEqual", "Comparison_LessThan", "Comparison_LessThanOrEqual", "Comparison_NotEqual", "Comparison_Regex", "Comparison_StartsWith", "CountComparison", "CountComparison_Equal", "CountComparison_GreaterThan", "CountComparison_GreaterThanOrEqual", "CountComparison_LessThan", "CountComparison_LessThanOrEqual", "CountComparison_NotEqual", "Dashboard", "DashboardConfig", "DashboardName", "DashboardSummary", "DbElement", "DbKeyOrder", "DbKeyOrder_Asc", "DbKeyOrder_Desc", "DbKeyValue", "DbKind", "DbResource", "DbUser", "DbUserRole", "DbValue", "DbValue_Bytes", "DbValue_F64", "DbValue_I64", "DbValue_None", "DbValue_String", "DbValue_U64", "DbValue_VecDbValue", "DbValue_VecF64", "DbValue_VecI64", "DbValue_VecString", "DbValue_VecU64", "InsertAliasesQuery", "InsertEdgesQuery", "InsertNodesQuery", "InsertValuesQuery", "KeyValueComparison", "LogLevelFilter", "QueryAudit", "QueryCondition", "QueryConditionData", "QueryConditionData_Distance", "QueryConditionData_Edge", "QueryConditionData_EdgeCount", "QueryConditionData_EdgeCountFrom", "QueryConditionData_EdgeCountTo", "QueryConditionData_Ids", "QueryConditionData_KeyValue", "QueryConditionData_Keys", "QueryConditionData_Node", "QueryConditionData_Where", "QueryConditionLogic", "QueryConditionModifier", "QueryId", "QueryId_Alias", "QueryId_Id", "QueryIds", "QueryIds_Ids", "QueryIds_Search", "QueryResult", "QueryType", "QueryType_InsertAlias", "QueryType_InsertEdges", "QueryType_InsertIndex", "QueryType_InsertNodes", "QueryType_InsertValues", "QueryType_Remove", "QueryType_RemoveAliases", "QueryType_RemoveIndex", "QueryType_RemoveValues", "QueryType_Search", "QueryType_SelectAliases", "QueryType_SelectAllAliases", "QueryType_SelectAllEdgeCount", "QueryType_SelectEdgeCount", "QueryType_SelectIndexes", "QueryType_SelectKeyCount", "QueryType_SelectKeys", "QueryType_SelectNodeCount", "QueryType_SelectValues", "QueryValues", "QueryValues_Multi", "QueryValues_Single", "SearchQuery", "SearchQueryAlgorithm", "SelectAllAliasesQuery", "SelectAllEdgeCountQuery", "SelectEdgeCountQuery", "SelectIndexesQuery", "SelectNodeCountQuery", "SelectValuesQuery", "ServerDatabase", "StorageOptimized", "UserCredentials", "UserLogin", "UserSession", "UserStatus"]
+__all__ = [
+    "AdminOptimize",
+    "AdminStatus",
+    "Amend",
+    "Amend_Add",
+    "Amend_AddBitwise",
+    "Amend_None",
+    "Amend_Remove",
+    "Amend_RemoveBitwise",
+    "BitwiseOp",
+    "ChangePassword",
+    "ClusterStatus",
+    "Comparison",
+    "Comparison_Any",
+    "Comparison_Contains",
+    "Comparison_EndsWith",
+    "Comparison_Equal",
+    "Comparison_GreaterThan",
+    "Comparison_GreaterThanOrEqual",
+    "Comparison_LessThan",
+    "Comparison_LessThanOrEqual",
+    "Comparison_NotEqual",
+    "Comparison_Regex",
+    "Comparison_StartsWith",
+    "CountComparison",
+    "CountComparison_Equal",
+    "CountComparison_GreaterThan",
+    "CountComparison_GreaterThanOrEqual",
+    "CountComparison_LessThan",
+    "CountComparison_LessThanOrEqual",
+    "CountComparison_NotEqual",
+    "Dashboard",
+    "DashboardConfig",
+    "DashboardName",
+    "DashboardSummary",
+    "DbElement",
+    "DbKeyOrder",
+    "DbKeyOrder_Asc",
+    "DbKeyOrder_Desc",
+    "DbKeyValue",
+    "DbKind",
+    "DbResource",
+    "DbUser",
+    "DbUserRole",
+    "DbValue",
+    "DbValue_Bytes",
+    "DbValue_F64",
+    "DbValue_I64",
+    "DbValue_None",
+    "DbValue_String",
+    "DbValue_U64",
+    "DbValue_VecDbValue",
+    "DbValue_VecF64",
+    "DbValue_VecI64",
+    "DbValue_VecString",
+    "DbValue_VecU64",
+    "InsertAliasesQuery",
+    "InsertEdgesQuery",
+    "InsertNodesQuery",
+    "InsertValuesQuery",
+    "KeyValueComparison",
+    "LogLevelFilter",
+    "QueryAudit",
+    "QueryCondition",
+    "QueryConditionData",
+    "QueryConditionData_Distance",
+    "QueryConditionData_Edge",
+    "QueryConditionData_EdgeCount",
+    "QueryConditionData_EdgeCountFrom",
+    "QueryConditionData_EdgeCountTo",
+    "QueryConditionData_Ids",
+    "QueryConditionData_KeyValue",
+    "QueryConditionData_Keys",
+    "QueryConditionData_Node",
+    "QueryConditionData_Where",
+    "QueryConditionLogic",
+    "QueryConditionModifier",
+    "QueryId",
+    "QueryId_Alias",
+    "QueryId_Id",
+    "QueryIds",
+    "QueryIds_Ids",
+    "QueryIds_Search",
+    "QueryResult",
+    "QueryType",
+    "QueryType_InsertAlias",
+    "QueryType_InsertEdges",
+    "QueryType_InsertIndex",
+    "QueryType_InsertNodes",
+    "QueryType_InsertValues",
+    "QueryType_Remove",
+    "QueryType_RemoveAliases",
+    "QueryType_RemoveIndex",
+    "QueryType_RemoveValues",
+    "QueryType_Search",
+    "QueryType_SelectAliases",
+    "QueryType_SelectAllAliases",
+    "QueryType_SelectAllEdgeCount",
+    "QueryType_SelectEdgeCount",
+    "QueryType_SelectIndexes",
+    "QueryType_SelectKeyCount",
+    "QueryType_SelectKeys",
+    "QueryType_SelectNodeCount",
+    "QueryType_SelectValues",
+    "QueryValues",
+    "QueryValues_Multi",
+    "QueryValues_Single",
+    "SearchQuery",
+    "SearchQueryAlgorithm",
+    "SelectAllAliasesQuery",
+    "SelectAllEdgeCountQuery",
+    "SelectEdgeCountQuery",
+    "SelectIndexesQuery",
+    "SelectNodeCountQuery",
+    "SelectValuesQuery",
+    "ServerDatabase",
+    "StorageOptimized",
+    "UserCredentials",
+    "UserLogin",
+    "UserSession",
+    "UserStatus",
+]

@@ -40,8 +40,14 @@ class HttpClient(abc.ABC):
     @abc.abstractmethod
     def put(self, uri: str, json: Any, token: str | None) -> int: ...
 
-    def exec(self, uri: str, queries: list[QueryType], token: str | None) -> tuple[int, list[QueryResult]]:
-        return json_pair(self.post(uri, queries, token), json_int, lambda x: json_list(x, QueryResult.from_json))
+    def exec(
+        self, uri: str, queries: list[QueryType], token: str | None
+    ) -> tuple[int, list[QueryResult]]:
+        return json_pair(
+            self.post(uri, queries, token),
+            json_int,
+            lambda x: json_list(x, QueryResult.from_json),
+        )
 
 
 def DbKind_to_string(self: DbKind) -> str:
@@ -89,7 +95,9 @@ def LogLevelFilter_to_string(self: LogLevelFilter) -> str:
 
 
 class AgdbApi:
-    def __init__(self, client: HttpClient, address: str, base_url: str, token: str | None) -> None:
+    def __init__(
+        self, client: HttpClient, address: str, base_url: str, token: str | None
+    ) -> None:
         self.client = client
         self._address = address
         self._base_url = base_url
@@ -97,7 +105,7 @@ class AgdbApi:
 
     @staticmethod
     def new(client: HttpClient, address: str) -> AgdbApi:
-        base = (address if address.startswith(("http", "https")) else "http://" + address)
+        base = address if address.startswith(("http", "https")) else "http://" + address
         return AgdbApi(client, address, str(base) + "/api/v1", None)
 
     def address(self) -> str:
@@ -107,267 +115,1111 @@ class AgdbApi:
         return self._base_url
 
     def admin_dashboard_add(self, owner: str, name: str, config: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/add", DashboardConfig(config=config), self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe="")
+                + "/add",
+                DashboardConfig(config=config),
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_dashboard_get(self, owner: str, name: str) -> tuple[int, Dashboard]:
-        return json_pair(self.client.get(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe=""), self.token), json_int, Dashboard.from_json)
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/admin/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe=""),
+                self.token,
+            ),
+            json_int,
+            Dashboard.from_json,
+        )
 
     def admin_dashboard_list(self) -> tuple[int, list[DashboardSummary]]:
-        return json_pair(self.client.get(self._base_url + "/admin/dashboard/list", self.token), json_int, lambda x: json_list(x, DashboardSummary.from_json))
+        return json_pair(
+            self.client.get(self._base_url + "/admin/dashboard/list", self.token),
+            json_int,
+            lambda x: json_list(x, DashboardSummary.from_json),
+        )
 
     def admin_dashboard_public(self, owner: str, name: str, is_public: bool) -> int:
-        return self.client.put(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/public?public=" + ("true" if is_public else "false"), None, self.token)
+        return self.client.put(
+            self._base_url
+            + "/admin/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/public?public="
+            + ("true" if is_public else "false"),
+            None,
+            self.token,
+        )
 
     def admin_dashboard_remove(self, owner: str, name: str) -> int:
-        return self.client.delete(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/admin/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def admin_dashboard_rename(self, owner: str, name: str, new_name: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/rename?new_name=" + urllib.parse.quote(new_name, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe="")
+                + "/rename?new_name="
+                + urllib.parse.quote(new_name, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_dashboard_save(self, owner: str, name: str, config: str) -> int:
-        return self.client.put(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/save", DashboardConfig(config=config), self.token)
+        return self.client.put(
+            self._base_url
+            + "/admin/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/save",
+            DashboardConfig(config=config),
+            self.token,
+        )
 
-    def admin_dashboard_user_add(self, owner: str, name: str, username: str, db_role: DbUserRole) -> int:
-        return self.client.put(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/add?db_role=" + DbUserRole_to_string(db_role), None, self.token)
+    def admin_dashboard_user_add(
+        self, owner: str, name: str, username: str, db_role: DbUserRole
+    ) -> int:
+        return self.client.put(
+            self._base_url
+            + "/admin/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/add?db_role="
+            + DbUserRole_to_string(db_role),
+            None,
+            self.token,
+        )
 
-    def admin_dashboard_user_list(self, owner: str, name: str) -> tuple[int, list[DbUser]]:
-        return json_pair(self.client.get(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/user/list", self.token), json_int, lambda x: json_list(x, DbUser.from_json))
+    def admin_dashboard_user_list(
+        self, owner: str, name: str
+    ) -> tuple[int, list[DbUser]]:
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/admin/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe="")
+                + "/user/list",
+                self.token,
+            ),
+            json_int,
+            lambda x: json_list(x, DbUser.from_json),
+        )
 
     def admin_dashboard_user_remove(self, owner: str, name: str, username: str) -> int:
-        return self.client.delete(self._base_url + "/admin/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/admin/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def admin_db_add(self, owner: str, db: str, db_type: DbKind) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/add?db_type=" + DbKind_to_string(db_type), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/add?db_type="
+                + DbKind_to_string(db_type),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_db_audit(self, owner: str, db: str) -> tuple[int, list[QueryAudit]]:
-        return json_pair(self.client.get(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/audit", self.token), json_int, lambda x: json_list(x, QueryAudit.from_json))
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/audit",
+                self.token,
+            ),
+            json_int,
+            lambda x: json_list(x, QueryAudit.from_json),
+        )
 
     def admin_db_audit_trim(self, owner: str, db: str, keep_days: int) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/audit/trim?keep_days=" + str(keep_days), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/audit/trim?keep_days="
+                + str(keep_days),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_db_backup(self, owner: str, db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/backup", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/backup",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
-    def admin_db_clear(self, owner: str, db: str, resource: DbResource) -> tuple[int, ServerDatabase]:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/clear?resource=" + DbResource_to_string(resource), None, self.token), json_int, ServerDatabase.from_json)
+    def admin_db_clear(
+        self, owner: str, db: str, resource: DbResource
+    ) -> tuple[int, ServerDatabase]:
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/clear?resource="
+                + DbResource_to_string(resource),
+                None,
+                self.token,
+            ),
+            json_int,
+            ServerDatabase.from_json,
+        )
 
     def admin_db_convert(self, owner: str, db: str, db_type: DbKind) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/convert?db_type=" + DbKind_to_string(db_type), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/convert?db_type="
+                + DbKind_to_string(db_type),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_db_copy(self, owner: str, db: str, new_owner: str, new_db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/copy?new_owner=" + urllib.parse.quote(new_owner, safe="") + "&new_db=" + urllib.parse.quote(new_db, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/copy?new_owner="
+                + urllib.parse.quote(new_owner, safe="")
+                + "&new_db="
+                + urllib.parse.quote(new_db, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_db_delete(self, owner: str, db: str) -> int:
-        return self.client.delete(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/delete", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/admin/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/delete",
+            self.token,
+        )
 
-    def admin_db_exec(self, owner: str, db: str, queries: list[QueryType]) -> tuple[int, list[QueryResult]]:
-        return self.client.exec(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/exec", queries, self.token)
+    def admin_db_exec(
+        self, owner: str, db: str, queries: list[QueryType]
+    ) -> tuple[int, list[QueryResult]]:
+        return self.client.exec(
+            self._base_url
+            + "/admin/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/exec",
+            queries,
+            self.token,
+        )
 
-    def admin_db_exec_mut(self, owner: str, db: str, queries: list[QueryType]) -> tuple[int, list[QueryResult]]:
-        return self.client.exec(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/exec_mut", queries, self.token)
+    def admin_db_exec_mut(
+        self, owner: str, db: str, queries: list[QueryType]
+    ) -> tuple[int, list[QueryResult]]:
+        return self.client.exec(
+            self._base_url
+            + "/admin/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/exec_mut",
+            queries,
+            self.token,
+        )
 
     def admin_db_list(self) -> tuple[int, list[ServerDatabase]]:
-        return json_pair(self.client.get(self._base_url + "/admin/db/list", self.token), json_int, lambda x: json_list(x, ServerDatabase.from_json))
+        return json_pair(
+            self.client.get(self._base_url + "/admin/db/list", self.token),
+            json_int,
+            lambda x: json_list(x, ServerDatabase.from_json),
+        )
 
     def admin_db_optimize(self, owner: str, db: str) -> tuple[int, ServerDatabase]:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/optimize", None, self.token), json_int, ServerDatabase.from_json)
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/optimize",
+                None,
+                self.token,
+            ),
+            json_int,
+            ServerDatabase.from_json,
+        )
 
     def admin_db_remove(self, owner: str, db: str) -> int:
-        return self.client.delete(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/admin/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def admin_db_rename(self, owner: str, db: str, new_owner: str, new_db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/rename?new_owner=" + urllib.parse.quote(new_owner, safe="") + "&new_db=" + urllib.parse.quote(new_db, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/rename?new_owner="
+                + urllib.parse.quote(new_owner, safe="")
+                + "&new_db="
+                + urllib.parse.quote(new_db, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_db_restore(self, owner: str, db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/restore", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/restore",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_db_rollback(self, owner: str, db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/rollback", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/rollback",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
-    def admin_db_user_add(self, owner: str, db: str, username: str, db_role: DbUserRole) -> int:
-        return self.client.put(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/add?db_role=" + DbUserRole_to_string(db_role), None, self.token)
+    def admin_db_user_add(
+        self, owner: str, db: str, username: str, db_role: DbUserRole
+    ) -> int:
+        return self.client.put(
+            self._base_url
+            + "/admin/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/add?db_role="
+            + DbUserRole_to_string(db_role),
+            None,
+            self.token,
+        )
 
     def admin_db_user_list(self, owner: str, db: str) -> tuple[int, list[DbUser]]:
-        return json_pair(self.client.get(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/user/list", self.token), json_int, lambda x: json_list(x, DbUser.from_json))
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/admin/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/user/list",
+                self.token,
+            ),
+            json_int,
+            lambda x: json_list(x, DbUser.from_json),
+        )
 
     def admin_db_user_remove(self, owner: str, db: str, username: str) -> int:
-        return self.client.delete(self._base_url + "/admin/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/admin/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def admin_shutdown(self) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/shutdown", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(self._base_url + "/admin/shutdown", None, self.token),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_set_log_level(self, level: LogLevelFilter) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/set_log_level?new_level=" + LogLevelFilter_to_string(level), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/set_log_level?new_level="
+                + LogLevelFilter_to_string(level),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_optimize(self) -> tuple[int, AdminOptimize]:
-        return json_pair(self.client.post(self._base_url + "/admin/optimize", None, self.token), json_int, AdminOptimize.from_json)
+        return json_pair(
+            self.client.post(self._base_url + "/admin/optimize", None, self.token),
+            json_int,
+            AdminOptimize.from_json,
+        )
 
     def admin_status(self) -> tuple[int, AdminStatus]:
-        return json_pair(self.client.get(self._base_url + "/admin/status", self.token), json_int, AdminStatus.from_json)
+        return json_pair(
+            self.client.get(self._base_url + "/admin/status", self.token),
+            json_int,
+            AdminStatus.from_json,
+        )
 
     def admin_user_add(self, username: str, password: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/user/" + urllib.parse.quote(username, safe="") + "/add", UserCredentials(password=password), self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/user/"
+                + urllib.parse.quote(username, safe="")
+                + "/add",
+                UserCredentials(password=password),
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_user_change_password(self, username: str, password: str) -> int:
-        return self.client.put(self._base_url + "/admin/user/" + urllib.parse.quote(username, safe="") + "/change_password", UserCredentials(password=password), self.token)
+        return self.client.put(
+            self._base_url
+            + "/admin/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/change_password",
+            UserCredentials(password=password),
+            self.token,
+        )
 
     def admin_user_list(self) -> tuple[int, list[UserStatus]]:
-        return json_pair(self.client.get(self._base_url + "/admin/user/list", self.token), json_int, lambda x: json_list(x, UserStatus.from_json))
+        return json_pair(
+            self.client.get(self._base_url + "/admin/user/list", self.token),
+            json_int,
+            lambda x: json_list(x, UserStatus.from_json),
+        )
 
     def admin_user_logout(self, username: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/user/" + urllib.parse.quote(username, safe="") + "/logout", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/user/"
+                + urllib.parse.quote(username, safe="")
+                + "/logout",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_user_logout_session(self, username: str, session: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/user/" + urllib.parse.quote(username, safe="") + "/logout?session=" + urllib.parse.quote(session, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/admin/user/"
+                + urllib.parse.quote(username, safe="")
+                + "/logout?session="
+                + urllib.parse.quote(session, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_user_logout_all(self) -> int:
-        return json_pair(self.client.post(self._base_url + "/admin/user/logout_all", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url + "/admin/user/logout_all", None, self.token
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def admin_user_delete(self, username: str) -> int:
-        return self.client.delete(self._base_url + "/admin/user/" + urllib.parse.quote(username, safe="") + "/delete", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/admin/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/delete",
+            self.token,
+        )
 
     def cluster_admin_user_logout(self, username: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/cluster/admin/user/" + urllib.parse.quote(username, safe="") + "/logout", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/cluster/admin/user/"
+                + urllib.parse.quote(username, safe="")
+                + "/logout",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def cluster_admin_user_logout_session(self, username: str, session: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/cluster/admin/user/" + urllib.parse.quote(username, safe="") + "/logout?session=" + urllib.parse.quote(session, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/cluster/admin/user/"
+                + urllib.parse.quote(username, safe="")
+                + "/logout?session="
+                + urllib.parse.quote(session, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def cluster_admin_user_logout_all(self) -> int:
-        return json_pair(self.client.post(self._base_url + "/cluster/admin/user/logout_all", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url + "/cluster/admin/user/logout_all", None, self.token
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def cluster_user_login(self, username: str, password: str) -> int:
-        tuple1 = json_pair(self.client.post(self._base_url + "/cluster/user/login", UserLogin(username=username, password=password), None), json_int, json_str)
+        tuple1 = json_pair(
+            self.client.post(
+                self._base_url + "/cluster/user/login",
+                UserLogin(username=username, password=password),
+                None,
+            ),
+            json_int,
+            json_str,
+        )
         status = tuple1[0]
         token = tuple1[1]
         self.token = token
         return status
 
     def cluster_user_logout(self) -> int:
-        status = json_pair(self.client.post(self._base_url + "/cluster/user/logout", None, self.token), json_int, lambda x: None)[0]
+        status = json_pair(
+            self.client.post(self._base_url + "/cluster/user/logout", None, self.token),
+            json_int,
+            lambda x: None,
+        )[0]
         self.token = None
         return status
 
     def cluster_user_logout_others(self) -> int:
-        return json_pair(self.client.post(self._base_url + "/cluster/user/logout?session=others", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url + "/cluster/user/logout?session=others", None, self.token
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def cluster_user_logout_all(self) -> int:
-        status = json_pair(self.client.post(self._base_url + "/cluster/user/logout?session=all", None, self.token), json_int, lambda x: None)[0]
+        status = json_pair(
+            self.client.post(
+                self._base_url + "/cluster/user/logout?session=all", None, self.token
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
         self.token = None
         return status
 
     def cluster_user_logout_session(self, session: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/cluster/user/logout?session=" + urllib.parse.quote(session, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/cluster/user/logout?session="
+                + urllib.parse.quote(session, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def cluster_status(self) -> tuple[int, list[ClusterStatus]]:
-        return json_pair(self.client.get(self._base_url + "/cluster/status", None), json_int, lambda x: json_list(x, ClusterStatus.from_json))
+        return json_pair(
+            self.client.get(self._base_url + "/cluster/status", None),
+            json_int,
+            lambda x: json_list(x, ClusterStatus.from_json),
+        )
 
     def dashboard_add(self, owner: str, name: str, config: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/add", DashboardConfig(config=config), self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe="")
+                + "/add",
+                DashboardConfig(config=config),
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def dashboard_get(self, owner: str, name: str) -> tuple[int, Dashboard]:
-        return json_pair(self.client.get(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe=""), self.token), json_int, Dashboard.from_json)
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe=""),
+                self.token,
+            ),
+            json_int,
+            Dashboard.from_json,
+        )
 
     def dashboard_list(self) -> tuple[int, list[DashboardSummary]]:
-        return json_pair(self.client.get(self._base_url + "/dashboard/list", self.token), json_int, lambda x: json_list(x, DashboardSummary.from_json))
+        return json_pair(
+            self.client.get(self._base_url + "/dashboard/list", self.token),
+            json_int,
+            lambda x: json_list(x, DashboardSummary.from_json),
+        )
 
     def dashboard_public(self, owner: str, name: str, is_public: bool) -> int:
-        return self.client.put(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/public?public=" + ("true" if is_public else "false"), None, self.token)
+        return self.client.put(
+            self._base_url
+            + "/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/public?public="
+            + ("true" if is_public else "false"),
+            None,
+            self.token,
+        )
 
     def dashboard_remove(self, owner: str, name: str) -> int:
-        return self.client.delete(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def dashboard_rename(self, owner: str, name: str, new_name: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/rename?new_name=" + urllib.parse.quote(new_name, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe="")
+                + "/rename?new_name="
+                + urllib.parse.quote(new_name, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def dashboard_save(self, owner: str, name: str, config: str) -> int:
-        return self.client.put(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/save", DashboardConfig(config=config), self.token)
+        return self.client.put(
+            self._base_url
+            + "/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/save",
+            DashboardConfig(config=config),
+            self.token,
+        )
 
-    def dashboard_user_add(self, owner: str, name: str, username: str, db_role: DbUserRole) -> int:
-        return self.client.put(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/add?db_role=" + DbUserRole_to_string(db_role), None, self.token)
+    def dashboard_user_add(
+        self, owner: str, name: str, username: str, db_role: DbUserRole
+    ) -> int:
+        return self.client.put(
+            self._base_url
+            + "/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/add?db_role="
+            + DbUserRole_to_string(db_role),
+            None,
+            self.token,
+        )
 
     def dashboard_user_list(self, owner: str, name: str) -> tuple[int, list[DbUser]]:
-        return json_pair(self.client.get(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/user/list", self.token), json_int, lambda x: json_list(x, DbUser.from_json))
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/dashboard/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(name, safe="")
+                + "/user/list",
+                self.token,
+            ),
+            json_int,
+            lambda x: json_list(x, DbUser.from_json),
+        )
 
     def dashboard_user_remove(self, owner: str, name: str, username: str) -> int:
-        return self.client.delete(self._base_url + "/dashboard/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(name, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/dashboard/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(name, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def db_add(self, owner: str, db: str, db_type: DbKind) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/add?db_type=" + DbKind_to_string(db_type), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/add?db_type="
+                + DbKind_to_string(db_type),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def db_audit(self, owner: str, db: str) -> tuple[int, list[QueryAudit]]:
-        return json_pair(self.client.get(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/audit", self.token), json_int, lambda x: json_list(x, QueryAudit.from_json))
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/audit",
+                self.token,
+            ),
+            json_int,
+            lambda x: json_list(x, QueryAudit.from_json),
+        )
 
     def db_audit_trim(self, owner: str, db: str, keep_days: int) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/audit/trim?keep_days=" + str(keep_days), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/audit/trim?keep_days="
+                + str(keep_days),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def db_backup(self, owner: str, db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/backup", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/backup",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
-    def db_clear(self, owner: str, db: str, resource: DbResource) -> tuple[int, ServerDatabase]:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/clear?resource=" + DbResource_to_string(resource), None, self.token), json_int, ServerDatabase.from_json)
+    def db_clear(
+        self, owner: str, db: str, resource: DbResource
+    ) -> tuple[int, ServerDatabase]:
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/clear?resource="
+                + DbResource_to_string(resource),
+                None,
+                self.token,
+            ),
+            json_int,
+            ServerDatabase.from_json,
+        )
 
     def db_convert(self, owner: str, db: str, db_type: DbKind) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/convert?db_type=" + DbKind_to_string(db_type), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/convert?db_type="
+                + DbKind_to_string(db_type),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def db_copy(self, owner: str, db: str, new_db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/copy?new_db=" + urllib.parse.quote(new_db, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/copy?new_db="
+                + urllib.parse.quote(new_db, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def db_delete(self, owner: str, db: str) -> int:
-        return self.client.delete(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/delete", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/delete",
+            self.token,
+        )
 
-    def db_exec(self, owner: str, db: str, queries: list[QueryType]) -> tuple[int, list[QueryResult]]:
-        return self.client.exec(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/exec", queries, self.token)
+    def db_exec(
+        self, owner: str, db: str, queries: list[QueryType]
+    ) -> tuple[int, list[QueryResult]]:
+        return self.client.exec(
+            self._base_url
+            + "/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/exec",
+            queries,
+            self.token,
+        )
 
-    def db_exec_mut(self, owner: str, db: str, queries: list[QueryType]) -> tuple[int, list[QueryResult]]:
-        return self.client.exec(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/exec_mut", queries, self.token)
+    def db_exec_mut(
+        self, owner: str, db: str, queries: list[QueryType]
+    ) -> tuple[int, list[QueryResult]]:
+        return self.client.exec(
+            self._base_url
+            + "/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/exec_mut",
+            queries,
+            self.token,
+        )
 
     def db_list(self) -> tuple[int, list[ServerDatabase]]:
-        return json_pair(self.client.get(self._base_url + "/db/list", self.token), json_int, lambda x: json_list(x, ServerDatabase.from_json))
+        return json_pair(
+            self.client.get(self._base_url + "/db/list", self.token),
+            json_int,
+            lambda x: json_list(x, ServerDatabase.from_json),
+        )
 
     def db_optimize(self, owner: str, db: str) -> tuple[int, ServerDatabase]:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/optimize", None, self.token), json_int, ServerDatabase.from_json)
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/optimize",
+                None,
+                self.token,
+            ),
+            json_int,
+            ServerDatabase.from_json,
+        )
 
     def db_remove(self, owner: str, db: str) -> int:
-        return self.client.delete(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def db_rename(self, owner: str, db: str, new_db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/rename?new_db=" + urllib.parse.quote(new_db, safe=""), None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/rename?new_db="
+                + urllib.parse.quote(new_db, safe=""),
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def db_restore(self, owner: str, db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/restore", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/restore",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def db_rollback(self, owner: str, db: str) -> int:
-        return json_pair(self.client.post(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/rollback", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/rollback",
+                None,
+                self.token,
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
-    def db_user_add(self, owner: str, db: str, username: str, db_role: DbUserRole) -> int:
-        return self.client.put(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/add?db_role=" + DbUserRole_to_string(db_role), None, self.token)
+    def db_user_add(
+        self, owner: str, db: str, username: str, db_role: DbUserRole
+    ) -> int:
+        return self.client.put(
+            self._base_url
+            + "/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/add?db_role="
+            + DbUserRole_to_string(db_role),
+            None,
+            self.token,
+        )
 
     def db_user_list(self, owner: str, db: str) -> tuple[int, list[DbUser]]:
-        return json_pair(self.client.get(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/user/list", self.token), json_int, lambda x: json_list(x, DbUser.from_json))
+        return json_pair(
+            self.client.get(
+                self._base_url
+                + "/db/"
+                + urllib.parse.quote(owner, safe="")
+                + "/"
+                + urllib.parse.quote(db, safe="")
+                + "/user/list",
+                self.token,
+            ),
+            json_int,
+            lambda x: json_list(x, DbUser.from_json),
+        )
 
     def db_user_remove(self, owner: str, db: str, username: str) -> int:
-        return self.client.delete(self._base_url + "/db/" + urllib.parse.quote(owner, safe="") + "/" + urllib.parse.quote(db, safe="") + "/user/" + urllib.parse.quote(username, safe="") + "/remove", self.token)
+        return self.client.delete(
+            self._base_url
+            + "/db/"
+            + urllib.parse.quote(owner, safe="")
+            + "/"
+            + urllib.parse.quote(db, safe="")
+            + "/user/"
+            + urllib.parse.quote(username, safe="")
+            + "/remove",
+            self.token,
+        )
 
     def status(self) -> int:
-        return json_pair(self.client.get(self._base_url + "/status", None), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.get(self._base_url + "/status", None), json_int, lambda x: None
+        )[0]
 
     def user_login(self, username: str, password: str) -> int:
-        tuple1 = json_pair(self.client.post(self._base_url + "/user/login", UserLogin(username=username, password=password), None), json_int, json_str)
+        tuple1 = json_pair(
+            self.client.post(
+                self._base_url + "/user/login",
+                UserLogin(username=username, password=password),
+                None,
+            ),
+            json_int,
+            json_str,
+        )
         status = tuple1[0]
         token = tuple1[1]
         self.token = token
         return status
 
     def user_logout(self) -> int:
-        status = json_pair(self.client.post(self._base_url + "/user/logout", None, self.token), json_int, lambda x: None)[0]
+        status = json_pair(
+            self.client.post(self._base_url + "/user/logout", None, self.token),
+            json_int,
+            lambda x: None,
+        )[0]
         self.token = None
         return status
 
     def user_logout_others(self) -> int:
-        return json_pair(self.client.post(self._base_url + "/user/logout?session=others", None, self.token), json_int, lambda x: None)[0]
+        return json_pair(
+            self.client.post(
+                self._base_url + "/user/logout?session=others", None, self.token
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
 
     def user_logout_all(self) -> int:
-        status = json_pair(self.client.post(self._base_url + "/user/logout?session=all", None, self.token), json_int, lambda x: None)[0]
+        status = json_pair(
+            self.client.post(
+                self._base_url + "/user/logout?session=all", None, self.token
+            ),
+            json_int,
+            lambda x: None,
+        )[0]
         self.token = None
         return status
 
@@ -375,22 +1227,55 @@ class AgdbApi:
         def _closure0(tuple1: tuple[int, None]) -> int:
             status = tuple1[0]
             return status
-        return _closure0(json_pair(self.client.post(self._base_url + "/user/logout?session=" + urllib.parse.quote(session, safe=""), None, self.token), json_int, lambda x: None))
+
+        return _closure0(
+            json_pair(
+                self.client.post(
+                    self._base_url
+                    + "/user/logout?session="
+                    + urllib.parse.quote(session, safe=""),
+                    None,
+                    self.token,
+                ),
+                json_int,
+                lambda x: None,
+            )
+        )
 
     def user_change_password(self, old_password: str, new_password: str) -> int:
-        return self.client.put(self._base_url + "/user/change_password", ChangePassword(password=old_password, new_password=new_password), self.token)
+        return self.client.put(
+            self._base_url + "/user/change_password",
+            ChangePassword(password=old_password, new_password=new_password),
+            self.token,
+        )
 
     def user_home_dashboard(self) -> tuple[int, DashboardName | None]:
-        return json_pair(self.client.get(self._base_url + "/user/home_dashboard", self.token), json_int, lambda x: json_option(x, DashboardName.from_json))
+        return json_pair(
+            self.client.get(self._base_url + "/user/home_dashboard", self.token),
+            json_int,
+            lambda x: json_option(x, DashboardName.from_json),
+        )
 
     def user_home_dashboard_clear(self) -> int:
         return self.client.delete(self._base_url + "/user/home_dashboard", self.token)
 
     def user_home_dashboard_set(self, owner: str, name: str) -> int:
-        return self.client.put(self._base_url + "/user/home_dashboard?owner=" + urllib.parse.quote(owner, safe="") + "&name=" + urllib.parse.quote(name, safe=""), None, self.token)
+        return self.client.put(
+            self._base_url
+            + "/user/home_dashboard?owner="
+            + urllib.parse.quote(owner, safe="")
+            + "&name="
+            + urllib.parse.quote(name, safe=""),
+            None,
+            self.token,
+        )
 
     def user_status(self) -> tuple[int, UserStatus]:
-        return json_pair(self.client.get(self._base_url + "/user/status", self.token), json_int, UserStatus.from_json)
+        return json_pair(
+            self.client.get(self._base_url + "/user/status", self.token),
+            json_int,
+            UserStatus.from_json,
+        )
 
 
 class AgdbApiError(Exception):
@@ -403,4 +1288,28 @@ class AgdbApiError(Exception):
         return str(self.status) + ": " + self.description
 
 
-__all__ = ["BINARY_CONTENT_TYPE", "DEFAULT_CLUSTER_HOLD_TIMEOUT_MS", "DEFAULT_CLUSTER_MAX_APPEND_SIZE", "DEFAULT_CLUSTER_MAX_CHUNK_SIZE", "DEFAULT_CLUSTER_MAX_LOG_BYTES", "DEFAULT_CLUSTER_MAX_LOG_ENTRIES", "DEFAULT_CLUSTER_MAX_PARALLEL_LOGS", "DEFAULT_CLUSTER_MAX_PENDING_BYTES", "DEFAULT_CLUSTER_MIN_THROUGHPUT", "DEFAULT_CLUSTER_RPC_TIMEOUT_MS", "DEFAULT_LOG_BODY_LIMIT", "DEFAULT_REQUEST_BODY_LIMIT", "DEFAULT_TOKEN_EXPIRY_SECONDS", "MAX_TOKEN_EXPIRY_SECONDS", "MIN_TOKEN_EXPIRY_SECONDS", "SALT_LEN", "AgdbApi", "AgdbApiError", "DbKind_to_string", "DbResource_to_string", "DbUserRole_to_string", "HttpClient", "LogLevelFilter_to_string"]
+__all__ = [
+    "BINARY_CONTENT_TYPE",
+    "DEFAULT_CLUSTER_HOLD_TIMEOUT_MS",
+    "DEFAULT_CLUSTER_MAX_APPEND_SIZE",
+    "DEFAULT_CLUSTER_MAX_CHUNK_SIZE",
+    "DEFAULT_CLUSTER_MAX_LOG_BYTES",
+    "DEFAULT_CLUSTER_MAX_LOG_ENTRIES",
+    "DEFAULT_CLUSTER_MAX_PARALLEL_LOGS",
+    "DEFAULT_CLUSTER_MAX_PENDING_BYTES",
+    "DEFAULT_CLUSTER_MIN_THROUGHPUT",
+    "DEFAULT_CLUSTER_RPC_TIMEOUT_MS",
+    "DEFAULT_LOG_BODY_LIMIT",
+    "DEFAULT_REQUEST_BODY_LIMIT",
+    "DEFAULT_TOKEN_EXPIRY_SECONDS",
+    "MAX_TOKEN_EXPIRY_SECONDS",
+    "MIN_TOKEN_EXPIRY_SECONDS",
+    "SALT_LEN",
+    "AgdbApi",
+    "AgdbApiError",
+    "DbKind_to_string",
+    "DbResource_to_string",
+    "DbUserRole_to_string",
+    "HttpClient",
+    "LogLevelFilter_to_string",
+]

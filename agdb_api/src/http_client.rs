@@ -323,7 +323,8 @@ mod tests {
             let mut request = vec![];
             let mut buffer = [0; 1024];
 
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let header_end = "\r\n\r\n".as_bytes();
+            while !request.windows(header_end.len()).any(|w| w == header_end) {
                 let read = stream.read(&mut buffer).await.unwrap();
                 request.extend_from_slice(&buffer[..read]);
             }

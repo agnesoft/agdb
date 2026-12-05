@@ -1,3 +1,7 @@
+//! The databases of the users, each stamped with the index of the last log applied to it. A memory
+//! database is durable only in its backup, so a backup stamps it before writing and restores its
+//! stamp if writing fails, while a file database is stamped after its backup.
+
 pub(crate) mod audit;
 pub(crate) mod snapshot;
 pub(crate) mod user_db;
@@ -236,14 +240,30 @@ impl<P: ServerPlatform> DbPool<P> {
         self.fs()
             .create_dir_all(db_backup_dir(owner, &self.config))?;
 
-        user_db.0.backup(backup_path.to_string_lossy().as_ref())?;
+        let sync_audit = || {
+            audit::sync(
+                self.fs(),
+                &db_audit_dir(owner, db, &self.config),
+                &db_backup_audit_dir(owner, db, &self.config),
+            )
+        };
+        let backup = || {
+            user_db
+                .0
+                .backup(backup_path.to_string_lossy().as_ref())
+                .map_err(ServerError::from)
+        };
 
-        audit::sync(
-            self.fs(),
-            &db_audit_dir(owner, db, &self.config),
-            &db_backup_audit_dir(owner, db, &self.config),
-        )?;
-        self.stamp(owner, db).await?;
+        if user_db.1 == DbKind::Memory {
+            let stamp = sync_audit().and_then(|()| user_db.stamp())?;
+            self.stamp(owner, db).await.and_then(|()| {
+                backup().or_else(|error| user_db.set_stamp(stamp).and(Err(error)))
+            })?;
+        } else {
+            backup()?;
+            sync_audit()?;
+            self.stamp(owner, db).await?;
+        }
 
         unix_secs(self.platform.clock())
     }
@@ -1276,6 +1296,44 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn reload_memory_db_should_keep_the_stamp_of_its_backup() {
+                // GIVEN
+                let server_db = server_db().await;
+                let owner = server_db.find_user_id("admin").await.unwrap().unwrap();
+                server_db
+                    .insert_db(
+                        owner,
+                        Database {
+                            db_id: None,
+                            db: "db".to_string(),
+                            owner: "admin".to_string(),
+                            db_type: DbKind::Memory,
+                            backup: 0,
+                            created: 0,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let pool = test_pool();
+                pool.at(1)
+                    .add_db("admin", "db", DbKind::Memory)
+                    .await
+                    .unwrap();
+                pool.at(2)
+                    .exec_mut("admin", "db", "admin", insert_node())
+                    .await
+                    .unwrap();
+                pool.at(3).backup_db("admin", "db").await.unwrap();
+
+                // WHEN
+                pool.reload(&server_db).await.unwrap();
+
+                // THEN
+                let stamp = pool.db_stamp(&DbName::new("admin", "db")).await.unwrap();
+                assert_eq!(stamp, Some(3));
+            }
+
+            #[tokio::test]
             async fn reload_should_finish_an_interrupted_audit_swap() {
                 let server_db = server_db().await;
                 let owner = server_db.find_user_id("admin").await.unwrap().unwrap();
@@ -1827,6 +1885,36 @@ mod tests {
                     .unwrap();
 
                 pool.backup_db("alice", "db").await.unwrap_err();
+            }
+
+            #[tokio::test]
+            async fn backup_db_failure_of_a_memory_db_should_keep_its_stamp() {
+                // GIVEN
+                let pool = test_pool();
+                pool.at(1)
+                    .add_db("alice", "db", DbKind::Memory)
+                    .await
+                    .unwrap();
+                pool.at(2)
+                    .exec_mut("alice", "db", "bob", insert_node())
+                    .await
+                    .unwrap();
+                let backup = db_backup_file("alice", "db", &pool.config);
+                fs(&pool).set_io_error(FsOp::Open, &backup, Kind::PermissionDenied);
+
+                // WHEN
+                let error = pool.at(3).backup_db("alice", "db").await.unwrap_err();
+
+                // THEN
+                assert!(
+                    error.description.contains("simulated Open failure"),
+                    "{error:?}"
+                );
+                let name = DbName::new("alice", "db");
+                assert_eq!(pool.db_stamp(&name).await.unwrap(), Some(2));
+                fs(&pool).clear_faults();
+                pool.at(3).backup_db("alice", "db").await.unwrap();
+                assert_eq!(pool.db_stamp(&name).await.unwrap(), Some(3));
             }
 
             #[tokio::test]

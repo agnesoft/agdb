@@ -175,6 +175,16 @@ fn decode_results(bytes: &[u8]) -> AgdbApiResult<Vec<QueryResult>> {
     Ok(results)
 }
 
+async fn decoded<T: DeserializeOwned>(response: reqwest::Response) -> AgdbApiResult<T> {
+    let body = response.bytes().await?;
+
+    Ok(if body.is_empty() {
+        serde_json::from_value(serde_json::Value::default())?
+    } else {
+        serde_json::from_slice(&body)?
+    })
+}
+
 impl HttpClient for ReqwestClient {
     async fn delete(&self, uri: &str, token: &Option<String>) -> AgdbApiResult<u16> {
         let mut request = self.client.delete(uri).header(USER_AGENT, &self.user_agent);
@@ -205,12 +215,7 @@ impl HttpClient for ReqwestClient {
         let response = request.send().await?;
         let status = response.status().as_u16();
         if response.status().is_success() {
-            let body = if response.content_length().unwrap_or(0) != 0 {
-                response.json::<T>().await?
-            } else {
-                serde_json::from_value(serde_json::Value::default())?
-            };
-            Ok((status, body))
+            Ok((status, decoded(response).await?))
         } else {
             Err(AgdbApiError {
                 status,
@@ -235,12 +240,7 @@ impl HttpClient for ReqwestClient {
         let response = request.send().await?;
         let status = response.status().as_u16();
         if response.status().is_success() {
-            let body = if response.content_length().unwrap_or(0) != 0 {
-                response.json::<R>().await?
-            } else {
-                serde_json::from_value(serde_json::Value::default())?
-            };
-            Ok((status, body))
+            Ok((status, decoded(response).await?))
         } else {
             Err(AgdbApiError {
                 status,
@@ -310,5 +310,71 @@ mod tests {
         bytes.push(0);
         assert!(decode_results(&bytes).is_err());
         assert!(decode_results(&bytes[..4]).is_err());
+    }
+
+    async fn serve(response: &'static str) -> String {
+        use tokio::io::AsyncReadExt;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![];
+            let mut buffer = [0; 1024];
+
+            let header_end = "\r\n\r\n".as_bytes();
+            while !request.windows(header_end.len()).any(|w| w == header_end) {
+                let read = stream.read(&mut buffer).await.unwrap();
+                request.extend_from_slice(&buffer[..read]);
+            }
+
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        address
+    }
+
+    const CHUNKED: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n7\r\n\"token\"\r\n0\r\n\r\n";
+    const EMPTY: &str = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+
+    #[tokio::test]
+    async fn get_of_a_chunked_body_should_decode_it() {
+        // GIVEN
+        let address = serve(CHUNKED).await;
+
+        // WHEN
+        let result = ReqwestClient::new().get::<String>(&address, &None).await;
+
+        // THEN
+        assert_eq!(result.unwrap(), (200, "token".to_string()));
+    }
+
+    #[tokio::test]
+    async fn post_of_a_chunked_body_should_decode_it() {
+        // GIVEN
+        let address = serve(CHUNKED).await;
+
+        // WHEN
+        let result = ReqwestClient::new()
+            .post::<(), String>(&address, None, &None)
+            .await;
+
+        // THEN
+        assert_eq!(result.unwrap(), (200, "token".to_string()));
+    }
+
+    #[tokio::test]
+    async fn post_of_an_empty_body_should_decode_null() {
+        // GIVEN
+        let address = serve(EMPTY).await;
+
+        // WHEN
+        let result = ReqwestClient::new()
+            .post::<(), Option<String>>(&address, None, &None)
+            .await;
+
+        // THEN
+        assert_eq!(result.unwrap(), (200, None));
     }
 }

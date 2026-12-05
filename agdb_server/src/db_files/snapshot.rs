@@ -130,7 +130,12 @@ impl<P: ServerPlatform> Held<P> {
             mut record,
             root,
         } = staged;
-        self.drop_owned(name)?;
+        if let Err(e) = self
+            .sync_staging(&root)
+            .and_then(|()| self.drop_owned(name, false))
+        {
+            return Err(self.abort(id, &record, e).await);
+        }
         let live = self.paths(name);
         let mut phases = vec![moves(&live, &Paths::new(name, &root.join(TRASH_DIR)))];
         if unpacked.is_some() {
@@ -175,7 +180,12 @@ impl<P: ServerPlatform> Held<P> {
             mut record,
             root,
         } = staged;
-        if let Err(e) = names.iter().try_for_each(|name| self.drop_owned(name)) {
+        let prepared = self.sync_staging(&root).and_then(|()| {
+            names
+                .iter()
+                .try_for_each(|name| self.drop_owned(name, false))
+        });
+        if let Err(e) = prepared {
             return Err(self.abort(id, &record, e).await);
         }
         let trash = root.join(TRASH_DIR);

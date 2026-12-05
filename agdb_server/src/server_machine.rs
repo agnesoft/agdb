@@ -90,6 +90,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
         index: u64,
         action: &ClusterAction,
     ) -> (Outcome<Resource, Output>, Option<String>) {
+        let _changes = self.db_files.changes.read().await;
         let write = writes(action);
         let held = self
             .db_files
@@ -117,6 +118,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn abandon_async(&self, index: u64, action: &ClusterAction) -> Outcome<Resource, Output> {
+        let _changes = self.db_files.changes.read().await;
         let write = writes(action);
         let held = self
             .db_files
@@ -157,6 +159,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn snapshot_async(&self, path: &Path) -> ServerResult {
+        let _changes = self.db_files.changes.read().await;
         self.write_snapshot(path, snapshot_writer(self.fs(), path)?)
             .await
     }
@@ -200,6 +203,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn install_async(&self, path: &Path) -> ServerResult {
+        let _changes = self.db_files.changes.write().await;
         let staged = self.db_files.stage(vec![]).await?;
         let dbs = match self.unpack(path, &staged.root) {
             Ok(dbs) => dbs,
@@ -246,6 +250,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn snapshot_resource_async(&self, resource: &Resource, path: &Path) -> ServerResult<u64> {
+        let _changes = self.db_files.changes.read().await;
         let held = match resource {
             Resource::Db(name) => self.hold_db(name).await,
             _ => self.db_files.acquire(LockSet::new()).await,
@@ -292,6 +297,7 @@ impl<P: ServerPlatform> ServerMachine<P> {
     }
 
     async fn install_resource_async(&self, resource: &Resource, path: &Path) -> ServerResult {
+        let _changes = self.db_files.changes.read().await;
         let mut input = snapshot_reader(self.fs(), path)?;
         let stamp = input.u64()?;
 

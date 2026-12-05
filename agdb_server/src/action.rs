@@ -358,6 +358,7 @@ impl ClusterAction {
         db: ServerDb<P>,
         db_files: DbFiles<P>,
     ) -> ServerResult<ClusterActionResult> {
+        let _changes = db_files.changes.read().await;
         let held = db_files.acquire(self.locks(&db_files).await).await;
         self.exec(index, db, &held).await
     }

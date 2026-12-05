@@ -175,7 +175,7 @@ enum Event<T, R, O> {
     Fetched(Option<Vec<Entry<T, R>>>),
     HoldLog {
         hold: bool,
-        done: oneshot::Sender<()>,
+        done: oneshot::Sender<bool>,
     },
     Shutdown,
 }
@@ -242,7 +242,7 @@ impl<T: Data, R: crate::cluster::log_store::Key, O: Send + 'static> Node<T, R, O
 
     pub async fn hold_log(&self, hold: bool) -> bool {
         let (done, held) = oneshot::channel();
-        self.inbox.send(Event::HoldLog { hold, done }).is_ok() && held.await.is_ok()
+        self.inbox.send(Event::HoldLog { hold, done }).is_ok() && held.await.unwrap_or(false)
     }
 
     pub fn shutdown(&self) {
@@ -401,6 +401,8 @@ struct Runner<T: Data, M: StateMachine<T>, L, S, X, C> {
     running: usize,
     reported: u64,
     install: Option<SnapshotMeta>,
+    installing: bool,
+    log_held: bool,
     resource_installs: usize,
     taken: BTreeSet<u64>,
     fetching: bool,
@@ -469,6 +471,8 @@ where
             running: 0,
             reported: state.first.index,
             install: None,
+            installing: false,
+            log_held: false,
             resource_installs: 0,
             taken: BTreeSet::new(),
             fetching: false,
@@ -779,8 +783,12 @@ where
                 self.commit();
             }
             Event::HoldLog { hold, done } => {
-                self.step(Input::HoldLog { hold });
-                let _ = done.send(());
+                let accepted = !hold || !self.installing;
+                if accepted {
+                    self.log_held = hold;
+                    self.step(Input::HoldLog { hold });
+                }
+                let _ = done.send(accepted);
             }
             Event::Shutdown => return false,
         }
@@ -1297,13 +1305,19 @@ where
     }
 
     fn try_install(&mut self) {
-        if !self.applier.is_idle() || self.resource_installs > 0 || self.fetching {
+        if self.log_held
+            || self.installing
+            || !self.applier.is_idle()
+            || self.resource_installs > 0
+            || self.fetching
+        {
             return;
         }
 
         let Some(meta) = self.install.take() else {
             return;
         };
+        self.installing = true;
 
         let (held, held_rx) = oneshot::channel();
         let (release, release_rx) = oneshot::channel::<()>();
@@ -1334,6 +1348,7 @@ where
     }
 
     fn installed(&mut self, meta: SnapshotMeta, ok: bool) {
+        self.installing = false;
         self.remove_staged(meta.id);
 
         if ok {
@@ -3301,6 +3316,36 @@ mod tests {
 
         mod try_install {
             use super::*;
+
+            #[tokio::test]
+            async fn try_install_should_wait_until_the_log_is_released() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                let (done, held) = oneshot::channel();
+                runner.event(Event::HoldLog { hold: true, done });
+                assert!(held.await.unwrap());
+                runner.effect(Effect::Install {
+                    meta: SnapshotMeta {
+                        id: 2,
+                        last: LogId { index: 5, term: 1 },
+                        size: 0,
+                    },
+                });
+
+                // WHEN
+                runner.try_install();
+                let waiting = runner.install.is_some();
+                let (done, released) = oneshot::channel();
+                runner.event(Event::HoldLog { hold: false, done });
+                let (done, held) = oneshot::channel();
+                runner.event(Event::HoldLog { hold: true, done });
+
+                // THEN
+                assert!(waiting);
+                assert!(released.await.unwrap());
+                assert!(runner.installing);
+                assert!(!held.await.unwrap());
+            }
 
             #[tokio::test]
             async fn try_install_should_wait_for_the_running_resource_installs() {

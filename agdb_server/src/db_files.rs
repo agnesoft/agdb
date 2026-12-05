@@ -63,6 +63,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use tokio::sync::RwLock;
 use user_db::UserDb;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, agdb::DbSerialize)]
@@ -91,6 +92,8 @@ pub(crate) struct DbFiles<P: ServerPlatform = PlatformImpl> {
     journal: Journal<P>,
     active: Arc<Mutex<HashSet<u64>>>,
     node: Arc<tokio::sync::Mutex<()>>,
+    // Apply and resource recovery take read access. Backup and journal retry need a stable view.
+    pub(crate) changes: Arc<RwLock<()>>,
     server_db: ServerDb<P>,
     pub(crate) config: Config,
     pub(crate) platform: Arc<P>,
@@ -105,6 +108,7 @@ impl<P: ServerPlatform> Clone for DbFiles<P> {
             journal: self.journal.clone(),
             active: self.active.clone(),
             node: self.node.clone(),
+            changes: self.changes.clone(),
             server_db: self.server_db.clone(),
             config: self.config.clone(),
             platform: self.platform.clone(),
@@ -204,6 +208,7 @@ pub(crate) async fn new<P: ServerPlatform>(
         journal,
         active: Arc::default(),
         node: Arc::default(),
+        changes: Arc::default(),
         server_db: server_db.clone(),
         config,
         platform,
@@ -336,6 +341,7 @@ impl<P: ServerPlatform> DbFiles<P> {
     pub(crate) async fn retry_pending(&self) -> ServerResult {
         let node = self.node.clone();
         let _node = node.lock().await;
+        let _changes = self.changes.write().await;
 
         for (id, record) in self.journal.pending()? {
             if self.actives().contains(&id) {
@@ -480,8 +486,9 @@ impl<P: ServerPlatform> DbFiles<P> {
     }
 
     fn begin(&self, record: &Record) -> ServerResult<u64> {
+        let mut active = self.actives();
         let id = self.journal.begin(record)?;
-        self.actives().insert(id);
+        active.insert(id);
         Ok(id)
     }
 
@@ -490,8 +497,10 @@ impl<P: ServerPlatform> DbFiles<P> {
     }
 
     fn end(&self, id: u64) {
-        let ended = remove_any(self.fs(), &self.staging(id)).and_then(|()| self.journal.end(id));
-        self.actives().remove(&id);
+        let removed = remove_any(self.fs(), &self.staging(id));
+        let mut active = self.actives();
+        let ended = removed.and_then(|()| self.journal.end(id));
+        active.remove(&id);
         if let Err(e) = ended {
             crate::warn!(
                 "The journal record {id} could not be ended and is retried: {}",
@@ -592,6 +601,18 @@ impl<P: ServerPlatform> DbFiles<P> {
                 }
                 Ok(())
             }
+            Step::MoveRequired(from, to) => {
+                if fs.exists(from)? {
+                    remove_any(fs, Path::new(to))?;
+                    move_entry(fs, Path::new(from), Path::new(to))
+                } else if fs.exists(to)? {
+                    sync_parents(fs, &[Path::new(to), Path::new(from)])
+                } else {
+                    Err(crate::server_error::storage_error(&format!(
+                        "missing staged file '{from}' for '{to}'"
+                    )))
+                }
+            }
             Step::MoveFile(from, to) => {
                 if is_file(fs, Path::new(from))? {
                     remove_any(fs, Path::new(to))?;
@@ -640,6 +661,9 @@ impl<P: ServerPlatform> DbFiles<P> {
                 continue;
             }
             if let Err(e) = self.resolve(id, &mut record).await {
+                if !record.owned {
+                    return Err(e);
+                }
                 crate::warn!(
                     "The journal record {id} of {:?} could not be recovered, its files are taken over: {}",
                     record.names,
@@ -651,9 +675,18 @@ impl<P: ServerPlatform> DbFiles<P> {
         Ok(())
     }
 
-    fn drop_owned(&self, name: &DbName) -> ServerResult {
+    fn drop_owned(&self, name: &DbName, preserve_restore: bool) -> ServerResult {
         for (id, record) in self.journal.pending()? {
             if record.owned && !self.actives().contains(&id) && record.names.contains(name) {
+                if preserve_restore
+                    && record
+                        .finish
+                        .iter()
+                        .flatten()
+                        .any(|step| matches!(step, Step::MoveRequired(..)))
+                {
+                    return Err(unavailable_fault("restore is pending in the file journal"));
+                }
                 self.end(id);
             }
         }
@@ -712,7 +745,7 @@ impl<P: ServerPlatform> Held<P> {
     }
 
     pub(crate) async fn accept_db(&self, name: &DbName) -> ServerResult {
-        self.drop_owned(name)?;
+        self.drop_owned(name, true)?;
         if self.slots().contains_key(name) {
             let _ = self.reopen(name);
         }
@@ -783,12 +816,14 @@ impl<P: ServerPlatform> Held<P> {
         commit: impl AsyncFnOnce() -> ServerResult,
     ) -> ServerResult {
         validate_db_name(to)?;
+        self.settle(std::slice::from_ref(to)).await?;
         let target = self.paths(to);
         if self.fs().exists(&target.main).map_err(invalid_target)? {
             return Err(ErrorCode::DbExists.into());
         }
-        self.fs().create_dir_all(self.data_dir().join(&to.owner))?;
-        self.settle(std::slice::from_ref(to)).await?;
+        self.fs()
+            .create_dir_all(self.data_dir().join(&to.owner))
+            .map_err(invalid_target)?;
 
         let user_db = self.handle(from)?;
         let mut undo = vec![Step::Remove(text(&target.main))];
@@ -842,7 +877,7 @@ impl<P: ServerPlatform> Held<P> {
         }
 
         self.slots().remove(name);
-        let finished = match self.drop_owned(name) {
+        let finished = match self.drop_owned(name, false) {
             Ok(()) => self.finish(id, &mut record).await,
             Err(e) => {
                 self.release(id);
@@ -877,7 +912,7 @@ impl<P: ServerPlatform> Held<P> {
         let mut dropped = Ok(());
         for name in dbs {
             self.slots().remove(name);
-            dropped = dropped.and_then(|()| self.drop_owned(name));
+            dropped = dropped.and_then(|()| self.drop_owned(name, false));
         }
         let finished = match dropped {
             Ok(()) => self.finish(id, &mut record).await,
@@ -912,6 +947,7 @@ impl<P: ServerPlatform> Held<P> {
         commit: impl AsyncFnOnce() -> ServerResult,
     ) -> ServerResult {
         validate_db_name(to)?;
+        self.settle(std::slice::from_ref(to)).await?;
         let source = self.paths(from);
         let target = self.paths(to);
         if self.fs().exists(&target.main).map_err(invalid_target)? {
@@ -923,7 +959,6 @@ impl<P: ServerPlatform> Held<P> {
                 .map_err(invalid_target)?;
         }
         let user_db = self.handle(from)?;
-        self.settle(std::slice::from_ref(to)).await?;
         self.migrate_audit(&source)?;
 
         let moves = [
@@ -1100,7 +1135,7 @@ impl<P: ServerPlatform> Held<P> {
             self.fs()
                 .open_write_options(&temp, OpenWriteOptions::new().write_only())?
                 .sync_all()?;
-            Ok(())
+            self.sync_staging(&self.staging(id))
         })();
         if let Err(e) = staged {
             let e = restore_stamp(e);
@@ -1164,7 +1199,8 @@ impl<P: ServerPlatform> Held<P> {
                 kind,
                 self.config.storage,
             )?);
-            remove_any(self.fs(), &stage.join(".db"))
+            remove_any(self.fs(), &stage.join(".db"))?;
+            self.sync_staging(&stage)
         })();
         if let Err(e) = staged {
             return Err(self.abort(id, &record, e).await);
@@ -1177,7 +1213,7 @@ impl<P: ServerPlatform> Held<P> {
                     Step::Move(text(&paths.main), text(&old)),
                     Step::Move(text(&paths.wal), text(&old_wal)),
                 ],
-                vec![Step::Move(text(&staged_db), text(&paths.main))],
+                vec![Step::MoveRequired(text(&staged_db), text(&paths.main))],
                 vec![Step::SyncAudit(
                     text(&paths.backup_audit),
                     text(&paths.audit),
@@ -1395,10 +1431,14 @@ fn text(path: &Path) -> String {
 
 fn remove_synced(fs: &impl Fs, path: &Path) -> ServerResult {
     remove_any(fs, path)?;
-    match path.parent() {
-        Some(parent) if fs.exists(parent)? => sync_parents(fs, &[path]),
-        _ => Ok(()),
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if fs.exists(parent)? {
+        sync_parents(fs, &[path])?;
     }
+    Ok(())
 }
 
 fn is_file(fs: &impl Fs, path: &Path) -> ServerResult<bool> {
@@ -2454,6 +2494,24 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn add_db_with_a_pending_delete_should_wait_for_cleanup() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                pending_delete(&state).await;
+
+                // WHEN
+                let added = add(&state).await;
+
+                // THEN
+                assert!(added.is_err());
+                assert_eq!(pending_records(&state.db_files).len(), 1);
+                assert!(!state.db_files.is_open(&name()).await);
+                state.platform.fs.clear_faults();
+                add(&state).await.unwrap();
+                assert_eq!(nodes(&state).await, 0);
+            }
+
+            #[tokio::test]
             async fn add_db_with_a_failed_audit_migration_should_fail_and_remove_its_files() {
                 // GIVEN
                 let state = with_alice().await;
@@ -2810,6 +2868,69 @@ mod tests {
 
         mod restore_db {
             use super::*;
+
+            #[tokio::test]
+            async fn restore_db_with_a_missing_staged_file_should_keep_the_old_file_for_recovery() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let fs = &state.platform.fs;
+                let held = held(&state).await;
+                let live = held.paths(&name()).main;
+                let staged = held.stage(vec![name()]).await.unwrap();
+                let old = staged.root.join("old");
+                let missing = staged.root.join("db");
+                let mut record = staged.record.finish(vec![
+                    vec![Step::Move(text(&live), text(&old))],
+                    vec![Step::MoveRequired(text(&missing), text(&live))],
+                    vec![Step::Stamp(name(), DbKind::File, 5)],
+                ]);
+                record.commit = Commit::Record(true);
+                held.save(staged.id, &record).unwrap();
+                held.close(&name(), DbKind::File, "restoring");
+
+                // WHEN
+                let result = held.finish(staged.id, &mut record).await;
+
+                // THEN
+                assert!(
+                    result
+                        .unwrap_err()
+                        .description
+                        .contains("missing staged file")
+                );
+                assert!(fs.exists(&old).unwrap());
+                assert!(!fs.exists(&live).unwrap());
+                assert_eq!(pending_records(&state.db_files).len(), 1);
+                assert!(held.accept_db(&name()).await.is_err());
+                assert!(fs.exists(&old).unwrap());
+                fs.set_io_error(FsOp::Metadata, &live, ErrorKind::PermissionDenied);
+                assert!(held.finish(staged.id, &mut record).await.is_err());
+            }
+
+            #[tokio::test]
+            async fn restore_db_staging_should_survive_a_crash_before_the_first_move() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let fs = &state.platform.fs;
+                fs.sync();
+                fs.set_entries_durable(false);
+                let held = held(&state).await;
+                let paths = held.paths(&name());
+                fs.set_io_error(FsOp::Rename, &paths.main, ErrorKind::PermissionDenied);
+                let result = held.restore_db(&name(), DbKind::File).await;
+                assert!(result.is_err());
+                let pending = pending_records(&state.db_files);
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].1.commit, Commit::Record(true));
+                let staged = held.staging(pending[0].0).join("db");
+
+                // WHEN
+                fs.crash();
+
+                // THEN
+                assert!(fs.exists(&staged).unwrap());
+                assert!(fs.exists(&paths.main).unwrap());
+            }
 
             #[tokio::test]
             async fn restore_db_with_failed_file_operations_should_fail_and_keep_the_db() {

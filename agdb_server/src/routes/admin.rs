@@ -86,13 +86,16 @@ pub(crate) async fn backup<P: ServerPlatform>(
     let backup = tokio::spawn(async move {
         let _node = node;
         if !cluster.node.hold_log(true).await {
-            return Err(unavailable("the cluster node is not running"));
+            return Err(unavailable("the cluster node is unavailable for backup"));
         }
-        let backup = db_files
-            .backup_node(cluster.log.database(), CLUSTER_LOG_FILE)
-            .await;
+        let runtime = tokio::runtime::Handle::current();
+        let log = cluster.log.clone();
+        let backup = tokio::task::spawn_blocking(move || {
+            runtime.block_on(db_files.backup_node(log.database(), CLUSTER_LOG_FILE))
+        })
+        .await;
         cluster.node.hold_log(false).await;
-        backup
+        backup.map_err(ServerError::from).flatten()
     })
     .await??;
 
@@ -266,10 +269,15 @@ mod tests {
 
     mod backup {
         use super::*;
+        use crate::action::db_rename::DbRename;
         use crate::db_files::testing::leave_pending;
         use crate::db_files::testing::pending_records;
         use crate::db_files::testing::sweep;
+        use crate::db_files::write_all;
         use agdb_api::AdminBackup;
+        use std::future::Future;
+        use std::task::Poll;
+        use std::time::Duration;
 
         async fn backup_of(
             state: &ServerState<agplatform::test_platform::TestPlatform>,
@@ -342,6 +350,87 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn backup_with_the_default_data_dir_should_publish_and_retire_the_record() {
+            // GIVEN
+            let state = crate::server_state::test_state_with(crate::config::default_config()).await;
+
+            // WHEN
+            let backup = backup_of(&state).await;
+
+            // THEN
+            assert_eq!(backup.unwrap().0, StatusCode::OK);
+            assert!(
+                state
+                    .platform
+                    .fs
+                    .exists("agdb_server_data_bak/agdb_server.agdb")
+                    .unwrap()
+            );
+            assert!(pending_records(&state.db_files).is_empty());
+        }
+
+        #[tokio::test]
+        async fn backup_during_a_rename_should_copy_the_catalog_and_files_before_the_rename() {
+            // GIVEN
+            let state = seeded(DbKind::File).await;
+            run(
+                &state,
+                4,
+                DbAdd {
+                    owner: "alice".to_string(),
+                    db: "z".to_string(),
+                    db_type: DbKind::File,
+                },
+            )
+            .await
+            .unwrap();
+            let gate = state
+                .db_files
+                .acquire(write_all(&[DbName::new("alice", "z")]))
+                .await;
+            let backup = tokio::spawn(super::super::backup(
+                AdminId(),
+                State(state.db_files.clone()),
+                State(state.cluster.clone()),
+            ));
+            let staged = Path::new("/data_stage/alice/db");
+            let fs = &state.platform.fs;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !fs.exists(staged).unwrap() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap();
+
+            // WHEN
+            let mut rename = std::pin::pin!(run(
+                &state,
+                5,
+                DbRename {
+                    owner: "alice".to_string(),
+                    db: "db".to_string(),
+                    new_owner: "alice".to_string(),
+                    new_db: "renamed".to_string(),
+                },
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(rename.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(gate);
+            let (status, Json(_)) = backup.await.unwrap().unwrap();
+            rename.await.unwrap();
+
+            // THEN
+            assert_eq!(status, StatusCode::OK);
+            assert!(fs.exists("/data_bak/alice/db").unwrap());
+            assert!(!fs.exists("/data_bak/alice/renamed").unwrap());
+            assert!(fs.exists("/data/alice/renamed").unwrap());
+        }
+
+        #[tokio::test]
         async fn backup_should_copy_the_legacy_audits() {
             // GIVEN
             let state = seeded(DbKind::File).await;
@@ -391,7 +480,10 @@ mod tests {
 
             // THEN
             assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(error.description, "the cluster node is not running");
+            assert_eq!(
+                error.description,
+                "the cluster node is unavailable for backup"
+            );
             assert!(state.db_files.node_lock().try_lock().is_ok());
         }
 

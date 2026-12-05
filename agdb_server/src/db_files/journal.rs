@@ -40,6 +40,7 @@ pub(crate) enum Step {
     TrimAudit(String, u64),
     Stamp(DbName, DbKind, u64),
     ReplaceServer(String),
+    MoveRequired(String, String),
 }
 
 #[derive(Clone, Debug, PartialEq, DbSerialize)]

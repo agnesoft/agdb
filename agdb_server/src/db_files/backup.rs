@@ -2,8 +2,8 @@
 //! cluster log, copied into `<data_dir>_stage` in the layout of the data directory and switched to
 //! `<data_dir>_bak` by renames under the journal. A user database is copied under the read locks of
 //! all its parts, an open one through agdb, an unavailable one as its files. The log is copied
-//! last, so it reaches back to every database copied before it and a node started from the backup
-//! replays to a consistent state.
+//! last. The caller holds the log and takes the exclusive changes lock while copying, so a node
+//! started from the backup can replay the log over the captured catalog and files.
 
 use crate::db_files::DbFiles;
 use crate::db_files::DbName;
@@ -47,6 +47,7 @@ impl<P: ServerPlatform> DbFiles<P> {
         remove_any(fs, &stage)?;
         fs.create_dir_all(&stage)?;
         let mut unavailable = vec![];
+        let changes = self.changes.write().await;
 
         for name in self.names().await {
             let _held = self.acquire(LockSet::new().read(&name, &ALL)).await;
@@ -61,12 +62,13 @@ impl<P: ServerPlatform> DbFiles<P> {
         let log_copy = stage.join(log_file);
         log.backup(&text(&log_copy))?;
         synced(fs, &log_copy)?;
+        drop(changes);
 
-        sync_dirs(fs, &stage)?;
+        sync_dirs(fs, &stage).and_then(|()| sync_parents(fs, &[&stage]))?;
 
         let mut record = Record::new(vec![], false, Commit::Record(true)).finish(vec![
             vec![Step::Move(text(&bak), text(&old))],
-            vec![Step::Move(text(&stage), text(&bak))],
+            vec![Step::MoveRequired(text(&stage), text(&bak))],
             vec![Step::Remove(text(&old))],
         ]);
         let id = self.begin(&record)?;
@@ -81,11 +83,21 @@ impl<P: ServerPlatform> DbFiles<P> {
 
     async fn settle_node(&self) -> ServerResult {
         for (id, mut record) in self.journal.pending()? {
-            if !record.owned && record.names.is_empty() && !self.actives().contains(&id) {
+            if !record.owned
+                && record.names.is_empty()
+                && record.commit == Commit::Record(true)
+                && !self.actives().contains(&id)
+            {
                 self.resolve(id, &mut record).await?;
             }
         }
         Ok(())
+    }
+
+    pub(super) fn sync_staging(&self, root: &Path) -> ServerResult {
+        let fs = self.fs();
+        sync_dirs(fs, root)?;
+        sync_parents(fs, &[root, &self.data_dir().join(super::STAGING_DIR)])
     }
 
     fn backup_db_files(&self, name: &DbName, stage: &Path) -> ServerResult<bool> {

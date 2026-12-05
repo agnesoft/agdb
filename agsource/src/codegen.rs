@@ -14,6 +14,7 @@ pub mod lowered;
 pub mod pass;
 pub mod php;
 pub mod print;
+pub mod python;
 pub mod routes;
 pub mod rust;
 mod surface;

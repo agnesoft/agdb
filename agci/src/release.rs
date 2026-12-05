@@ -46,7 +46,7 @@ pub(crate) fn plan(
 
             for package in &project.published {
                 if let Some(publish) = project.project_type.publish(package, version)
-                    && !published(publish.registry, &package.name, &publish.version)?
+                    && !published(publish.registry, &publish.name, &publish.version)?
                 {
                     project_steps.extend(publish.steps);
                 }

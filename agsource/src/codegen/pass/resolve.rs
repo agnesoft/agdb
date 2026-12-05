@@ -745,6 +745,26 @@ impl<'a> Ctx<'a> {
             return;
         }
 
+        if last == "utf8_percent_encode" && args.len() == 2 {
+            if !matches!(&args[1].k, K::Path(p) if p.last().is_some_and(|s| s == "NON_ALPHANUMERIC"))
+            {
+                self.unsupported(e, "an encode set other than `NON_ALPHANUMERIC`".into());
+                return;
+            }
+
+            args.truncate(1);
+            self.expr(&mut args[0], Some(&Ty::Str));
+            *e = Expr::typed(
+                K::Call {
+                    callee: Callee::Intrinsic(Intrinsic::PercentEncode),
+                    recv: None,
+                    args,
+                },
+                Ty::Str,
+            );
+            return;
+        }
+
         if prev == "mem" && (last == "take" || last == "swap") && !args.is_empty() {
             for a in args.iter_mut() {
                 self.expr(a, None);
@@ -1984,6 +2004,36 @@ mod tests {
                     Resolve.run(&mut m, &mut Vec::new());
 
                     assert_eq!(errors(&m, "Root", "f"), ["no `Display` of `S`"]);
+                }
+
+                #[test]
+                fn run_should_resolve_the_percent_encoding_of_the_alphanumerics_only() {
+                    let (mut m, _) = lower(
+                        r#"
+                        use percent_encoding::NON_ALPHANUMERIC;
+                        use percent_encoding::CONTROLS;
+                        use percent_encoding::utf8_percent_encode;
+                        pub struct Root;
+                        impl Root {
+                            pub fn f(&self, s: &str) -> String {
+                                let e = utf8_percent_encode(s, NON_ALPHANUMERIC).to_string();
+                                utf8_percent_encode(s, CONTROLS).to_string()
+                            }
+                        }
+                        "#,
+                        &[],
+                        &[],
+                    );
+                    Resolve.run(&mut m, &mut Vec::new());
+
+                    assert_eq!(
+                        method(&m, "Root", "f"),
+                        "fn f(&self, s: &str) -> str {\n    let e: str = .PercentEncode(s);\n    /* unsupported: an encode set other than `NON_ALPHANUMERIC` */;\n}\ne: str"
+                    );
+                    assert_eq!(
+                        errors(&m, "Root", "f"),
+                        ["an encode set other than `NON_ALPHANUMERIC`"]
+                    );
                 }
             }
         }

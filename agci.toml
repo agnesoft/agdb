@@ -32,7 +32,7 @@
 #                                 besides its manifest dependencies.
 #   os = [...]                    linux (default), windows.
 #   add_toolchains = [...]        Installed besides the kind's own (cargo: rust, pnpm: node): rust,
-#                                 node, php, coverage (cargo llvm-cov).
+#                                 node, php, python (uv), coverage (cargo llvm-cov).
 #   group = "<name>"              Check with the other projects of the group in one job per OS.
 #   coverage = false              cargo: the coverage check only runs the tests (named test),
 #                                 otherwise they must cover all lines, regions and functions.
@@ -50,9 +50,16 @@ coverage = true
 checks = ["format", "lint", "testcheck", "doc", "coverage"]
 
 [projects.agci]
-add_toolchains = ["node", "php"]
+add_toolchains = ["node", "php", "python"]
 dependencies = [
     "agdb/tests/query_builder_test.rs",
+    "agdb_api/python/src/agdb_api/__init__.py",
+    "agdb_api/python/src/agdb_api/_runtime.py",
+    "agdb_api/python/src/agdb_api/api.py",
+    "agdb_api/python/src/agdb_api/query_builder.py",
+    "agdb_api/python/src/agdb_api/types.py",
+    "agdb_api/python/tests/test_api.py",
+    "agdb_api/python/tests/test_query_builder.py",
     "agdb_api/typescript/src/api.ts",
     "agdb_api/typescript/src/index.ts",
     "agdb_api/typescript/src/query_builder.ts",
@@ -69,6 +76,10 @@ dependencies = [
 [projects."agdb_api/php"]
 add_toolchains = ["php", "rust"]
 dependencies = ["agdb_server", "composer.json"]
+
+[projects."agdb_api/python"]
+add_toolchains = ["python", "rust"]
+dependencies = ["agdb_server"]
 
 [projects."agdb_api/typescript"]
 add_toolchains = ["rust"]

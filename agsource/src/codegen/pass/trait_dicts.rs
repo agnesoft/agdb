@@ -19,14 +19,8 @@ use std::collections::BTreeSet;
 /// it, whose dictionary they use. Its methods without a receiver have no
 /// value to take: a function calling one on its generic takes the caller's
 /// dictionary as a parameter, and the one class's impl keeps only those
-/// called through its own. The dictionary of a test type that the module
-/// has no impl of is [opaque](Module::opaque) from [`DERIVED`], as its
-/// derives make it.
+/// called through its own.
 pub struct TraitDicts;
-
-/// The origin of the [opaque](Module::opaque) dictionaries of the test
-/// types.
-pub const DERIVED: &str = "derived";
 
 /// The field or parameter holding the dictionary of `trait_` for the generic
 /// `param`.
@@ -258,9 +252,7 @@ impl Pass for TraitDicts {
         }
 
         for (t, of) in &globals {
-            if m.test_types.contains(of) {
-                m.opaque.insert(dict_global(of, t), DERIVED.to_owned());
-            } else if !m
+            if !m
                 .classes
                 .get(of)
                 .is_some_and(|c| c.trait_impls.contains_key(t))
@@ -438,12 +430,11 @@ mod tests {
                         "// ===== after trait_dicts\n// Root\nfn new() -> Root {\n    Root {  };\n}\n\n// Root\nfn both<R: Refl>(self, r: R, R_Refl: dyn Refl<R>) -> u8 {\n    (<Refl>::r(F_Refl, fields::<F>(r)) + <Refl>::s(R_Refl, ));\n}\n\n// Root\nfn stat<R: Refl>(self, R_Refl: dyn Refl<R>) -> u8 {\n    <Refl>::s(R_Refl, );\n}\n\n// Root\nfn own(self) -> u8 {\n    F::u();\n}\n\n// impl Refl for F\nfn r(&self) -> u8 {\n    1;\n}\n\n// impl Refl for F\nfn u() -> u8 {\n    3;\n}\n\n// test\nfn typed() -> () {\n    Root::new().stat(S_Refl);\n}\n\n// test\nfn untyped() -> () {\n    Root::new().stat();\n}\n\n"
                     );
                     assert_eq!(
-                        m.opaque,
-                        BTreeMap::from([("S_Refl".into(), DERIVED.into())])
-                    );
-                    assert_eq!(
                         strings(&errors),
-                        ["`Root::stat`: a call without the types of the dictionaries it takes"]
+                        [
+                            "`Root::stat`: a call without the types of the dictionaries it takes",
+                            "`S`: no impl of `Refl` in the module for its dictionary"
+                        ]
                     );
                 }
 

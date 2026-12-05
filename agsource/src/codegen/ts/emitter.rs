@@ -144,7 +144,7 @@ impl<'a> Emitter<'a> {
             self.record(&m.classes[name]);
         }
 
-        self.dicts();
+        self.dicts(false);
         self.constructors();
 
         for f in &m.functions {
@@ -195,10 +195,12 @@ impl<'a> Emitter<'a> {
     /// left value to equal the right one as its schema type, so the compiler
     /// checks the expected values against the schema. The
     /// [opaque](Module::opaque) names are imported from the path `glue`
-    /// gives their origin.
+    /// gives their origin. The dictionaries of the
+    /// [test types](Module::test_types) precede the suite.
     pub fn tests(mut self, name: &str, module: &str, glue: &[(&str, &str)]) -> Ts {
         let m = self.m;
         self.constructors = constructed(m).into_iter().map(str::to_owned).collect();
+        self.dicts(true);
         self.line(0, &format!("describe({name:?}, () => {{"));
         let mut suite: Option<&str> = None;
 
@@ -523,15 +525,7 @@ import {{ describe, expect, it }} from \"vitest\";
                 let var = self.variant_name(en, var);
                 format!("{{ {var}: {} }}", self.expr(p))
             }
-            K::Path(path) => {
-                if let [name] = path.as_slice()
-                    && self.m.opaque.contains_key(name)
-                {
-                    self.imports.insert(name.clone());
-                }
-
-                path.join(".")
-            }
+            K::Path(path) => path.join("."),
             K::Field { base, name }
                 if name.parse::<usize>().is_ok() && !self.is_builder_value(base) =>
             {
@@ -718,6 +712,7 @@ import {{ describe, expect, it }} from \"vitest\";
                 }
                 Intrinsic::Remove => format!("{r}.splice({a}, 1)[0]"),
                 Intrinsic::Repeat => format!("{r}.repeat({a})"),
+                Intrinsic::PercentEncode => format!("encodeURIComponent({a})"),
                 Intrinsic::Assert => format!("expect({a}).toBe(true)"),
                 Intrinsic::Map => format!("{r}.map({a})"),
                 Intrinsic::MapOk => format!("({a})({r})"),
@@ -1373,15 +1368,26 @@ import {{ describe, expect, it }} from \"vitest\";
         self.line(0, "}\n");
     }
 
-    /// The dictionaries of the trait implementations of the types.
-    fn dicts(&mut self) {
+    /// The dictionaries of the trait implementations of the types, of the
+    /// [test types](Module::test_types) or of the others.
+    fn dicts(&mut self, tests: bool) {
         let m = self.m;
+        let dicts = m
+            .dicts
+            .iter()
+            .filter(|(_, of)| m.test_types.contains(of) == tests);
 
-        for (tr, of) in &m.dicts {
+        for (tr, of) in dicts {
             let Some(impls) = m.classes.get(of).and_then(|c| c.trait_impls.get(tr)) else {
                 continue;
             };
-            let self_ty = self.ty(&self.self_ty(of));
+            self.current = dict_global(of, tr);
+            let typed = !m.is_reflective(tr) || impls.iter().any(|f| f.recv.is_some());
+            let self_ty = if typed {
+                self.ty(&self.self_ty(of))
+            } else {
+                String::new()
+            };
             let annotation = if m.is_reflective(tr) {
                 String::new()
             } else {
@@ -1898,6 +1904,7 @@ fn checks() {
     assert!(v.iter().all(|x| *x > 0));
     v.sort_by_key(|x| *x);
     let r = v.remove(0);
+    let u = percent_encoding::utf8_percent_encode("a b", percent_encoding::NON_ALPHANUMERIC).to_string();
     let t = format!("{s}\0`");
     assert_ne!(s.repeat(2), t);
 }"#,
@@ -1906,7 +1913,7 @@ fn checks() {
 
                 assert_eq!(
                     ts.code,
-                    "// header\n\nimport type { S } from \"s\";\nimport { describe, expect, it } from \"vitest\";\n\nfunction by_key<T, K>(key: (value: T) => K): (a: T, b: T) => number {\n    return (a, b) => {\n        const x = key(a);\n        const y = key(b);\n        return x < y ? -1 : x > y ? 1 : 0;\n    };\n}\nfunction panic(msg: string): never {\n    throw new Error(msg);\n}\n\ndescribe(\"suite\", () => {\n    it(\"checks\", () => {\n        const o = 1;\n        const v = [2, 1];\n        const s = \"a\\u{0}\\u{1}\\\\\\\"'\\n\\r\\t\";\n        const a = (o ?? panic(\"called `Option::unwrap()` on a `None` value\"));\n        expect((o !== undefined)).toBe(true);\n        expect(!(o === undefined)).toBe(true);\n        const d = ((value) => value === undefined ? undefined : ((x) => x + 1)(value))(o);\n        const f = v.find((x) => x === 1);\n        expect(v.some((x) => x === 1)).toBe(true);\n        expect(v.every((x) => x > 0)).toBe(true);\n        v.sort(by_key((x) => x));\n        const r = v.splice(0, 1)[0];\n        const t = `${s}\\u{0}\\``;\n        expect(s.repeat(2)).not.toEqual<string>(t);\n    });\n});\n"
+                    "// header\n\nimport type { S } from \"s\";\nimport { describe, expect, it } from \"vitest\";\n\nfunction by_key<T, K>(key: (value: T) => K): (a: T, b: T) => number {\n    return (a, b) => {\n        const x = key(a);\n        const y = key(b);\n        return x < y ? -1 : x > y ? 1 : 0;\n    };\n}\nfunction panic(msg: string): never {\n    throw new Error(msg);\n}\n\ndescribe(\"suite\", () => {\n    it(\"checks\", () => {\n        const o = 1;\n        const v = [2, 1];\n        const s = \"a\\u{0}\\u{1}\\\\\\\"'\\n\\r\\t\";\n        const a = (o ?? panic(\"called `Option::unwrap()` on a `None` value\"));\n        expect((o !== undefined)).toBe(true);\n        expect(!(o === undefined)).toBe(true);\n        const d = ((value) => value === undefined ? undefined : ((x) => x + 1)(value))(o);\n        const f = v.find((x) => x === 1);\n        expect(v.some((x) => x === 1)).toBe(true);\n        expect(v.every((x) => x > 0)).toBe(true);\n        v.sort(by_key((x) => x));\n        const r = v.splice(0, 1)[0];\n        const u = encodeURIComponent(\"a b\");\n        const t = `${s}\\u{0}\\``;\n        expect(s.repeat(2)).not.toEqual<string>(t);\n    });\n});\n"
                 );
                 assert_eq!(ts.unsupported, Vec::<String>::new());
             }
@@ -1942,7 +1949,7 @@ fn checks() {
             }
 
             #[test]
-            fn tests_should_pass_the_dictionaries_of_the_test_types_from_their_derives() {
+            fn tests_should_emit_the_dictionaries_of_the_test_types_before_the_suite() {
                 let (mut m, errors) = tested(
                     r#"
                     pub trait Refl {
@@ -1973,19 +1980,22 @@ fn checks() {
                     &[],
                 );
                 assert_eq!(errors, Vec::<String>::new());
+                let two = Expr::typed(K::Lit(Lit::Int(2)), Ty::Int("u8"));
+                m.classes.get_mut("S").unwrap().trait_impls.insert(
+                    "Refl".into(),
+                    vec![Func::new("s", Vec::new(), Ty::Int("u8"), vec![two])],
+                );
                 passes(&mut m);
 
-                let ts = Emitter::new(&m, &config()).tests(
-                    "suite",
-                    "./m.ts",
-                    &[(DERIVED, "./derived.ts")],
-                );
+                let tests = Emitter::new(&m, &config()).tests("suite", "./m.ts", &[]);
+                let module = Emitter::new(&m, &config()).module();
 
                 assert_eq!(
-                    ts.code,
-                    "// header\n\nimport type { S } from \"s\";\nimport { describe, expect, it } from \"vitest\";\nimport { S_Refl } from \"./derived.ts\";\nimport { Root } from \"./m.ts\";\n\ndescribe(\"suite\", () => {\n    it(\"t\", () => {\n        expect(Root.new().stat(S_Refl)).toEqual<number>(2);\n    });\n});\n"
+                    tests.code,
+                    "// header\n\nimport type { S } from \"s\";\nimport { describe, expect, it } from \"vitest\";\nimport { Root } from \"./m.ts\";\n\nconst S_Refl = {\n    s(): number {\n        return 2;\n    },\n};\n\ndescribe(\"suite\", () => {\n    it(\"t\", () => {\n        expect(Root.new().stat(S_Refl)).toEqual<number>(2);\n    });\n});\n"
                 );
-                assert_eq!(ts.unsupported, Vec::<String>::new());
+                assert_eq!(tests.unsupported, Vec::<String>::new());
+                assert!(!module.code.contains("S_Refl"));
             }
 
             #[test]

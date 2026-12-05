@@ -1359,7 +1359,7 @@ describe("routes", () => {
         it("name_outside_its_own_dir", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
-            const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: "..%2Fx", password: "password123" }))).status;
+            const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: "../x", password: "password123" }))).status;
             expect(status).toEqual<number>(400);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: ".agcluster", password: "password123" }))).status;
             expect(status_2).toEqual<number>(400);
@@ -2752,6 +2752,21 @@ describe("routes", () => {
             expect((await server.api.db_list())[1].some((d) => d.owner === owner2 && d.db === db)).toBe(true);
         });
 
+        it("names_with_url_characters", async () => {
+            const server = (await TestServer.new());
+            const owner = `${next_user_name()} #%&+`;
+            const db = `${next_db_name()} #%25&+`;
+            const renamed = `${next_db_name()} &x=%+`;
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            (await server.api.admin_user_add({ username: owner, password: owner }));
+            (await server.api.user_login({ username: owner, password: owner }));
+            const status = (await server.api.db_add({ owner, db, db_type: "memory" }));
+            expect(status).toEqual<number>(201);
+            const status_2 = (await server.api.db_rename({ owner, db, new_db: renamed }));
+            expect(status_2).toEqual<number>(201);
+            expect((await server.api.db_list())[1].some((d) => d.owner === owner && d.db === renamed)).toBe(true);
+        });
+
         it("db_already_exists", async () => {
             const server = (await TestServer.new());
             const owner = next_user_name();
@@ -2803,9 +2818,9 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
-            const status = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "..%2F..%2Fagdb_server.agdb", db_type: "mapped" }))).status;
+            const status = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "../../agdb_server.agdb", db_type: "mapped" }))).status;
             expect(status).toEqual<number>(467);
-            const status_2 = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "%2Ftmp%2Fx", db_type: "mapped" }))).status;
+            const status_2 = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "/tmp/x", db_type: "mapped" }))).status;
             expect(status_2).toEqual<number>(467);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "backups", db_type: "mapped" }))).status;
             expect(status_3).toEqual<number>(467);

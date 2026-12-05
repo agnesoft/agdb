@@ -1,0 +1,49 @@
+[project]
+name = "agdb_api"
+version = "0.17.0"
+description = "Python client of the agdb server: the query builder and the API."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Homepage = "https://agdb.agnesoft.com"
+Repository = "https://github.com/agnesoft/agdb"
+
+[dependency-groups]
+dev = ["mypy", "pytest", "pytest-cov", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agdb_api"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+
+[tool.coverage.run]
+source = ["agdb_api"]
+branch = true
+
+[tool.mypy]
+strict = true
+files = ["src", "tests", "examples"]
+mypy_path = "tests"
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint.isort]
+known-first-party = ["agdb_api", "test_server"]
+
+[tool.ruff.lint.per-file-ignores]
+# The generated modules and their tests star import each other.
+"src/agdb_api/__init__.py" = ["F403"]
+"src/agdb_api/types.py" = ["E501"]
+"src/agdb_api/query_builder.py" = ["F403", "F405", "E501"]
+"src/agdb_api/api.py" = ["F403", "F405", "E501"]
+"tests/*.py" = ["F403", "F405", "E501"]

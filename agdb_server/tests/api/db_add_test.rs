@@ -99,6 +99,30 @@ async fn add_same_name_different_user() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn names_with_url_characters() -> Result<(), TestError> {
+    let mut server = TestServer::new().await?;
+    let owner = &format!("{} #%&+", next_user_name());
+    let db = &format!("{} #%25&+", next_db_name());
+    let renamed = &format!("{} &x=%+", next_db_name());
+    server.api.user_login(ADMIN, ADMIN).await?;
+    server.api.admin_user_add(owner, owner).await?;
+    server.api.user_login(owner, owner).await?;
+    let status = server.api.db_add(owner, db, DbKind::Memory).await?;
+    assert_eq!(status, 201);
+    let status = server.api.db_rename(owner, db, renamed).await?;
+    assert_eq!(status, 201);
+    assert!(
+        server
+            .api
+            .db_list()
+            .await?
+            .1
+            .iter()
+            .any(|d| d.owner == *owner && d.db == *renamed)
+    );
+    Ok(())
+}
+
 async fn db_already_exists() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     let owner = &next_user_name();
@@ -176,14 +200,14 @@ async fn name_outside_its_own_file() -> Result<(), TestError> {
     server.api.user_login(owner, owner).await?;
     let status = server
         .api
-        .db_add(owner, "..%2F..%2Fagdb_server.agdb", DbKind::Mapped)
+        .db_add(owner, "../../agdb_server.agdb", DbKind::Mapped)
         .await
         .unwrap_err()
         .status;
     assert_eq!(status, 467);
     let status = server
         .api
-        .db_add(owner, "%2Ftmp%2Fx", DbKind::Mapped)
+        .db_add(owner, "/tmp/x", DbKind::Mapped)
         .await
         .unwrap_err()
         .status;
@@ -216,6 +240,7 @@ pub(super) const TESTS: &[Test] = tests![
     add_same_name_with_previous_backup_after_delete,
     add_same_name_with_backup_after_remove,
     add_same_name_different_user,
+    names_with_url_characters,
     db_already_exists,
     db_user_mismatch,
     add_db_other_user,

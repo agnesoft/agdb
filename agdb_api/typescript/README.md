@@ -4,7 +4,7 @@ This package provides the client, generated from the Rust one, for [Agnesoft Gra
 
 ## Quickstart
 
-Full guide can be found at: https://github.com/agnesoft/agdb/blob/main/agdb_web/content/en/api/2.typescript/index.md
+Full guide can be found at: https://github.com/agnesoft/agdb/blob/main/agdb_web/content/api-docs/04.typescript.md
 
 Example project at code: https://github.com/agnesoft/agdb/tree/main/agdb_api/typescript/examples/server_client
 

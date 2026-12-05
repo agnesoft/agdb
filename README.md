@@ -21,7 +21,7 @@
     <a href="https://agdb.agnesoft.com/api-docs/typescript"><img width="25" src="https://agdb.agnesoft.com/images/ts.png" alt="ts"></a>
     <a href="https://agdb.agnesoft.com/api-docs/typescript"><img width="25" src="https://agdb.agnesoft.com/images/js.png" alt="js"></a>
     <a href="https://agdb.agnesoft.com/api-docs/php"><img width="45" src="https://agdb.agnesoft.com/images/php.svg" alt="js"></a>
-    <img width="25" src="https://agdb.agnesoft.com/images/python.png" alt="python">
+    <a href="https://agdb.agnesoft.com/api-docs/python"><img width="25" src="https://agdb.agnesoft.com/images/python.png" alt="python"></a>
     <img width="25" src="https://agdb.agnesoft.com/images/java.png" alt="java">
     <img width="25" src="https://agdb.agnesoft.com/images/c.png" alt="c">
     <img width="25" src="https://agdb.agnesoft.com/images/cpp.png" alt="cpp">

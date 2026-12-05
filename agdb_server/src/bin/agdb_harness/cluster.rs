@@ -127,14 +127,30 @@ pub async fn start_cluster(
     tls: bool,
     max_log_entries: u64,
 ) -> Result<Vec<TestServerImpl>, TestError> {
+    start_cluster_with(
+        nodes,
+        tls,
+        max_log_entries,
+        env_var("CARGO_MANIFEST_DIR"),
+        TestServerImpl::next_port,
+    )
+    .await
+}
+
+async fn start_cluster_with(
+    nodes: usize,
+    tls: bool,
+    max_log_entries: u64,
+    manifest_dir: Option<String>,
+    next_port: fn() -> Result<u16, TestError>,
+) -> Result<Vec<TestServerImpl>, TestError> {
     let mut configs = Vec::with_capacity(nodes);
     let mut cluster = Vec::with_capacity(nodes);
-    let mut servers = Vec::with_capacity(nodes);
     let protocol = if tls { "https" } else { "http" };
-    let [tls_cert, tls_key, tls_root] = tls_paths(tls, env_var("CARGO_MANIFEST_DIR"))?;
+    let [tls_cert, tls_key, tls_root] = tls_paths(tls, manifest_dir)?;
 
     for _ in 0..nodes {
-        let port = TestServerImpl::next_port()?;
+        let port = next_port()?;
         let config = ConfigImpl {
             bind: format!("{HOST}:{port}"),
             address: format!("{protocol}://{HOST}:{port}"),
@@ -178,6 +194,11 @@ pub async fn start_cluster(
         config.cluster = cluster.clone();
     }
 
+    start_nodes(configs).await
+}
+
+async fn start_nodes(configs: Vec<ConfigImpl>) -> Result<Vec<TestServerImpl>, TestError> {
+    let mut servers = Vec::with_capacity(configs.len());
     // Many clusters electing at once starve each other into re-elections, and the
     // tests expect the leader they were given to stay leader.
     let _starting = STARTING
@@ -373,6 +394,56 @@ mod tests {
             let api = api_for_test(&servers[0].address);
             let (_, statuses) = api.cluster_status().await.unwrap();
             assert!(statuses[0].status && statuses[0].leader);
+        }
+    }
+
+    mod start_cluster_with {
+        #[tokio::test]
+        async fn start_cluster_with_tls_and_no_manifest_directory_should_fail() {
+            use super::super::*;
+
+            let result = start_cluster_with(1, true, 1000, None, TestServerImpl::next_port).await;
+
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                "CARGO_MANIFEST_DIR is not set"
+            );
+        }
+
+        #[tokio::test]
+        async fn start_cluster_with_a_port_allocator_failure_should_fail_before_launch() {
+            use super::super::*;
+
+            let result =
+                start_cluster_with(1, false, 1000, None, || Err(TestError::new("no free port")))
+                    .await;
+
+            assert_eq!(result.err().unwrap().to_string(), "no free port");
+        }
+    }
+
+    mod start_nodes {
+        #[tokio::test]
+        async fn start_nodes_with_an_invalid_server_configuration_should_report_its_exit() {
+            use super::super::*;
+
+            let port = TestServerImpl::next_port().unwrap();
+            let config = ConfigImpl {
+                bind: format!("{HOST}:{port}"),
+                address: format!("http://{HOST}:{port}"),
+                token_expiry_seconds: 0,
+                ..super::super::super::server::default_config()
+            };
+
+            let result = start_nodes(vec![config]).await;
+
+            assert!(
+                result
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("exited (exit status: 1) before it answered")
+            );
         }
     }
 }

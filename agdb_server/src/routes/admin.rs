@@ -127,7 +127,7 @@ pub(crate) async fn status<P: ServerPlatform>(
             logged_in_users: server_db.users_with_token().await?,
             memory,
             size: size?,
-            uptime: unix_secs(state.platform.clock())? - config.start_time,
+            uptime: unix_secs(state.platform.clock())?.saturating_sub(config.start_time),
             users: server_db.user_count().await?,
         }),
     ))
@@ -318,6 +318,36 @@ mod tests {
 
             // THEN the uptime follows it
             assert_eq!(status.uptime, 42);
+        }
+
+        #[tokio::test]
+        async fn status_with_a_clock_moving_backwards_should_never_report_negative_uptime() {
+            // GIVEN
+            let state = crate::server_state::test_state_with(agdb_api::config_impl::ConfigImpl {
+                data_dir: "/data".into(),
+                start_time: 42,
+                ..crate::config::default_config()
+            })
+            .await;
+            let epoch = std::time::UNIX_EPOCH;
+            let second = std::time::Duration::from_secs(1);
+
+            // WHEN
+            state.platform.clock.set_now(epoch + second);
+            let (_, Json(status)) = admin_status(&state).await.unwrap();
+
+            // THEN
+            assert_eq!(status.uptime, 0);
+
+            // WHEN
+            state.platform.clock.set_now(epoch - second);
+            let result = admin_status(&state).await;
+
+            // THEN
+            assert_eq!(
+                result.unwrap_err().status,
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
         }
 
         #[tokio::test]

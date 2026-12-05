@@ -423,6 +423,35 @@ pub(crate) fn router<P: ServerPlatform>(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "studio")]
+    mod app {
+        use super::super::*;
+
+        #[tokio::test]
+        async fn app_with_studio_already_initialized_should_report_the_startup_error() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let build = || {
+                app(
+                    state.cluster.clone(),
+                    state.config.clone(),
+                    state.db_pool.clone(),
+                    state.server_db.clone(),
+                    state.shutdown_sender.clone(),
+                    state.platform.clone(),
+                )
+            };
+            let _ = build().unwrap();
+
+            // WHEN
+            let error = build().unwrap_err();
+
+            // THEN
+            assert_eq!(error.description, "STUDIO_FILES already initialized");
+            assert_eq!(error.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+
     mod router {
         use super::super::*;
         use crate::action::tests::cluster_action::exec::setup_actions;
@@ -470,6 +499,7 @@ mod tests {
 
                 for (method, name, suffix, expected) in [
                     ("POST", "other", "add?db_type=memory", StatusCode::CREATED),
+                    ("POST", "mydb", "exec_mut", StatusCode::OK),
                     ("POST", "mydb", "audit/trim?keep_days=1", StatusCode::OK),
                     ("POST", "mydb", "backup", StatusCode::CREATED),
                     ("POST", "mydb", "clear?resource=audit", StatusCode::OK),
@@ -507,6 +537,16 @@ mod tests {
                 ] {
                     // WHEN
                     let uri = format!("/api/v1{prefix}/db/alice/{name}/{suffix}");
+                    let body = if suffix == "exec_mut" {
+                        Body::from(
+                            serde_json::to_vec(&[agdb::QueryType::from(
+                                agdb::QueryBuilder::insert().nodes().count(1).query(),
+                            )])
+                            .unwrap(),
+                        )
+                    } else {
+                        Body::empty()
+                    };
                     let response = app
                         .clone()
                         .oneshot(
@@ -514,7 +554,8 @@ mod tests {
                                 .method(method)
                                 .uri(&uri)
                                 .header("authorization", format!("Bearer {token}"))
-                                .body(Body::empty())
+                                .header("content-type", "application/json")
+                                .body(body)
                                 .unwrap(),
                         )
                         .await
@@ -557,20 +598,34 @@ mod tests {
                 .unwrap();
             let app = test_router(&state);
 
-            for operation in [
-                "backup",
-                "restore",
-                "rollback",
-                "clear?resource=audit",
-                "optimize",
+            let queries = serde_json::to_string(&agdb_api::Queries(vec![
+                agdb::QueryBuilder::insert().nodes().count(1).query().into(),
+            ]))
+            .unwrap();
+            for (method, operation, body) in [
+                ("POST", "backup", ""),
+                ("POST", "restore", ""),
+                ("POST", "rollback", ""),
+                ("POST", "clear?resource=audit", ""),
+                ("POST", "optimize", ""),
+                ("POST", "add?db_type=memory", ""),
+                ("POST", "audit/trim?keep_days=1", ""),
+                ("POST", "convert?db_type=file", ""),
+                ("POST", "exec_mut", &queries),
+                ("POST", "rename?new_db=other", ""),
+                ("DELETE", "delete", ""),
+                ("DELETE", "remove", ""),
             ] {
                 // WHEN
                 let response = app
                     .clone()
                     .oneshot(
-                        Request::post(format!("/api/v1/db/alice/mydb/{operation}"))
+                        Request::builder()
+                            .method(method)
+                            .uri(format!("/api/v1/db/alice/mydb/{operation}"))
                             .header("authorization", "Bearer reader-token")
-                            .body(Body::empty())
+                            .header("content-type", "application/json")
+                            .body(Body::from(body.to_owned()))
                             .unwrap(),
                     )
                     .await
@@ -582,26 +637,118 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn router_should_report_catalog_failures_on_admin_reads_and_allow_retry() {
+        async fn router_should_handle_existing_targets_and_noop_database_changes_without_replicating()
+         {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            state
+                .server_db
+                .insert_db(
+                    state.server_db.user_id("alice").await.unwrap(),
+                    crate::server_db::Database {
+                        owner: "alice".into(),
+                        db: "existing".into(),
+                        db_type: agdb_api::DbKind::Memory,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let app = admin_router(&state).await;
+            let applied = state.cluster.status().applied;
+            let exists = StatusCode::from(crate::error_code::ErrorCode::DbExists);
+
+            for (prefix, token) in [("", "t"), ("/admin", "admin-token")] {
+                for (operation, expected) in [
+                    ("add?db_type=memory", exists),
+                    ("rename?new_db=existing&new_owner=alice", exists),
+                    ("rename?new_db=mydb&new_owner=alice", StatusCode::CREATED),
+                    ("convert?db_type=memory", StatusCode::CREATED),
+                ] {
+                    // WHEN
+                    let response = app
+                        .clone()
+                        .oneshot(
+                            Request::post(format!("/api/v1{prefix}/db/alice/mydb/{operation}"))
+                                .header("authorization", format!("Bearer {token}"))
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(response.status(), expected, "{prefix}/{operation}");
+                    assert_eq!(state.cluster.status().applied, applied);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn router_for_read_only_batches_at_exec_mut_should_skip_replication_and_report_invalid_queries()
+         {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let app = test_router(&state);
+
+            for (query, expected) in [
+                (
+                    agdb::QueryBuilder::select().node_count().query().into(),
+                    StatusCode::OK,
+                ),
+                (
+                    agdb::QueryBuilder::select().ids("missing").query().into(),
+                    StatusCode::from(crate::error_code::ErrorCode::DbError),
+                ),
+            ] {
+                // WHEN
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::post("/api/v1/db/alice/mydb/exec_mut")
+                            .header("authorization", "Bearer t")
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                serde_json::to_vec(&agdb_api::Queries(vec![query])).unwrap(),
+                            ))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+
+                // THEN
+                assert_eq!(response.status(), expected);
+                if expected == StatusCode::OK {
+                    assert_eq!(response.headers()["commit-index"], "0");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn router_should_report_catalog_failures_on_reads_and_allow_retry() {
             // GIVEN
             let state = crate::action::tests::cluster_action::exec::prepared().await;
             let app = admin_router(&state).await;
 
-            for suffix in [
-                "db/list",
-                "db/alice/mydb/audit",
-                "user/list",
-                "dashboard/list",
-                "dashboard/alice/dash",
-                "dashboard/alice/dash/user/list",
+            for (suffix, token) in [
+                ("/admin/db/list", "admin-token"),
+                ("/admin/db/alice/mydb/audit", "admin-token"),
+                ("/admin/db/alice/mydb/user/list", "admin-token"),
+                ("/admin/user/list", "admin-token"),
+                ("/admin/dashboard/list", "admin-token"),
+                ("/admin/dashboard/alice/dash", "admin-token"),
+                ("/admin/dashboard/alice/dash/user/list", "admin-token"),
+                ("/db/alice/mydb/user/list", "t"),
+                ("/dashboard/list", "t"),
+                ("/dashboard/alice/dash/user/list", "t"),
             ] {
-                let uri = format!("/api/v1/admin/{suffix}");
+                let uri = format!("/api/v1{suffix}");
                 let mut query = 0;
                 let mut reported_fault = false;
                 loop {
                     // WHEN
                     let request = Request::get(&uri)
-                        .header("authorization", "Bearer admin-token")
+                        .header("authorization", format!("Bearer {token}"))
                         .body(Body::empty())
                         .unwrap();
                     let (response, failed) =
@@ -623,6 +770,364 @@ mod tests {
                     query += 1;
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn router_should_protect_database_and_dashboard_roles() {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let app = admin_router(&state).await;
+            for name in ["bob", "carol"] {
+                let id = state.server_db.user_id(name).await.unwrap();
+                state
+                    .server_db
+                    .save_token(id, name, "agent".into(), name.into())
+                    .await
+                    .unwrap();
+            }
+            let (dashboard, _) = state.server_db.dashboard("alice", "dash").await.unwrap();
+            state
+                .server_db
+                .set_dashboard_public(dashboard, true)
+                .await
+                .unwrap();
+            let applied = state.cluster.status().applied;
+
+            for (method, path, token, expected) in [
+                (
+                    "PUT",
+                    "/db/alice/mydb/user/alice/add?db_role=write",
+                    "t",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "DELETE",
+                    "/db/alice/mydb/user/alice/remove",
+                    "t",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "PUT",
+                    "/admin/db/alice/mydb/user/alice/add?db_role=write",
+                    "admin-token",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "DELETE",
+                    "/admin/db/alice/mydb/user/alice/remove",
+                    "admin-token",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "PUT",
+                    "/db/alice/mydb/user/carol/add?db_role=write",
+                    "bob",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "DELETE",
+                    "/db/alice/mydb/user/carol/remove",
+                    "bob",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "PUT",
+                    "/admin/dashboard/alice/dash/user/alice/add?db_role=read",
+                    "admin-token",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "DELETE",
+                    "/admin/dashboard/alice/dash/user/alice/remove",
+                    "admin-token",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "DELETE",
+                    "/dashboard/alice/dash/user/alice/remove",
+                    "t",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "DELETE",
+                    "/dashboard/alice/dash/user/carol/remove",
+                    "bob",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "GET",
+                    "/dashboard/alice/dash/user/list",
+                    "carol",
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "DELETE",
+                    "/dashboard/alice/dash/user/carol/remove",
+                    "carol",
+                    StatusCode::NO_CONTENT,
+                ),
+            ] {
+                // WHEN
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(format!("/api/v1{path}"))
+                            .header("authorization", format!("Bearer {token}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+
+                // THEN
+                assert_eq!(response.status(), expected, "{method} {path}");
+                assert_eq!(state.cluster.status().applied, applied);
+            }
+        }
+
+        #[tokio::test]
+        async fn router_should_validate_login_and_password_changes_before_creating_sessions() {
+            // GIVEN
+            let state = crate::server_state::test_state().await;
+            let app = admin_router(&state).await;
+            let admin = &state.config.admin;
+            let correct = serde_json::json!({ "username": admin, "password": admin }).to_string();
+            let wrong = serde_json::json!({ "username": admin, "password": "wrong" }).to_string();
+            let short =
+                serde_json::json!({ "password": admin, "new_password": "short" }).to_string();
+            let change = serde_json::json!({ "password": admin, "new_password": "new-password" })
+                .to_string();
+            let rejected_change =
+                serde_json::json!({ "password": "wrong", "new_password": "new-password" })
+                    .to_string();
+            let new_login =
+                serde_json::json!({ "username": admin, "password": "new-password" }).to_string();
+            let password = r#"{"password":"another-password"}"#;
+            let short_password = StatusCode::from(crate::error_code::ErrorCode::PasswordTooShort);
+            let short_name = StatusCode::from(crate::error_code::ErrorCode::NameTooShort);
+            let user_exists = StatusCode::from(crate::error_code::ErrorCode::UserExists);
+            let duplicate = format!("/admin/user/{admin}/add");
+
+            for (method, path, request, expected) in [
+                (
+                    "POST",
+                    "/user/login",
+                    wrong.as_str(),
+                    StatusCode::UNAUTHORIZED,
+                ),
+                ("POST", "/user/login", correct.as_str(), StatusCode::OK),
+                (
+                    "POST",
+                    "/cluster/user/login",
+                    correct.as_str(),
+                    StatusCode::OK,
+                ),
+                ("POST", "/admin/user/a/add", password, short_name),
+                (
+                    "POST",
+                    "/admin/user/another/add",
+                    r#"{"password":"short"}"#,
+                    short_password,
+                ),
+                ("POST", duplicate.as_str(), password, user_exists),
+                (
+                    "PUT",
+                    "/user/change_password",
+                    rejected_change.as_str(),
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    "PUT",
+                    "/user/change_password",
+                    short.as_str(),
+                    short_password,
+                ),
+                (
+                    "PUT",
+                    "/user/change_password",
+                    change.as_str(),
+                    StatusCode::CREATED,
+                ),
+                (
+                    "POST",
+                    "/user/login",
+                    correct.as_str(),
+                    StatusCode::UNAUTHORIZED,
+                ),
+                ("POST", "/user/login", new_login.as_str(), StatusCode::OK),
+            ] {
+                // WHEN
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(format!("/api/v1{path}"))
+                            .header("authorization", "Bearer admin-token")
+                            .header("content-type", "application/json")
+                            .body(Body::from(request.to_owned()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+
+                // THEN
+                assert_eq!(response.status(), expected, "{method} {path}");
+                if expected == StatusCode::OK {
+                    let body = axum::body::to_bytes(response.into_body(), 4096)
+                        .await
+                        .unwrap();
+                    let token: String = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(
+                        state
+                            .server_db
+                            .user_name(state.server_db.user_id_from_token(&token).await.unwrap())
+                            .await
+                            .unwrap(),
+                        *admin
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn router_when_blocking_workers_are_unavailable_should_report_the_failure() {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let app = admin_router(&state).await;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let stopped = runtime.handle().clone();
+            runtime.shutdown_background();
+            let login = serde_json::json!({
+                "username": state.config.admin,
+                "password": state.config.admin,
+            })
+            .to_string();
+            let password = r#"{"password":"different-password"}"#;
+
+            for (method, path, body, expected) in [
+                (
+                    "GET",
+                    "/admin/status",
+                    "",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ),
+                (
+                    "POST",
+                    "/admin/optimize",
+                    "",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ),
+                (
+                    "POST",
+                    "/admin/user/another/add",
+                    password,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                ),
+                (
+                    "PUT",
+                    "/admin/user/alice/change_password",
+                    password,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                ),
+                (
+                    "POST",
+                    "/user/login",
+                    login.as_str(),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                ),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("/api/v1{path}"))
+                    .header("authorization", "Bearer admin-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_owned()))
+                    .unwrap();
+
+                // WHEN
+                let mut pending = std::pin::pin!(app.clone().oneshot(request));
+                let response = std::future::poll_fn(|cx| {
+                    let _entered = stopped.enter();
+                    pending.as_mut().poll(cx)
+                })
+                .await
+                .unwrap();
+
+                // THEN
+                assert_eq!(response.status(), expected, "{method} {path}");
+                assert!(!response.headers().contains_key("commit-index"));
+            }
+            assert!(
+                state
+                    .server_db
+                    .find_user_id("another")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        #[tokio::test]
+        async fn router_for_an_oversized_dashboard_config_should_reject_the_save() {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let app = admin_router(&state).await;
+            let config = "x".repeat(crate::routes::dashboard::MAX_DASHBOARD_CONFIG + 1);
+            let body = serde_json::json!({ "config": config }).to_string();
+
+            // WHEN
+            let response = app
+                .oneshot(
+                    Request::put("/api/v1/admin/dashboard/alice/dash/save")
+                        .header("authorization", "Bearer admin-token")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            assert!(!response.headers().contains_key("commit-index"));
+        }
+
+        #[tokio::test]
+        async fn router_for_an_unreadable_audit_directory_should_report_the_storage_error() {
+            // GIVEN
+            let state = crate::action::tests::cluster_action::exec::prepared().await;
+            let app = admin_router(&state).await;
+            let dir = crate::db_pool::db_audit_dir("alice", "mydb", &state.config);
+            state.platform.fs.set_io_error(
+                agplatform::test_platform::test_fs::FsOp::ReadDir,
+                dir,
+                std::io::ErrorKind::PermissionDenied,
+            );
+            let request = || {
+                Request::get("/api/v1/admin/db/alice/mydb/audit")
+                    .header("authorization", "Bearer admin-token")
+                    .body(Body::empty())
+                    .unwrap()
+            };
+
+            // WHEN
+            let failed = app.clone().oneshot(request()).await.unwrap();
+
+            // THEN
+            assert_eq!(
+                failed.status(),
+                StatusCode::from(crate::error_code::ErrorCode::StorageError)
+            );
+            state.platform.fs.clear_faults();
+            assert_eq!(
+                app.oneshot(request()).await.unwrap().status(),
+                StatusCode::OK
+            );
         }
 
         #[tokio::test]
@@ -773,6 +1278,20 @@ mod tests {
                 &password_change,
             )
             .await;
+
+            for (method, uri) in [
+                ("POST", "/api/v1/admin/user/another/add"),
+                ("PUT", "/api/v1/admin/user/alice/change_password"),
+            ] {
+                rejects_failed_writes(
+                    &app,
+                    method,
+                    uri,
+                    "admin-token",
+                    r#"{"password":"different-password"}"#,
+                )
+                .await;
+            }
 
             for suffix in ["", "?session=all", "?session=others", "?session=s"] {
                 let uri = format!("/api/v1/cluster/user/logout{suffix}");

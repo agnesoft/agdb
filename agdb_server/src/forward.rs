@@ -254,9 +254,11 @@ impl<P: ServerPlatform> Forward<P> {
             }
         });
 
-        let (status, headers) = head_receiver.await.map_err(agplatform::Error::other)??;
-
-        Ok((status, headers, body_receiver))
+        head_receiver
+            .await
+            .map_err(agplatform::Error::other)
+            .flatten()
+            .map(|(status, headers)| (status, headers, body_receiver))
     }
 }
 
@@ -510,13 +512,10 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn forward_to_leader_unapplied_commit_should_release_the_response_on_timeout() {
+        async fn forward_to_leader_should_release_committed_responses_after_apply_or_timeout() {
             // GIVEN
             let nodes = local_cluster(3).await;
             let follower = &nodes[1];
-            let mut committed = output(201, "committed");
-            committed.headers.insert("commit-index", u64::MAX.into());
-            follower.platform.request.set_response("", committed);
             let router = axum::Router::new()
                 .route("/api/v1/db/{owner}/{db}/add", axum::routing::post(local))
                 .layer(axum::middleware::from_fn_with_state(
@@ -524,16 +523,38 @@ mod tests {
                     forward_to_leader::<TestPlatform>,
                 ))
                 .with_state(follower.clone());
+            let request = || {
+                Request::post("/api/v1/db/alice/db/add")
+                    .body(Body::empty())
+                    .unwrap()
+            };
+            let reply_at = |index: u64| {
+                let mut committed = output(201, "committed");
+                committed.headers.insert("commit-index", index.into());
+                follower.platform.request.set_response("", committed);
+            };
 
             // WHEN
-            let response = tokio::spawn(
-                router.oneshot(
-                    Request::post("/api/v1/db/alice/db/add")
-                        .body(Body::empty())
-                        .unwrap(),
-                ),
-            );
-            until(async || !follower.platform.request.call_details().is_empty()).await;
+            reply_at(follower.cluster.status().applied);
+            let response =
+                tokio::time::timeout(Duration::from_secs(5), router.clone().oneshot(request()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::CREATED);
+            assert!(!response.headers().contains_key("commit-index"));
+            assert_eq!(text(response).await, "committed");
+
+            // WHEN
+            let _guard = crate::logger::LEVEL_LOCK.lock().await;
+            let level = crate::logger::current_level();
+            crate::logger::set_level(agdb_api::LogLevelFilter::Warn);
+            reply_at(u64::MAX);
+            let earlier_calls = follower.platform.request.call_details().len();
+            let response = tokio::spawn(router.oneshot(request()));
+            until(async || follower.platform.request.call_details().len() > earlier_calls).await;
             assert!(!response.is_finished());
             until(async || {
                 follower.platform.clock.advance(APPLIED_WAIT_TIMEOUT);
@@ -541,6 +562,7 @@ mod tests {
             })
             .await;
             let response = response.await.unwrap().unwrap();
+            crate::logger::set_level(level);
 
             // THEN
             assert_eq!(response.status(), StatusCode::CREATED);
@@ -669,10 +691,7 @@ mod tests {
                     b"done".to_vec()
                 }
             });
-            let dropped = {
-                let router = router.clone();
-                tokio::spawn(async move { answered(&router, "id", "Bearer a").await })
-            };
+            let dropped = tokio::spawn(router.clone().oneshot(sent("id", "Bearer a")));
             until(async || executed.load(Ordering::SeqCst) == 1).await;
             dropped.abort();
             state

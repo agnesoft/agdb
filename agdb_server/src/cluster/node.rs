@@ -2406,7 +2406,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn fetch_while_the_stream_is_blackholed_should_end_when_cancelled() {
+        async fn fetch_from_a_blackholed_peer_should_wait_without_delivering_data() {
             // GIVEN
             let cluster = Cluster::new(2);
             cluster.net.blackholed.lock().unwrap().insert(0);
@@ -2414,30 +2414,38 @@ mod tests {
                 net: cluster.net.clone(),
                 from: 1,
             };
-            let (inbox, mut events) = mpsc::unbounded_channel::<TestEvent>();
-            let (cancel, cancelled) = oneshot::channel();
-            let request = Fetching {
-                fetch: 1,
-                offset: 0,
-                idle: 100 * MS,
-                max: 1024,
-            };
-            let mut fetch = std::pin::pin!(fetch(
-                move |sink| async move { transport.fetch(0, 9, 0, sink).await },
-                cluster.clock.clone(),
-                inbox,
-                request,
-                cancelled,
-            ));
+            let (sink, mut receiver) = mpsc::channel(1);
 
             // WHEN
-            let pending =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(fetch.as_mut().poll(cx))).await;
-            assert!(pending.is_pending());
+            {
+                let mut pending = std::pin::pin!(transport.fetch(0, 9, 0, sink));
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx)))
+                        .await;
+
+                // THEN
+                assert!(first.is_pending());
+                assert_eq!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+            }
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_while_the_peer_sends_no_data_should_end_when_cancelled() {
+            // GIVEN
+            let clock = TestClock::new();
+            let Fetch {
+                cancel,
+                mut events,
+                task,
+            } = start(&[], true, 1024, &clock);
+            crate::utilities::until(async || clock.sleepers() > 0).await;
+
+            // WHEN
             cancel.send(()).unwrap();
-            fetch.await;
 
             // THEN
+            assert!(ended(task).await);
             assert!(events.recv().await.is_none());
         }
 
@@ -3029,6 +3037,33 @@ mod tests {
                     error: StoreError::Storage("write failed".to_string()),
                     recovered,
                 })
+            }
+
+            #[test]
+            fn event_applied_barrier_should_record_its_outcome_without_individual_resources() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                runner.machine.mark_barrier(1);
+                runner
+                    .applier
+                    .admit(1, 1, Some((Access::Barrier, Arc::new(1))));
+                runner.running = 1;
+
+                // WHEN
+                runner.event(Event::Applied {
+                    index: 1,
+                    data: Arc::new(1),
+                    outcome: Outcome::Done(0),
+                });
+                let leader = Outcomes {
+                    from: 0,
+                    through: 1,
+                    failed: vec![1],
+                    unknown: vec![],
+                };
+
+                // THEN
+                assert_eq!(runner.reconciler.reconcile(&leader, 1), [(1, vec![])]);
             }
 
             #[test]

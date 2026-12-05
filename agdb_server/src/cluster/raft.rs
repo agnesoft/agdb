@@ -2725,6 +2725,52 @@ mod tests {
 
     const HASH: u64 = 7;
 
+    mod partial_receive {
+        use super::*;
+
+        mod discard {
+            use super::*;
+
+            #[test]
+            fn discard_should_cancel_the_fetch_and_remove_staged_data_when_no_write_is_pending() {
+                let meta = SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size: 12,
+                };
+                let mut receive = PartialReceive::new(meta, 0, 1, Instant::now());
+                receive.fetch = Some(2);
+                let mut effects: Vec<TestEffect> = vec![];
+
+                receive.discard(9, &mut effects);
+
+                assert_eq!(
+                    effects,
+                    [
+                        Effect::CancelFetch { fetch: 2 },
+                        Effect::RemoveStaged { id: 9 }
+                    ]
+                );
+            }
+
+            #[test]
+            fn discard_with_a_write_in_progress_should_leave_removal_to_the_writer() {
+                let meta = SnapshotMeta {
+                    id: 9,
+                    last: id(10, 1),
+                    size: 12,
+                };
+                let mut receive = PartialReceive::new(meta, 0, 1, Instant::now());
+                receive.storing = Some(4);
+                let mut effects: Vec<TestEffect> = vec![];
+
+                receive.discard(9, &mut effects);
+
+                assert!(effects.is_empty());
+            }
+        }
+    }
+
     struct Harness {
         raft: TestRaft,
         now: Instant,

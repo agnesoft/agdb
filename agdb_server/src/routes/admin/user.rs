@@ -1,4 +1,3 @@
-use crate::action::change_password::ChangePassword as ChangePasswordAction;
 use crate::action::user_add::UserAdd;
 use crate::action::user_delete::UserDelete;
 use crate::cluster::Cluster;
@@ -8,6 +7,7 @@ use crate::password::Password;
 use crate::routes::user::LOGOUT_ALL_SESSIONS;
 use crate::routes::user::LOGOUT_OTHER_SESSIONS;
 use crate::routes::user::LogoutQuery;
+use crate::routes::user::set_password;
 use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
@@ -53,12 +53,12 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(ErrorCode::UserExists.into());
     }
 
-    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
+    let pswd = Password::create_async(username, request.password).await?;
 
     cluster
         .exec_status(
             UserAdd {
-                user: username,
+                user: pswd.username,
                 password: pswd.password.to_vec(),
                 salt: pswd.user_salt.to_vec(),
             },
@@ -90,18 +90,7 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     Json(request): Json<UserCredentials>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _user = server_db.user_id(&username).await?;
-    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
-
-    cluster
-        .exec_status(
-            ChangePasswordAction {
-                user: username.to_string(),
-                new_password: pswd.password.to_vec(),
-                new_salt: pswd.user_salt.to_vec(),
-            },
-            StatusCode::CREATED,
-        )
-        .await
+    set_password(&cluster, username, request.password).await
 }
 
 #[utoipa::path(get,

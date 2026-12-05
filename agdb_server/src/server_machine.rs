@@ -864,6 +864,27 @@ mod tests {
                 pending.await.unwrap();
                 transfer(&source, &target, "/snapshot");
 
+                // WHEN the stale audit directory of the removed database cannot be removed
+                let stale_target = test_state().await;
+                let dir =
+                    crate::db_pool::db_backup_audit_dir("alice", "mydb", &stale_target.config);
+                stale_target.platform.fs.create_dir_all(&dir).unwrap();
+                stale_target.platform.fs.set_io_error(
+                    FsOp::Remove,
+                    &dir,
+                    ErrorKind::PermissionDenied,
+                );
+                transfer(&source, &stale_target, "/snapshot");
+                let failed = blocking(&super::machine(&stale_target), |m| {
+                    m.install(Path::new("/snapshot"))
+                })
+                .await
+                .unwrap_err();
+
+                // THEN
+                assert!(failed.0.contains("simulated Remove failure"), "{failed:?}");
+                assert!(stale_target.platform.fs.exists(&dir).unwrap());
+
                 // WHEN
                 let installed = blocking(&super::machine(&target), |m| {
                     m.install(Path::new("/snapshot"))

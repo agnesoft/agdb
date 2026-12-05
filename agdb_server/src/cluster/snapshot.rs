@@ -664,7 +664,7 @@ mod tests {
                 .map(|frame| {
                     let mut frames = Frames::new(1024);
                     frames.push(&frame?);
-                    Ok(frames.next()?.unwrap())
+                    Ok(frames.next().unwrap().unwrap())
                 })
                 .collect())
         }

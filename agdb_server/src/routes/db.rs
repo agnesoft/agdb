@@ -110,8 +110,10 @@ pub(crate) async fn optimize_database<P: ServerPlatform>(
             db: name.db.clone(),
         })
         .await?;
-    let size = db_pool.db_size(&name.owner, &name.db).await?;
-    Ok(database_response(index, name, database, role, size))
+    db_pool
+        .db_size(&name.owner, &name.db)
+        .await
+        .map(|size| database_response(index, name, database, role, size))
 }
 
 fn database_response(
@@ -833,6 +835,60 @@ mod tests {
     use crate::server_db::fail_query_after;
     use crate::server_state::test_state;
     use agplatform::test_platform::test_fs::FsOp;
+
+    mod clear_database {
+        use super::*;
+        use crate::action::tests::cluster_action::exec::setup_actions;
+
+        #[tokio::test]
+        async fn clear_database_with_unreadable_metadata_after_commit_should_report_the_storage_error()
+         {
+            // GIVEN
+            let state = test_state().await;
+            for action in setup_actions() {
+                let name = action.name();
+                state.cluster.exec(action).await.expect(name);
+            }
+            let owner = state.server_db.user_id("alice").await.unwrap();
+            assert!(
+                !state
+                    .db_pool
+                    .audit("alice", "mydb")
+                    .await
+                    .unwrap()
+                    .0
+                    .is_empty()
+            );
+
+            // WHEN
+            let (response, failed) = fail_query_after(
+                0,
+                clear_database(
+                    &state.cluster,
+                    &state.server_db,
+                    &state.db_pool,
+                    owner,
+                    DbName::new("alice", "mydb"),
+                    DbUserRole::Admin,
+                    DbResource::Audit,
+                ),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert!(!response.unwrap_err().is_deterministic());
+            assert!(
+                state
+                    .db_pool
+                    .audit("alice", "mydb")
+                    .await
+                    .unwrap()
+                    .0
+                    .is_empty()
+            );
+        }
+    }
 
     mod query_results {
         use super::*;

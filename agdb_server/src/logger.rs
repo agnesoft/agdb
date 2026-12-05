@@ -38,6 +38,9 @@ use std::time::SystemTime;
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
+#[cfg(test)]
+pub(crate) static LEVEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg_attr(test, allow(dead_code))]
 const QUEUE_CAPACITY: usize = 8192;
 const WRITE_BATCH: usize = 1024;
@@ -149,9 +152,8 @@ impl LineQueue {
         let counter = dropped.clone();
         std::thread::Builder::new()
             .name("agdb-log-writer".to_string())
-            .spawn(move || write_lines(&receiver, sink, &counter))?;
-
-        Ok(Self { sender, dropped })
+            .spawn(move || write_lines(&receiver, sink, &counter))
+            .map(|_| Self { sender, dropped })
     }
 
     fn send(&self, line: String) {
@@ -845,8 +847,6 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
     use tower::Service;
-
-    static LEVEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     const TOKEN: &str = "alice-token";
 

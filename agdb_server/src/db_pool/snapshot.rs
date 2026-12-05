@@ -401,6 +401,7 @@ mod tests {
                     (FsOp::ReadDir, &audit),
                     (FsOp::ReadDirEntry, &audit_file),
                     (FsOp::Open, &audit_file),
+                    (FsOp::Metadata, &audit_file),
                 ] {
                     // WHEN
                     fs.set_io_error(operation, path, ErrorKind::PermissionDenied);
@@ -419,6 +420,48 @@ mod tests {
                     );
                     assert_eq!(snapshot(&state).await.0, Some(3));
                 }
+
+                fs.set_io_errors(
+                    FsOp::Metadata,
+                    temp,
+                    [None, Some(ErrorKind::PermissionDenied), None],
+                );
+                let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
+                let error = state
+                    .db_pool
+                    .snapshot_db(&name(), temp, &mut out)
+                    .await
+                    .unwrap_err();
+                fs.clear_faults();
+                assert!(!error.is_deterministic());
+                assert!(!fs.exists(temp).unwrap());
+
+                fs.remove_file(&backup).unwrap();
+                assert_eq!(snapshot(&state).await.0, Some(3));
+            }
+
+            #[tokio::test]
+            async fn snapshot_db_with_an_unreadable_stamp_should_leave_the_output_unwritten() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let file = db_file("alice", "db", &state.config);
+                let fs = &state.platform.fs;
+                fs.set_io_error(FsOp::Write, file, ErrorKind::StorageFull);
+                assert!(state.db_pool.set_db_stamp(&name(), 5).await.is_err());
+                let temp = Path::new("/snapshot.tmp");
+                let mut out = Writer::new(SnapshotOutput::new(usize::MAX)).unwrap();
+
+                // WHEN
+                let error = state
+                    .db_pool
+                    .snapshot_db(&name(), temp, &mut out)
+                    .await
+                    .unwrap_err();
+
+                // THEN
+                assert!(!error.is_deterministic());
+                assert_eq!(out.finish().unwrap().data, b"agdbsnp1");
+                assert!(!fs.exists(temp).unwrap());
             }
 
             #[tokio::test]

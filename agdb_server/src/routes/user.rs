@@ -175,12 +175,19 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     .await?;
 
     password::validate_password(&request.new_password)?;
-    let pswd = Password::create_async(user.username.clone(), request.new_password).await?;
+    set_password(&cluster, user.username, request.new_password).await
+}
 
+pub(super) async fn set_password<P: ServerPlatform>(
+    cluster: &Cluster<P>,
+    username: String,
+    password: String,
+) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
+    let pswd = Password::create_async(username, password).await?;
     cluster
         .exec_status(
             ChangePasswordAction {
-                user: user.username,
+                user: pswd.username,
                 new_password: pswd.password.to_vec(),
                 new_salt: pswd.user_salt.to_vec(),
             },

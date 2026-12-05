@@ -367,6 +367,25 @@ mod tests {
         use super::*;
 
         #[tokio::test]
+        async fn accept_with_an_unreadable_catalog_stamp_should_keep_the_resource_stamp() {
+            // GIVEN
+            let state = applied(vec![(1, user_add("alice"))]).await;
+            let resource = Resource::User("alice".into());
+
+            // WHEN
+            let (result, failed) = crate::server_db::fail_query_after(
+                0,
+                accept(&state.server_db, &state.db_pool, &resource, 2),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert!(!result.unwrap_err().is_deterministic());
+            assert_eq!(state.server_db.user_stamp("alice").await.unwrap(), 1);
+        }
+
+        #[tokio::test]
         async fn accept_with_an_unreadable_database_stamp_should_report_the_storage_error() {
             // GIVEN
             let state = applied(vec![

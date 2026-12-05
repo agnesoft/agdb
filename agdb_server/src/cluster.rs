@@ -194,7 +194,13 @@ pub(crate) async fn new<P: ServerPlatform>(
         .map(|address| format!("{}/api/v1/cluster", base_url(address)))
         .collect();
     let transport = HttpTransport::new(platform.clone(), peers, Some(config.cluster_token.clone()));
-    start(config, server_db, db_pool, transport).await
+    start(config, server_db, db_pool, transport, runner_runtime).await
+}
+
+fn runner_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
 }
 
 /// Whether the log at `path` is of agdb 0.17 or older, whose files lack the
@@ -225,6 +231,7 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     server_db: &ServerDb<P>,
     db_pool: &DbPool<P>,
     transport: X,
+    runtime: fn() -> std::io::Result<tokio::runtime::Runtime>,
 ) -> ServerResult<Cluster<P>> {
     let platform = db_pool.platform.clone();
     let fs = platform.fs();
@@ -239,8 +246,8 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         remove_any(fs, &data_dir.join(format!(".{LOG_FILE}")))?;
     }
 
-    let storage = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())?;
-    let db = DbImpl::with_data(storage)?;
+    let db = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())
+        .and_then(DbImpl::with_data)?;
     db.set_storage_config(server_storage(config));
     let log = AgdbLog::new(db).map_err(|e| ServerError::from(format!("cluster log: {e:?}")))?;
     let staging = FsStaging::new(platform.clone(), dir.join(STAGING_DIR))
@@ -263,12 +270,11 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         parallelism: config.cluster_max_parallel_logs as usize,
     })
     .map_err(|e| ServerError::from(format!("cluster node: {}", e.0)))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let run = std::thread::Builder::new()
-        .name("agcluster".to_string())
-        .spawn(move || runtime.block_on(run))?;
+    let run = runtime().and_then(|runtime| {
+        std::thread::Builder::new()
+            .name("agcluster".to_string())
+            .spawn(move || runtime.block_on(run))
+    })?;
 
     let cluster = Arc::new(ClusterImpl {
         index: config.cluster_node_id,
@@ -502,9 +508,15 @@ pub(crate) mod tests {
             let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
                 .await
                 .unwrap();
-            let cluster = start(&config, &server_db, &db_pool, transport.clone())
-                .await
-                .unwrap();
+            let cluster = start(
+                &config,
+                &server_db,
+                &db_pool,
+                transport.clone(),
+                runner_runtime,
+            )
+            .await
+            .unwrap();
             states.push(ServerState {
                 db_pool,
                 config,
@@ -891,6 +903,41 @@ pub(crate) mod tests {
         }
     }
 
+    mod start {
+        use super::*;
+
+        #[tokio::test]
+        async fn start_without_a_runner_runtime_should_fail_and_allow_a_retry() {
+            // GIVEN
+            crate::password::init(None);
+            let platform = Arc::new(test_platform());
+            let config = Arc::new(ConfigImpl {
+                data_dir: "/data".into(),
+                ..crate::config::default_config()
+            });
+            let (_shutdown, receiver) = tokio::sync::broadcast::channel(1);
+            let server_db = crate::server_db::new(platform.clone(), &config, receiver)
+                .await
+                .unwrap();
+            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+                .await
+                .unwrap();
+
+            // WHEN
+            let transport = HttpTransport::new(platform, vec![], None);
+            let result = start(&config, &server_db, &db_pool, transport, || {
+                Err(std::io::Error::other("runner runtime unavailable"))
+            })
+            .await;
+
+            // THEN
+            let error = result.err().unwrap();
+            assert!(error.description.contains("runner runtime unavailable"));
+            let cluster = new(&config, &server_db, &db_pool).await.unwrap();
+            cluster.shutdown().await;
+        }
+    }
+
     mod new {
         use super::*;
 
@@ -994,6 +1041,33 @@ pub(crate) mod tests {
                     "{error:?}"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn new_with_a_current_log_that_cannot_be_opened_should_report_the_storage_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
+            platform.fs.write(&file, words(&[0, 8, 2])).unwrap();
+            platform.fs.set_io_errors(
+                FsOp::Open,
+                &file,
+                [None, Some(std::io::ErrorKind::PermissionDenied)],
+            );
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert!(
+                error.description.contains("simulated Open failure"),
+                "{error:?}"
+            );
+            platform.fs.clear_faults();
+            assert_eq!(platform.fs.read(&file).unwrap(), words(&[0, 8, 2]));
         }
 
         #[tokio::test]

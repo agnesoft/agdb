@@ -632,6 +632,7 @@ pub(crate) mod tests {
             use crate::stamp::Stamped;
             use crate::stamp::stamped;
             use agdb::QueryBuilder;
+            use agplatform::Fs;
             use agplatform::test_platform::test_fs::FsOp;
             use axum::http::StatusCode;
 
@@ -1282,6 +1283,87 @@ pub(crate) mod tests {
                     assert!(!error.is_deterministic(), "{name}: {error:?}");
                     assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
                 }
+            }
+
+            #[tokio::test]
+            async fn exec_database_file_conflicts_should_preserve_catalog_entries() {
+                // GIVEN
+                let state = prepared().await;
+                let owner = "alice";
+                let db = "mydb";
+                let target = "blocked";
+                let path = crate::db_pool::db_file(owner, target, &state.config);
+                state.platform.fs.write(&path, b"existing file").unwrap();
+                let actions = [
+                    ClusterAction::from(DbCopy {
+                        owner: owner.into(),
+                        db: db.into(),
+                        new_owner: owner.into(),
+                        new_db: target.into(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }),
+                    ClusterAction::from(DbRename {
+                        owner: owner.into(),
+                        db: db.into(),
+                        new_owner: owner.into(),
+                        new_db: target.into(),
+                    }),
+                ];
+
+                for action in actions {
+                    // WHEN
+                    let error = action
+                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .err()
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
+                }
+                let user = state.server_db.user_id(owner).await.unwrap();
+                assert!(state.server_db.user_db(user, owner, db).await.is_ok());
+                assert!(state.server_db.user_db(user, owner, target).await.is_err());
+                assert_eq!(state.platform.fs.read(path).unwrap(), b"existing file");
+            }
+
+            #[tokio::test]
+            async fn exec_restore_or_rollback_without_a_backup_should_keep_the_current_database() {
+                // GIVEN
+                let state = prepared().await;
+                let owner = "alice";
+                let db = "mydb";
+                let backup = crate::db_pool::db_backup_file(owner, db, &state.config);
+                state.platform.fs.remove_file(backup).unwrap();
+                let actions = [
+                    ClusterAction::from(DbRestore {
+                        owner: owner.into(),
+                        db: db.into(),
+                    }),
+                    ClusterAction::from(DbRollback {
+                        owner: owner.into(),
+                        db: db.into(),
+                    }),
+                ];
+
+                for action in actions {
+                    // WHEN
+                    let error = action
+                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .await
+                        .err()
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(error.status, StatusCode::NOT_FOUND);
+                    assert_eq!(error.description, "backup not found");
+                }
+                let queries =
+                    agdb_api::Queries(vec![QueryBuilder::select().node_count().query().into()]);
+                assert_eq!(
+                    state.db_pool.exec(owner, db, queries).await.unwrap()[0].result,
+                    1
+                );
             }
 
             #[tokio::test]

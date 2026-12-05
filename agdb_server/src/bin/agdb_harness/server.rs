@@ -102,11 +102,15 @@ pub struct ServerProcess {
 impl ServerProcess {
     /// Starts the server binary in `dir`, the server reads its config from there.
     pub fn spawn(dir: &str) -> Result<Self, TestError> {
-        let mut command = Command::new(server_bin(platform())?);
+        server_bin(platform()).map(|binary| Self::spawn_binary(dir, &binary))
+    }
+
+    fn spawn_binary(dir: &str, binary: &Path) -> Self {
+        let mut command = Command::new(binary);
         command.current_dir(dir);
         let run = command.timeout(Duration::MAX);
 
-        Ok(Self {
+        Self {
             run: Some(runtime().spawn(async move {
                 let mut sink = |stream: OutputStream, chunk: &[u8]| {
                     let _ = match stream {
@@ -121,7 +125,7 @@ impl ServerProcess {
                     .await
             })),
             exit: None,
-        })
+        }
     }
 
     /// How the process exited, `None` while it runs.
@@ -288,12 +292,19 @@ enum Start {
 impl TestServerImpl {
     /// Without an address in the `config` the server gets a free port, and
     /// another one if it exits before it answers (e.g. the port was taken).
-    pub async fn with_config(mut config: ConfigImpl) -> Result<Self, TestError> {
+    pub async fn with_config(config: ConfigImpl) -> Result<Self, TestError> {
+        Self::with_port_allocator(config, Self::next_port).await
+    }
+
+    async fn with_port_allocator(
+        mut config: ConfigImpl,
+        next_port: fn() -> Result<u16, TestError>,
+    ) -> Result<Self, TestError> {
         let pick_port = config.address.is_empty();
 
         for _ in 0..START_ATTEMPTS {
             if pick_port {
-                let port = Self::next_port()?;
+                let port = next_port()?;
                 config.bind = format!("{HOST}:{port}");
                 config.address = format!("http://{HOST}:{port}");
             }
@@ -331,20 +342,19 @@ impl TestServerImpl {
             .to_string_lossy()
             .to_string();
 
-        Self::prepare_directory(platform().fs(), Path::new(&dir), config)?;
+        let mut process = Self::prepare_directory(platform().fs(), Path::new(&dir), config)
+            .and_then(|()| ServerProcess::spawn(&dir))?;
 
         let api_address = config.server_url();
 
-        let mut process = ServerProcess::spawn(&dir)?;
         let api = api_for_test(&api_address);
 
         let deadline = tokio::time::Instant::now() + timeout;
-        let last_status = loop {
+        let failed_start = loop {
             let status = tokio::time::timeout_at(deadline, api.status()).await;
 
             if let Some(exit) = process.try_wait().await {
-                Self::remove_dir_if_exists(platform().fs(), Path::new(&dir))?;
-                return Ok(Start::Exited(exit));
+                break Ok(Start::Exited(exit));
             }
 
             if matches!(status, Ok(Ok(200))) {
@@ -357,7 +367,9 @@ impl TestServerImpl {
             }
 
             if tokio::time::Instant::now() >= deadline {
-                break status;
+                break Err(TestError::new(format!(
+                    "Server '{api_address}' did not become ready: {status:?}"
+                )));
             }
             tokio::time::sleep_until(
                 (tokio::time::Instant::now() + READY_POLL_INTERVAL).min(deadline),
@@ -366,11 +378,7 @@ impl TestServerImpl {
         };
 
         process.kill().await;
-        Self::remove_dir_if_exists(platform().fs(), Path::new(&dir))?;
-
-        Err(TestError::new(format!(
-            "Server '{api_address}' did not become ready: {last_status:?}"
-        )))
+        Self::remove_dir_if_exists(platform().fs(), Path::new(&dir)).and(failed_start)
     }
 
     /// A port the OS reports free, never the same twice in this process.
@@ -378,7 +386,9 @@ impl TestServerImpl {
         static PORTS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 
         Self::reserve_port(&PORTS, || {
-            Ok(std::net::TcpListener::bind((HOST, 0))?.local_addr()?.port())
+            std::net::TcpListener::bind((HOST, 0))
+                .and_then(|listener| listener.local_addr())
+                .map(|address| address.port())
         })
     }
 
@@ -643,7 +653,7 @@ mod tests {
 
         mod reserve_port {
             #[test]
-            fn reserve_port_should_skip_held_and_previously_reserved_ports() {
+            fn reserve_port_should_skip_unavailable_ports_and_report_binding_failure() {
                 use super::super::super::*;
 
                 // GIVEN
@@ -652,11 +662,13 @@ mod tests {
                 let reserved = TestServerImpl::next_port().unwrap();
                 let available = TestServerImpl::next_port().unwrap();
                 let ports = Mutex::new(BTreeSet::from([reserved]));
-                let mut candidates = [held_port, reserved, available].into_iter();
+                let reserve = |candidates: Vec<std::io::Result<u16>>| {
+                    let mut candidates = candidates.into_iter();
+                    TestServerImpl::reserve_port(&ports, || candidates.next().unwrap())
+                };
 
                 // WHEN
-                let port = TestServerImpl::reserve_port(&ports, || Ok(candidates.next().unwrap()))
-                    .unwrap();
+                let port = reserve(vec![Ok(held_port), Ok(reserved), Ok(available)]).unwrap();
 
                 // THEN
                 assert_eq!(port, available);
@@ -664,47 +676,59 @@ mod tests {
                     *ports.lock().unwrap(),
                     BTreeSet::from([reserved, available])
                 );
-            }
-
-            #[test]
-            fn reserve_port_when_binding_fails_should_report_the_error() {
-                use super::super::super::*;
-
-                // GIVEN
-                let ports = Mutex::new(BTreeSet::new());
 
                 // WHEN
-                let error = TestServerImpl::reserve_port(&ports, || {
-                    Err(std::io::Error::other("no test ports available"))
-                })
-                .unwrap_err();
+                let error = reserve(vec![Err(std::io::Error::other("no test ports available"))])
+                    .unwrap_err();
 
                 // THEN
                 assert!(error.to_string().contains("no test ports available"));
-                assert!(ports.lock().unwrap().is_empty());
+                assert_eq!(
+                    *ports.lock().unwrap(),
+                    BTreeSet::from([reserved, available])
+                );
             }
         }
 
         mod start {
             #[tokio::test]
-            async fn start_without_a_status_response_should_stop_the_process_and_remove_its_directory()
-             {
+            async fn start_with_an_unready_status_should_retry_then_stop_and_clean_up() {
                 use super::super::super::*;
+                use axum::Router;
+                use axum::http::StatusCode;
+                use axum::routing::get;
+                use std::sync::Arc;
+                use std::sync::atomic::AtomicUsize;
+                use std::sync::atomic::Ordering;
 
                 // GIVEN
                 let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
-                let status_port = listener.local_addr().unwrap().port();
+                let address = listener.local_addr().unwrap();
+                let polls = Arc::new(AtomicUsize::new(0));
+                let count = polls.clone();
+                let app = Router::new().route(
+                    "/api/v1/status",
+                    get(move || {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        async { StatusCode::SERVICE_UNAVAILABLE }
+                    }),
+                );
+                let status_endpoint = tokio::spawn(std::future::IntoFuture::into_future(
+                    axum::serve(listener, app),
+                ));
                 let port = TestServerImpl::next_port().unwrap();
                 let config = ConfigImpl {
                     bind: format!("{HOST}:{port}"),
-                    address: format!("http://{HOST}:{status_port}"),
+                    address: format!("http://{address}"),
                     ..default_config()
                 };
 
                 // WHEN
-                let result = TestServerImpl::start(&config, Duration::from_millis(100)).await;
+                let result = TestServerImpl::start(&config, Duration::from_secs(1)).await;
+                status_endpoint.abort();
 
                 // THEN
+                assert!(polls.load(Ordering::Relaxed) >= 2);
                 assert!(
                     result
                         .err()
@@ -715,7 +739,7 @@ mod tests {
                 assert!(
                     !platform()
                         .fs()
-                        .exists(server_dir(&status_port.to_string()))
+                        .exists(server_dir(&address.port().to_string()))
                         .unwrap()
                 );
             }
@@ -862,7 +886,45 @@ mod tests {
             }
         }
 
+        mod with_port_allocator {
+            #[tokio::test]
+            async fn with_port_allocator_that_cannot_bind_should_report_the_port_error() {
+                use super::super::super::*;
+
+                let result = TestServerImpl::with_port_allocator(default_config(), || {
+                    Err(TestError::new("no free port"))
+                })
+                .await;
+
+                assert_eq!(result.err().unwrap().to_string(), "no free port");
+            }
+        }
+
         mod with_config {
+            #[tokio::test]
+            async fn with_config_with_a_file_at_the_server_directory_should_report_the_file_error()
+            {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let dir = server_dir(&port.to_string());
+                let config = ConfigImpl {
+                    bind: format!("{HOST}:{port}"),
+                    address: format!("http://{HOST}:{port}"),
+                    ..default_config()
+                };
+                platform().fs().write(&dir, b"existing file").unwrap();
+
+                // WHEN
+                let error = TestServerImpl::with_config(config).await.err().unwrap();
+
+                // THEN
+                assert!(error.to_string().contains(&format!("{BINARY}.{port}.test")));
+                assert_eq!(platform().fs().read(&dir).unwrap(), b"existing file");
+                platform().fs().remove_file(dir).unwrap();
+            }
+
             #[tokio::test]
             async fn with_config_with_an_invalid_config_should_fail_after_retrying_ports() {
                 use super::super::super::*;

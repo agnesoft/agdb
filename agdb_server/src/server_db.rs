@@ -447,8 +447,9 @@ impl<P: ServerPlatform> ServerDb<P> {
             .and_then(DbImpl::with_data)
             .map(|_| ());
         if let Err(e) = valid {
-            remove_file_if_exists(fs, &temp)?;
-            remove_file_if_exists(fs, &wal_file(&temp))?;
+            for path in [&temp, &wal_file(&temp)] {
+                remove_file_if_exists(fs, path)?;
+            }
             return Err(e.into());
         }
 
@@ -2272,6 +2273,7 @@ mod tests {
             let sessions = fail_each_query(db, || db.user_sessions(owner)).await;
             let users = fail_each_query(db, || db.user_statuses()).await;
             let role = fail_each_query(db, || db.user_db_role(member, "owner", "data")).await;
+            let no_role = db.user_db_role(admin, "owner", "data").await.unwrap_err();
             let entries = fail_each_query(db, || db.user_dbs(member)).await;
             let db_users = fail_each_query(db, || db.db_users(id)).await;
 
@@ -2283,6 +2285,7 @@ mod tests {
             assert_eq!(entries_count, 1);
             assert_eq!(users_count, 3);
             assert_eq!(owners_count, 2);
+            assert_eq!(no_role.status, db_not_found("data").status);
             assert_eq!(by_role.name(), name);
             assert_eq!(by_id, id);
             assert_eq!(databases[0].name(), name);
@@ -3609,6 +3612,31 @@ mod tests {
                         .exists(Path::new(FILE).with_extension("replacing"))
                         .unwrap()
                 );
+            }
+
+            #[tokio::test]
+            async fn replace_when_an_invalid_copy_cannot_be_removed_should_keep_the_live_db() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let db = ServerDb::new(platform.clone(), FILE, 3600).unwrap();
+                db.insert_user(user("alice")).await.unwrap();
+                platform.fs.write("/invalid", b"invalid").unwrap();
+                let file = Path::new(FILE);
+                let temp = file.with_extension("replacing");
+                platform
+                    .fs
+                    .set_io_error(FsOp::Remove, &temp, std::io::ErrorKind::PermissionDenied);
+
+                // WHEN
+                let error = db.replace(Path::new("/invalid"), file).await.unwrap_err();
+
+                // THEN
+                assert!(
+                    error.description.contains("simulated Remove failure"),
+                    "{error:?}"
+                );
+                assert!(db.user_id("alice").await.is_ok());
+                assert!(platform.fs.exists(&temp).unwrap());
             }
 
             #[tokio::test]

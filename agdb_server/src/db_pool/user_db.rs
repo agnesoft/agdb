@@ -66,9 +66,12 @@ impl<P: ServerPlatform> UserDb<P> {
     ) -> ServerResult<Self> {
         let db = DbImpl::with_data(UserStorage::Memory(
             MemoryStorageImpl::from_buffer_with_platform(platform.clone(), name, Vec::new()),
-        ))?;
-        db.set_storage_config(config);
-        Ok(Self(Arc::new(db), DbKind::Memory))
+        ));
+        db.map(|db| {
+            db.set_storage_config(config);
+            Self(Arc::new(db), DbKind::Memory)
+        })
+        .map_err(ServerError::from)
     }
 
     pub(crate) fn exec(&self, mut queries: Queries) -> ServerResult<Vec<QueryResult>> {
@@ -556,6 +559,53 @@ mod tests {
             }
 
             #[test]
+            fn exec_mut_with_database_edits_should_audit_each_edit_and_store_the_stamp() {
+                // GIVEN
+                let db = db();
+                let queries = vec![
+                    QueryBuilder::insert().nodes().count(2).query().into(),
+                    QueryBuilder::insert()
+                        .aliases("alternate")
+                        .ids(1)
+                        .query()
+                        .into(),
+                    QueryBuilder::insert()
+                        .values_uniform([("score", 10).into()])
+                        .ids(1)
+                        .query()
+                        .into(),
+                    QueryBuilder::insert().index("score").query().into(),
+                    QueryBuilder::remove().index("score").query().into(),
+                    QueryBuilder::remove().values("score").ids(1).query().into(),
+                    QueryBuilder::remove().aliases("alternate").query().into(),
+                    QueryBuilder::remove().ids(2).query().into(),
+                ];
+
+                // WHEN
+                let (results, audit) = db
+                    .exec_mut(Queries(queries.clone()), "alice", 9, 2)
+                    .unwrap();
+
+                // THEN
+                assert_eq!(results.len(), queries.len());
+                assert_eq!(
+                    audit.iter().map(|entry| &entry.query).collect::<Vec<_>>(),
+                    queries.iter().collect::<Vec<_>>()
+                );
+                assert_eq!(db.stamp().unwrap(), 2);
+                let final_state = db
+                    .exec(Queries(vec![
+                        QueryBuilder::select().node_count().query().into(),
+                        QueryBuilder::select().keys().ids(1).query().into(),
+                        QueryBuilder::select().indexes().query().into(),
+                    ]))
+                    .unwrap();
+                assert_eq!(final_state[0].result, 1);
+                assert!(final_state[1].elements[0].values.is_empty());
+                assert!(final_state[2].elements[0].values.is_empty());
+            }
+
+            #[test]
             fn exec_mut_with_read_queries_should_match_read_transactions_and_skip_audit() {
                 // GIVEN
                 let db = db();
@@ -597,6 +647,12 @@ mod tests {
                         .into(),
                     QueryBuilder::select().ids("from").query().into(),
                     QueryBuilder::select().node_count().query().into(),
+                    QueryBuilder::search()
+                        .elements()
+                        .where_()
+                        .node()
+                        .query()
+                        .into(),
                 ]);
 
                 // WHEN

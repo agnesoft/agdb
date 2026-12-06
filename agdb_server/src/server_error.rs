@@ -42,11 +42,18 @@ internal_error!(
     String,
     agplatform::reqwest::Error,
     serde_json::Error,
-    std::array::TryFromSliceError,
     std::time::SystemTimeError,
     tokio::sync::oneshot::error::RecvError,
-    tokio::task::JoinError,
 );
+
+impl From<tokio::task::JoinError> for ServerError {
+    fn from(value: tokio::task::JoinError) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!("blocking task did not complete: {value}"),
+        )
+    }
+}
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for ServerError {
     fn from(value: tokio::sync::mpsc::error::SendError<T>) -> Self {
@@ -109,6 +116,13 @@ pub(crate) fn storage_error(message: &str) -> ServerError {
     }
 }
 
+pub(crate) fn unavailable_fault(message: &str) -> ServerError {
+    ServerError {
+        fault: true,
+        ..ServerError::new(StatusCode::SERVICE_UNAVAILABLE, message)
+    }
+}
+
 pub(crate) fn permission_denied(message: &str) -> ServerError {
     ServerError::new(
         StatusCode::FORBIDDEN,
@@ -162,6 +176,7 @@ mod tests {
                     ServerError::from(agdb::DbError::from(std::io::Error::other("disk"))),
                     ServerError::from("internal"),
                     ServerError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+                    unavailable_fault("db"),
                 ];
 
                 // WHEN
@@ -171,7 +186,7 @@ mod tests {
                     .collect::<Vec<_>>();
 
                 // THEN
-                assert_eq!(deterministic, vec![false; 6]);
+                assert_eq!(deterministic, vec![false; 7]);
             }
         }
 

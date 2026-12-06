@@ -12,7 +12,6 @@ pub use server::CONFIG_FILE;
 pub use server::SERVER_DATA_DIR;
 pub use server::TestServerImpl;
 pub use server::api_for_test;
-#[cfg(feature = "studio")]
 pub use server::default_config;
 pub use server::env_var;
 pub use server::platform;

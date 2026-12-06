@@ -19,6 +19,33 @@ from ._runtime import (
 
 
 @dataclasses.dataclass(kw_only=True)
+class AdminBackup:
+    """The backup of the node written by the admin backup endpoint: its size in bytes, the time it
+    completed (Unix seconds) and the databases that were unavailable and copied as their files.
+    """
+
+    size: int
+    time: int
+    unavailable: list[str]
+
+    def to_json(self) -> object:
+        return {
+            "size": json_value(self.size),
+            "time": json_value(self.time),
+            "unavailable": json_value(self.unavailable),
+        }
+
+    @staticmethod
+    def from_json(json: object) -> AdminBackup:
+        a = json_object(json)
+        return AdminBackup(
+            size=json_int(a.get("size")),
+            time=json_int(a.get("time")),
+            unavailable=json_list(a.get("unavailable"), json_str),
+        )
+
+
+@dataclasses.dataclass(kw_only=True)
 class AdminOptimize:
     """The server database and the cluster log of the node, optimized by the admin optimize endpoint."""
 
@@ -2398,6 +2425,7 @@ class UserStatus:
 
 
 __all__ = [
+    "AdminBackup",
     "AdminOptimize",
     "AdminStatus",
     "Amend",

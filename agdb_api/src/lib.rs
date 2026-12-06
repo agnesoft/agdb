@@ -18,6 +18,7 @@ mod http_client;
 
 pub use api_error::AgdbApiError;
 pub use api_result::AgdbApiResult;
+pub use api_types::AdminBackup;
 pub use api_types::AdminOptimize;
 pub use api_types::AdminStatus;
 pub use api_types::ChangePassword;

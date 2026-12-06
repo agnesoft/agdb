@@ -11,7 +11,6 @@ use crate::routes::dashboard::save_dashboard;
 use crate::routes::dashboard::set_dashboard_public;
 use crate::routes::dashboard::validate_config;
 use crate::server_db::ServerDb;
-use crate::server_db::dashboard_not_found;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_state::ServerPlatform;
@@ -63,10 +62,8 @@ pub(crate) async fn get<P: ServerPlatform>(
     State(server_db): State<ServerDb<P>>,
     Path((owner, name)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<Dashboard>)> {
-    let dashboard = server_db.dashboard(&owner, &name).await?;
-    let public = server_db
-        .dashboard_public(dashboard.db_id.ok_or_else(|| dashboard_not_found(&name))?)
-        .await?;
+    let (id, dashboard) = server_db.dashboard(&owner, &name).await?;
+    let public = server_db.dashboard_public(id).await?;
     Ok((
         StatusCode::OK,
         Json(dashboard_response(dashboard, DbUserRole::Admin, public)),
@@ -90,6 +87,8 @@ pub(crate) async fn get<P: ServerPlatform>(
          (status = 404, description = "user not found"),
          (status = 409, description = "dashboard already exists"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -100,12 +99,7 @@ pub(crate) async fn add<P: ServerPlatform>(
     Json(request): Json<DashboardConfig>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _ = server_db.user_id(&owner).await?;
-    let commit_index = add_dashboard(&cluster, &server_db, owner, name, request.config).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    add_dashboard(&cluster, &server_db, owner, name, request.config).await
 }
 
 #[utoipa::path(put,
@@ -123,6 +117,8 @@ pub(crate) async fn add<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn save<P: ServerPlatform>(
@@ -134,12 +130,7 @@ pub(crate) async fn save<P: ServerPlatform>(
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     validate_config(&request.config)?;
     let _ = server_db.dashboard(&owner, &name).await?;
-    let commit_index = save_dashboard(&cluster, owner, name, request.config).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    save_dashboard(&cluster, owner, name, request.config).await
 }
 
 #[utoipa::path(post,
@@ -158,6 +149,8 @@ pub(crate) async fn save<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
          (status = 409, description = "target dashboard already exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rename<P: ServerPlatform>(
@@ -168,13 +161,7 @@ pub(crate) async fn rename<P: ServerPlatform>(
     request: Query<DashboardRenameParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _ = server_db.dashboard(&owner, &name).await?;
-    let commit_index =
-        rename_dashboard(&cluster, &server_db, owner, name, request.new_name.clone()).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    rename_dashboard(&cluster, &server_db, owner, name, request.new_name.clone()).await
 }
 
 #[utoipa::path(delete,
@@ -190,6 +177,8 @@ pub(crate) async fn rename<P: ServerPlatform>(
          (status = 204, description = "dashboard removed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -199,12 +188,7 @@ pub(crate) async fn remove<P: ServerPlatform>(
     Path((owner, name)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _ = server_db.dashboard(&owner, &name).await?;
-    let commit_index = remove_dashboard(&cluster, owner, name).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    remove_dashboard(&cluster, owner, name).await
 }
 
 #[utoipa::path(put,
@@ -221,6 +205,8 @@ pub(crate) async fn remove<P: ServerPlatform>(
          (status = 201, description = "dashboard made public / private"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn public<P: ServerPlatform>(
@@ -231,10 +217,5 @@ pub(crate) async fn public<P: ServerPlatform>(
     request: Query<DashboardPublicParam>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _ = server_db.dashboard(&owner, &name).await?;
-    let commit_index = set_dashboard_public(&cluster, owner, name, request.public).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    set_dashboard_public(&cluster, owner, name, request.public).await
 }

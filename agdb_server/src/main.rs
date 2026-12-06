@@ -14,7 +14,7 @@ mod app;
 mod archive;
 mod cluster;
 mod config;
-mod db_pool;
+mod db_files;
 mod error_code;
 mod forward;
 mod logger;
@@ -54,12 +54,12 @@ async fn run() -> ServerResult {
 
     let (shutdown_sender, mut shutdown_receiver) = broadcast::channel::<()>(1);
     let server_db = server_db::new(platform.clone(), &config, shutdown_sender.subscribe()).await?;
-    let db_pool = db_pool::new(platform.clone(), config.clone(), &server_db).await?;
-    let cluster = cluster::new(&config, &server_db, &db_pool).await?;
+    let db_files = db_files::new(platform.clone(), config.clone(), &server_db).await?;
+    let cluster = cluster::new(&config, &server_db, &db_files).await?;
     let app = app::app(
         cluster.clone(),
         config.clone(),
-        db_pool,
+        db_files,
         server_db,
         shutdown_sender.clone(),
         platform.clone(),
@@ -115,10 +115,11 @@ async fn run() -> ServerResult {
         let address = std::net::ToSocketAddrs::to_socket_addrs(&config.bind)?
             .next()
             .expect("failed to parse the config.bind to SocketAddr");
-        return Ok(axum_server::bind_rustls(address, tls_config)
+        return axum_server::bind_rustls(address, tls_config)
             .handle(handle)
             .serve(app.into_make_service())
-            .await?);
+            .await
+            .map_err(Into::into);
     }
 
     crate::info!("Address: {}", config.server_url());
@@ -126,7 +127,6 @@ async fn run() -> ServerResult {
     let listener = TcpListener::bind(&config.bind).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(cluster_handle)
-        .await?;
-
-    Ok(())
+        .await
+        .map_err(Into::into)
 }

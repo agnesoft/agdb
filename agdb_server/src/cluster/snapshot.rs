@@ -290,6 +290,18 @@ mod tests {
         staging
     }
 
+    mod blocking {
+        use super::*;
+
+        #[tokio::test]
+        async fn blocking_after_a_worker_panic_should_report_a_snapshot_error() {
+            let error = blocking::<()>(|| panic!("snapshot worker panicked"))
+                .await
+                .unwrap_err();
+            assert!(error.0.contains("snapshot worker panicked"), "{error:?}");
+        }
+    }
+
     mod checksum {
         use super::*;
 
@@ -652,7 +664,7 @@ mod tests {
                 .map(|frame| {
                     let mut frames = Frames::new(1024);
                     frames.push(&frame?);
-                    Ok(frames.next()?.unwrap())
+                    Ok(frames.next().unwrap().unwrap())
                 })
                 .collect())
         }

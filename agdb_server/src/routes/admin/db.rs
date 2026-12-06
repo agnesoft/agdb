@@ -1,35 +1,35 @@
 pub(crate) mod user;
 
-use crate::action::ClusterActionResult;
 use crate::action::db_add::DbAdd;
 use crate::action::db_audit_trim::DbAuditTrim;
 use crate::action::db_backup::DbBackup;
-use crate::action::db_clear::DbClear;
 use crate::action::db_convert::DbConvert;
 use crate::action::db_copy::DbCopy;
 use crate::action::db_delete::DbDelete;
 use crate::action::db_exec::DbExec;
-use crate::action::db_optimize::DbOptimize;
 use crate::action::db_remove::DbRemove;
 use crate::action::db_rename::DbRename;
 use crate::action::db_restore::DbRestore;
 use crate::action::db_rollback::DbRollback;
 use crate::cluster::Cluster;
 use crate::config::Config;
-use crate::db_pool::DbPool;
-use crate::db_pool::audit;
+use crate::db_files::DbFiles;
+use crate::db_files::DbName;
+use crate::db_files::audit;
 use crate::error_code::ErrorCode;
 use crate::routes::db::AuditTrimParam;
 use crate::routes::db::DbTypeParam;
 use crate::routes::db::ServerDatabaseResource;
+use crate::routes::db::clear_database;
+use crate::routes::db::optimize_database;
 use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
 use crate::server_error::permission_denied;
 use crate::server_state::ServerPlatform;
 use crate::user_id::AdminId;
+use crate::utilities::now_secs;
 use crate::utilities::required_role;
-use crate::utilities::unix_secs;
 use crate::wire::Negotiated;
 use agdb_api::DbAudit;
 use agdb_api::DbUserRole;
@@ -68,6 +68,8 @@ pub struct ServerDatabaseAdminRename {
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user not found"),
          (status = 465, description = "db exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -87,18 +89,16 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbAdd {
-            owner: owner.to_string(),
-            db,
-            db_type: request.db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbAdd {
+                owner: owner.to_string(),
+                db,
+                db_type: request.db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -117,14 +117,14 @@ pub(crate) async fn add<P: ServerPlatform>(
 )]
 pub(crate) async fn audit<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
 ) -> ServerResponse<(StatusCode, Json<DbAudit>)> {
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    Ok((StatusCode::OK, Json(db_pool.audit(&owner, &db).await?)))
+    Ok((StatusCode::OK, Json(db_files.audit(&owner, &db).await?)))
 }
 
 #[utoipa::path(post,
@@ -141,6 +141,8 @@ pub(crate) async fn audit<P: ServerPlatform>(
          (status = 200, description = "audit of the days before the last 'keep_days' days removed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn audit_trim<P: ServerPlatform>(
@@ -153,18 +155,19 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(DbAuditTrim {
-            owner,
-            db,
-            first_day: audit::first_kept_day(
-                unix_secs(cluster.platform.clock())?,
-                request.keep_days,
-            ),
-        })
-        .await?;
-
-    Ok((StatusCode::OK, [("commit-index", commit_index.to_string())]))
+    cluster
+        .exec_status(
+            DbAuditTrim {
+                owner,
+                db,
+                first_day: audit::first_kept_day(
+                    now_secs(cluster.platform.clock()),
+                    request.keep_days,
+                ),
+            },
+            StatusCode::OK,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -180,6 +183,8 @@ pub(crate) async fn audit_trim<P: ServerPlatform>(
          (status = 201, description = "backup created"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db / user not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn backup<P: ServerPlatform>(
@@ -191,12 +196,9 @@ pub(crate) async fn backup<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbBackup { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbBackup { owner, db }, StatusCode::CREATED)
+        .await
 }
 
 #[utoipa::path(post,
@@ -213,11 +215,13 @@ pub(crate) async fn backup<P: ServerPlatform>(
          (status = 201, description = "db resource(s) cleared", body = ServerDatabase),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn clear<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
@@ -226,31 +230,16 @@ pub(crate) async fn clear<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     let role = server_db.user_db_role(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(DbClear {
-            owner: owner.clone(),
-            db: db.clone(),
-            resource: request.resource,
-        })
-        .await?;
-
-    let size = db_pool.db_size(&owner, &db).await.unwrap_or(0);
-    let database = server_db.user_db(owner_id, &owner, &db).await?;
-    let db = ServerDatabase {
-        db,
-        owner,
-        db_type: database.db_type,
+    clear_database(
+        &cluster,
+        &server_db,
+        &db_files,
+        owner_id,
+        DbName { owner, db },
         role,
-        backup: database.backup,
-        size,
-        created: database.created,
-    };
-
-    Ok((
-        StatusCode::OK,
-        [("commit-index", commit_index.to_string())],
-        Json(db),
-    ))
+        request.resource,
+    )
+    .await
 }
 
 #[utoipa::path(post,
@@ -267,6 +256,8 @@ pub(crate) async fn clear<P: ServerPlatform>(
          (status = 201, description = "db type changed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn convert<P: ServerPlatform>(
@@ -283,18 +274,16 @@ pub(crate) async fn convert<P: ServerPlatform>(
         return Ok((StatusCode::CREATED, [("commit-index", String::new())]));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbConvert {
-            owner,
-            db,
-            db_type: request.db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbConvert {
+                owner,
+                db,
+                db_type: request.db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -313,6 +302,8 @@ pub(crate) async fn convert<P: ServerPlatform>(
          (status = 404, description = "user / db not found"),
          (status = 465, description = "target db exists"),
          (status = 467, description = "invalid db"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn copy<P: ServerPlatform>(
@@ -334,20 +325,18 @@ pub(crate) async fn copy<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbCopy {
-            owner,
-            db,
-            new_owner: request.new_owner.clone(),
-            new_db: request.new_db.clone(),
-            db_type,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbCopy {
+                owner,
+                db,
+                new_owner: request.new_owner.clone(),
+                new_db: request.new_db.clone(),
+                db_type,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(delete,
@@ -363,6 +352,8 @@ pub(crate) async fn copy<P: ServerPlatform>(
          (status = 204, description = "db deleted"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn delete<P: ServerPlatform>(
@@ -374,12 +365,9 @@ pub(crate) async fn delete<P: ServerPlatform>(
     let user_id = server_db.user_id(&owner).await?;
     let _ = server_db.user_db_id(user_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbDelete { owner, db }).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbDelete { owner, db }, StatusCode::NO_CONTENT)
+        .await
 }
 
 #[utoipa::path(post,
@@ -401,7 +389,7 @@ pub(crate) async fn delete<P: ServerPlatform>(
 )]
 pub(crate) async fn exec<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     Path((owner, db)): Path<(String, String)>,
     Negotiated {
         value: queries,
@@ -414,7 +402,7 @@ pub(crate) async fn exec<P: ServerPlatform>(
             "mutable queries not allowed, use exec_mut endpoint",
         ));
     }
-    let results = db_pool.exec(&owner, &db, queries).await?;
+    let results = db_files.exec(&owner, &db, queries).await?;
     Ok((
         StatusCode::OK,
         Negotiated {
@@ -438,11 +426,13 @@ pub(crate) async fn exec<P: ServerPlatform>(
          (status = 200, description = "ok", body = QueriesResults),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn exec_mut<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(config): State<Config>,
     Path((owner, db)): Path<(String, String)>,
@@ -454,25 +444,18 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
     let required_role = required_role(&queries);
 
     let (commit_index, results) = if required_role == DbUserRole::Read {
-        (0, db_pool.exec(&owner, &db, queries).await?)
+        (0, db_files.exec(&owner, &db, queries).await?)
     } else {
-        let mut index = 0;
-        let mut results = Vec::new();
-
-        if let (i, ClusterActionResult::QueryResults(r)) = cluster
-            .exec(DbExec {
+        crate::routes::db::execute_mutating_queries(
+            &cluster,
+            DbExec {
                 user: config.admin.clone(),
                 owner,
                 db,
                 queries,
-            })
-            .await?
-        {
-            index = i;
-            results = r;
-        }
-
-        (index, results)
+            },
+        )
+        .await?
     };
 
     Ok((
@@ -497,7 +480,7 @@ pub(crate) async fn exec_mut<P: ServerPlatform>(
 )]
 pub(crate) async fn list<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse<(StatusCode, Json<Vec<ServerDatabase>>)> {
     let databases = server_db.dbs().await?;
@@ -505,7 +488,7 @@ pub(crate) async fn list<P: ServerPlatform>(
 
     for db in databases {
         dbs.push(ServerDatabase {
-            size: db_pool.db_size(&db.owner, &db.db).await.unwrap_or(0),
+            size: db_files.db_size(&db.owner, &db.db).await.unwrap_or(0),
             db: db.db,
             owner: db.owner,
             db_type: db.db_type,
@@ -530,11 +513,13 @@ pub(crate) async fn list<P: ServerPlatform>(
     responses(
          (status = 200, description = "ok", body = ServerDatabase),
          (status = 401, description = "unauthorized"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn optimize<P: ServerPlatform>(
     _admin: AdminId,
-    State(db_pool): State<DbPool<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(cluster): State<Cluster<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
@@ -543,27 +528,7 @@ pub(crate) async fn optimize<P: ServerPlatform>(
     let database = server_db.user_db(owner_id, &owner, &db).await?;
     let role = server_db.user_db_role(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(DbOptimize {
-            owner: owner.clone(),
-            db: db.clone(),
-        })
-        .await?;
-    let size = db_pool.db_size(&owner, &db).await?;
-
-    Ok((
-        StatusCode::OK,
-        [("commit-index", commit_index.to_string())],
-        Json(ServerDatabase {
-            db,
-            owner,
-            db_type: database.db_type,
-            role,
-            backup: database.backup,
-            size,
-            created: database.created,
-        }),
-    ))
+    optimize_database(&cluster, &db_files, DbName { owner, db }, database, role).await
 }
 
 #[utoipa::path(delete,
@@ -579,6 +544,8 @@ pub(crate) async fn optimize<P: ServerPlatform>(
          (status = 204, description = "db removed"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -590,12 +557,9 @@ pub(crate) async fn remove<P: ServerPlatform>(
     let user_id = server_db.user_id(&owner).await?;
     let _ = server_db.user_db_id(user_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbRemove { owner, db }).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRemove { owner, db }, StatusCode::NO_CONTENT)
+        .await
 }
 
 #[utoipa::path(post,
@@ -614,6 +578,8 @@ pub(crate) async fn remove<P: ServerPlatform>(
          (status = 404, description = "user / db not found"),
          (status = 465, description = "target db exists"),
          (status = 467, description = "invalid db"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rename<P: ServerPlatform>(
@@ -639,19 +605,17 @@ pub(crate) async fn rename<P: ServerPlatform>(
         return Err(ErrorCode::DbExists.into());
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbRename {
-            owner,
-            db,
-            new_owner: request.new_owner.clone(),
-            new_db: request.new_db.clone(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbRename {
+                owner,
+                db,
+                new_owner: request.new_owner.clone(),
+                new_db: request.new_db.clone(),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(post,
@@ -667,6 +631,8 @@ pub(crate) async fn rename<P: ServerPlatform>(
          (status = 201, description = "db restored"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db or backup not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn restore<P: ServerPlatform>(
@@ -678,12 +644,9 @@ pub(crate) async fn restore<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbRestore { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRestore { owner, db }, StatusCode::CREATED)
+        .await
 }
 
 #[utoipa::path(post,
@@ -699,6 +662,8 @@ pub(crate) async fn restore<P: ServerPlatform>(
          (status = 201, description = "db rolled back"),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "db or backup not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rollback<P: ServerPlatform>(
@@ -710,10 +675,7 @@ pub(crate) async fn rollback<P: ServerPlatform>(
     let owner_id = server_db.user_id(&owner).await?;
     server_db.user_db_id(owner_id, &owner, &db).await?;
 
-    let (commit_index, _result) = cluster.exec(DbRollback { owner, db }).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(DbRollback { owner, db }, StatusCode::CREATED)
+        .await
 }

@@ -1,8 +1,8 @@
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
-use crate::db_pool::DbName;
+use crate::db_files::DbName;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
@@ -21,7 +21,7 @@ impl Action for DbRename {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         let owner_id = db.user_id(&self.owner).await?;
         let mut database = db.user_db(owner_id, &self.owner, &self.db).await?;
@@ -30,12 +30,15 @@ impl Action for DbRename {
         } else {
             Some(db.user_id(&self.new_owner).await?)
         };
-        db_pool
-            .rename_db(&self.owner, &self.db, &self.new_owner, &self.new_db)
-            .await?;
+        let from = DbName::new(&self.owner, &self.db);
         database.owner = self.new_owner.clone();
         database.db = self.new_db.to_string();
-        db.rename_db(&DbName::new(&self.owner, &self.db), &database, new_owner)
+        db_files
+            .rename_db(
+                &from,
+                &DbName::new(&self.new_owner, &self.new_db),
+                async || db.rename_db(&from, &database, new_owner).await,
+            )
             .await?;
 
         Ok(ClusterActionResult::None)

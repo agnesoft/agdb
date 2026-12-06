@@ -94,50 +94,54 @@ pub(crate) fn dashboard_response(
     }
 }
 
-/// Adds a dashboard for `owner` (an existing user); returns the commit index.
+/// Adds a dashboard for `owner` (an existing user).
 pub(crate) async fn add_dashboard<P: ServerPlatform>(
     cluster: &Cluster<P>,
     server_db: &ServerDb<P>,
     owner: String,
     name: String,
     config: String,
-) -> ServerResult<u64> {
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
     validate_name(&name)?;
     validate_config(&config)?;
 
-    if server_db.dashboard(&owner, &name).await.is_ok() {
+    if server_db.dashboard_exists(&owner, &name).await? {
         return Err(dashboard_exists(&name));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DashboardSave {
-            owner,
-            name,
-            config,
-            create: true,
-            updated: now_secs(cluster.platform.clock()),
-        })
-        .await?;
-    Ok(commit_index)
+    cluster
+        .exec_status(
+            DashboardSave {
+                owner,
+                name,
+                config,
+                create: true,
+                updated: now_secs(cluster.platform.clock()),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
-/// Replaces the config of an existing dashboard; returns the commit index.
+/// Replaces the config of an existing dashboard.
 pub(crate) async fn save_dashboard<P: ServerPlatform>(
     cluster: &Cluster<P>,
     owner: String,
     name: String,
     config: String,
-) -> ServerResult<u64> {
-    let (commit_index, _result) = cluster
-        .exec(DashboardSave {
-            owner,
-            name,
-            config,
-            create: false,
-            updated: now_secs(cluster.platform.clock()),
-        })
-        .await?;
-    Ok(commit_index)
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+    cluster
+        .exec_status(
+            DashboardSave {
+                owner,
+                name,
+                config,
+                create: false,
+                updated: now_secs(cluster.platform.clock()),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 pub(crate) async fn rename_dashboard<P: ServerPlatform>(
@@ -146,31 +150,34 @@ pub(crate) async fn rename_dashboard<P: ServerPlatform>(
     owner: String,
     name: String,
     new_name: String,
-) -> ServerResult<u64> {
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
     validate_name(&new_name)?;
 
-    if server_db.dashboard(&owner, &new_name).await.is_ok() {
+    if server_db.dashboard_exists(&owner, &new_name).await? {
         return Err(dashboard_exists(&new_name));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DashboardRename {
-            owner,
-            name,
-            new_name,
-            updated: now_secs(cluster.platform.clock()),
-        })
-        .await?;
-    Ok(commit_index)
+    cluster
+        .exec_status(
+            DashboardRename {
+                owner,
+                name,
+                new_name,
+                updated: now_secs(cluster.platform.clock()),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 pub(crate) async fn remove_dashboard<P: ServerPlatform>(
     cluster: &Cluster<P>,
     owner: String,
     name: String,
-) -> ServerResult<u64> {
-    let (commit_index, _result) = cluster.exec(DashboardRemove { owner, name }).await?;
-    Ok(commit_index)
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+    cluster
+        .exec_status(DashboardRemove { owner, name }, StatusCode::NO_CONTENT)
+        .await
 }
 
 pub(crate) async fn set_dashboard_public<P: ServerPlatform>(
@@ -178,15 +185,17 @@ pub(crate) async fn set_dashboard_public<P: ServerPlatform>(
     owner: String,
     name: String,
     public: bool,
-) -> ServerResult<u64> {
-    let (commit_index, _result) = cluster
-        .exec(DashboardPublicSet {
-            owner,
-            name,
-            public,
-        })
-        .await?;
-    Ok(commit_index)
+) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+    cluster
+        .exec_status(
+            DashboardPublicSet {
+                owner,
+                name,
+                public,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -255,6 +264,8 @@ pub(crate) async fn get<P: ServerPlatform>(
          (status = 403, description = "cannot add dashboard to another user"),
          (status = 409, description = "dashboard already exists"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -268,12 +279,7 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(permission_denied("cannot add dashboard to another user"));
     }
 
-    let commit_index = add_dashboard(&cluster, &server_db, owner, name, request.config).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    add_dashboard(&cluster, &server_db, owner, name, request.config).await
 }
 
 #[utoipa::path(put,
@@ -292,6 +298,8 @@ pub(crate) async fn add<P: ServerPlatform>(
          (status = 403, description = "write rights required"),
          (status = 404, description = "dashboard not found"),
          (status = 413, description = "dashboard config too large"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn save<P: ServerPlatform>(
@@ -309,12 +317,7 @@ pub(crate) async fn save<P: ServerPlatform>(
         return Err(permission_denied("write rights required"));
     }
 
-    let commit_index = save_dashboard(&cluster, owner, name, request.config).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    save_dashboard(&cluster, owner, name, request.config).await
 }
 
 #[utoipa::path(post,
@@ -334,6 +337,8 @@ pub(crate) async fn save<P: ServerPlatform>(
          (status = 403, description = "owner only"),
          (status = 404, description = "dashboard not found"),
          (status = 409, description = "target dashboard already exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn rename<P: ServerPlatform>(
@@ -350,13 +355,7 @@ pub(crate) async fn rename<P: ServerPlatform>(
         return Err(permission_denied("owner only"));
     }
 
-    let commit_index =
-        rename_dashboard(&cluster, &server_db, owner, name, request.new_name.clone()).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    rename_dashboard(&cluster, &server_db, owner, name, request.new_name.clone()).await
 }
 
 #[utoipa::path(delete,
@@ -373,6 +372,8 @@ pub(crate) async fn rename<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "owner only"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -388,12 +389,7 @@ pub(crate) async fn remove<P: ServerPlatform>(
         return Err(permission_denied("owner only"));
     }
 
-    let commit_index = remove_dashboard(&cluster, owner, name).await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    remove_dashboard(&cluster, owner, name).await
 }
 
 #[utoipa::path(put,
@@ -411,6 +407,8 @@ pub(crate) async fn remove<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "owner only"),
          (status = 404, description = "dashboard not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn public<P: ServerPlatform>(
@@ -427,12 +425,7 @@ pub(crate) async fn public<P: ServerPlatform>(
         return Err(permission_denied("owner only"));
     }
 
-    let commit_index = set_dashboard_public(&cluster, owner, name, request.public).await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    set_dashboard_public(&cluster, owner, name, request.public).await
 }
 
 #[cfg(test)]
@@ -477,6 +470,135 @@ mod tests {
         #[test]
         fn validate_config_too_large_should_be_rejected() {
             assert!(validate_config(&"x".repeat(MAX_DASHBOARD_CONFIG + 1)).is_err());
+        }
+    }
+
+    mod add_dashboard {
+        use super::*;
+        use crate::error_code::ErrorCode;
+        use crate::server_db::fail_query_after;
+        use crate::server_state::test_state;
+
+        #[tokio::test]
+        async fn add_dashboard_with_a_failing_catalog_should_report_the_storage_error() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let (result, failed) = fail_query_after(
+                0,
+                add_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    "ops".into(),
+                    "{}".into(),
+                ),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert_eq!(
+                result.unwrap_err().status,
+                StatusCode::from(ErrorCode::StorageError)
+            );
+        }
+
+        #[tokio::test]
+        async fn add_dashboard_should_add_a_valid_new_dashboard_only() {
+            // GIVEN
+            let state = test_state().await;
+            let add = |name: &str, config: String| {
+                add_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    name.into(),
+                    config,
+                )
+            };
+
+            // WHEN
+            let added = add("ops", "{}".into()).await;
+            let taken = add("ops", "{}".into()).await;
+            let invalid = add("a/b", "{}".into()).await;
+            let too_large = add("big", "x".repeat(MAX_DASHBOARD_CONFIG + 1)).await;
+
+            // THEN
+            assert_eq!(added.unwrap().0, StatusCode::CREATED);
+            assert_eq!(taken.unwrap_err().status, dashboard_exists("ops").status);
+            assert_eq!(invalid.unwrap_err().status, StatusCode::BAD_REQUEST);
+            assert_eq!(too_large.unwrap_err().status, StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    mod rename_dashboard {
+        use super::*;
+        use crate::error_code::ErrorCode;
+        use crate::server_db::fail_query_after;
+        use crate::server_state::test_state;
+
+        #[tokio::test]
+        async fn rename_dashboard_with_a_failing_catalog_should_report_the_storage_error() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let (result, failed) = fail_query_after(
+                0,
+                rename_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    "ops".into(),
+                    "ops2".into(),
+                ),
+            )
+            .await;
+
+            // THEN
+            assert!(failed);
+            assert_eq!(
+                result.unwrap_err().status,
+                StatusCode::from(ErrorCode::StorageError)
+            );
+        }
+
+        #[tokio::test]
+        async fn rename_dashboard_should_rename_to_a_valid_free_name_only() {
+            // GIVEN
+            let state = test_state().await;
+            for name in ["ops", "dev"] {
+                add_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    name.into(),
+                    "{}".into(),
+                )
+                .await
+                .unwrap();
+            }
+            let rename = |new_name: &str| {
+                rename_dashboard(
+                    &state.cluster,
+                    &state.server_db,
+                    "admin".into(),
+                    "ops".into(),
+                    new_name.into(),
+                )
+            };
+
+            // WHEN
+            let taken = rename("dev").await;
+            let invalid = rename("a/b").await;
+            let renamed = rename("ops2").await;
+
+            // THEN
+            assert_eq!(taken.unwrap_err().status, dashboard_exists("dev").status);
+            assert_eq!(invalid.unwrap_err().status, StatusCode::BAD_REQUEST);
+            assert_eq!(renamed.unwrap().0, StatusCode::CREATED);
         }
     }
 }

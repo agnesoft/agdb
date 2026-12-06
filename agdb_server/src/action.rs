@@ -61,13 +61,19 @@ use crate::action::remove_user_tokens_except::RemoveUserTokensExcept;
 use crate::action::save_user_token::SaveUserToken;
 use crate::action::user_add::UserAdd;
 use crate::action::user_delete::UserDelete;
-use crate::db_pool::DbName;
-use crate::db_pool::DbPool;
+use crate::db_files::DbFiles;
+use crate::db_files::DbName;
+use crate::db_files::Held;
+use crate::db_files::locks::ALL;
+use crate::db_files::locks::LockSet;
+use crate::db_files::locks::Part;
+use crate::db_files::write_all;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
 use agdb::QueryResult;
+use agdb_api::DbResource;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -159,7 +165,7 @@ pub(crate) trait Action: Sized {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult>;
 }
 
@@ -287,46 +293,115 @@ impl ClusterAction {
         }
     }
 
-    /// Executes the log at `index`, stamping what it writes with the index.
+    pub(crate) async fn locks<P: ServerPlatform>(&self, db_files: &DbFiles<P>) -> LockSet {
+        let name = |owner: &str, db: &str| DbName::new(owner, db);
+        let set = LockSet::new();
+        match self {
+            Self::DbAdd(a) => set.write(&name(&a.owner, &a.db), &ALL),
+            Self::DbBackup(a) => {
+                let x = name(&a.owner, &a.db);
+                set.read(&x, &[Part::Db, Part::Audit])
+                    .write(&x, &[Part::Backup, Part::BackupAudit])
+            }
+            Self::DbClear(a) => {
+                let x = name(&a.owner, &a.db);
+                match a.resource {
+                    DbResource::All => set.write(&x, &ALL),
+                    DbResource::Db => set.write(&x, &[Part::Db]),
+                    DbResource::Audit => set.read(&x, &[Part::Db]).write(&x, &[Part::Audit]),
+                    DbResource::Backup => set
+                        .read(&x, &[Part::Db])
+                        .write(&x, &[Part::Backup, Part::BackupAudit]),
+                }
+            }
+            Self::DbConvert(a) => {
+                let x = name(&a.owner, &a.db);
+                set.write(&x, &[Part::Db]).read(&x, &[Part::Backup])
+            }
+            Self::DbCopy(a) => set
+                .read(&name(&a.owner, &a.db), &[Part::Db, Part::Audit])
+                .write(&name(&a.new_owner, &a.new_db), &ALL),
+            Self::DbDelete(a) => set.write(&name(&a.owner, &a.db), &ALL),
+            Self::DbRemove(a) => set.write(&name(&a.owner, &a.db), &[Part::Db]),
+            Self::DbExec(a) => {
+                let x = name(&a.owner, &a.db);
+                set.read(&x, &[Part::Db]).write(&x, &[Part::Audit])
+            }
+            Self::DbOptimize(a) => set.read(&name(&a.owner, &a.db), &[Part::Db]),
+            Self::DbRollback(a) => set.write(&name(&a.owner, &a.db), &ALL),
+            Self::DbRestore(a) => {
+                let x = name(&a.owner, &a.db);
+                set.write(&x, &[Part::Db, Part::Audit])
+                    .read(&x, &[Part::Backup, Part::BackupAudit])
+            }
+            Self::DbRename(a) => set
+                .write(&name(&a.owner, &a.db), &ALL)
+                .write(&name(&a.new_owner, &a.new_db), &ALL),
+            Self::DbAuditTrim(a) => {
+                let x = name(&a.owner, &a.db);
+                set.read(&x, &[Part::Db])
+                    .write(&x, &[Part::Audit, Part::BackupAudit])
+            }
+            Self::UserDelete(a) => {
+                let mut owned = db_files.names().await;
+                owned.retain(|name| name.owner == a.user);
+                write_all(&owned)
+            }
+            _ => set,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn exec_locked<P: ServerPlatform>(
+        self,
+        index: u64,
+        db: ServerDb<P>,
+        db_files: DbFiles<P>,
+    ) -> ServerResult<ClusterActionResult> {
+        let _changes = db_files.changes.read().await;
+        let held = db_files.acquire(self.locks(&db_files).await).await;
+        self.exec(index, db, &held).await
+    }
+
     pub(crate) async fn exec<P: ServerPlatform>(
         self,
         index: u64,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        held: &Held<P>,
     ) -> ServerResult<ClusterActionResult> {
-        let (db, db_pool) = (db.at(index), db_pool.at(index));
+        let (db, db_files) = (db.at(index), held.at(index));
         match self {
-            ClusterAction::UserAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::SaveUserToken(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserTokens(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserTokensExcept(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserSession(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveAllTokens(action) => action.exec(db, db_pool).await,
-            ClusterAction::RemoveUserToken(action) => action.exec(db, db_pool).await,
-            ClusterAction::ChangePassword(action) => action.exec(db, db_pool).await,
-            ClusterAction::UserDelete(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbBackup(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbClear(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbConvert(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbCopy(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbDelete(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbExec(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbOptimize(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRollback(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRestore(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbRename(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbUserAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbUserRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardSave(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardRename(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardUserAdd(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardUserRemove(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardHomeSet(action) => action.exec(db, db_pool).await,
-            ClusterAction::DashboardPublicSet(action) => action.exec(db, db_pool).await,
-            ClusterAction::DbAuditTrim(action) => action.exec(db, db_pool).await,
+            ClusterAction::UserAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::SaveUserToken(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserTokens(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserTokensExcept(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserSession(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveAllTokens(action) => action.exec(db, db_files).await,
+            ClusterAction::RemoveUserToken(action) => action.exec(db, db_files).await,
+            ClusterAction::ChangePassword(action) => action.exec(db, db_files).await,
+            ClusterAction::UserDelete(action) => action.exec(db, db_files).await,
+            ClusterAction::DbAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::DbBackup(action) => action.exec(db, db_files).await,
+            ClusterAction::DbClear(action) => action.exec(db, db_files).await,
+            ClusterAction::DbConvert(action) => action.exec(db, db_files).await,
+            ClusterAction::DbCopy(action) => action.exec(db, db_files).await,
+            ClusterAction::DbDelete(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DbExec(action) => action.exec(db, db_files).await,
+            ClusterAction::DbOptimize(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRollback(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRestore(action) => action.exec(db, db_files).await,
+            ClusterAction::DbRename(action) => action.exec(db, db_files).await,
+            ClusterAction::DbUserAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::DbUserRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardSave(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardRename(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardUserAdd(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardUserRemove(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardHomeSet(action) => action.exec(db, db_files).await,
+            ClusterAction::DashboardPublicSet(action) => action.exec(db, db_files).await,
+            ClusterAction::DbAuditTrim(action) => action.exec(db, db_files).await,
             ClusterAction::Noop => Ok(ClusterActionResult::None),
         }
     }
@@ -540,7 +615,30 @@ impl<'de> Deserialize<'de> for ClusterAction {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use agdb::AgdbSerialize;
+    use agdb::QueryBuilder;
     use agdb_api::DbUserRole;
+
+    mod resource {
+        use super::*;
+
+        #[test]
+        fn resource_wire_format_should_roundtrip_and_reject_truncation() {
+            for resource in [
+                Resource::User("alice".into()),
+                Resource::Db(DbName::new("alice", "data")),
+                Resource::DbMeta(DbName::new("alice", "data")),
+                Resource::Dashboard("alice".into(), "ops".into()),
+            ] {
+                let bytes = resource.serialize();
+                assert_eq!(Resource::deserialize(&bytes).unwrap(), resource);
+                for end in 0..bytes.len() {
+                    assert!(Resource::deserialize(&bytes[..end]).is_err());
+                }
+            }
+            assert!(Resource::deserialize(&[255]).is_err());
+        }
+    }
 
     pub(crate) mod cluster_action {
         use super::*;
@@ -590,12 +688,27 @@ pub(crate) mod tests {
             }
         }
 
+        fn actions_for_encoding() -> impl Iterator<Item = ClusterAction> {
+            exec::cases().into_iter().chain([DbExec {
+                owner: "alice".into(),
+                db: "data".into(),
+                user: "alice".into(),
+                queries: agdb_api::Queries(vec![
+                    QueryBuilder::insert().nodes().count(1).query().into(),
+                    QueryBuilder::select().node_count().query().into(),
+                ]),
+            }
+            .into()])
+        }
+
         pub(crate) mod exec {
             use super::*;
             use crate::error_code::ErrorCode;
             use crate::stamp::Stamped;
             use crate::stamp::stamped;
             use agdb::QueryBuilder;
+            use agplatform::Fs;
+            use agplatform::test_platform::test_fs::FsOp;
             use axum::http::StatusCode;
 
             const INDEX: u64 = 100;
@@ -607,13 +720,13 @@ pub(crate) mod tests {
                     .server_db
                     .db
                     .exec(QueryBuilder::select().search().elements().query())
-                    .map(|r| format!("{:?}", r.elements))
-                    .unwrap_or_else(|e| format!("{e:?}"));
+                    .expect("server database must be readable");
+                let server = format!("{:?}", server.elements);
                 let mut dbs = String::new();
 
                 for db in state.server_db.dbs().await.unwrap() {
                     let content = state
-                        .db_pool
+                        .db_files
                         .exec(
                             &db.owner,
                             &db.db,
@@ -622,8 +735,8 @@ pub(crate) mod tests {
                             ]),
                         )
                         .await
-                        .map(|r| format!("{:?}", r[0].elements))
-                        .unwrap_or_else(|e| format!("{e:?}"));
+                        .expect("user database must be readable");
+                    let content = format!("{:?}", content[0].elements);
                     dbs.push_str(&format!("{}/{}: {content}\n", db.owner, db.db));
                 }
 
@@ -643,12 +756,9 @@ pub(crate) mod tests {
                 format!("{server}\n{dbs}")
             }
 
-            pub(crate) async fn prepared()
-            -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
-            {
-                let state = crate::server_state::test_state().await;
+            pub(crate) fn setup_actions() -> Vec<ClusterAction> {
                 let (o, n) = ("alice".to_string(), "mydb".to_string());
-                let setup: Vec<ClusterAction> = vec![
+                vec![
                     UserAdd {
                         user: o.clone(),
                         password: vec![1],
@@ -716,14 +826,19 @@ pub(crate) mod tests {
                         db: n.clone(),
                     }
                     .into(),
-                ];
+                ]
+            }
 
-                for (index, action) in (1..).zip(setup) {
+            pub(crate) async fn prepared()
+            -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
+            {
+                let state = crate::server_state::test_state().await;
+                for (index, action) in (1..).zip(setup_actions()) {
                     let name = action.name();
                     action
-                        .exec(index, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(index, state.server_db.clone(), state.db_files.clone())
                         .await
-                        .unwrap_or_else(|e| panic!("setup {name}: {e:?}"));
+                        .expect(name);
                 }
 
                 state
@@ -925,14 +1040,14 @@ pub(crate) mod tests {
                     // WHEN
                     let first = action
                         .clone()
-                        .exec(INDEX, once.server_db.clone(), once.db_pool.clone())
+                        .exec_locked(INDEX, once.server_db.clone(), once.db_files.clone())
                         .await;
                     let _ = action
                         .clone()
-                        .exec(INDEX, twice.server_db.clone(), twice.db_pool.clone())
+                        .exec_locked(INDEX, twice.server_db.clone(), twice.db_files.clone())
                         .await;
                     let _ = action
-                        .exec(INDEX, twice.server_db.clone(), twice.db_pool.clone())
+                        .exec_locked(INDEX, twice.server_db.clone(), twice.db_files.clone())
                         .await;
 
                     // THEN
@@ -959,15 +1074,288 @@ pub(crate) mod tests {
                     // WHEN
                     action
                         .clone()
-                        .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                         .await
-                        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                        .expect(name);
 
                     // THEN
-                    let stamped = stamped(&state.server_db, &state.db_pool, INDEX, &action)
+                    let stamped = stamped(&state.server_db, &state.db_files, INDEX, &action)
                         .await
                         .unwrap();
                     assert_eq!(stamped, expected, "{name}");
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_metadata_write_failure_should_keep_the_state_and_allow_retry() {
+                let actions = cases().into_iter().filter(|action| {
+                    matches!(
+                        action,
+                        ClusterAction::ChangePassword(_)
+                            | ClusterAction::DashboardHomeSet(_)
+                            | ClusterAction::DashboardPublicSet(_)
+                            | ClusterAction::DashboardRemove(_)
+                            | ClusterAction::DashboardRename(_)
+                            | ClusterAction::DashboardSave(_)
+                            | ClusterAction::DashboardUserAdd(_)
+                            | ClusterAction::DashboardUserRemove(_)
+                            | ClusterAction::RemoveAllTokens(_)
+                            | ClusterAction::RemoveUserSession(_)
+                            | ClusterAction::RemoveUserToken(_)
+                            | ClusterAction::RemoveUserTokens(_)
+                            | ClusterAction::RemoveUserTokensExcept(_)
+                            | ClusterAction::SaveUserToken(_)
+                            | ClusterAction::UserAdd(_)
+                    )
+                });
+
+                for action in actions {
+                    // GIVEN
+                    let state = prepared().await;
+                    let before = fingerprint(&state).await;
+                    let name = action.name();
+                    state.platform.fs.set_io_errors(
+                        FsOp::Write,
+                        "/data",
+                        [Some(std::io::ErrorKind::StorageFull), None],
+                    );
+
+                    // WHEN
+                    let result = action
+                        .clone()
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
+                        .await;
+
+                    // THEN
+                    assert!(
+                        matches!(result, Err(ref e) if !e.is_deterministic()),
+                        "{name}: expected a storage fault"
+                    );
+                    assert_eq!(fingerprint(&state).await, before, "{name}");
+                    assert_eq!(
+                        stamped(&state.server_db, &state.db_files, INDEX, &action)
+                            .await
+                            .unwrap(),
+                        Stamped::None,
+                        "{name}"
+                    );
+
+                    // AND
+                    assert!(
+                        action
+                            .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
+                            .await
+                            .is_ok(),
+                        "{name}: retry failed"
+                    );
+                }
+            }
+
+            fn unstamped(fingerprint: &str) -> String {
+                fingerprint
+                    .split("String(\"stamp\"), value: U64(")
+                    .enumerate()
+                    .map(|(i, part)| {
+                        if i == 0 {
+                            part
+                        } else {
+                            part.trim_start_matches(|c: char| c.is_ascii_digit())
+                        }
+                    })
+                    .collect()
+            }
+
+            fn as_kind(action: ClusterAction, kind: agdb_api::DbKind) -> ClusterAction {
+                match action {
+                    ClusterAction::DbAdd(mut add) => {
+                        add.db_type = kind;
+                        add.into()
+                    }
+                    ClusterAction::DbCopy(mut copy) => {
+                        copy.db_type = kind;
+                        copy.into()
+                    }
+                    ClusterAction::DbConvert(mut convert) => {
+                        convert.db_type = match kind {
+                            agdb_api::DbKind::Memory => agdb_api::DbKind::Mapped,
+                            agdb_api::DbKind::Mapped => agdb_api::DbKind::File,
+                            agdb_api::DbKind::File => agdb_api::DbKind::Memory,
+                        };
+                        convert.into()
+                    }
+                    action => action,
+                }
+            }
+
+            async fn prepared_as(
+                kind: agdb_api::DbKind,
+            ) -> crate::server_state::ServerState<agplatform::test_platform::TestPlatform>
+            {
+                let state = crate::server_state::test_state().await;
+                for (index, action) in (1..).zip(setup_actions()) {
+                    as_kind(action, kind)
+                        .exec_locked(index, state.server_db.clone(), state.db_files.clone())
+                        .await
+                        .unwrap();
+                }
+                state
+            }
+
+            async fn exec_with_failed_file_operations(kind: agdb_api::DbKind) {
+                let clears = [
+                    agdb_api::DbResource::Db,
+                    agdb_api::DbResource::Audit,
+                    agdb_api::DbResource::Backup,
+                ]
+                .map(|resource| {
+                    ClusterAction::from(DbClear {
+                        owner: "alice".into(),
+                        db: "mydb".into(),
+                        resource,
+                    })
+                });
+                let actions = cases()
+                    .into_iter()
+                    .chain(clears)
+                    .filter(|action| {
+                        matches!(
+                            action,
+                            ClusterAction::DbAdd(_)
+                                | ClusterAction::DbAuditTrim(_)
+                                | ClusterAction::DbBackup(_)
+                                | ClusterAction::DbClear(_)
+                                | ClusterAction::DbConvert(_)
+                                | ClusterAction::DbCopy(_)
+                                | ClusterAction::DbDelete(_)
+                                | ClusterAction::DbExec(_)
+                                | ClusterAction::DbOptimize(_)
+                                | ClusterAction::DbRename(_)
+                                | ClusterAction::DbRestore(_)
+                                | ClusterAction::DbRollback(_)
+                                | ClusterAction::UserDelete(_)
+                        )
+                    })
+                    .map(|action| as_kind(action, kind));
+
+                for action in actions {
+                    // GIVEN
+                    let name = action.name();
+                    let clean = prepared_as(kind).await;
+                    let before = fingerprint(&clean).await;
+                    action
+                        .clone()
+                        .exec_locked(INDEX, clean.server_db.clone(), clean.db_files.clone())
+                        .await
+                        .expect(name);
+                    let expected = fingerprint(&clean).await;
+
+                    for prefix in [
+                        "/data/alice",
+                        "/data/bob",
+                        "/data/.staging",
+                        "/data/agdb_server.journal",
+                    ] {
+                        for op in crate::db_files::testing::FS_OPS {
+                            for failing in 0..1000 {
+                                let state = prepared_as(kind).await;
+                                state.platform.fs.set_io_errors(
+                                    op,
+                                    prefix,
+                                    (0..failing)
+                                        .map(|_| None)
+                                        .chain([Some(std::io::ErrorKind::Other)]),
+                                );
+
+                                // WHEN
+                                let result = action
+                                    .clone()
+                                    .exec_locked(
+                                        INDEX,
+                                        state.server_db.clone(),
+                                        state.db_files.clone(),
+                                    )
+                                    .await
+                                    .map(|_| ());
+
+                                // THEN
+                                state.platform.fs.clear_faults();
+                                let at = format!(
+                                    "{kind:?} {name} {prefix} {op:?} {failing}: {result:?}"
+                                );
+                                state.db_files.retry_pending().await.expect(&at);
+                                let after = fingerprint(&state).await;
+                                assert!(
+                                    unstamped(&after) == unstamped(&before)
+                                        || unstamped(&after) == unstamped(&expected),
+                                    "{at}"
+                                );
+                                assert!(
+                                    crate::db_files::testing::pending_records(&state.db_files)
+                                        .is_empty(),
+                                    "{at}"
+                                );
+                                if result.is_ok() {
+                                    assert_eq!(after, expected, "{at}");
+                                    break;
+                                }
+                                assert!(!result.unwrap_err().is_deterministic(), "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_on_a_memory_db_with_failed_file_operations_should_keep_or_finish_and_allow_retry()
+             {
+                exec_with_failed_file_operations(agdb_api::DbKind::Memory).await;
+            }
+
+            #[tokio::test]
+            async fn exec_on_a_mapped_db_with_failed_file_operations_should_keep_or_finish_and_allow_retry()
+             {
+                exec_with_failed_file_operations(agdb_api::DbKind::Mapped).await;
+            }
+
+            #[tokio::test]
+            async fn exec_on_a_file_db_with_failed_file_operations_should_keep_or_finish_and_allow_retry()
+             {
+                exec_with_failed_file_operations(agdb_api::DbKind::File).await;
+            }
+
+            #[tokio::test]
+            async fn exec_with_a_failed_catalog_query_should_surface_a_storage_fault() {
+                for action in cases() {
+                    // GIVEN
+                    let name = action.name();
+                    let mut query = 0;
+                    loop {
+                        let state = prepared().await;
+
+                        // WHEN
+                        let (result, failed) = crate::server_db::fail_query_after(
+                            query,
+                            action.clone().exec_locked(
+                                INDEX,
+                                state.server_db.clone(),
+                                state.db_files.clone(),
+                            ),
+                        )
+                        .await;
+
+                        // THEN
+                        if !failed {
+                            result.expect(name);
+                            break;
+                        }
+                        let error = result.err().expect(name);
+                        assert!(
+                            error.description.contains("injected catalog query failure"),
+                            "{name} query {query}: {error:?}"
+                        );
+                        assert!(!error.is_deterministic());
+                        query += 1;
+                    }
                 }
             }
 
@@ -985,16 +1373,12 @@ pub(crate) mod tests {
                 let action_copy = action.clone();
 
                 // WHEN
-                let error = action
-                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
-                    .await
-                    .err()
-                    .unwrap();
+                let error = reject_after_catalog_faults(&state, &action).await;
 
                 // THEN
                 assert_eq!(error.status, StatusCode::from(ErrorCode::UserExists));
                 assert_eq!(
-                    stamped(&state.server_db, &state.db_pool, INDEX, &action_copy)
+                    stamped(&state.server_db, &state.db_files, INDEX, &action_copy)
                         .await
                         .unwrap(),
                     Stamped::None
@@ -1015,20 +1399,407 @@ pub(crate) mod tests {
                 let action_copy = action.clone();
 
                 // WHEN
+                let error = reject_after_catalog_faults(&state, &action).await;
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
+                assert_eq!(
+                    stamped(&state.server_db, &state.db_files, INDEX, &action_copy)
+                        .await
+                        .unwrap(),
+                    Stamped::None
+                );
+            }
+
+            #[tokio::test]
+            async fn exec_db_add_with_a_failed_catalog_query_should_close_the_db_and_remove_its_files()
+             {
+                let name = DbName::new("alice", "other");
+                let mut query = 0;
+                loop {
+                    // GIVEN
+                    let state = prepared().await;
+                    let action: ClusterAction = DbAdd {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into();
+
+                    // WHEN
+                    let (result, failed) = crate::server_db::fail_query_after(
+                        query,
+                        action.exec_locked(INDEX, state.server_db.clone(), state.db_files.clone()),
+                    )
+                    .await;
+
+                    // THEN
+                    if !failed {
+                        result.unwrap();
+                        assert!(state.db_files.db_stamp(&name).await.unwrap().is_some());
+                        break;
+                    }
+                    assert!(result.is_err());
+                    assert_eq!(
+                        state.db_files.db_stamp(&name).await.unwrap(),
+                        None,
+                        "{query}"
+                    );
+                    assert!(
+                        !state.platform.fs.exists("/data/alice/other").unwrap(),
+                        "{query}"
+                    );
+                    query += 1;
+                }
+                assert!(query > 2);
+            }
+
+            #[tokio::test]
+            async fn exec_db_add_with_an_invalid_name_should_fail_as_invalid() {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = DbAdd {
+                    owner: "alice".into(),
+                    db: "../other".into(),
+                    db_type: agdb_api::DbKind::Mapped,
+                }
+                .into();
+
+                // WHEN
                 let error = action
-                    .exec(INDEX, state.server_db.clone(), state.db_pool.clone())
+                    .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
                     .await
                     .err()
                     .unwrap();
 
                 // THEN
-                assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
-                assert_eq!(
-                    stamped(&state.server_db, &state.db_pool, INDEX, &action_copy)
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbInvalid));
+                assert!(crate::db_files::testing::pending_records(&state.db_files).is_empty());
+            }
+
+            #[tokio::test]
+            async fn exec_db_add_over_the_files_of_a_removed_db_with_a_failed_catalog_query_should_keep_them()
+             {
+                let name = DbName::new("alice", "other");
+                let add = |index| async move {
+                    let state = prepared().await;
+                    let add: ClusterAction = DbAdd {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into();
+                    add.exec_locked(index, state.server_db.clone(), state.db_files.clone())
                         .await
-                        .unwrap(),
-                    Stamped::None
+                        .unwrap();
+                    let remove: ClusterAction = DbRemove {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                    }
+                    .into();
+                    remove
+                        .exec_locked(index + 1, state.server_db.clone(), state.db_files.clone())
+                        .await
+                        .unwrap();
+                    state
+                };
+                let mut query = 0;
+                loop {
+                    // GIVEN
+                    let state = add(INDEX - 2).await;
+                    let action: ClusterAction = DbAdd {
+                        owner: "alice".into(),
+                        db: "other".into(),
+                        db_type: agdb_api::DbKind::Mapped,
+                    }
+                    .into();
+
+                    // WHEN
+                    let (result, failed) = crate::server_db::fail_query_after(
+                        query,
+                        action.exec_locked(INDEX, state.server_db.clone(), state.db_files.clone()),
+                    )
+                    .await;
+
+                    // THEN
+                    assert!(
+                        state.platform.fs.exists("/data/alice/other").unwrap(),
+                        "{query}"
+                    );
+                    if !failed {
+                        result.unwrap();
+                        break;
+                    }
+                    assert!(result.is_err());
+                    assert_eq!(
+                        state.db_files.db_stamp(&name).await.unwrap(),
+                        None,
+                        "{query}"
+                    );
+                    assert!(
+                        crate::db_files::testing::pending_records(&state.db_files).is_empty(),
+                        "{query}"
+                    );
+                    query += 1;
+                }
+                assert!(query > 2);
+            }
+
+            #[tokio::test]
+            async fn exec_db_copy_to_an_existing_database_of_another_type_should_fail_with_db_exists()
+             {
+                // GIVEN
+                let state = prepared().await;
+                let action: ClusterAction = DbCopy {
+                    owner: "alice".into(),
+                    db: "mydb".into(),
+                    new_owner: "alice".into(),
+                    new_db: "mydb".into(),
+                    db_type: agdb_api::DbKind::Mapped,
+                }
+                .into();
+                let name = DbName::new("alice", "mydb");
+                let stamp = state.server_db.db_meta_stamp(&name).await.unwrap();
+
+                // WHEN
+                let error = reject_after_catalog_faults(&state, &action).await;
+
+                // THEN
+                assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
+                assert_eq!(state.server_db.db_meta_stamp(&name).await.unwrap(), stamp);
+            }
+
+            async fn reject_after_catalog_faults(
+                state: &crate::server_state::ServerState<agplatform::test_platform::TestPlatform>,
+                action: &ClusterAction,
+            ) -> crate::server_error::ServerError {
+                let name = action.name();
+                let mut query = 0;
+                loop {
+                    let (result, failed) = crate::server_db::fail_query_after(
+                        query,
+                        action.clone().exec_locked(
+                            INDEX,
+                            state.server_db.clone(),
+                            state.db_files.clone(),
+                        ),
+                    )
+                    .await;
+                    let error = result.err().expect(name);
+                    if !failed {
+                        assert!(query > 0);
+                        return error;
+                    }
+                    assert!(!error.is_deterministic(), "{error:?}");
+                    assert!(error.description.contains("injected catalog query failure"));
+                    query += 1;
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_with_failed_database_file_operations_should_report_the_storage_fault() {
+                // GIVEN
+                let (owner, db) = ("alice".to_string(), "mydb".to_string());
+                let cases: [(ClusterAction, FsOp, &str); 3] = [
+                    (
+                        DbBackup {
+                            owner: owner.clone(),
+                            db: db.clone(),
+                        }
+                        .into(),
+                        FsOp::Open,
+                        "/data/.staging",
+                    ),
+                    (
+                        DbClear {
+                            owner: owner.clone(),
+                            db: db.clone(),
+                            resource: agdb_api::DbResource::Audit,
+                        }
+                        .into(),
+                        FsOp::Remove,
+                        "/data/alice/audit/mydb",
+                    ),
+                    (
+                        DbConvert {
+                            owner: owner.clone(),
+                            db: db.clone(),
+                            db_type: agdb_api::DbKind::File,
+                        }
+                        .into(),
+                        FsOp::Open,
+                        "/data/alice/mydb",
+                    ),
+                ];
+
+                for (action, operation, path) in cases {
+                    let state = prepared().await;
+                    state.platform.fs.set_io_error(
+                        operation,
+                        path,
+                        std::io::ErrorKind::PermissionDenied,
+                    );
+                    let name = action.name();
+
+                    // WHEN
+                    let error = action
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
+                        .await
+                        .err()
+                        .expect(name);
+
+                    // THEN
+                    assert!(!error.is_deterministic(), "{name}: {error:?}");
+                    assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+                }
+            }
+
+            #[tokio::test]
+            async fn exec_database_file_conflicts_should_preserve_catalog_entries() {
+                // GIVEN
+                let state = prepared().await;
+                let owner = "alice";
+                let db = "mydb";
+                let target = "blocked";
+                let path = crate::db_files::db_file(owner, target, &state.config);
+                state.platform.fs.write(&path, b"existing file").unwrap();
+                let actions = [
+                    ClusterAction::from(DbCopy {
+                        owner: owner.into(),
+                        db: db.into(),
+                        new_owner: owner.into(),
+                        new_db: target.into(),
+                        db_type: agdb_api::DbKind::Memory,
+                    }),
+                    ClusterAction::from(DbRename {
+                        owner: owner.into(),
+                        db: db.into(),
+                        new_owner: owner.into(),
+                        new_db: target.into(),
+                    }),
+                ];
+
+                for action in actions {
+                    // WHEN
+                    let error = action
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
+                        .await
+                        .err()
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(error.status, StatusCode::from(ErrorCode::DbExists));
+                }
+                let user = state.server_db.user_id(owner).await.unwrap();
+                assert!(state.server_db.user_db(user, owner, db).await.is_ok());
+                assert!(state.server_db.user_db(user, owner, target).await.is_err());
+                assert_eq!(state.platform.fs.read(path).unwrap(), b"existing file");
+            }
+
+            #[tokio::test]
+            async fn exec_restore_or_rollback_without_a_backup_should_keep_the_current_database() {
+                // GIVEN
+                let state = prepared().await;
+                let owner = "alice";
+                let db = "mydb";
+                let backup = crate::db_files::db_backup_file(owner, db, &state.config);
+                state.platform.fs.remove_file(backup).unwrap();
+                let actions = [
+                    ClusterAction::from(DbRestore {
+                        owner: owner.into(),
+                        db: db.into(),
+                    }),
+                    ClusterAction::from(DbRollback {
+                        owner: owner.into(),
+                        db: db.into(),
+                    }),
+                ];
+
+                for action in actions {
+                    // WHEN
+                    let error = action
+                        .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
+                        .await
+                        .err()
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(error.status, StatusCode::NOT_FOUND);
+                    assert_eq!(error.description, "backup not found");
+                }
+                let queries =
+                    agdb_api::Queries(vec![QueryBuilder::select().node_count().query().into()]);
+                assert_eq!(
+                    state.db_files.exec(owner, db, queries).await.unwrap()[0].result,
+                    1
                 );
+            }
+
+            #[tokio::test]
+            async fn exec_db_remove_of_a_database_missing_from_the_pool_should_report_not_found() {
+                // GIVEN
+                let state = prepared().await;
+                let mydb = DbName::new("alice", "mydb");
+                state
+                    .db_files
+                    .acquire(crate::db_files::write_all(std::slice::from_ref(&mydb)))
+                    .await
+                    .remove_db(&mydb)
+                    .await
+                    .unwrap();
+
+                // WHEN
+                let error = ClusterAction::from(DbRemove {
+                    owner: "alice".into(),
+                    db: "mydb".into(),
+                })
+                .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
+                .await
+                .err()
+                .unwrap();
+
+                // THEN
+                assert_eq!(error.status, StatusCode::NOT_FOUND);
+                assert!(error.description.contains("cannot remove 'alice/mydb'"));
+            }
+
+            #[tokio::test]
+            async fn exec_legacy_logouts_without_a_user_should_remove_the_tokens_and_stamp_the_barrier()
+             {
+                // GIVEN
+                let state = prepared().await;
+                let db = &state.server_db;
+                let user = db.user_id("alice").await.unwrap();
+                db.save_token(user, "extra", "agent".into(), "extra-session".into())
+                    .await
+                    .unwrap();
+                let user_stamp = db.user_stamp("alice").await.unwrap();
+                let actions: [ClusterAction; 2] = [
+                    RemoveUserToken {
+                        token: "t".into(),
+                        user: String::new(),
+                    }
+                    .into(),
+                    RemoveUserSession {
+                        session: "extra-session".into(),
+                        user: String::new(),
+                    }
+                    .into(),
+                ];
+
+                for (index, action) in (INDEX..).zip(actions) {
+                    // WHEN
+                    action
+                        .exec_locked(index, db.clone(), state.db_files.clone())
+                        .await
+                        .unwrap();
+
+                    // THEN
+                    assert_eq!(db.barrier_stamp().await.unwrap(), index);
+                    assert_eq!(db.user_stamp("alice").await.unwrap(), user_stamp);
+                }
+
+                assert!(db.user_sessions(user).await.unwrap().is_empty());
             }
         }
 
@@ -1371,86 +2142,80 @@ pub(crate) mod tests {
                 bytes
             }
 
-            #[allow(clippy::module_inception)]
-            mod serialize {
-                use super::*;
+            #[test]
+            fn serialize_json_should_use_the_binary_action_as_a_byte_array() {
+                for action in actions_for_encoding() {
+                    let json = serde_json::to_vec(&action).unwrap();
+                    let bytes: Vec<u8> = serde_json::from_slice(&json).unwrap();
 
-                #[test]
-                fn serialize_json_should_use_the_binary_action_as_a_byte_array() {
-                    for action in exec::cases() {
-                        let json = serde_json::to_vec(&action).unwrap();
-                        let bytes: Vec<u8> = serde_json::from_slice(&json).unwrap();
+                    assert_eq!(
+                        bytes,
+                        agdb::AgdbSerialize::serialize(&action),
+                        "{}",
+                        action.name()
+                    );
+                }
+            }
 
-                        assert_eq!(
-                            bytes,
-                            agdb::AgdbSerialize::serialize(&action),
-                            "{}",
-                            action.name()
-                        );
+            #[test]
+            fn serialize_stored_logouts_without_user_should_decode_as_barriers() {
+                // GIVEN
+                let token = stored_logout(2, "tok");
+                let session = stored_logout(5, "ses");
+
+                // WHEN
+                let token = <ClusterAction as agdb::AgdbSerialize>::deserialize(&token).unwrap();
+                let session =
+                    <ClusterAction as agdb::AgdbSerialize>::deserialize(&session).unwrap();
+
+                // THEN
+                assert!(
+                    matches!(&token, ClusterAction::RemoveUserToken(a) if a.token == "tok" && a.user.is_empty())
+                );
+                assert!(
+                    matches!(&session, ClusterAction::RemoveUserSession(a) if a.session == "ses" && a.user.is_empty())
+                );
+                assert_eq!(token.access(), Access::Barrier);
+                assert_eq!(session.access(), Access::Barrier);
+            }
+
+            #[test]
+            fn serialize_logouts_in_a_batch_should_roundtrip() {
+                // GIVEN
+                let actions: Vec<ClusterAction> = vec![
+                    RemoveUserToken {
+                        token: "a".into(),
+                        user: "alice".into(),
                     }
-                }
+                    .into(),
+                    RemoveUserSession {
+                        session: "b".into(),
+                        user: "alice".into(),
+                    }
+                    .into(),
+                    RemoveUserToken {
+                        token: "c".into(),
+                        user: String::new(),
+                    }
+                    .into(),
+                    RemoveUserTokens { user: "bob".into() }.into(),
+                ];
+                let bytes = agdb::AgdbSerialize::serialize(&actions);
 
-                #[test]
-                fn serialize_stored_logouts_without_user_should_decode_as_barriers() {
-                    // GIVEN
-                    let token = stored_logout(2, "tok");
-                    let session = stored_logout(5, "ses");
+                // WHEN
+                let decoded =
+                    <Vec<ClusterAction> as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
 
-                    // WHEN
-                    let token =
-                        <ClusterAction as agdb::AgdbSerialize>::deserialize(&token).unwrap();
-                    let session =
-                        <ClusterAction as agdb::AgdbSerialize>::deserialize(&session).unwrap();
-
-                    // THEN
-                    assert!(
-                        matches!(&token, ClusterAction::RemoveUserToken(a) if a.token == "tok" && a.user.is_empty())
-                    );
-                    assert!(
-                        matches!(&session, ClusterAction::RemoveUserSession(a) if a.session == "ses" && a.user.is_empty())
-                    );
-                    assert_eq!(token.access(), Access::Barrier);
-                    assert_eq!(session.access(), Access::Barrier);
-                }
-
-                #[test]
-                fn serialize_logouts_in_a_batch_should_roundtrip() {
-                    // GIVEN
-                    let actions: Vec<ClusterAction> = vec![
-                        RemoveUserToken {
-                            token: "a".into(),
-                            user: "alice".into(),
-                        }
-                        .into(),
-                        RemoveUserSession {
-                            session: "b".into(),
-                            user: "alice".into(),
-                        }
-                        .into(),
-                        RemoveUserToken {
-                            token: "c".into(),
-                            user: String::new(),
-                        }
-                        .into(),
-                        RemoveUserTokens { user: "bob".into() }.into(),
-                    ];
-                    let bytes = agdb::AgdbSerialize::serialize(&actions);
-
-                    // WHEN
-                    let decoded =
-                        <Vec<ClusterAction> as agdb::AgdbSerialize>::deserialize(&bytes).unwrap();
-
-                    // THEN
-                    assert_eq!(
-                        decoded.iter().map(|a| a.name()).collect::<Vec<_>>(),
-                        actions.iter().map(|a| a.name()).collect::<Vec<_>>()
-                    );
-                    assert_eq!(agdb::AgdbSerialize::serialize(&decoded), bytes);
-                    assert_eq!(
-                        bytes.len() as u64,
-                        agdb::AgdbSerialize::serialized_size(&actions)
-                    );
-                }
+                // THEN
+                assert_eq!(
+                    decoded.iter().map(|a| a.name()).collect::<Vec<_>>(),
+                    actions.iter().map(|a| a.name()).collect::<Vec<_>>()
+                );
+                assert_eq!(agdb::AgdbSerialize::serialize(&decoded), bytes);
+                assert_eq!(
+                    bytes.len() as u64,
+                    agdb::AgdbSerialize::serialized_size(&actions)
+                );
             }
         }
 
@@ -1459,7 +2224,7 @@ pub(crate) mod tests {
 
             #[test]
             fn deserialize_json_should_restore_each_action() {
-                for action in exec::cases() {
+                for action in actions_for_encoding() {
                     let serialized = serde_json::to_vec(&action).unwrap();
 
                     let decoded: ClusterAction = serde_json::from_slice(&serialized).unwrap();
@@ -1477,16 +2242,30 @@ pub(crate) mod tests {
             }
 
             #[test]
-            fn deserialize_with_a_missing_payload_should_fail() {
-                for action in exec::cases() {
-                    let bytes = agdb::AgdbSerialize::serialize(&action);
-                    if bytes.len() > 1 {
-                        assert!(
-                            <ClusterAction as agdb::AgdbSerialize>::deserialize(&bytes[..1])
-                                .is_err(),
-                            "{}",
-                            action.name()
-                        );
+            fn deserialize_with_a_truncated_payload_should_reject_nonlegacy_prefixes() {
+                // GIVEN
+                for action in actions_for_encoding() {
+                    let bytes = AgdbSerialize::serialize(&action);
+                    let legacy_size = match &action {
+                        ClusterAction::RemoveUserToken(action) => {
+                            Some(1 + action.token.serialized_size() as usize)
+                        }
+                        ClusterAction::RemoveUserSession(action) => {
+                            Some(1 + action.session.serialized_size() as usize)
+                        }
+                        _ => None,
+                    };
+
+                    for end in 0..bytes.len() {
+                        // WHEN
+                        let decoded = <ClusterAction as AgdbSerialize>::deserialize(&bytes[..end]);
+
+                        // THEN
+                        if legacy_size == Some(end) {
+                            assert_eq!(decoded.unwrap().name(), action.name());
+                        } else {
+                            assert!(decoded.is_err(), "{} at byte {end}", action.name());
+                        }
                     }
                 }
             }

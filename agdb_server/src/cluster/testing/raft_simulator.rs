@@ -1659,6 +1659,10 @@ impl RaftSimulator {
         for fault in self.nodes[index as usize].applier.take_faults() {
             self.step(index, Input::Faulted { fault });
         }
+
+        if self.nodes[index as usize].applier.take_needs_snapshot() {
+            self.step(index, Input::NeedsSnapshot);
+        }
     }
 
     fn reconcile(&mut self, index: u64, outcomes: &Outcomes) {
@@ -3056,6 +3060,125 @@ mod raft {
 
             // WHEN
             sim.check_converged();
+        }
+        #[test]
+        fn step_during_a_short_stall_should_reschedule_and_ignore_a_cancelled_fetch() {
+            use crate::cluster::message::SnapshotMeta;
+
+            // GIVEN
+            let mut sim = quiet_at(3000);
+            let peer = leader_of(&sim);
+            let node = follower_of(&sim);
+            let fetch = u64::MAX;
+            let ready = sim.now + MS;
+            sim.nodes[peer as usize].stall_until = ready;
+            sim.effect(
+                node,
+                Effect::Fetch {
+                    fetch,
+                    peer,
+                    offset: 0,
+                    target: Target::Snapshot(SnapshotMeta {
+                        id: u64::MAX,
+                        last: LogId { index: 1, term: 1 },
+                        size: 1,
+                    }),
+                },
+            );
+
+            // WHEN
+            sim.fetch_chunk(node, fetch);
+
+            // THEN
+            let incarnation = sim.nodes[node as usize].incarnation;
+            assert!(sim.queue.iter().any(|event| {
+                event.0.at == ready
+                    && event.0.event
+                        == Event::Fetch {
+                            node,
+                            incarnation,
+                            fetch,
+                        }
+            }));
+            assert!(sim.nodes[node as usize].fetches[&fetch].sent.is_none());
+
+            // WHEN
+            sim.effect(node, Effect::CancelFetch { fetch });
+            let scheduled = sim.queue.len();
+            sim.effect(node, Effect::CancelFetch { fetch });
+            sim.fetch_chunk(node, fetch);
+
+            // THEN
+            assert!(!sim.nodes[node as usize].fetches.contains_key(&fetch));
+            assert_eq!(sim.queue.len(), scheduled);
+        }
+        #[test]
+        fn step_of_a_committed_barrier_abandon_should_request_a_snapshot() {
+            use crate::cluster::message::Abandon;
+
+            // GIVEN
+            let mut sim = quiet_at(3000);
+            let leader = leader_of(&sim);
+            let follower = follower_of(&sim);
+            let term = sim.raft(follower).status().term;
+            let node = &sim.nodes[follower as usize];
+            let previous = node.commit;
+            let index = previous + 1;
+            node.log
+                .write(&[
+                    LogOp::Truncate { after: previous },
+                    LogOp::Append(vec![Entry {
+                        index,
+                        term,
+                        payload: Payload::Noop,
+                        abandons: vec![Abandon {
+                            index: previous,
+                            origin: leader,
+                            resources: vec![],
+                            snapshot: true,
+                        }],
+                    }]),
+                ])
+                .unwrap();
+
+            // WHEN
+            sim.commit(follower, index);
+
+            // THEN
+            assert!(sim.raft(follower).status().needs_snapshot);
+        }
+
+        #[test]
+        fn step_with_an_existing_stamp_should_drop_the_pending_proposal_without_applying() {
+            // GIVEN
+            let mut sim = quiet_at(3000);
+            let node = leader_of(&sim);
+            let id = u64::MAX;
+            let index = commit_of(&sim) + 1;
+            let data = RESOURCES - 1;
+            let state = &mut sim.nodes[node as usize];
+            let existing = (index, vec![(index, 42)]);
+            state.machine.resources.insert(data, existing.clone());
+            state.pending.insert(index, id);
+            sim.proposals.insert(
+                id,
+                Proposal {
+                    node,
+                    incarnation: state.incarnation,
+                    index: Some(index),
+                    data,
+                },
+            );
+
+            // WHEN
+            let result = sim.apply_entry(node, index, data);
+
+            // THEN
+            let state = &sim.nodes[node as usize];
+            assert_eq!(result, None);
+            assert_eq!(state.machine.resources[&data], existing);
+            assert!(!state.pending.contains_key(&index));
+            assert!(!sim.proposals.contains_key(&id));
         }
     }
 }

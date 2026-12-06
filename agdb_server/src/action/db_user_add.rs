@@ -1,4 +1,4 @@
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
@@ -21,7 +21,7 @@ impl Action for DbUserAdd {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        _db_pool: DbPool<P>,
+        _db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         let owner_id = db.user_id(&self.owner).await?;
         let db_id = db.user_db_id(owner_id, &self.owner, &self.db).await?;

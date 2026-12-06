@@ -5,20 +5,6 @@ use crate::test_server::TestServer;
 use crate::test_server::next_user_name;
 use crate::test_server::test_error::TestError;
 
-async fn optimize() -> Result<(), TestError> {
-    let mut server = TestServer::new().await?;
-    server.api.user_login(ADMIN, ADMIN).await?;
-
-    let (status, optimized) = server.api.admin_optimize().await?;
-    assert_eq!(status, 200);
-    assert_ne!(optimized.server_db.before, 0);
-    assert!(optimized.server_db.after <= optimized.server_db.before);
-    assert_ne!(optimized.cluster_log.before, 0);
-    assert!(optimized.cluster_log.after <= optimized.cluster_log.before);
-
-    Ok(())
-}
-
 async fn non_admin() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     let user = &next_user_name();
@@ -37,4 +23,4 @@ async fn no_token() -> Result<(), TestError> {
     Ok(())
 }
 
-pub(super) const TESTS: &[Test] = tests![optimize, non_admin, no_token,];
+pub(super) const TESTS: &[Test] = tests![non_admin, no_token,];

@@ -9,10 +9,12 @@
 //! replayed and is reset on start, so every node must start from the same data.
 //!
 //! `exec` proposes an action and answers with its index and result once this node applied it, or
-//! with 503 after 50 s as it may or may not be executed. Every error of the cluster maps to a known
-//! status: 503 for a node that is not the leader, has no majority, lost the leadership, is busy or
-//! stopped, or that lost the result of a committed action, with its index, and 413 for an action
-//! larger than an append.
+//! with 520 after 50 s as it may or may not be executed. Every error of the cluster maps to a known
+//! status by what the client may do: 503 for an action that was not executed as the node is not
+//! the leader, has no majority, is busy or stopped, 520 for an action that may or may not be
+//! executed as the node lost the leadership or stopped before it committed, 521 for a committed
+//! action whose result is lost on this node, e.g. as it stopped before applying it, with its index,
+//! and 413 for an action larger than an append.
 //!
 //! The submodules:
 //! - `raft`: the protocol as a pure state machine: elections, replication, follower streams,
@@ -59,13 +61,14 @@ use crate::cluster::transport::Transport;
 use crate::config::Config;
 use crate::config::cluster_config;
 use crate::config::server_storage;
-use crate::db_pool::DbPool;
+use crate::db_files::DbFiles;
+use crate::error_code::ErrorCode;
 use crate::forward::Forward;
 use crate::server_db::ServerDb;
 use crate::server_db::ServerStorage;
+use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
-use crate::server_machine::INSTALL_DIR;
 use crate::server_machine::Output;
 use crate::server_machine::ServerMachine;
 use crate::server_state::ServerPlatform;
@@ -117,10 +120,20 @@ impl<P: ServerPlatform> ClusterImpl<P> {
             Some(Ok((index, result))) => result.map(|result| (index, result)),
             Some(Err(e)) => Err(cluster_error(e)),
             None => Err(ServerError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::UnknownOutcome.into(),
                 "the request did not finish in time, it may or may not have been executed",
             )),
         }
+    }
+
+    pub(crate) async fn exec_status(
+        &self,
+        action: impl Into<ClusterAction>,
+        status: StatusCode,
+    ) -> ServerResult<(StatusCode, CommitIndexHeader)> {
+        self.exec(action)
+            .await
+            .map(|(index, _)| (status, [("commit-index", index.to_string())]))
     }
 
     pub(crate) fn status(&self) -> Status<Resource> {
@@ -173,9 +186,9 @@ impl<P: ServerPlatform> Drop for ClusterImpl<P> {
 pub(crate) async fn new<P: ServerPlatform>(
     config: &Config,
     server_db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
 ) -> ServerResult<Cluster<P>> {
-    let platform = db_pool.platform.clone();
+    let platform = db_files.platform.clone();
     set_tls_root(platform.as_ref(), config)?;
     let peers = config
         .cluster
@@ -183,7 +196,13 @@ pub(crate) async fn new<P: ServerPlatform>(
         .map(|address| format!("{}/api/v1/cluster", base_url(address)))
         .collect();
     let transport = HttpTransport::new(platform.clone(), peers, Some(config.cluster_token.clone()));
-    start(config, server_db, db_pool, transport).await
+    start(config, server_db, db_files, transport, runner_runtime).await
+}
+
+fn runner_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
 }
 
 /// Whether the log at `path` is of agdb 0.17 or older, whose files lack the
@@ -212,14 +231,14 @@ fn is_legacy_log(fs: &impl Fs, path: &Path) -> ServerResult<bool> {
 pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resource>>(
     config: &Config,
     server_db: &ServerDb<P>,
-    db_pool: &DbPool<P>,
+    db_files: &DbFiles<P>,
     transport: X,
+    runtime: fn() -> std::io::Result<tokio::runtime::Runtime>,
 ) -> ServerResult<Cluster<P>> {
-    let platform = db_pool.platform.clone();
+    let platform = db_files.platform.clone();
     let fs = platform.fs();
     let data_dir = Path::new(&config.data_dir);
     let dir = data_dir.join(CLUSTER_DIR);
-    remove_any(fs, &data_dir.join(INSTALL_DIR))?;
 
     let path = data_dir.join(LOG_FILE);
 
@@ -239,7 +258,7 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     let chunk_size = cluster_config.chunk_size;
     let machine = ServerMachine::new(
         server_db.clone(),
-        db_pool.clone(),
+        db_files.clone(),
         tokio::runtime::Handle::current(),
     );
     let (node, run) = Node::start(Parts {
@@ -252,12 +271,11 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         parallelism: config.cluster_max_parallel_logs as usize,
     })
     .map_err(|e| ServerError::from(format!("cluster node: {}", e.0)))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let run = std::thread::Builder::new()
-        .name("agcluster".to_string())
-        .spawn(move || runtime.block_on(run))?;
+    let run = runtime().and_then(|runtime| {
+        std::thread::Builder::new()
+            .name("agcluster".to_string())
+            .spawn(move || runtime.block_on(run))
+    })?;
 
     let cluster = Arc::new(ClusterImpl {
         index: config.cluster_node_id,
@@ -302,7 +320,7 @@ pub(crate) fn base_url(address: &str) -> String {
     base.trim_end_matches('/').to_string()
 }
 
-fn cluster_error(error: ClusterError) -> ServerError {
+pub(crate) fn cluster_error(error: ClusterError) -> ServerError {
     let unavailable = |message: &str| ServerError::new(StatusCode::SERVICE_UNAVAILABLE, message);
 
     match error {
@@ -315,14 +333,20 @@ fn cluster_error(error: ClusterError) -> ServerError {
         ClusterError::NoMajority => {
             unavailable("the leader has not heard from a majority of the cluster")
         }
-        ClusterError::LeadershipLost => {
-            unavailable("the leadership was lost, the request may or may not have been executed")
-        }
+        ClusterError::LeadershipLost => ServerError::new(
+            ErrorCode::UnknownOutcome.into(),
+            "the leadership was lost, the request may or may not have been executed",
+        ),
         ClusterError::Busy => unavailable("the cluster is busy"),
         ClusterError::Shutdown => unavailable("the cluster node is shutting down"),
-        ClusterError::ResultUnknown { index } => unavailable(&format!(
-            "the request was executed at index {index}, its result is lost on this node"
-        )),
+        ClusterError::Interrupted => ServerError::new(
+            ErrorCode::UnknownOutcome.into(),
+            "the cluster node is shutting down, the request may or may not have been executed",
+        ),
+        ClusterError::ResultUnknown { index } => ServerError::new(
+            ErrorCode::ResultLost.into(),
+            &format!("the request was committed at index {index}, its result is lost on this node"),
+        ),
         ClusterError::TooLarge => ServerError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "the request is larger than a cluster append",
@@ -345,15 +369,36 @@ fn set_tls_root(platform: &impl Platform, config: &Config) -> ServerResult {
             config.tls_root
         ))
     })?;
+    let certificates = agplatform::reqwest::Certificate::from_pem_bundle(&cert)
+        .map_err(|e| invalid_root(config, &e))?;
+    if certificates.is_empty() {
+        return Err(ServerError::from(format!(
+            "root certificate '{}' contains no certificates",
+            config.tls_root
+        )));
+    }
+
     let request = platform.request();
-    request.set_client(
-        request
-            .client_builder()
-            .add_root_certificate(agplatform::reqwest::Certificate::from_pem(&cert)?)
-            .use_rustls_tls(),
-    );
+    let mut client = request.client_builder().use_rustls_tls();
+    for certificate in certificates {
+        client = client.add_root_certificate(certificate);
+    }
+    request.set_client(client);
+    request.client().map_err(|e| invalid_root(config, &e))?;
 
     Ok(())
+}
+
+#[cfg(feature = "tls")]
+fn invalid_root(config: &Config, error: &dyn std::error::Error) -> ServerError {
+    let mut cause = error;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    ServerError::from(format!(
+        "root certificate '{}' is invalid: {cause}",
+        config.tls_root
+    ))
 }
 
 #[cfg(not(feature = "tls"))]
@@ -370,6 +415,7 @@ pub(crate) mod tests {
     use crate::cluster::message::Message;
     use crate::cluster::message::Reply;
     use crate::cluster::raft::StreamError;
+    use crate::error_code::ErrorCode;
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
     use crate::server_state::test_state_on;
@@ -480,14 +526,20 @@ pub(crate) mod tests {
             let server_db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
                 .await
                 .unwrap();
-            let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+            let db_files = crate::db_files::new(platform.clone(), config.clone(), &server_db)
                 .await
                 .unwrap();
-            let cluster = start(&config, &server_db, &db_pool, transport.clone())
-                .await
-                .unwrap();
+            let cluster = start(
+                &config,
+                &server_db,
+                &db_files,
+                transport.clone(),
+                runner_runtime,
+            )
+            .await
+            .unwrap();
             states.push(ServerState {
-                db_pool,
+                db_files,
                 config,
                 cluster,
                 server_db,
@@ -505,6 +557,43 @@ pub(crate) mod tests {
 
     mod cluster_impl {
         use super::*;
+
+        mod serve {
+            use super::*;
+            use crate::cluster::snapshot::Staging;
+
+            #[tokio::test]
+            async fn serve_should_propagate_missing_and_unreadable_snapshots_to_the_transport() {
+                // GIVEN
+                let state = test_state().await;
+                let transport = LocalTransport(Arc::new(
+                    tokio::sync::watch::channel(Some(vec![state.cluster.clone()])).0,
+                ));
+                let (sink, _frames) = tokio::sync::mpsc::channel(1);
+
+                // WHEN
+                let missing = transport.fetch(0, 7, 0, sink.clone()).await.unwrap_err();
+                let path = state.cluster.staging.create(7).unwrap();
+                state.platform.fs.write(&path, b"snapshot").unwrap();
+                state.platform.fs.set_io_error(
+                    FsOp::Read,
+                    &path,
+                    std::io::ErrorKind::PermissionDenied,
+                );
+                let unreadable = transport.fetch(0, 7, 0, sink).await.unwrap_err();
+                state.platform.fs.clear_faults();
+                let (sink, frames) = tokio::sync::mpsc::channel(1);
+                drop(frames);
+                let closed = transport.fetch(0, 7, 0, sink).await;
+
+                // THEN
+                assert!(matches!(missing, StreamError::Unreachable(_)));
+                assert!(
+                    matches!(unreadable, StreamError::Unreachable(message) if message.contains("simulated Read failure"))
+                );
+                assert!(closed.is_ok());
+            }
+        }
 
         mod exec {
             use super::*;
@@ -586,7 +675,12 @@ pub(crate) mod tests {
             async fn exec_waiting_for_a_committed_action_should_time_out_without_cancelling_it() {
                 // GIVEN
                 let state = test_state().await;
-                let pool_guard = state.db_pool.pool.write().await;
+                let pool_guard = state
+                    .db_files
+                    .acquire(crate::db_files::write_all(&[crate::db_files::DbName::new(
+                        "admin", "db",
+                    )]))
+                    .await;
                 let index = state.cluster.status().commit + 1;
                 let cluster = state.cluster.clone();
                 let proposal = tokio::spawn(async move { cluster.exec(db_add()).await });
@@ -598,7 +692,7 @@ pub(crate) mod tests {
                 drop(pool_guard);
 
                 // THEN
-                assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(error.status, StatusCode::from_u16(520).unwrap());
                 assert_eq!(
                     error.description,
                     "the request did not finish in time, it may or may not have been executed"
@@ -608,7 +702,7 @@ pub(crate) mod tests {
             }
 
             async fn node_count(node: &ServerState<TestPlatform>) -> u64 {
-                node.db_pool
+                node.db_files
                     .exec(
                         "admin",
                         "db",
@@ -704,7 +798,7 @@ pub(crate) mod tests {
                 settle(&nodes, index).await;
 
                 // THEN
-                assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(error.status, StatusCode::from_u16(520).unwrap());
                 assert!(
                     error
                         .description
@@ -733,8 +827,8 @@ pub(crate) mod tests {
 
                 // THEN
                 nodes[0].platform.fs.clear_faults();
-                assert_eq!(first.status, StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(second.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(first.status, StatusCode::from_u16(520).unwrap());
+                assert_eq!(second.status, StatusCode::from_u16(520).unwrap());
                 assert_eq!(nodes[1].cluster.status().leader, Some(0));
             }
 
@@ -835,6 +929,41 @@ pub(crate) mod tests {
         }
     }
 
+    mod start {
+        use super::*;
+
+        #[tokio::test]
+        async fn start_without_a_runner_runtime_should_fail_and_allow_a_retry() {
+            // GIVEN
+            crate::password::init(None);
+            let platform = Arc::new(test_platform());
+            let config = Arc::new(ConfigImpl {
+                data_dir: "/data".into(),
+                ..crate::config::default_config()
+            });
+            let (_shutdown, receiver) = tokio::sync::broadcast::channel(1);
+            let server_db = crate::server_db::new(platform.clone(), &config, receiver)
+                .await
+                .unwrap();
+            let db_files = crate::db_files::new(platform.clone(), config.clone(), &server_db)
+                .await
+                .unwrap();
+
+            // WHEN
+            let transport = HttpTransport::new(platform, vec![], None);
+            let result = start(&config, &server_db, &db_files, transport, || {
+                Err(std::io::Error::other("runner runtime unavailable"))
+            })
+            .await;
+
+            // THEN
+            let error = result.err().unwrap();
+            assert!(error.description.contains("runner runtime unavailable"));
+            let cluster = new(&config, &server_db, &db_files).await.unwrap();
+            cluster.shutdown().await;
+        }
+    }
+
     mod new {
         use super::*;
 
@@ -848,10 +977,10 @@ pub(crate) mod tests {
             let server_db = crate::server_db::new(platform.clone(), &config, receiver)
                 .await
                 .unwrap();
-            let db_pool = crate::db_pool::new(platform, config.clone(), &server_db)
+            let db_files = crate::db_files::new(platform, config.clone(), &server_db)
                 .await
                 .unwrap();
-            new(&config, &server_db, &db_pool).await.map(|_| ())
+            new(&config, &server_db, &db_files).await.map(|_| ())
         }
 
         #[cfg(feature = "tls")]
@@ -907,14 +1036,20 @@ pub(crate) mod tests {
         async fn new_with_a_failed_log_path_operation_should_report_the_storage_error() {
             for (operation, path) in [
                 (FsOp::Remove, "/data/agdb_server.log"),
+                (FsOp::Remove, "/data/.agdb_server.log"),
                 (FsOp::Open, "/data/agdb_server.log"),
+                (FsOp::Read, "/data/agdb_server.log"),
             ] {
                 // GIVEN
                 let platform = Arc::new(test_platform());
                 platform.fs.create_dir_all("/data").unwrap();
                 platform
                     .fs
-                    .write("/data/agdb_server.log", b"old log")
+                    .write("/data/agdb_server.log", words(&[0, 8, 1]))
+                    .unwrap();
+                platform
+                    .fs
+                    .write("/data/.agdb_server.log", b"old log journal")
                     .unwrap();
                 platform
                     .fs
@@ -932,6 +1067,87 @@ pub(crate) mod tests {
                     "{error:?}"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn new_with_a_current_log_that_cannot_be_opened_should_report_the_storage_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
+            platform.fs.write(&file, words(&[0, 8, 2])).unwrap();
+            platform.fs.set_io_errors(
+                FsOp::Open,
+                &file,
+                [None, Some(std::io::ErrorKind::PermissionDenied)],
+            );
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert!(
+                error.description.contains("simulated Open failure"),
+                "{error:?}"
+            );
+            platform.fs.clear_faults();
+            assert_eq!(platform.fs.read(&file).unwrap(), words(&[0, 8, 2]));
+        }
+
+        #[tokio::test]
+        async fn new_with_a_pre_release_log_should_report_the_storage_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
+            platform.fs.write(&file, words(&[0, 8, 2])).unwrap();
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+            assert!(error.description.contains("pre-release"), "{error:?}");
+            assert_eq!(platform.fs.read(&file).unwrap(), words(&[0, 8, 2]));
+        }
+
+        #[tokio::test]
+        async fn new_with_an_unwritable_log_should_report_the_log_error() {
+            // GIVEN
+            let platform = Arc::new(test_platform());
+            let file = format!("/data/{LOG_FILE}");
+            platform.fs.create_dir_all("/data").unwrap();
+            {
+                let db = DbImpl::with_data(
+                    ServerStorage::with_platform(platform.clone(), &file).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    db.exec(QueryBuilder::select().node_count().query())
+                        .unwrap()
+                        .result,
+                    0
+                );
+            }
+            platform.fs.set_io_error(
+                FsOp::Write,
+                format!("/data/.{LOG_FILE}"),
+                std::io::ErrorKind::StorageFull,
+            );
+
+            // WHEN
+            let error = started(platform.clone(), crate::config::default_config())
+                .await
+                .unwrap_err();
+            platform.fs.clear_faults();
+
+            // THEN
+            assert!(error.description.starts_with("cluster log: "), "{error:?}");
+            assert!(!error.is_deterministic());
         }
 
         #[tokio::test]
@@ -956,14 +1172,14 @@ pub(crate) mod tests {
         }
 
         #[tokio::test]
-        async fn new_should_reset_a_legacy_log_and_remove_the_install_dir() {
+        async fn new_should_reset_a_legacy_log() {
             // GIVEN
             let platform = Arc::new(test_platform());
             let config: Config = Arc::new(ConfigImpl {
                 data_dir: "/data".to_string(),
                 ..crate::config::default_config()
             });
-            platform.fs.create_dir_all("/data/.install").unwrap();
+            platform.fs.create_dir_all("/data").unwrap();
             platform
                 .fs
                 .write("/data/agdb_server.log", words(&[0, 8, 1, 1, 8, 0]))
@@ -983,7 +1199,6 @@ pub(crate) mod tests {
             assert!(added.is_ok());
             assert!(platform.fs.exists("/data/agdb_server.log").unwrap());
             assert!(!is_legacy_log(platform.fs(), Path::new("/data/agdb_server.log")).unwrap());
-            assert!(!platform.fs.exists("/data/.install").unwrap());
         }
 
         #[tokio::test]
@@ -1013,6 +1228,51 @@ pub(crate) mod tests {
 
     fn words(words: &[u64]) -> Vec<u8> {
         words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    #[cfg(feature = "tls")]
+    mod set_tls_root {
+        use super::*;
+
+        #[test]
+        fn set_tls_root_should_reject_a_malformed_certificate_and_accept_a_valid_one() {
+            // GIVEN
+            let platform = test_platform();
+            let config = Arc::new(ConfigImpl {
+                tls_root: "/root.pem".into(),
+                ..crate::config::default_config()
+            });
+            for (certificate, expected) in [
+                (
+                    b"not a certificate".as_slice(),
+                    "root certificate '/root.pem' contains no certificates",
+                ),
+                (
+                    b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+                    "root certificate '/root.pem' is invalid: invalid certificate encoding",
+                ),
+                (
+                    b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+                    "root certificate '/root.pem' is invalid: invalid peer certificate: BadEncoding",
+                ),
+            ] {
+                platform.fs.write(&config.tls_root, certificate).unwrap();
+
+                // WHEN
+                let result = set_tls_root(&platform, &config);
+
+                // THEN
+                assert_eq!(result.unwrap_err().description, expected);
+            }
+            platform
+                .fs
+                .write(
+                    &config.tls_root,
+                    include_bytes!("../tests/test_root_ca.pem"),
+                )
+                .unwrap();
+            assert!(set_tls_root(&platform, &config).is_ok());
+        }
     }
 
     mod is_legacy_log {
@@ -1114,7 +1374,7 @@ pub(crate) mod tests {
                 ),
                 (
                     ClusterError::LeadershipLost,
-                    503,
+                    520,
                     "the leadership was lost, the request may or may not have been executed",
                 ),
                 (ClusterError::Busy, 503, "the cluster is busy"),
@@ -1124,9 +1384,14 @@ pub(crate) mod tests {
                     "the cluster node is shutting down",
                 ),
                 (
+                    ClusterError::Interrupted,
+                    520,
+                    "the cluster node is shutting down, the request may or may not have been executed",
+                ),
+                (
                     ClusterError::ResultUnknown { index: 7 },
-                    503,
-                    "the request was executed at index 7, its result is lost on this node",
+                    521,
+                    "the request was committed at index 7, its result is lost on this node",
                 ),
                 (
                     ClusterError::TooLarge,

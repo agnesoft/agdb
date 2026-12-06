@@ -16,6 +16,40 @@
     }
   ],
   "paths": {
+    "/api/v1/admin/backup": {
+      "post": {
+        "tags": [
+          "agdb"
+        ],
+        "operationId": "admin_backup",
+        "responses": {
+          "200": {
+            "description": "databases, server db and cluster log of this node backed up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminBackup"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "471": {
+            "description": "storage error"
+          },
+          "503": {
+            "description": "another backup or a snapshot install is running on this node, or the node is not running"
+          }
+        },
+        "security": [
+          {
+            "Token": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/dashboard/list": {
       "get": {
         "tags": [
@@ -152,6 +186,12 @@
           },
           "413": {
             "description": "dashboard config too large"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -205,6 +245,12 @@
           },
           "404": {
             "description": "dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -249,6 +295,12 @@
           },
           "404": {
             "description": "dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -307,6 +359,12 @@
           },
           "409": {
             "description": "target dashboard already exists"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -364,6 +422,12 @@
           },
           "413": {
             "description": "dashboard config too large"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -482,6 +546,12 @@
           },
           "404": {
             "description": "user / dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -538,6 +608,12 @@
           },
           "404": {
             "description": "user / dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -624,6 +700,12 @@
           },
           "465": {
             "description": "db exists"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -727,6 +809,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -771,6 +859,12 @@
           },
           "404": {
             "description": "db / user not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -830,6 +924,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -882,6 +982,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -948,6 +1054,12 @@
           },
           "467": {
             "description": "invalid db"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -992,6 +1104,12 @@
           },
           "404": {
             "description": "db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1117,6 +1235,12 @@
           },
           "404": {
             "description": "db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1165,6 +1289,12 @@
           },
           "401": {
             "description": "unauthorized"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1209,6 +1339,12 @@
           },
           "404": {
             "description": "db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1275,6 +1411,12 @@
           },
           "467": {
             "description": "invalid db"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1319,6 +1461,12 @@
           },
           "404": {
             "description": "db or backup not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1363,6 +1511,12 @@
           },
           "404": {
             "description": "db or backup not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1481,6 +1635,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1537,6 +1697,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1565,6 +1731,9 @@
           },
           "401": {
             "description": "unauthorized"
+          },
+          "471": {
+            "description": "storage error"
           }
         },
         "security": [
@@ -1754,6 +1923,12 @@
           },
           "463": {
             "description": "user exists"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1799,6 +1974,12 @@
           },
           "464": {
             "description": "user not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1844,6 +2025,12 @@
           },
           "404": {
             "description": "user not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1908,6 +2095,12 @@
           },
           "401": {
             "description": "admin only"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -1951,6 +2144,12 @@
           },
           "404": {
             "description": "user not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2012,6 +2211,12 @@
           },
           "401": {
             "description": "invalid credentials"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         }
       }
@@ -2038,6 +2243,12 @@
           },
           "401": {
             "description": "invalid credentials"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2183,6 +2394,12 @@
           },
           "413": {
             "description": "dashboard config too large"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2239,6 +2456,12 @@
           },
           "404": {
             "description": "dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2286,6 +2509,12 @@
           },
           "404": {
             "description": "dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2347,6 +2576,12 @@
           },
           "409": {
             "description": "target dashboard already exists"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2407,6 +2642,12 @@
           },
           "413": {
             "description": "dashboard config too large"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2528,6 +2769,12 @@
           },
           "404": {
             "description": "user / dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2584,6 +2831,12 @@
           },
           "404": {
             "description": "user / dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2673,6 +2926,12 @@
           },
           "467": {
             "description": "db invalid"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2782,6 +3041,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2829,6 +3094,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2891,6 +3162,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -2946,6 +3223,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3004,6 +3287,12 @@
           },
           "467": {
             "description": "invalid db"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3051,6 +3340,12 @@
           },
           "404": {
             "description": "db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3179,6 +3474,12 @@
           },
           "404": {
             "description": "db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3233,6 +3534,12 @@
           },
           "404": {
             "description": "db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3280,6 +3587,12 @@
           },
           "404": {
             "description": "db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3341,6 +3654,12 @@
           },
           "467": {
             "description": "invalid db"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3388,6 +3707,12 @@
           },
           "404": {
             "description": "backup not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3435,6 +3760,12 @@
           },
           "404": {
             "description": "backup not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3553,6 +3884,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3609,6 +3946,12 @@
           },
           "404": {
             "description": "user / db not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3656,6 +3999,12 @@
           },
           "461": {
             "description": "password too short (<8)"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3731,6 +4080,12 @@
           },
           "404": {
             "description": "dashboard not found"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3750,6 +4105,12 @@
           },
           "401": {
             "description": "unauthorized"
+          },
+          "520": {
+            "description": "unknown outcome, the request may or may not have been executed"
+          },
+          "521": {
+            "description": "result lost, the request was committed but its result is lost on this node"
           }
         },
         "security": [
@@ -3854,6 +4215,33 @@
   },
   "components": {
     "schemas": {
+      "AdminBackup": {
+        "type": "object",
+        "description": "The backup of the node written by the admin backup endpoint: its size in bytes, the time it\ncompleted (Unix seconds) and the databases that were unavailable and copied as their files.",
+        "required": [
+          "size",
+          "time",
+          "unavailable"
+        ],
+        "properties": {
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AdminOptimize": {
         "type": "object",
         "description": "The server database and the cluster log of the node, optimized by the admin optimize endpoint.",

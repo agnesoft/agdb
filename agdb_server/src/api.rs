@@ -53,6 +53,7 @@ use utoipa::openapi::security::SecurityScheme;
         routes::admin::user::logout_all,
         routes::admin::user::delete,
         routes::admin::set_log_level,
+        routes::admin::backup,
         routes::admin::optimize,
         routes::admin::shutdown,
         routes::admin::status,
@@ -110,6 +111,7 @@ use utoipa::openapi::security::SecurityScheme;
         routes::admin::SetLogLevelRequest,
         routes::user::LogoutQuery,
         routes::user::HomeDashboardParam,
+        agdb_api::AdminBackup,
         agdb_api::AdminOptimize,
         agdb_api::AdminStatus,
         agdb_api::Dashboard,
@@ -193,6 +195,22 @@ impl Modify for BearerToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod bearer_token {
+        use super::*;
+
+        mod modify {
+            use super::*;
+
+            #[test]
+            fn modify_without_components_should_leave_the_schema_unchanged() {
+                let mut schema = utoipa::openapi::OpenApiBuilder::new().build();
+                assert!(schema.components.is_none());
+                BearerToken.modify(&mut schema);
+                assert!(schema.components.is_none());
+            }
+        }
+    }
     use agdb::Comparison;
     use agdb::CountComparison;
     use agdb::DbKeyOrder;

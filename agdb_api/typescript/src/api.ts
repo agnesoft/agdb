@@ -2,6 +2,7 @@
 
 import type * as types from "./types.ts";
 
+type AdminBackup = types.AdminBackup;
 type AdminOptimize = types.AdminOptimize;
 type AdminStatus = types.AdminStatus;
 type ClusterStatus = types.ClusterStatus;
@@ -256,6 +257,10 @@ export class AgdbApi<T extends AgdbApiClient> {
 
     async admin_optimize(): Promise<[number, AdminOptimize]> {
         return (await this.client.post<void, AdminOptimize>(`${this._base_url}/admin/optimize`, undefined, this.token));
+    }
+
+    async admin_backup(): Promise<[number, AdminBackup]> {
+        return (await this.client.post<void, AdminBackup>(`${this._base_url}/admin/backup`, undefined, this.token));
     }
 
     async admin_status(): Promise<[number, AdminStatus]> {

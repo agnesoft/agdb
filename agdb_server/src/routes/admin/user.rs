@@ -1,4 +1,3 @@
-use crate::action::change_password::ChangePassword as ChangePasswordAction;
 use crate::action::user_add::UserAdd;
 use crate::action::user_delete::UserDelete;
 use crate::cluster::Cluster;
@@ -8,6 +7,7 @@ use crate::password::Password;
 use crate::routes::user::LOGOUT_ALL_SESSIONS;
 use crate::routes::user::LOGOUT_OTHER_SESSIONS;
 use crate::routes::user::LogoutQuery;
+use crate::routes::user::set_password;
 use crate::server_db::ServerDb;
 use crate::server_error::CommitIndexHeader;
 use crate::server_error::ServerResponse;
@@ -37,6 +37,8 @@ use axum::http::StatusCode;
          (status = 461, description = "password too short (<8)"),
          (status = 462, description = "name too short (<3)"),
          (status = 463, description = "user exists"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -53,20 +55,18 @@ pub(crate) async fn add<P: ServerPlatform>(
         return Err(ErrorCode::UserExists.into());
     }
 
-    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
+    let pswd = Password::create_async(username, request.password).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(UserAdd {
-            user: username,
-            password: pswd.password.to_vec(),
-            salt: pswd.user_salt.to_vec(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            UserAdd {
+                user: pswd.username,
+                password: pswd.password.to_vec(),
+                salt: pswd.user_salt.to_vec(),
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(put,
@@ -82,6 +82,8 @@ pub(crate) async fn add<P: ServerPlatform>(
          (status = 201, description = "password changed"),
          (status = 401, description = "unauthorized"),
          (status = 464, description = "user not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn change_password<P: ServerPlatform>(
@@ -92,20 +94,7 @@ pub(crate) async fn change_password<P: ServerPlatform>(
     Json(request): Json<UserCredentials>,
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     let _user = server_db.user_id(&username).await?;
-    let pswd = Password::create_async(username.clone(), request.password.clone()).await?;
-
-    let (commit_index, _result) = cluster
-        .exec(ChangePasswordAction {
-            user: username.to_string(),
-            new_password: pswd.password.to_vec(),
-            new_salt: pswd.user_salt.to_vec(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    set_password(&cluster, username, request.password).await
 }
 
 #[utoipa::path(get,
@@ -148,21 +137,18 @@ pub(crate) async fn logout<P: ServerPlatform>(
 ) -> ServerResponse {
     let user_id = server_db.user_id(&username).await?;
 
-    match request.session.as_deref() {
-        None => {
-            server_db.remove_tokens(user_id).await?;
-        }
-        Some(LOGOUT_ALL_SESSIONS) | Some(LOGOUT_OTHER_SESSIONS) => {
-            server_db.remove_tokens(user_id).await?;
+    let removed = match request.session.as_deref() {
+        None | Some(LOGOUT_ALL_SESSIONS) | Some(LOGOUT_OTHER_SESSIONS) => {
+            server_db.remove_tokens(user_id).await
         }
         Some(session) => {
             server_db
                 .remove_session(Some(user_id), session.to_string())
-                .await?;
+                .await
         }
-    }
+    };
 
-    Ok(StatusCode::CREATED)
+    removed.map(|()| StatusCode::CREATED)
 }
 
 #[utoipa::path(post,
@@ -179,9 +165,10 @@ pub(crate) async fn logout_all<P: ServerPlatform>(
     _admin: AdminId,
     State(server_db): State<ServerDb<P>>,
 ) -> ServerResponse {
-    server_db.remove_all_tokens().await?;
-
-    Ok(StatusCode::CREATED)
+    server_db
+        .remove_all_tokens()
+        .await
+        .map(|()| StatusCode::CREATED)
 }
 
 #[utoipa::path(delete,
@@ -196,6 +183,8 @@ pub(crate) async fn logout_all<P: ServerPlatform>(
          (status = 204, description = "user deleted", body = Vec<UserStatus>),
          (status = 401, description = "unauthorized"),
          (status = 404, description = "user not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn delete<P: ServerPlatform>(
@@ -206,14 +195,12 @@ pub(crate) async fn delete<P: ServerPlatform>(
 ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
     server_db.user_id(&username).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(UserDelete {
-            user: username.to_string(),
-        })
-        .await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            UserDelete {
+                user: username.to_string(),
+            },
+            StatusCode::NO_CONTENT,
+        )
+        .await
 }

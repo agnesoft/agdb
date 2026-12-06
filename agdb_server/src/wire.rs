@@ -84,13 +84,13 @@ mod tests {
         use super::*;
 
         #[test]
-        fn decode_should_return_the_encoded_value() -> ServerResult<()> {
+        fn decode_should_return_the_encoded_value() {
             let value = vec![("owner".to_string(), Some(7_u64))];
 
-            let decoded = decode::<Vec<(String, Option<u64>)>>(&encode(&value))?;
+            let decoded = decode::<Vec<(String, Option<u64>)>>(&encode(&value)).unwrap();
 
             assert_eq!(decoded, value);
-            Ok(())
+            assert_eq!(decode::<u64>(&encode(&7_u64)).unwrap(), 7);
         }
 
         #[test]
@@ -111,6 +111,64 @@ mod tests {
         #[test]
         fn decode_wrong_type_should_fail() {
             assert!(decode::<Vec<u64>>(&encode(&u64::MAX)).is_err());
+        }
+    }
+
+    mod negotiated {
+        use super::*;
+
+        mod from_request {
+            use super::*;
+            use axum::body::Body;
+
+            #[tokio::test]
+            async fn from_request_should_decode_each_encoding_and_report_invalid_bodies() {
+                // GIVEN
+                let cases = [
+                    ("application/json", Body::from("7"), Ok((7, false))),
+                    (
+                        "application/json",
+                        Body::from("!"),
+                        Err(StatusCode::BAD_REQUEST),
+                    ),
+                    (
+                        BINARY_CONTENT_TYPE,
+                        Body::from(encode(&7_u64)),
+                        Ok((7, true)),
+                    ),
+                    (
+                        BINARY_CONTENT_TYPE,
+                        Body::from("short"),
+                        Err(StatusCode::BAD_REQUEST),
+                    ),
+                    (
+                        BINARY_CONTENT_TYPE,
+                        Body::from_stream(futures::stream::iter([Err::<Bytes, _>(
+                            std::io::Error::other("body interrupted"),
+                        )])),
+                        Err(StatusCode::BAD_REQUEST),
+                    ),
+                ];
+
+                for (content_type, body, expected) in cases {
+                    let request = Request::builder()
+                        .header(header::CONTENT_TYPE, content_type)
+                        .body(body)
+                        .unwrap();
+
+                    // WHEN
+                    let result = Negotiated::<u64>::from_request(request, &()).await;
+
+                    // THEN
+                    assert_eq!(
+                        result
+                            .map(|data| (data.value, data.binary))
+                            .map_err(|error| error.status()),
+                        expected,
+                        "{content_type}",
+                    );
+                }
+            }
         }
     }
 }

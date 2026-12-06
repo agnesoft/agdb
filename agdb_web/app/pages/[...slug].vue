@@ -31,12 +31,7 @@ const { data: surround } = await useAsyncData(`${route.path}-surround`, () => {
 const title = page.value.seo?.title || page.value.title;
 const description = page.value.seo?.description || page.value.description;
 
-useSeoMeta({
-  title,
-  ogTitle: title,
-  description,
-  ogDescription: description,
-});
+usePageSeo({ path: page.value.path, title, description });
 
 const headline = computed(() =>
   findPageHeadline(navigation?.value, page.value?.path),

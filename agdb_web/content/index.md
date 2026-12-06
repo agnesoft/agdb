@@ -1,6 +1,9 @@
 ---
 title: agdb
 description: Application‑native graph database with constant‑time queries and no query language
+seo:
+  title: agdb - Application native graph database
+  description: Embedded or server graph database with constant-time queries written in your application language instead of a query language. ACID, single file, open source.
 ---
 
 ::home-page

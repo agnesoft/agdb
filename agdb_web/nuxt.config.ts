@@ -1,4 +1,8 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
+
+// Canonical URLs, the sitemap, robots.txt and llms.txt are built from it.
+const SITE_URL = "https://agdb.agnesoft.com";
+
 export default defineNuxtConfig({
   modules: [
     "@nuxt/eslint",
@@ -24,6 +28,10 @@ export default defineNuxtConfig({
     "@fontsource/red-hat-display/700.css",
     "~/assets/css/main.css",
   ],
+
+  site: {
+    url: SITE_URL,
+  },
 
   content: {
     experimental: {
@@ -89,7 +97,7 @@ export default defineNuxtConfig({
   },
 
   llms: {
-    domain: "https://agdb.agnesoft.com",
+    domain: SITE_URL,
     title: "agdb Documentation",
     description: "Guides, API docs, references, and examples for agdb.",
     full: {

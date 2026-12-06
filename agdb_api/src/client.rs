@@ -2205,16 +2205,41 @@ mod tests {
     use super::*;
     use crate::ReqwestClient;
 
-    #[test]
-    fn address() {
-        let client = AgdbApi::new(ReqwestClient::new(), "http://localhost:3000");
-        assert_eq!(client.address(), "http://localhost:3000");
-    }
+    mod agdb_api {
+        use super::*;
 
-    #[test]
-    fn base_path() {
-        let client = AgdbApi::new(ReqwestClient::new(), "http://localhost:3000/public");
-        assert_eq!(client.address(), "http://localhost:3000/public");
-        assert_eq!(client.base_url(), "http://localhost:3000/public/api/v1");
+        mod new {
+            use super::*;
+
+            #[test]
+            fn new_without_scheme_should_prepend_http() {
+                let client = AgdbApi::new(ReqwestClient::new(), "localhost:3000");
+
+                assert_eq!(client.base_url(), "http://localhost:3000/api/v1");
+            }
+        }
+
+        mod address {
+            use super::*;
+
+            #[test]
+            fn address_should_return_the_given_address() {
+                let client = AgdbApi::new(ReqwestClient::new(), "http://localhost:3000");
+
+                assert_eq!(client.address(), "http://localhost:3000");
+            }
+        }
+
+        mod base_url {
+            use super::*;
+
+            #[test]
+            fn base_url_with_base_path_should_append_the_api_path() {
+                let client = AgdbApi::new(ReqwestClient::new(), "http://localhost:3000/public");
+
+                assert_eq!(client.address(), "http://localhost:3000/public");
+                assert_eq!(client.base_url(), "http://localhost:3000/public/api/v1");
+            }
+        }
     }
 }

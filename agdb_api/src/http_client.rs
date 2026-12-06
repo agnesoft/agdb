@@ -289,29 +289,6 @@ mod tests {
     use super::*;
     use agdb::QueryBuilder;
 
-    #[test]
-    fn encoded_queries_match_vec_layout() {
-        let queries: Vec<QueryType> = vec![
-            QueryBuilder::insert().nodes().count(1).query().into(),
-            QueryBuilder::select().node_count().query().into(),
-        ];
-
-        assert_eq!(encode_queries(&queries), AgdbSerialize::serialize(&queries));
-    }
-
-    #[test]
-    fn decode_results_rejects_malformed_input() {
-        let mut bytes = AgdbSerialize::serialize(&vec![QueryResult::default()]);
-        assert_eq!(
-            decode_results(&bytes).unwrap(),
-            vec![QueryResult::default()]
-        );
-
-        bytes.push(0);
-        assert!(decode_results(&bytes).is_err());
-        assert!(decode_results(&bytes[..4]).is_err());
-    }
-
     async fn serve(response: &'static str) -> String {
         use tokio::io::AsyncReadExt;
         use tokio::io::AsyncWriteExt;
@@ -338,43 +315,120 @@ mod tests {
     const CHUNKED: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n7\r\n\"token\"\r\n0\r\n\r\n";
     const EMPTY: &str = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
 
-    #[tokio::test]
-    async fn get_of_a_chunked_body_should_decode_it() {
-        // GIVEN
-        let address = serve(CHUNKED).await;
+    mod encode_queries {
+        use super::*;
 
-        // WHEN
-        let result = ReqwestClient::new().get::<String>(&address, &None).await;
+        #[test]
+        fn encode_queries_should_match_the_vec_layout() {
+            let queries: Vec<QueryType> = vec![
+                QueryBuilder::insert().nodes().count(1).query().into(),
+                QueryBuilder::select().node_count().query().into(),
+            ];
 
-        // THEN
-        assert_eq!(result.unwrap(), (200, "token".to_string()));
+            assert_eq!(encode_queries(&queries), AgdbSerialize::serialize(&queries));
+        }
     }
 
-    #[tokio::test]
-    async fn post_of_a_chunked_body_should_decode_it() {
-        // GIVEN
-        let address = serve(CHUNKED).await;
+    mod decode_results {
+        use super::*;
 
-        // WHEN
-        let result = ReqwestClient::new()
-            .post::<(), String>(&address, None, &None)
-            .await;
+        #[test]
+        fn decode_results_should_decode_the_vec_layout() {
+            let bytes = AgdbSerialize::serialize(&vec![QueryResult::default()]);
 
-        // THEN
-        assert_eq!(result.unwrap(), (200, "token".to_string()));
+            assert_eq!(
+                decode_results(&bytes).unwrap(),
+                vec![QueryResult::default()]
+            );
+        }
+
+        #[test]
+        fn decode_results_with_trailing_bytes_should_fail() {
+            let mut bytes = AgdbSerialize::serialize(&vec![QueryResult::default()]);
+            bytes.push(0);
+
+            assert!(decode_results(&bytes).is_err());
+        }
+
+        #[test]
+        fn decode_results_truncated_should_fail() {
+            let bytes = AgdbSerialize::serialize(&vec![QueryResult::default()]);
+
+            assert!(decode_results(&bytes[..4]).is_err());
+        }
     }
 
-    #[tokio::test]
-    async fn post_of_an_empty_body_should_decode_null() {
-        // GIVEN
-        let address = serve(EMPTY).await;
+    mod reqwest_client {
+        use super::*;
 
-        // WHEN
-        let result = ReqwestClient::new()
-            .post::<(), Option<String>>(&address, None, &None)
-            .await;
+        mod http_client {
+            use super::*;
 
-        // THEN
-        assert_eq!(result.unwrap(), (200, None));
+            mod exec {
+                use super::*;
+
+                #[tokio::test]
+                async fn exec_unreachable_server_should_fail() {
+                    // GIVEN
+                    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    let address = format!("http://{}", listener.local_addr().unwrap());
+                    drop(listener);
+
+                    // WHEN
+                    let result = ReqwestClient::new().exec(&address, &[], &None).await;
+
+                    // THEN
+                    assert!(result.is_err());
+                }
+            }
+
+            mod get {
+                use super::*;
+
+                #[tokio::test]
+                async fn get_chunked_body_should_decode_it() {
+                    // GIVEN
+                    let address = serve(CHUNKED).await;
+
+                    // WHEN
+                    let result = ReqwestClient::new().get::<String>(&address, &None).await;
+
+                    // THEN
+                    assert_eq!(result.unwrap(), (200, "token".to_string()));
+                }
+            }
+
+            mod post {
+                use super::*;
+
+                #[tokio::test]
+                async fn post_chunked_body_should_decode_it() {
+                    // GIVEN
+                    let address = serve(CHUNKED).await;
+
+                    // WHEN
+                    let result = ReqwestClient::new()
+                        .post::<(), String>(&address, None, &None)
+                        .await;
+
+                    // THEN
+                    assert_eq!(result.unwrap(), (200, "token".to_string()));
+                }
+
+                #[tokio::test]
+                async fn post_empty_body_should_decode_null() {
+                    // GIVEN
+                    let address = serve(EMPTY).await;
+
+                    // WHEN
+                    let result = ReqwestClient::new()
+                        .post::<(), Option<String>>(&address, None, &None)
+                        .await;
+
+                    // THEN
+                    assert_eq!(result.unwrap(), (200, None));
+                }
+            }
+        }
     }
 }

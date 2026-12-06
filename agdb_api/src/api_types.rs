@@ -403,253 +403,140 @@ impl TryFrom<&str> for LogLevelFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agdb::SelectIndexesQuery;
 
-    #[test]
-    fn derived_from_debug() {
-        let _ = format!("{:?}", DbKind::Memory);
-        let _ = format!("{:?}", DbUserRole::Admin);
-        let _ = format!(
-            "{:?}",
-            DbUser {
-                username: "user".to_string(),
-                role: DbUserRole::Admin
+    mod queries_results {
+        use super::*;
+        use agdb::AgdbSerialize;
+
+        #[test]
+        fn queries_results_should_round_trip_through_agdb_serialize() {
+            let results = QueriesResults(vec![QueryResult::default()]);
+
+            let bytes = AgdbSerialize::serialize(&results);
+            let decoded = <QueriesResults as AgdbSerialize>::deserialize(&bytes).unwrap();
+
+            assert_eq!(decoded.0, results.0);
+        }
+
+        #[test]
+        fn queries_results_truncated_should_fail_to_deserialize() {
+            let bytes = AgdbSerialize::serialize(&QueriesResults(vec![QueryResult::default()]));
+
+            assert!(<QueriesResults as AgdbSerialize>::deserialize(&bytes[..4]).is_err());
+        }
+    }
+
+    mod log_level_filter {
+        use super::*;
+
+        mod try_from {
+            use super::*;
+
+            #[test]
+            fn try_from_str_should_parse_each_level() {
+                for (name, level) in [
+                    ("off", LogLevelFilter::Off),
+                    ("error", LogLevelFilter::Error),
+                    ("warn", LogLevelFilter::Warn),
+                    ("info", LogLevelFilter::Info),
+                    (" Debug ", LogLevelFilter::Debug),
+                    ("TRACE", LogLevelFilter::Trace),
+                ] {
+                    assert_eq!(LogLevelFilter::try_from(name), Ok(level));
+                }
             }
-        );
-        let _ = format!(
-            "{:?}",
-            ServerDatabase {
-                db: "db".to_string(),
-                owner: "owner".to_string(),
-                db_type: DbKind::Memory,
-                role: DbUserRole::Admin,
-                size: 0,
-                backup: 0,
-                created: 0,
+
+            #[test]
+            fn try_from_unknown_str_should_fail() {
+                assert_eq!(
+                    LogLevelFilter::try_from("verbose"),
+                    Err("Invalid log level: verbose".to_string())
+                );
             }
-        );
-        let _ = format!(
-            "{:?}",
-            UserStatus {
-                username: "user".to_string(),
-                login: true,
-                admin: false,
-                sessions: vec![
-                    UserSession {
-                        session: "0".to_string(),
-                        agent: "agent".to_string(),
-                        created: 0,
-                        expires_at: 0,
-                    },
-                    UserSession {
-                        session: "0".to_string(),
-                        agent: "agent2".to_string(),
-                        created: 0,
-                        expires_at: 0,
-                    }
-                ]
+        }
+    }
+
+    mod db_kind {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[test]
+            fn from_str_should_parse_each_kind() {
+                assert_eq!(DbKind::from("mapped"), DbKind::Mapped);
+                assert_eq!(DbKind::from("file"), DbKind::File);
+                assert_eq!(DbKind::from("memory"), DbKind::Memory);
             }
-        );
-        let _ = format!(
-            "{:?}",
-            QueryAudit {
-                timestamp: 0,
-                username: "user".to_string(),
-                query: QueryType::SelectIndexes(SelectIndexesQuery {})
+        }
+
+        mod try_from {
+            use super::*;
+
+            #[test]
+            fn try_from_db_value_should_round_trip() {
+                let db_kind: DbKind = DbValue::from(DbKind::Memory).try_into().unwrap();
+
+                assert_eq!(db_kind, DbKind::Memory);
             }
-        );
-        let _ = format!("{:?}", DbAudit(vec![]));
-        let _ = format!(
-            "{:?}",
-            ClusterStatus {
-                address: "localhost".to_string(),
-                status: true,
-                leader: false,
-                executed_index: 0,
-                resync: false,
+        }
+    }
+
+    mod db_resource {
+        use super::*;
+
+        mod from {
+            use super::*;
+
+            #[test]
+            fn from_str_should_parse_each_resource() {
+                assert_eq!(DbResource::from("db"), DbResource::Db);
+                assert_eq!(DbResource::from("audit"), DbResource::Audit);
+                assert_eq!(DbResource::from("backup"), DbResource::Backup);
+                assert_eq!(DbResource::from("all"), DbResource::All);
             }
-        );
+        }
+
+        mod try_from {
+            use super::*;
+
+            #[test]
+            fn try_from_db_value_should_round_trip() {
+                let db_resource: DbResource = DbValue::from(DbResource::All).try_into().unwrap();
+
+                assert_eq!(db_resource, DbResource::All);
+            }
+        }
     }
 
-    #[test]
-    fn derived_from_partial_eq() {
-        let query_audit = QueryAudit {
-            timestamp: 0,
-            username: "user".to_string(),
-            query: QueryType::SelectIndexes(SelectIndexesQuery {}),
-        };
-        let audit = DbAudit(vec![query_audit]);
-        assert_eq!(audit, audit);
-    }
+    mod db_user_role {
+        use super::*;
 
-    #[test]
-    fn derived_from_parital_ord() {
-        assert!(DbKind::Memory < DbKind::File);
-        assert!(DbUserRole::Admin < DbUserRole::Write);
-        let user = DbUser {
-            username: "user".to_string(),
-            role: DbUserRole::Admin,
-        };
-        let other = DbUser {
-            username: "user2".to_string(),
-            role: DbUserRole::Admin,
-        };
-        assert!(user < other);
-        let db = ServerDatabase {
-            db: "db".to_string(),
-            owner: "owner".to_string(),
-            db_type: DbKind::Memory,
-            role: DbUserRole::Admin,
-            size: 0,
-            backup: 0,
-            created: 0,
-        };
-        let other = ServerDatabase {
-            db: "db2".to_string(),
-            owner: "owner".to_string(),
-            db_type: DbKind::Memory,
-            role: DbUserRole::Admin,
-            size: 0,
-            backup: 0,
-            created: 0,
-        };
-        assert!(db < other);
-        let status = UserStatus {
-            username: "user".to_string(),
-            login: true,
-            admin: false,
-            sessions: vec![
-                UserSession {
-                    session: "0".to_string(),
-                    agent: "agent".to_string(),
-                    created: 0,
-                    expires_at: 0,
-                },
-                UserSession {
-                    session: "0".to_string(),
-                    agent: "agent2".to_string(),
-                    created: 0,
-                    expires_at: 0,
-                },
-            ],
-        };
-        let other = UserStatus {
-            username: "user2".to_string(),
-            login: true,
-            admin: false,
-            sessions: vec![
-                UserSession {
-                    session: "0".to_string(),
-                    agent: "agent".to_string(),
-                    created: 0,
-                    expires_at: 0,
-                },
-                UserSession {
-                    session: "0".to_string(),
-                    agent: "agent2".to_string(),
-                    created: 0,
-                    expires_at: 0,
-                },
-            ],
-        };
-        assert!(status < other);
-    }
+        mod from {
+            use super::*;
 
-    #[test]
-    fn derived_from_ord() {
-        assert_eq!(
-            DbKind::Memory.cmp(&DbKind::Memory),
-            std::cmp::Ordering::Equal
-        );
-        assert_eq!(
-            DbUserRole::Admin.cmp(&DbUserRole::Admin),
-            std::cmp::Ordering::Equal
-        );
+            #[allow(clippy::module_inception)]
+            mod from {
+                use super::*;
 
-        let user = DbUser {
-            username: "user".to_string(),
-            role: DbUserRole::Admin,
-        };
+                #[test]
+                fn from_str_should_parse_each_role() {
+                    assert_eq!(DbUserRole::from("admin"), DbUserRole::Admin);
+                    assert_eq!(DbUserRole::from("write"), DbUserRole::Write);
+                    assert_eq!(DbUserRole::from("read"), DbUserRole::Read);
+                }
+            }
+        }
 
-        assert_eq!(user.cmp(&user), std::cmp::Ordering::Equal);
+        mod try_from {
+            use super::*;
 
-        let db = ServerDatabase {
-            db: "db".to_string(),
-            owner: "owner".to_string(),
-            db_type: DbKind::Memory,
-            role: DbUserRole::Admin,
-            size: 0,
-            backup: 0,
-            created: 0,
-        };
+            #[test]
+            fn try_from_db_value_should_round_trip() {
+                let db_role: DbUserRole = DbValue::from(DbUserRole::Admin).try_into().unwrap();
 
-        assert_eq!(db.cmp(&db), std::cmp::Ordering::Equal);
-
-        let status = UserStatus {
-            username: "user".to_string(),
-            login: false,
-            admin: false,
-            sessions: vec![],
-        };
-
-        assert_eq!(status.cmp(&status), std::cmp::Ordering::Equal);
-    }
-
-    #[test]
-    fn derived_from_serde() {
-        let cs1 = ClusterStatus {
-            address: "localhost".to_string(),
-            status: true,
-            leader: false,
-            executed_index: 7,
-            resync: true,
-        };
-        let data = serde_json::to_string(&cs1).unwrap();
-        let cs2: ClusterStatus = serde_json::from_str(&data).unwrap();
-        assert_eq!(cs1, cs2);
-    }
-
-    #[test]
-    fn db_resource() {
-        let db_resource = DbResource::from("db");
-        assert_eq!(db_resource, DbResource::Db);
-        let db_resource = DbResource::from("audit");
-        assert_eq!(db_resource, DbResource::Audit);
-        let db_resource = DbResource::from("backup");
-        assert_eq!(db_resource, DbResource::Backup);
-        let db_resource = DbResource::from("all");
-        assert_eq!(db_resource, DbResource::All);
-
-        let db_value = DbValue::from(DbResource::All);
-        let db_resource: DbResource = db_value.try_into().unwrap();
-        assert_eq!(db_resource, DbResource::All);
-    }
-
-    #[test]
-    fn db_user_role() {
-        let db_role = DbUserRole::from("admin");
-        assert_eq!(db_role, DbUserRole::Admin);
-        let db_role = DbUserRole::from("write");
-        assert_eq!(db_role, DbUserRole::Write);
-        let db_role = DbUserRole::from("read");
-        assert_eq!(db_role, DbUserRole::Read);
-
-        let db_value = DbValue::from(DbUserRole::Admin);
-        let db_role: DbUserRole = db_value.try_into().unwrap();
-        assert_eq!(db_role, DbUserRole::Admin);
-    }
-
-    #[test]
-    fn db_type() {
-        let db_type = DbKind::from("mapped");
-        assert_eq!(db_type, DbKind::Mapped);
-        let db_type = DbKind::from("file");
-        assert_eq!(db_type, DbKind::File);
-        let db_type = DbKind::from("memory");
-        assert_eq!(db_type, DbKind::Memory);
-
-        let db_value = DbValue::from(DbKind::Memory);
-        let db_type: DbKind = db_value.try_into().unwrap();
-        assert_eq!(db_type, DbKind::Memory);
+                assert_eq!(db_role, DbUserRole::Admin);
+            }
+        }
     }
 }

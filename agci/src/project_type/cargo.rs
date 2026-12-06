@@ -136,6 +136,8 @@ pub(crate) struct Cargo {
     coverage: bool,
     coverage_with: Vec<String>,
     feature_combinations: Vec<String>,
+    /// The crate has a library, linted on its own with each feature combination.
+    library: bool,
 }
 
 impl Cargo {
@@ -165,9 +167,15 @@ impl Cargo {
                     &["--", "-D", "warnings"],
                 )];
 
+                let targets: &[&str] = if self.library {
+                    &["--lib", "--all-targets"]
+                } else {
+                    &["--all-targets"]
+                };
+
                 for combination in &self.feature_combinations {
-                    for targets in ["--lib", "--all-targets"] {
-                        let mut args = vec!["clippy", "-p", name, targets, "--no-default-features"];
+                    for target in targets {
+                        let mut args = vec!["clippy", "-p", name, target, "--no-default-features"];
 
                         if !combination.is_empty() {
                             args.extend(["--features", combination]);
@@ -313,6 +321,7 @@ impl ProjectType for Cargo {
             coverage: fields.coverage.unwrap_or(true),
             coverage_with: fields.coverage_with,
             feature_combinations: fields.feature_combinations,
+            library: targets.library,
         })
     }
 
@@ -498,6 +507,26 @@ pub(crate) mod tests {
                 "> cargo clippy -p agdb --all-targets --no-default-features -- -D warnings",
                 "> cargo clippy -p agdb --lib --no-default-features --features fs,env -- -D warnings",
                 "> cargo clippy -p agdb --all-targets --no-default-features --features fs,env -- -D warnings",
+            ]
+        );
+    }
+
+    #[test]
+    fn feature_combinations_without_library_lint_all_targets_only() {
+        let mut entry = config(&[], &[]);
+        entry.checks = checks(&["lint"]);
+        entry
+            .fields
+            .insert("feature_combinations".to_string(), vec!["tls"].into());
+        let mut server = manifest("agdb_server", Kind::Cargo, vec![], Some(entry));
+        server.0.as_mut().unwrap().details = crate_details(false, true, false);
+        let projects = build(vec![server], |_| false).unwrap();
+
+        assert_eq!(
+            command_lines(&projects, "agdb_server"),
+            vec![
+                "> cargo clippy -p agdb_server --all-targets --all-features -- -D warnings",
+                "> cargo clippy -p agdb_server --all-targets --no-default-features --features tls -- -D warnings",
             ]
         );
     }

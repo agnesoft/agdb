@@ -16,7 +16,7 @@ impl std::fmt::Display for AgdbApiError {
     }
 }
 
-impl From<reqwest::Error> for AgdbApiError {
+impl std::convert::From<reqwest::Error> for AgdbApiError {
     fn from(error: reqwest::Error) -> Self {
         Self {
             status: error
@@ -28,7 +28,7 @@ impl From<reqwest::Error> for AgdbApiError {
     }
 }
 
-impl From<serde_json::Error> for AgdbApiError {
+impl std::convert::From<serde_json::Error> for AgdbApiError {
     fn from(value: serde_json::Error) -> Self {
         Self {
             status: 0,
@@ -37,7 +37,7 @@ impl From<serde_json::Error> for AgdbApiError {
     }
 }
 
-impl From<agdb::DbError> for AgdbApiError {
+impl std::convert::From<agdb::DbError> for AgdbApiError {
     fn from(value: agdb::DbError) -> Self {
         Self {
             status: 0,
@@ -50,46 +50,49 @@ impl From<agdb::DbError> for AgdbApiError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn derived_from_debug() {
-        let _ = format!(
-            "{:?}",
-            AgdbApiError {
-                status: 0,
-                description: "test".to_string(),
-            }
-        );
-    }
+    mod agdb_api_error {
+        use super::*;
 
-    #[test]
-    fn display() {
-        assert_eq!(
-            format!(
-                "{}",
-                AgdbApiError {
+        mod std_fmt_display {
+            use super::*;
+
+            #[test]
+            fn fmt_should_write_status_and_description() {
+                let error = AgdbApiError {
                     status: 0,
                     description: "test".to_string(),
+                };
+
+                assert_eq!(error.to_string(), "0: test");
+            }
+        }
+
+        mod std_convert_from {
+            use super::*;
+
+            mod from {
+                use super::*;
+
+                #[test]
+                fn from_reqwest_error_should_keep_description() {
+                    let error = reqwest::ClientBuilder::new()
+                        .user_agent("\0")
+                        .build()
+                        .unwrap_err();
+
+                    assert_eq!(AgdbApiError::from(error).description, "builder error");
                 }
-            ),
-            "0: test"
-        );
-    }
 
-    #[test]
-    fn from_reqwest_error() {
-        let error = reqwest::ClientBuilder::new()
-            .user_agent("\0")
-            .build()
-            .unwrap_err();
-        assert_eq!(AgdbApiError::from(error).description, "builder error");
-    }
+                #[test]
+                fn from_serde_json_error_should_keep_description() {
+                    let error = serde_json::from_str::<()>("").unwrap_err();
 
-    #[test]
-    fn from_serde_json_eror() {
-        let error = serde_json::from_str::<()>("").unwrap_err();
-        assert_eq!(
-            AgdbApiError::from(error).description,
-            "EOF while parsing a value at line 1 column 0"
-        );
+                    assert_eq!(
+                        AgdbApiError::from(error).description,
+                        "EOF while parsing a value at line 1 column 0"
+                    );
+                }
+            }
+        }
     }
 }

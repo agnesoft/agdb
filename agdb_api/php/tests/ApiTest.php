@@ -29,6 +29,30 @@ function unwrap_err(callable $call, string $error): \Throwable
 
 final class ApiTest extends \PHPUnit\Framework\TestCase
 {
+    public function testAdminBackupTestNonAdmin(): void
+    {
+        $server = TestServer::new();
+        $user = next_user_name();
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($user, $user);
+        $server->api->user_login($user, $user);
+        $status = unwrap_err(
+            fn() => $server->api->admin_backup(),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(401, $status);
+    }
+
+    public function testAdminBackupTestNoToken(): void
+    {
+        $server = TestServer::new();
+        $status = unwrap_err(
+            fn() => $server->api->admin_backup(),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(401, $status);
+    }
+
     public function testAdminDashboardTestNonAdmin(): void
     {
         $server = TestServer::new();

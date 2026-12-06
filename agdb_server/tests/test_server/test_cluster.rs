@@ -9,6 +9,7 @@ use agdb_api::ReqwestClient;
 use agdb_api::config_impl::DEFAULT_CLUSTER_MAX_LOG_ENTRIES;
 
 pub use super::cluster::wait_for_leader;
+pub use super::cluster::wait_for_statuses;
 
 /// The leader is the first node.
 pub struct TestCluster {

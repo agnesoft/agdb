@@ -1,4 +1,5 @@
-# agci configuration (see agci/README.md), only the deviations from the conventions
+# agci configuration (see agci/README.md): the cargo defaults are the strictest checks, the
+# projects only relax them
 #
 # Conventions:
 # - Projects by kind: every Cargo workspace member (cargo) and package.json (pnpm) that is not
@@ -42,14 +43,13 @@
 #                                 checks use --all-features).
 
 [defaults.cargo]
-coverage = false
-
-[projects.agbench]
 os = ["linux", "windows"]
-coverage = true
-checks = ["format", "lint", "testcheck", "doc", "coverage"]
+checks = ["format", "lint", "testcheck", "doc", "examples", "bench", "coverage"]
 
 [projects.agci]
+os = ["linux"]
+checks = ["format", "lint", "coverage"]
+coverage = false
 add_toolchains = ["node", "php", "python"]
 dependencies = [
     "agdb/tests/query_builder_test.rs",
@@ -86,32 +86,29 @@ add_toolchains = ["rust"]
 dependencies = ["agdb_server"]
 
 [projects.agdb]
-os = ["linux", "windows"]
-coverage = true
 coverage_with = ["agdb_derive"]
-checks = ["format", "lint", "testcheck", "doc", "examples", "bench", "coverage"]
+
+[projects.agdb_api]
+coverage = false
+feature_combinations = ["", "tls"]
 
 [projects.agdb_derive]
-os = ["linux", "windows"]
-checks = ["format", "lint", "testcheck", "doc", "coverage"]
 coverage = false
 
 [projects.agdb_benchmark]
+os = ["linux"]
+coverage = false
 dependencies = ["agdb_server"]
 
 [projects.agdb_server]
-os = ["linux", "windows"]
 add_toolchains = ["node"]
-checks = ["format", "lint", "testcheck", "examples", "coverage"]
-coverage = true
+coverage_with = ["agdb_api"]
+feature_combinations = ["", "tls", "studio"]
 
 [projects."agdb_server/image"]
 dependencies = ["agdb_server", "agdb_studio"]
 
 [projects.agplatform]
-os = ["linux", "windows"]
-coverage = true
-checks = ["format", "lint", "testcheck", "doc", "examples", "bench", "coverage"]
 feature_combinations = [
     "",
     "env",
@@ -131,13 +128,3 @@ feature_combinations = [
     "process,request,tokio",
     "fs,process,request,tokio",
 ]
-
-[projects.agsource]
-os = ["linux", "windows"]
-coverage = true
-checks = ["format", "lint", "testcheck", "doc", "coverage"]
-
-[projects.agtestcheck]
-os = ["linux", "windows"]
-coverage = true
-checks = ["format", "lint", "testcheck", "coverage"]

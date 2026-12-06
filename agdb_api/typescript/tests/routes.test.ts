@@ -34,6 +34,24 @@ function panic(msg: string): never {
 }
 
 describe("routes", () => {
+    describe("admin_backup_test", () => {
+        it("non_admin", async () => {
+            const server = (await TestServer.new());
+            const user = next_user_name();
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            (await server.api.admin_user_add({ username: user, password: user }));
+            (await server.api.user_login({ username: user, password: user }));
+            const status = (await unwrap_err<AgdbApiError>(server.api.admin_backup())).status;
+            expect(status).toEqual<number>(401);
+        });
+
+        it("no_token", async () => {
+            const server = (await TestServer.new());
+            const status = (await unwrap_err<AgdbApiError>(server.api.admin_backup())).status;
+            expect(status).toEqual<number>(401);
+        });
+    });
+
     describe("admin_dashboard_test", () => {
         it("non_admin", async () => {
             const server = (await TestServer.new());

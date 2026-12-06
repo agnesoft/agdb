@@ -15,13 +15,8 @@ if (!page.value) {
 const title = page.value.seo?.title || page.value.title;
 const description = page.value.seo?.description || page.value.description;
 
-useSeoMeta({
-  titleTemplate: "",
-  title,
-  ogTitle: title,
-  description,
-  ogDescription: description,
-});
+useSeoMeta({ titleTemplate: "" });
+usePageSeo({ path: "/", title, description });
 </script>
 
 <template>

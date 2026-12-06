@@ -1,5 +1,5 @@
 import { mockNuxtImport, mountSuspended } from "@nuxt/test-utils/runtime";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import IndexPage from "./index.vue";
 
@@ -32,7 +32,10 @@ mockNuxtImport(
   "useAsyncData",
   () => () => Promise.resolve({ data: { value: page } }),
 );
+const { usePageSeoMock } = vi.hoisted(() => ({ usePageSeoMock: vi.fn() }));
+
 mockNuxtImport("useSeoMeta", () => () => {});
+mockNuxtImport("usePageSeo", () => usePageSeoMock);
 mockNuxtImport(
   "createError",
   () => (args: { statusMessage?: string }) =>
@@ -50,5 +53,10 @@ describe("IndexPage (/)", () => {
     const el = wrapper.find("[data-title]");
     expect(el.exists()).toBe(true);
     expect(el.attributes("data-title")).toBe("agdb");
+    expect(usePageSeoMock).toHaveBeenCalledWith({
+      path: "/",
+      title: "Home",
+      description: "Welcome",
+    });
   }, 15000);
 });

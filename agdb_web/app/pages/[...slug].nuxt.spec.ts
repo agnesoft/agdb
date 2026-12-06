@@ -88,7 +88,8 @@ mockNuxtImport("useAppConfig", () => () => ({
     },
   },
 }));
-mockNuxtImport("useSeoMeta", () => () => {});
+const { usePageSeoMock } = vi.hoisted(() => ({ usePageSeoMock: vi.fn() }));
+mockNuxtImport("usePageSeo", () => usePageSeoMock);
 // Mock auto-imports module to provide OG image composable
 vi.mock("#imports", () => ({
   defineOgImageComponent: () => ({}),
@@ -146,5 +147,10 @@ describe("Dynamic docs page ([...slug])", () => {
 
     const article = wrapper.find("article[data-title]");
     expect(article.exists()).toBe(true);
+    expect(usePageSeoMock).toHaveBeenCalledWith({
+      path: "/docs/guides/getting-started",
+      title: "Getting Started",
+      description: "Intro",
+    });
   });
 });

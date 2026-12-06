@@ -6,6 +6,7 @@
     "build": "nuxt build",
     "dev": "nuxt dev",
     "preview": "nuxt preview",
+    "og-image": "node scripts/og-image.mjs",
     "postinstall": "nuxt prepare",
     "lint": "eslint . --fix",
     "lint:check": "eslint . && nuxt typecheck",

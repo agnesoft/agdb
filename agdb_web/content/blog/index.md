@@ -18,3 +18,5 @@ Articles written about the `agdb` and related topics adding insights into techno
 - [Replication, sharding and performance](/blog/replication-sharding-performance)
 
 - [Why not SQL?](/blog/why-not-sql)
+
+- [agdb in the AI era](/blog/ai-era)

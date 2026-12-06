@@ -1,8 +1,7 @@
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
-use crate::server_db::dashboard_not_found;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
@@ -21,16 +20,10 @@ impl Action for DashboardPublicSet {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        _db_pool: DbPool<P>,
+        _db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
-        let dashboard = db.dashboard(&self.owner, &self.name).await?;
-        db.set_dashboard_public(
-            dashboard
-                .db_id
-                .ok_or_else(|| dashboard_not_found(&self.name))?,
-            self.public,
-        )
-        .await?;
+        let (dashboard, _) = db.dashboard(&self.owner, &self.name).await?;
+        db.set_dashboard_public(dashboard, self.public).await?;
 
         Ok(ClusterActionResult::None)
     }

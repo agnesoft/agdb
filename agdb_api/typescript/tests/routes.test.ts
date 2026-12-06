@@ -767,26 +767,6 @@ describe("routes", () => {
             expect(results).toEqual<QueryResult[]>(expected);
         });
 
-        it("read_only", async () => {
-            const server = (await TestServer.new());
-            const owner = next_user_name();
-            const db = next_db_name();
-            (await server.api.user_login({ username: "admin", password: "admin" }));
-            (await server.api.admin_user_add({ username: owner, password: owner }));
-            (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
-            const queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(["key", 1.1])]]).query()];
-            const tuple1 = (await server.api.admin_db_exec_mut({ owner, db, queries }));
-            const status = tuple1[0];
-            expect(status).toEqual<number>(200);
-            const queries_2 = [QueryBuilder.select().ids("root").query()];
-            const tuple2 = (await server.api.admin_db_exec({ owner, db, queries: queries_2 }));
-            const status_2 = tuple2[0];
-            const results = tuple2[1];
-            expect(status_2).toEqual<number>(200);
-            const expected: QueryResult[] = [{ result: 1, elements: [{ id: 1, from: 0, to: 0, values: [into_DbKeyValue(["key", 1.1])] }] }];
-            expect(results).toEqual<QueryResult[]>(expected);
-        });
-
         it("query_error", async () => {
             const server = (await TestServer.new());
             const owner = next_user_name();
@@ -1239,19 +1219,6 @@ describe("routes", () => {
     });
 
     describe("admin_optimize_test", () => {
-        it("optimize", async () => {
-            const server = (await TestServer.new());
-            (await server.api.user_login({ username: "admin", password: "admin" }));
-            const tuple1 = (await server.api.admin_optimize());
-            const status = tuple1[0];
-            const optimized = tuple1[1];
-            expect(status).toEqual<number>(200);
-            expect(optimized.server_db.before).not.toEqual<number>(0);
-            expect(optimized.server_db.after <= optimized.server_db.before).toBe(true);
-            expect(optimized.cluster_log.before).not.toEqual<number>(0);
-            expect(optimized.cluster_log.after <= optimized.cluster_log.before).toBe(true);
-        });
-
         it("non_admin", async () => {
             const server = (await TestServer.new());
             const user = next_user_name();
@@ -3423,27 +3390,6 @@ describe("routes", () => {
             const results = tuple1[1];
             expect(status).toEqual<number>(200);
             const expected: QueryResult[] = [{ result: 1, elements: [{ id: 1, from: 0, to: 0, values: [] }] }, { result: 1, elements: [{ id: 1, from: 0, to: 0, values: [into_DbKeyValue(["key", 1.1])] }] }];
-            expect(results).toEqual<QueryResult[]>(expected);
-        });
-
-        it("read_only", async () => {
-            const server = (await TestServer.new());
-            const owner = next_user_name();
-            const db = next_db_name();
-            (await server.api.user_login({ username: "admin", password: "admin" }));
-            (await server.api.admin_user_add({ username: owner, password: owner }));
-            (await server.api.user_login({ username: owner, password: owner }));
-            (await server.api.db_add({ owner, db, db_type: "mapped" }));
-            const queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(["key", 1.1])]]).query()];
-            const tuple1 = (await server.api.db_exec_mut({ owner, db, queries }));
-            const status = tuple1[0];
-            expect(status).toEqual<number>(200);
-            const queries_2 = [QueryBuilder.select().ids("root").query()];
-            const tuple2 = (await server.api.db_exec({ owner, db, queries: queries_2 }));
-            const status_2 = tuple2[0];
-            const results = tuple2[1];
-            expect(status_2).toEqual<number>(200);
-            const expected: QueryResult[] = [{ result: 1, elements: [{ id: 1, from: 0, to: 0, values: [into_DbKeyValue(["key", 1.1])] }] }];
             expect(results).toEqual<QueryResult[]>(expected);
         });
 

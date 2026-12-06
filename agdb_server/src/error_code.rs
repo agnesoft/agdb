@@ -9,6 +9,8 @@ pub(crate) enum ErrorCode {
     DbInvalid,
     DbError,
     StorageError,
+    UnknownOutcome,
+    ResultLost,
 }
 
 impl From<ErrorCode> for StatusCode {
@@ -27,6 +29,8 @@ impl From<&ErrorCode> for StatusCode {
             ErrorCode::DbInvalid => 467,
             ErrorCode::DbError => 470,
             ErrorCode::StorageError => 471,
+            ErrorCode::UnknownOutcome => 520,
+            ErrorCode::ResultLost => 521,
         })
         .unwrap()
     }
@@ -48,6 +52,8 @@ impl ErrorCode {
             ErrorCode::DbInvalid => "db invalid",
             ErrorCode::DbError => "db error",
             ErrorCode::StorageError => "storage error",
+            ErrorCode::UnknownOutcome => "unknown outcome",
+            ErrorCode::ResultLost => "result lost",
         }
     }
 }
@@ -74,6 +80,8 @@ mod tests {
                 assert_eq!(ErrorCode::DbInvalid.as_str(), "db invalid");
                 assert_eq!(ErrorCode::DbError.as_str(), "db error");
                 assert_eq!(ErrorCode::StorageError.as_str(), "storage error");
+                assert_eq!(ErrorCode::UnknownOutcome.as_str(), "unknown outcome");
+                assert_eq!(ErrorCode::ResultLost.as_str(), "result lost");
             }
         }
     }

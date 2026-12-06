@@ -1,8 +1,10 @@
 use crate::cluster::LOG_FILE;
+use crate::db_files::journal::JOURNAL_FILE;
 use crate::error_code::ErrorCode;
 use crate::server_db::SERVER_DB_FILE;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_error::storage_error;
 use crate::utilities::is_own_file_name;
 use agdb_api::config_impl::SALT_LEN;
 use axum::http::StatusCode;
@@ -46,10 +48,14 @@ impl Password {
     }
 
     pub(crate) fn new(user: &str, pswd: &[u8], salt: &[u8]) -> ServerResult<Self> {
+        let malformed = |_: std::array::TryFromSliceError| {
+            storage_error(&format!("the stored password of '{user}' is malformed"))
+        };
+
         Ok(Self {
             username: user.to_string(),
-            password: pswd.try_into()?,
-            user_salt: salt.try_into()?,
+            password: pswd.try_into().map_err(malformed)?,
+            user_salt: salt.try_into().map_err(malformed)?,
         })
     }
 
@@ -126,7 +132,7 @@ pub(crate) fn validate_password(password: &str) -> ServerResult {
     }
 }
 
-pub(crate) const RESERVED_USERNAMES: [&str; 2] = [SERVER_DB_FILE, LOG_FILE];
+pub(crate) const RESERVED_USERNAMES: [&str; 3] = [SERVER_DB_FILE, LOG_FILE, JOURNAL_FILE];
 
 pub(crate) fn validate_username(name: &str) -> ServerResult {
     if name.len() < 3 {
@@ -192,7 +198,8 @@ mod tests {
                 ] {
                     let error = Password::new("alice", hash, salt).err().unwrap();
 
-                    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+                    assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+                    assert!(error.description.contains("alice"), "{error:?}");
                     assert!(!error.is_deterministic());
                 }
             }
@@ -216,7 +223,7 @@ mod tests {
             use super::*;
 
             #[test]
-            fn create_async_should_run_the_hash_on_a_blocking_worker() -> ServerResult {
+            fn create_async_should_run_the_hash_on_a_blocking_worker() {
                 // GIVEN
                 init(None);
 
@@ -224,11 +231,11 @@ mod tests {
                 let password = blocking_hash(Password::create_async(
                     "alice".to_string(),
                     "MyPassword123".to_string(),
-                ))?;
+                ))
+                .unwrap();
 
                 // THEN
                 assert!(password.verify_password("MyPassword123"));
-                Ok(())
             }
         }
 
@@ -236,7 +243,7 @@ mod tests {
             use super::*;
 
             #[test]
-            fn verify_password_async_should_run_the_hash_on_a_blocking_worker() -> ServerResult {
+            fn verify_password_async_should_run_the_hash_on_a_blocking_worker() {
                 // GIVEN
                 init(None);
                 let password = Password::create("alice", "MyPassword123");
@@ -246,14 +253,15 @@ mod tests {
                     password
                         .clone()
                         .verify_password_async("MyPassword123".to_string()),
-                )?;
+                )
+                .unwrap();
                 let rejected =
-                    blocking_hash(password.verify_password_async("MyPassword".to_string()))?;
+                    blocking_hash(password.verify_password_async("MyPassword".to_string()))
+                        .unwrap();
 
                 // THEN
                 assert!(verified);
                 assert!(!rejected);
-                Ok(())
             }
         }
 
@@ -270,16 +278,16 @@ mod tests {
             }
 
             #[test]
-            fn verify_password_rebuilt_from_stored_parts_should_match() -> ServerResult {
+            fn verify_password_rebuilt_from_stored_parts_should_match() {
                 init(None);
                 let password = Password::create("alice", "MyPassword123");
 
                 let other =
-                    Password::new(&password.username, &password.password, &password.user_salt)?;
+                    Password::new(&password.username, &password.password, &password.user_salt)
+                        .unwrap();
 
                 assert!(other.verify_password("MyPassword123"));
                 assert!(!other.verify_password("MyPassword"));
-                Ok(())
             }
         }
     }

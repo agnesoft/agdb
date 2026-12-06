@@ -40,6 +40,8 @@ pub(crate) struct DbUserRoleParam {
          (status = 401, description = "unauthorized"),
          (status = 403, description = "user must be a db admin / cannot change role of db owner"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn add<P: ServerPlatform>(
@@ -61,19 +63,17 @@ pub(crate) async fn add<P: ServerPlatform>(
 
     let _ = server_db.user_id(&username).await?;
 
-    let (commit_index, _result) = cluster
-        .exec(DbUserAdd {
-            owner,
-            db,
-            user: username,
-            db_role: request.db_role,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::CREATED,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbUserAdd {
+                owner,
+                db,
+                user: username,
+                db_role: request.db_role,
+            },
+            StatusCode::CREATED,
+        )
+        .await
 }
 
 #[utoipa::path(get,
@@ -116,6 +116,8 @@ pub(crate) async fn list<P: ServerPlatform>(
          (status = 401, description = "unauthorized"),
          (status = 403, description = "must be admin / cannot remove db owner"),
          (status = 404, description = "user / db not found"),
+         (status = 520, description = "unknown outcome, the request may or may not have been executed"),
+         (status = 521, description = "result lost, the request was committed but its result is lost on this node"),
     )
 )]
 pub(crate) async fn remove<P: ServerPlatform>(
@@ -135,18 +137,16 @@ pub(crate) async fn remove<P: ServerPlatform>(
         return Err(permission_denied("admin only"));
     }
 
-    let (commit_index, _result) = cluster
-        .exec(DbUserRemove {
-            owner,
-            db,
-            user: username,
-        })
-        .await?;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("commit-index", commit_index.to_string())],
-    ))
+    cluster
+        .exec_status(
+            DbUserRemove {
+                owner,
+                db,
+                user: username,
+            },
+            StatusCode::NO_CONTENT,
+        )
+        .await
 }
 
 #[cfg(test)]

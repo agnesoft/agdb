@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 const DEFAULT_SERVER_HTTPS: &str = "https://localhost:3000";
 const DEFAULT_SERVER_HTTP: &str = "http://localhost:3000";
 static AGDB_STUDIO: Dir = include_dir!("agdb_studio/app/dist");
-static STUDIO_FILES: OnceLock<HashMap<String, StudioFile>> = OnceLock::new();
+type StudioFiles = OnceLock<HashMap<String, StudioFile>>;
+type StudioResponse<'a> = (StatusCode, [(&'static str, &'static str); 1], &'a [u8]);
+static STUDIO_FILES: StudioFiles = OnceLock::new();
 
 struct StudioFile {
     content: Vec<u8>,
@@ -43,16 +45,16 @@ fn content_type(path: &str) -> &'static str {
 }
 
 pub(crate) fn init(config: &Config) -> ServerResult {
+    load(&STUDIO_FILES, config)
+}
+
+fn load(studio: &StudioFiles, config: &Config) -> ServerResult {
     let mut files = HashMap::new();
     let server_url = config.server_url();
     let basepath = &config.basepath;
 
     for file in all_files(&AGDB_STUDIO) {
-        let path = file
-            .path()
-            .to_str()
-            .ok_or(init_error("Failed to read embedded file path"))?
-            .to_string();
+        let path = file.path().to_string_lossy().into_owned();
 
         let ct = content_type(&path);
 
@@ -81,56 +83,110 @@ pub(crate) fn init(config: &Config) -> ServerResult {
         );
     }
 
-    STUDIO_FILES
+    studio
         .set(files)
-        .map_err(|_| init_error("STUDIO_FILES already initialized"))?;
-
-    Ok(())
+        .map_err(|_| init_error("STUDIO_FILES already initialized"))
 }
 
 fn init_error(msg: &str) -> ServerError {
     ServerError::new(StatusCode::INTERNAL_SERVER_ERROR, msg)
 }
 
-fn get_files() -> ServerResult<&'static HashMap<String, StudioFile>> {
-    STUDIO_FILES.get().ok_or(ServerError::new(
-        StatusCode::INTERNAL_SERVER_ERROR,
+fn serve<'a>(studio: &'a StudioFiles, path: &str) -> ServerResult<StudioResponse<'a>> {
+    let files = studio.get().ok_or(ServerError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
         "studio files not initialized",
-    ))
-}
-
-#[allow(clippy::type_complexity)]
-fn serve_index() -> ServerResult<(StatusCode, [(&'static str, &'static str); 1], &'static [u8])> {
-    let files = get_files()?;
-    let index = files.get("index.html").ok_or(ServerError::new(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "index.html not found",
     ))?;
+    let requested = if path.ends_with("index.html") {
+        None
+    } else {
+        files.get(path)
+    };
+
+    let file = requested
+        .or_else(|| files.get("index.html"))
+        .ok_or(ServerError::new(
+            StatusCode::NOT_FOUND,
+            "index.html not found",
+        ))?;
     Ok((
         StatusCode::OK,
-        [("Content-Type", "text/html")],
-        &index.content,
+        [("Content-Type", file.content_type)],
+        &file.content,
     ))
 }
 
 pub(crate) async fn studio_root() -> ServerResult<impl IntoResponse> {
-    serve_index()
+    serve(&STUDIO_FILES, "index.html")
 }
 
 pub(crate) async fn studio(Path(file): Path<String>) -> ServerResult<impl IntoResponse> {
-    if file.ends_with("index.html") {
-        return serve_index();
+    serve(&STUDIO_FILES, &file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod load {
+        use super::*;
+
+        #[test]
+        fn load_should_reject_a_second_initialization() {
+            // GIVEN
+            let config = std::sync::Arc::new(crate::config::default_config());
+            let studio = StudioFiles::new();
+            load(&studio, &config).unwrap();
+
+            // WHEN
+            let error = load(&studio, &config).unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(error.description, "STUDIO_FILES already initialized");
+        }
     }
 
-    let files = get_files()?;
+    mod serve {
+        use super::*;
 
-    if let Some(f) = files.get(&file) {
-        return Ok((
-            StatusCode::OK,
-            [("Content-Type", f.content_type)],
-            f.content.as_slice(),
-        ));
+        #[test]
+        fn serve_without_assets_or_an_index_should_report_the_missing_content() {
+            // GIVEN
+            let studio = StudioFiles::new();
+
+            // WHEN
+            let uninitialized = serve(&studio, "index.html").unwrap_err();
+            assert!(studio.set(HashMap::new()).is_ok());
+            let missing = serve(&studio, "missing").unwrap_err();
+
+            // THEN
+            assert_eq!(uninitialized.description, "studio files not initialized");
+            assert_eq!(missing.description, "index.html not found");
+            assert_eq!(uninitialized.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        }
+
+        #[test]
+        fn serve_should_return_the_asset_or_fall_back_to_the_index() {
+            // GIVEN
+            let config = std::sync::Arc::new(crate::config::default_config());
+            let studio = StudioFiles::new();
+            load(&studio, &config).unwrap();
+            let files = studio.get().unwrap();
+            let asset = files.keys().find(|path| path.ends_with(".js")).unwrap();
+
+            // WHEN
+            let (_, asset_headers, js) = serve(&studio, asset).unwrap();
+            let (_, index_headers, index) = serve(&studio, "client-route").unwrap();
+            let (_, explicit_headers, explicit_index) = serve(&studio, "index.html").unwrap();
+
+            // THEN
+            assert_eq!(asset_headers, [("Content-Type", "application/javascript")]);
+            assert_eq!(js, files[asset].content);
+            assert_eq!(index_headers, [("Content-Type", "text/html")]);
+            assert_eq!(index, files["index.html"].content);
+            assert_eq!((explicit_headers, explicit_index), (index_headers, index));
+        }
     }
-
-    serve_index()
 }

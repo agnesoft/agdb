@@ -103,6 +103,7 @@ dependencies = ["agdb_server"]
 os = ["linux", "windows"]
 add_toolchains = ["node"]
 checks = ["format", "lint", "testcheck", "examples", "coverage"]
+coverage = true
 
 [projects."agdb_server/image"]
 dependencies = ["agdb_server", "agdb_studio"]

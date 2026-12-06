@@ -1,8 +1,9 @@
+use crate::db_files::DbName;
 use crate::server_state::ServerPlatform;
 use crate::utilities::now_secs;
 use agplatform::Platform;
 
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
@@ -25,7 +26,7 @@ impl Action for DbAdd {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         let owner = db.user_id(&self.owner).await?;
 
@@ -41,20 +42,28 @@ impl Action for DbAdd {
             };
         }
 
-        let backup = db_pool.add_db(&self.owner, &self.db, self.db_type).await?;
-
-        db.insert_db(
-            owner,
-            Database {
-                db_id: None,
-                db: self.db,
-                owner: self.owner,
-                db_type: self.db_type,
-                backup,
-                created: now_secs(db_pool.platform.clock()),
-            },
-        )
-        .await?;
+        let created = now_secs(db_files.platform.clock());
+        db_files
+            .add_db(
+                &DbName::new(&self.owner, &self.db),
+                self.db_type,
+                async |backup| {
+                    db.insert_db(
+                        owner,
+                        Database {
+                            db_id: None,
+                            db: self.db.clone(),
+                            owner: self.owner.clone(),
+                            db_type: self.db_type,
+                            backup,
+                            created,
+                        },
+                    )
+                    .await
+                    .map(|_| ())
+                },
+            )
+            .await?;
 
         Ok(ClusterActionResult::None)
     }

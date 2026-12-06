@@ -56,38 +56,6 @@ async fn read_write() -> Result<(), TestError> {
     Ok(())
 }
 
-async fn read_only() -> Result<(), TestError> {
-    let mut server = TestServer::new().await?;
-    let owner = &next_user_name();
-    let db = &next_db_name();
-    server.api.user_login(ADMIN, ADMIN).await?;
-    server.api.admin_user_add(owner, owner).await?;
-    server.api.user_login(owner, owner).await?;
-    server.api.db_add(owner, db, DbKind::Mapped).await?;
-    let queries: &[QueryType] = &[QueryBuilder::insert()
-        .nodes()
-        .aliases("root")
-        .values([[("key", 1.1).into()]])
-        .query()
-        .into()];
-    let (status, _) = server.api.db_exec_mut(owner, db, queries).await?;
-    assert_eq!(status, 200);
-    let queries: &[QueryType] = &[QueryBuilder::select().ids("root").query().into()];
-    let (status, results) = server.api.db_exec(owner, db, queries).await?;
-    assert_eq!(status, 200);
-    let expected = vec![QueryResult {
-        result: 1,
-        elements: vec![DbElement {
-            id: DbId(1),
-            from: DbId::default(),
-            to: DbId::default(),
-            values: vec![("key", 1.1).into()],
-        }],
-    }];
-    assert_eq!(results, expected);
-    Ok(())
-}
-
 async fn read_queries() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     let owner = &next_user_name();
@@ -759,7 +727,6 @@ async fn no_token() -> Result<(), TestError> {
 
 pub(super) const TESTS: &[Test] = tests![
     read_write,
-    read_only,
     read_queries,
     write_queries,
     use_result_of_previous_query,

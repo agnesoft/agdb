@@ -3,17 +3,18 @@
 //! `Node::start` validates the config, reads the ids of the log and returns a cheap handle with the
 //! future that runs the node. The host spawns the future, ideally on a runtime of its own so that a
 //! busy host does not delay the timers, and must call `shutdown` to stop it: dropping the handles
-//! does not end the node. The pending proposals then fail with `Shutdown`, and the future resolves
-//! once the writer, the apply workers and every blocking task finished, so the host may reopen the
-//! log and the state machine.
+//! does not end the node. The committed proposals not yet applied then fail with `ResultUnknown`,
+//! the others in the log with `Interrupted` as they may still commit, the rest with `Shutdown`, and
+//! the future resolves once the writer, the apply workers and every blocking task finished, so the
+//! host may reopen the log and the state machine.
 //!
 //! - `propose` resolves on the leader once the entry is committed and applied there, with its index
 //!   and output. It fails with `NotLeader` naming the leader if known, `NoMajority` when the leader
 //!   has not heard a majority within the term timeout, `TooLarge` for an entry larger than an
 //!   append, `Busy` while too many bytes wait to be applied, or `LeadershipLost` when the entry
 //!   may or may not commit. `ResultUnknown` means the entry committed but its output is lost on
-//!   this node: it was skipped by its stamp, faulted here and was resynced, or arrived with an
-//!   installed snapshot.
+//!   this node: it was skipped by its stamp, faulted here and was resynced, arrived with an
+//!   installed snapshot, or the node stopped before applying it.
 //! - `handle` is the cluster route of the host: it takes a message of a peer and gives the reply,
 //!   nothing once the node stopped. `receiving` tells it a message of `from` in `term` is still
 //!   arriving, so a follower keeps hearing its leader during a long append.
@@ -172,6 +173,10 @@ enum Event<T, R, O> {
         ok: bool,
     },
     Fetched(Option<Vec<Entry<T, R>>>),
+    HoldLog {
+        hold: bool,
+        done: oneshot::Sender<bool>,
+    },
     Shutdown,
 }
 
@@ -235,6 +240,11 @@ impl<T: Data, R: crate::cluster::log_store::Key, O: Send + 'static> Node<T, R, O
         self.status.clone()
     }
 
+    pub async fn hold_log(&self, hold: bool) -> bool {
+        let (done, held) = oneshot::channel();
+        self.inbox.send(Event::HoldLog { hold, done }).is_ok() && held.await.unwrap_or(false)
+    }
+
     pub fn shutdown(&self) {
         let _ = self.inbox.send(Event::Shutdown);
     }
@@ -288,9 +298,7 @@ fn next_apply<T>(
 }
 
 struct Fetching {
-    peer: u64,
     fetch: u64,
-    id: u64,
     offset: u64,
     idle: std::time::Duration,
     max: u64,
@@ -298,23 +306,21 @@ struct Fetching {
 
 /// Streams the snapshot from the peer into the raft chunk by chunk until a chunk is not taken,
 /// the stream ends, fails or brings no data within `idle`, or `cancelled` fires or is dropped.
-async fn fetch<T: Data, R: crate::cluster::log_store::Key, O, X: Transport<T, R>, C: Clock>(
-    transport: Arc<X>,
+async fn fetch<T: Data, R: crate::cluster::log_store::Key, O, C: Clock, F: Future>(
+    request: impl FnOnce(mpsc::Sender<Vec<u8>>) -> F,
     clock: C,
     inbox: mpsc::UnboundedSender<Event<T, R, O>>,
     fetching: Fetching,
     mut cancelled: oneshot::Receiver<()>,
 ) {
     let Fetching {
-        peer,
         fetch,
-        id,
         offset,
         idle,
         max,
     } = fetching;
     let (sink, mut received) = mpsc::channel(FETCH_BUFFER);
-    let request = transport.fetch(peer, id, offset, sink);
+    let request = request(sink);
     tokio::pin!(request);
     let mut requested = false;
     let mut frames = Frames::new(max);
@@ -395,6 +401,8 @@ struct Runner<T: Data, M: StateMachine<T>, L, S, X, C> {
     running: usize,
     reported: u64,
     install: Option<SnapshotMeta>,
+    installing: bool,
+    log_held: bool,
     resource_installs: usize,
     taken: BTreeSet<u64>,
     fetching: bool,
@@ -463,6 +471,8 @@ where
             running: 0,
             reported: state.first.index,
             install: None,
+            installing: false,
+            log_held: false,
             resource_installs: 0,
             taken: BTreeSet::new(),
             fetching: false,
@@ -572,11 +582,12 @@ where
     }
 
     fn stop(&mut self) {
-        for (_, waiter) in std::mem::take(&mut self.proposals)
-            .into_iter()
-            .chain(std::mem::take(&mut self.waiters))
-        {
-            let _ = waiter.send(Err(ClusterError::Shutdown));
+        for (index, waiter) in std::mem::take(&mut self.waiters) {
+            let _ = waiter.send(Err(if index <= self.committed {
+                ClusterError::ResultUnknown { index }
+            } else {
+                ClusterError::Interrupted
+            }));
         }
     }
 
@@ -771,6 +782,14 @@ where
                 self.refetching = false;
                 self.commit();
             }
+            Event::HoldLog { hold, done } => {
+                let accepted = !hold || !self.installing;
+                if accepted {
+                    self.log_held = hold;
+                    self.step(Input::HoldLog { hold });
+                }
+                let _ = done.send(accepted);
+            }
             Event::Shutdown => return false,
         }
 
@@ -898,15 +917,15 @@ where
                 let (cancel, cancelled) = oneshot::channel();
                 self.fetches.insert(fetch, cancel);
                 let fetching = Fetching {
-                    peer,
                     fetch,
-                    id: target.id(),
                     offset,
                     idle: self.config.rpc_timeout,
                     max: self.config.max_frame_size(),
                 };
+                let transport = self.transport.clone();
+                let id = target.id();
                 let task = self::fetch(
-                    self.transport.clone(),
+                    move |sink| async move { transport.fetch(peer, id, offset, sink).await },
                     self.clock.clone(),
                     self.inbox.clone(),
                     fetching,
@@ -1286,13 +1305,19 @@ where
     }
 
     fn try_install(&mut self) {
-        if !self.applier.is_idle() || self.resource_installs > 0 || self.fetching {
+        if self.log_held
+            || self.installing
+            || !self.applier.is_idle()
+            || self.resource_installs > 0
+            || self.fetching
+        {
             return;
         }
 
         let Some(meta) = self.install.take() else {
             return;
         };
+        self.installing = true;
 
         let (held, held_rx) = oneshot::channel();
         let (release, release_rx) = oneshot::channel::<()>();
@@ -1323,6 +1348,7 @@ where
     }
 
     fn installed(&mut self, meta: SnapshotMeta, ok: bool) {
+        self.installing = false;
         self.remove_staged(meta.id);
 
         if ok {
@@ -2009,7 +2035,7 @@ mod tests {
             use super::*;
 
             #[tokio::test]
-            async fn shutdown_should_fail_the_pending_proposals() {
+            async fn shutdown_should_interrupt_the_appended_proposals() {
                 // GIVEN
                 let cluster = Cluster::new(1);
                 let leader = cluster.elect().await;
@@ -2027,7 +2053,32 @@ mod tests {
 
                 // THEN
                 assert!(finished);
-                assert_eq!(proposal.await.unwrap(), Err(ClusterError::Shutdown));
+                assert_eq!(proposal.await.unwrap(), Err(ClusterError::Interrupted));
+            }
+
+            #[tokio::test]
+            async fn shutdown_should_report_the_committed_proposals_unknown() {
+                // GIVEN
+                let cluster = Cluster::new(1);
+                let leader = cluster.elect().await;
+                cluster.machines[leader as usize].applies.hold(true);
+                let node = cluster.node(leader);
+                let proposal = tokio::spawn(async move { node.propose(1).await });
+                cluster.advance(10 * MS).await;
+
+                // WHEN
+                cluster.stop(leader);
+                let finished = cluster
+                    .until(Duration::from_secs(1), |_| proposal.is_finished())
+                    .await;
+                cluster.machines[leader as usize].applies.hold(false);
+
+                // THEN
+                assert!(finished);
+                assert_eq!(
+                    proposal.await.unwrap(),
+                    Err(ClusterError::ResultUnknown { index: 2 })
+                );
             }
 
             #[tokio::test]
@@ -2248,6 +2299,28 @@ mod tests {
                 assert_eq!(reply, None);
             }
         }
+
+        mod hold_log {
+            use super::*;
+
+            #[tokio::test]
+            async fn hold_log_should_be_acknowledged_until_shutdown() {
+                // GIVEN
+                let cluster = Cluster::new(1);
+                let node = cluster.node(0);
+
+                // WHEN
+                let held = node.hold_log(true).await;
+                let released = node.hold_log(false).await;
+
+                // THEN
+                assert!(held);
+                assert!(released);
+                cluster.stop(0);
+                cluster.advance(10 * MS).await;
+                assert!(!node.hold_log(true).await);
+            }
+        }
     }
 
     mod fetch {
@@ -2256,43 +2329,13 @@ mod tests {
 
         type TestEvent = Event<u64, u64, usize>;
 
-        struct Scripted {
-            frames: Vec<Vec<u8>>,
-            hang: bool,
-        }
-
-        impl Transport<u64, u64> for Scripted {
-            fn send(
-                &self,
-                _: u64,
-                _: Message<u64, u64>,
-            ) -> impl Future<Output = Result<Reply<u64>, StreamError>> + Send {
-                std::future::pending()
+        async fn scripted(frames: Vec<Vec<u8>>, hang: bool, sink: mpsc::Sender<Vec<u8>>) {
+            for frame in frames {
+                sink.send(frame).await.unwrap();
             }
 
-            fn fetch(
-                &self,
-                _: u64,
-                _: u64,
-                _: u64,
-                sink: mpsc::Sender<Vec<u8>>,
-            ) -> impl Future<Output = Result<(), StreamError>> + Send {
-                let frames = self.frames.clone();
-                let hang = self.hang;
-
-                async move {
-                    for frame in frames {
-                        if sink.send(frame).await.is_err() {
-                            return Ok(());
-                        }
-                    }
-
-                    if hang {
-                        std::future::pending::<()>().await;
-                    }
-
-                    Ok(())
-                }
+            if hang {
+                std::future::pending::<()>().await;
             }
         }
 
@@ -2324,22 +2367,17 @@ mod tests {
         }
 
         fn start(chunks: &[Chunk], hang: bool, max: u64, clock: &TestClock) -> Fetch {
-            let transport = Scripted {
-                frames: chunks.iter().map(frame).collect(),
-                hang,
-            };
+            let frames = chunks.iter().map(frame).collect();
             let (inbox, events) = mpsc::unbounded_channel();
             let (cancel, cancelled) = oneshot::channel();
             let fetching = Fetching {
-                peer: 0,
                 fetch: 1,
-                id: 9,
                 offset: 0,
                 idle: 100 * MS,
                 max,
             };
             let task = tokio::spawn(fetch(
-                Arc::new(transport),
+                move |sink| scripted(frames, hang, sink),
                 clock.clone(),
                 inbox,
                 fetching,
@@ -2350,6 +2388,154 @@ mod tests {
                 cancel,
                 task,
             }
+        }
+
+        #[tokio::test]
+        async fn fetch_when_the_peer_has_evicted_the_snapshot_should_end_without_staging_data() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let (inbox, mut events) = mpsc::unbounded_channel::<TestEvent>();
+            let (_cancel, cancelled) = oneshot::channel();
+            let request = Fetching {
+                fetch: 1,
+                offset: 0,
+                idle: 100 * MS,
+                max: 1024,
+            };
+
+            // WHEN
+            fetch(
+                move |sink| async move { transport.fetch(0, 9, 0, sink).await },
+                cluster.clock.clone(),
+                inbox,
+                request,
+                cancelled,
+            )
+            .await;
+
+            // THEN
+            assert!(events.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_with_a_disconnected_transport_or_receiver_should_stop_the_stream() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let id = 9;
+            cluster.stagings[0].receive(id, 0, &[1; 128]).unwrap();
+            let (sink, receiver) = mpsc::channel(1);
+            drop(receiver);
+
+            // WHEN
+            transport.fetch(0, id, 0, sink).await.unwrap();
+            cluster.cut(0, 1);
+            let (sink, mut receiver) = mpsc::channel(1);
+            let error = transport.fetch(0, id, 0, sink).await.unwrap_err();
+
+            // THEN
+            assert!(matches!(error, StreamError::Unreachable(_)));
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_when_a_link_is_cut_midstream_should_stop_before_delivering_another_frame() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            cluster.throttle(1, 1000);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let id = 9;
+            cluster.stagings[0].receive(id, 0, &[1; 128]).unwrap();
+            let (sink, mut receiver) = mpsc::channel(1);
+            let task = tokio::spawn(async move { transport.fetch(0, id, 0, sink).await });
+            crate::utilities::until(async || {
+                assert!(
+                    !task.is_finished(),
+                    "the first frame should be delivered before the transfer ends"
+                );
+                cluster.clock.advance(5 * MS);
+                receiver.try_recv().is_ok()
+            })
+            .await;
+
+            // WHEN
+            cluster.cut(0, 1);
+            crate::utilities::until(async || {
+                cluster.clock.advance(5 * MS);
+                task.is_finished()
+            })
+            .await;
+
+            // THEN
+            let result = task.await.unwrap();
+            assert!(matches!(result, Err(StreamError::Unreachable(_))));
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_from_a_blackholed_peer_should_wait_without_delivering_data() {
+            // GIVEN
+            let cluster = Cluster::new(2);
+            cluster.net.blackholed.lock().unwrap().insert(0);
+            let transport = SimTransport {
+                net: cluster.net.clone(),
+                from: 1,
+            };
+            let (sink, mut receiver) = mpsc::channel(1);
+
+            // WHEN
+            {
+                let mut pending = std::pin::pin!(transport.fetch(0, 9, 0, sink));
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx)))
+                        .await;
+
+                // THEN
+                assert!(first.is_pending());
+                assert_eq!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+            }
+            assert!(receiver.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_while_the_peer_sends_no_data_should_end_when_cancelled() {
+            // GIVEN
+            let clock = TestClock::new();
+            let Fetch {
+                cancel,
+                mut events,
+                task,
+            } = start(&[], true, 1024, &clock);
+            crate::utilities::until(async || clock.sleepers() > 0).await;
+
+            // WHEN
+            cancel.send(()).unwrap();
+
+            // THEN
+            assert!(ended(task).await);
+            assert!(events.recv().await.is_none());
+        }
+
+        #[tokio::test]
+        async fn fetch_when_the_receiver_stops_should_end_without_waiting_for_a_reply() {
+            let Fetch {
+                events,
+                cancel,
+                task,
+            } = start(&[chunk(0, b"data")], true, 1024, &TestClock::new());
+            drop(events);
+            task.await.unwrap();
+            drop(cancel);
         }
 
         async fn fetched(fetch: &mut Fetch) -> Option<(Chunk, oneshot::Sender<Reply<u64>>)> {
@@ -2543,6 +2729,27 @@ mod tests {
 
         mod effect {
             use super::*;
+
+            #[tokio::test]
+            async fn effect_cancel_fetch_should_drop_the_cancellation_sender() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                let (cancel, cancelled) = oneshot::channel();
+                runner.fetches.insert(1, cancel);
+                let (other, mut other_cancelled) = oneshot::channel();
+                runner.fetches.insert(2, other);
+
+                // WHEN
+                runner.effect(Effect::CancelFetch { fetch: 1 });
+
+                // THEN
+                assert!(cancelled.await.is_err());
+                assert_eq!(
+                    other_cancelled.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                );
+                assert!(!runner.fetches.contains_key(&1));
+            }
 
             #[tokio::test]
             async fn effect_store_chunk_of_a_corrupted_chunk_should_not_store_it() {
@@ -2910,6 +3117,33 @@ mod tests {
             }
 
             #[test]
+            fn event_applied_barrier_should_record_its_outcome_without_individual_resources() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                runner.machine.mark_barrier(1);
+                runner
+                    .applier
+                    .admit(1, 1, Some((Access::Barrier, Arc::new(1))));
+                runner.running = 1;
+
+                // WHEN
+                runner.event(Event::Applied {
+                    index: 1,
+                    data: Arc::new(1),
+                    outcome: Outcome::Done(0),
+                });
+                let leader = Outcomes {
+                    from: 0,
+                    through: 1,
+                    failed: vec![1],
+                    unknown: vec![],
+                };
+
+                // THEN
+                assert_eq!(runner.reconciler.reconcile(&leader, 1), [(1, vec![])]);
+            }
+
+            #[test]
             fn event_fault_of_a_barrier_naming_no_resource_should_need_a_snapshot() {
                 // GIVEN
                 let mut runner = runner(GatedLog::default());
@@ -3082,6 +3316,36 @@ mod tests {
 
         mod try_install {
             use super::*;
+
+            #[tokio::test]
+            async fn try_install_should_wait_until_the_log_is_released() {
+                // GIVEN
+                let mut runner = runner(GatedLog::default());
+                let (done, held) = oneshot::channel();
+                runner.event(Event::HoldLog { hold: true, done });
+                assert!(held.await.unwrap());
+                runner.effect(Effect::Install {
+                    meta: SnapshotMeta {
+                        id: 2,
+                        last: LogId { index: 5, term: 1 },
+                        size: 0,
+                    },
+                });
+
+                // WHEN
+                runner.try_install();
+                let waiting = runner.install.is_some();
+                let (done, released) = oneshot::channel();
+                runner.event(Event::HoldLog { hold: false, done });
+                let (done, held) = oneshot::channel();
+                runner.event(Event::HoldLog { hold: true, done });
+
+                // THEN
+                assert!(waiting);
+                assert!(released.await.unwrap());
+                assert!(runner.installing);
+                assert!(!held.await.unwrap());
+            }
 
             #[tokio::test]
             async fn try_install_should_wait_for_the_running_resource_installs() {

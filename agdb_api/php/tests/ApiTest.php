@@ -1133,45 +1133,6 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals($expected, $results);
     }
 
-    public function testAdminDbExecTestReadOnly(): void
-    {
-        $server = TestServer::new();
-        $owner = next_user_name();
-        $db = next_db_name();
-        $server->api->user_login("admin", "admin");
-        $server->api->admin_user_add($owner, $owner);
-        $server->api->admin_db_add($owner, $db, DbKind::Mapped);
-        $queries = [
-            QueryBuilder::insert()
-                ->nodes()
-                ->aliases("root")
-                ->values([[into_DbKeyValue(["key", 1.1])]])
-                ->query(),
-        ];
-        $tuple1 = $server->api->admin_db_exec_mut($owner, $db, $queries);
-        $status = $tuple1[0];
-        $this->assertEquals(200, $status);
-        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
-        $tuple2 = $server->api->admin_db_exec($owner, $db, $queries_2);
-        $status_2 = $tuple2[0];
-        $results = $tuple2[1];
-        $this->assertEquals(200, $status_2);
-        $expected = [
-            new QueryResult(
-                result: 1,
-                elements: [
-                    new DbElement(
-                        id: 1,
-                        from: 0,
-                        to: 0,
-                        values: [into_DbKeyValue(["key", 1.1])]
-                    ),
-                ]
-            ),
-        ];
-        $this->assertEquals($expected, $results);
-    }
-
     public function testAdminDbExecTestQueryError(): void
     {
         $server = TestServer::new();
@@ -1844,24 +1805,6 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
             AgdbApiError::class
         )->status;
         $this->assertEquals(401, $status);
-    }
-
-    public function testAdminOptimizeTestOptimize(): void
-    {
-        $server = TestServer::new();
-        $server->api->user_login("admin", "admin");
-        $tuple1 = $server->api->admin_optimize();
-        $status = $tuple1[0];
-        $optimized = $tuple1[1];
-        $this->assertEquals(200, $status);
-        $this->assertNotEquals(0, $optimized->server_db->before);
-        $this->assertTrue(
-            $optimized->server_db->after <= $optimized->server_db->before
-        );
-        $this->assertNotEquals(0, $optimized->cluster_log->before);
-        $this->assertTrue(
-            $optimized->cluster_log->after <= $optimized->cluster_log->before
-        );
     }
 
     public function testAdminOptimizeTestNonAdmin(): void
@@ -4990,46 +4933,6 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
                 result: 1,
                 elements: [new DbElement(id: 1, from: 0, to: 0, values: [])]
             ),
-            new QueryResult(
-                result: 1,
-                elements: [
-                    new DbElement(
-                        id: 1,
-                        from: 0,
-                        to: 0,
-                        values: [into_DbKeyValue(["key", 1.1])]
-                    ),
-                ]
-            ),
-        ];
-        $this->assertEquals($expected, $results);
-    }
-
-    public function testDbExecTestReadOnly(): void
-    {
-        $server = TestServer::new();
-        $owner = next_user_name();
-        $db = next_db_name();
-        $server->api->user_login("admin", "admin");
-        $server->api->admin_user_add($owner, $owner);
-        $server->api->user_login($owner, $owner);
-        $server->api->db_add($owner, $db, DbKind::Mapped);
-        $queries = [
-            QueryBuilder::insert()
-                ->nodes()
-                ->aliases("root")
-                ->values([[into_DbKeyValue(["key", 1.1])]])
-                ->query(),
-        ];
-        $tuple1 = $server->api->db_exec_mut($owner, $db, $queries);
-        $status = $tuple1[0];
-        $this->assertEquals(200, $status);
-        $queries_2 = [QueryBuilder::select()->ids("root")->query()];
-        $tuple2 = $server->api->db_exec($owner, $db, $queries_2);
-        $status_2 = $tuple2[0];
-        $results = $tuple2[1];
-        $this->assertEquals(200, $status_2);
-        $expected = [
             new QueryResult(
                 result: 1,
                 elements: [

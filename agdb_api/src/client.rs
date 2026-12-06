@@ -1,3 +1,4 @@
+use crate::AdminBackup;
 use crate::AdminOptimize;
 use crate::AdminStatus;
 use crate::ChangePassword;
@@ -884,6 +885,23 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_optimize(&self) -> AgdbApiResult<(u16, AdminOptimize)> {
         self.client
             .post::<(), AdminOptimize>(&self.url("/admin/optimize"), None, &self.token)
+            .await
+    }
+
+    /// `POST /admin/backup`
+    ///
+    /// Backs up every database, the server database and the cluster log of
+    /// this node into `<data_dir>_bak` next to its data directory, replacing
+    /// the previous backup. Databases that could not be opened are copied as
+    /// their files and listed in `unavailable`.
+    ///
+    /// Returns `(200, AdminBackup)` with its size and time on success.
+    ///
+    /// Common error responses: `401` unauthorized, `503` another backup is
+    /// running on the node.
+    pub async fn admin_backup(&self) -> AgdbApiResult<(u16, AdminBackup)> {
+        self.client
+            .post::<(), AdminBackup>(&self.url("/admin/backup"), None, &self.token)
             .await
     }
 

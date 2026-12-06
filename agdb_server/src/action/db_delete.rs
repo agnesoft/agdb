@@ -1,7 +1,8 @@
-use super::DbPool;
+use super::Held;
 use super::ServerDb;
 use crate::action::Action;
 use crate::action::ClusterActionResult;
+use crate::db_files::DbName;
 use crate::server_error::ServerResult;
 use crate::server_state::ServerPlatform;
 use agdb::DbSerialize;
@@ -18,11 +19,14 @@ impl Action for DbDelete {
     async fn exec<P: ServerPlatform>(
         self,
         db: ServerDb<P>,
-        db_pool: DbPool<P>,
+        db_files: Held<P>,
     ) -> ServerResult<ClusterActionResult> {
         let user_id = db.user_id(&self.owner).await?;
-        db.remove_db(user_id, &self.owner, &self.db).await?;
-        db_pool.delete_db(&self.owner, &self.db).await?;
+        db_files
+            .delete_db(&DbName::new(&self.owner, &self.db), async || {
+                db.delete_db(user_id, &self.owner, &self.db).await
+            })
+            .await?;
         Ok(ClusterActionResult::None)
     }
 }

@@ -63,15 +63,15 @@ pub fn env_var(key: &str) -> Option<String> {
         .and_then(|value| value.into_string().ok())
 }
 
-fn server_bin() -> Result<PathBuf, TestError> {
+fn server_bin(platform: &impl Platform) -> Result<PathBuf, TestError> {
     // test executables are in `<profile>/deps` or, since Rust 1.100, `<profile>/build/<package>/<hash>/out`
-    let exe = platform().env().current_exe();
+    let exe = platform.env().current_exe();
     let name = format!("{BINARY}{}", std::env::consts::EXE_SUFFIX);
     exe.ancestors()
         .skip(1)
         .map(|dir| dir.join(&name))
         .find(|path| {
-            platform()
+            platform
                 .fs()
                 .metadata(path)
                 .is_ok_and(|metadata| metadata.file_type.is_file())
@@ -102,11 +102,15 @@ pub struct ServerProcess {
 impl ServerProcess {
     /// Starts the server binary in `dir`, the server reads its config from there.
     pub fn spawn(dir: &str) -> Result<Self, TestError> {
-        let mut command = Command::new(server_bin()?);
+        server_bin(platform()).map(|binary| Self::spawn_binary(dir, &binary))
+    }
+
+    fn spawn_binary(dir: &str, binary: &Path) -> Self {
+        let mut command = Command::new(binary);
         command.current_dir(dir);
         let run = command.timeout(Duration::MAX);
 
-        Ok(Self {
+        Self {
             run: Some(runtime().spawn(async move {
                 let mut sink = |stream: OutputStream, chunk: &[u8]| {
                     let _ = match stream {
@@ -121,7 +125,7 @@ impl ServerProcess {
                     .await
             })),
             exit: None,
-        })
+        }
     }
 
     /// How the process exited, `None` while it runs.
@@ -183,13 +187,16 @@ pub fn server_dir(port: &str) -> PathBuf {
 }
 
 pub fn test_agent_name() -> String {
-    env_var("NEXTEST_TEST_NAME")
+    agent_name(env_var("NEXTEST_TEST_NAME"), std::thread::current().name())
+}
+
+fn agent_name(test_name: Option<String>, thread_name: Option<&str>) -> String {
+    test_name
         .filter(|name| !name.is_empty())
         .or_else(|| {
-            std::thread::current()
-                .name()
-                .map(std::string::ToString::to_string)
+            thread_name
                 .filter(|name| !name.is_empty())
+                .map(str::to_owned)
         })
         .unwrap_or_else(|| "agdb_api_test".to_string())
 }
@@ -285,17 +292,24 @@ enum Start {
 impl TestServerImpl {
     /// Without an address in the `config` the server gets a free port, and
     /// another one if it exits before it answers (e.g. the port was taken).
-    pub async fn with_config(mut config: ConfigImpl) -> Result<Self, TestError> {
+    pub async fn with_config(config: ConfigImpl) -> Result<Self, TestError> {
+        Self::with_port_allocator(config, Self::next_port).await
+    }
+
+    async fn with_port_allocator(
+        mut config: ConfigImpl,
+        next_port: fn() -> Result<u16, TestError>,
+    ) -> Result<Self, TestError> {
         let pick_port = config.address.is_empty();
 
         for _ in 0..START_ATTEMPTS {
             if pick_port {
-                let port = Self::next_port()?;
+                let port = next_port()?;
                 config.bind = format!("{HOST}:{port}");
                 config.address = format!("http://{HOST}:{port}");
             }
 
-            match Self::start(&config).await? {
+            match Self::start(&config, START_TIMEOUT).await? {
                 Start::Running(server) => return Ok(*server),
                 Start::Exited(status) if pick_port => {
                     println!(
@@ -319,7 +333,7 @@ impl TestServerImpl {
 
     /// The status of a server answering on a port that its process does not
     /// hold comes from another server, so the process must still run.
-    async fn start(config: &ConfigImpl) -> Result<Start, TestError> {
+    async fn start(config: &ConfigImpl, timeout: Duration) -> Result<Start, TestError> {
         let dir = server_dir(config.address.split(':').next_back().unwrap())
             .to_string_lossy()
             .to_string();
@@ -328,27 +342,16 @@ impl TestServerImpl {
             .to_string_lossy()
             .to_string();
 
-        Self::remove_dir_if_exists(&dir)?;
-        platform().fs().create_dir(&dir)?;
-        platform()
-            .fs()
-            .write(Path::new(&dir).join(CONFIG_FILE), config_to_str(config))?;
+        let mut process = Self::prepare_directory(platform().fs(), Path::new(&dir), config)
+            .and_then(|()| ServerProcess::spawn(&dir))?;
 
         let api_address = config.server_url();
 
-        let mut process = ServerProcess::spawn(&dir)?;
         let api = api_for_test(&api_address);
 
-        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
-        let last_status = loop {
-            let status = api.status().await;
-
-            if let Some(exit) = process.try_wait().await {
-                Self::remove_dir_if_exists(&dir)?;
-                return Ok(Start::Exited(exit));
-            }
-
-            if matches!(status, Ok(200)) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let failed_start = match Self::wait_ready(&api, &mut process, deadline).await {
+            Ok(None) => {
                 return Ok(Start::Running(Box::new(Self {
                     dir,
                     data_dir,
@@ -356,27 +359,62 @@ impl TestServerImpl {
                     process: Some(process),
                 })));
             }
-
-            if tokio::time::Instant::now() >= deadline {
-                break status;
-            }
-            tokio::time::sleep(READY_POLL_INTERVAL).await;
+            Ok(Some(exit)) => Ok(Start::Exited(exit)),
+            Err(status) => Err(TestError::new(format!(
+                "Server '{api_address}' did not become ready: {status}"
+            ))),
         };
 
-        Err(TestError::new(format!(
-            "Server '{api_address}' did not become ready: {last_status:?}"
-        )))
+        process.kill().await;
+        Self::remove_dir_if_exists(platform().fs(), Path::new(&dir)).and(failed_start)
+    }
+
+    async fn wait_ready(
+        api: &AgdbApi<ReqwestClient>,
+        process: &mut ServerProcess,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<String>, String> {
+        loop {
+            let status = tokio::time::timeout_at(deadline, api.status()).await;
+
+            if let Some(exit) = process.try_wait().await {
+                return Ok(Some(exit));
+            }
+
+            if matches!(status, Ok(Ok(200))) {
+                return Ok(None);
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!("{status:?}"));
+            }
+            tokio::time::sleep_until(
+                (tokio::time::Instant::now() + READY_POLL_INTERVAL).min(deadline),
+            )
+            .await;
+        }
     }
 
     /// A port the OS reports free, never the same twice in this process.
     pub fn next_port() -> Result<u16, TestError> {
         static PORTS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 
+        Self::reserve_port(&PORTS, || {
+            std::net::TcpListener::bind((HOST, 0))
+                .and_then(|listener| listener.local_addr())
+                .map(|address| address.port())
+        })
+    }
+
+    fn reserve_port(
+        ports: &Mutex<BTreeSet<u16>>,
+        mut ephemeral_port: impl FnMut() -> std::io::Result<u16>,
+    ) -> Result<u16, TestError> {
         loop {
-            let port = std::net::TcpListener::bind((HOST, 0))?.local_addr()?.port();
+            let port = ephemeral_port()?;
 
             if free_on_loopback(port)
-                && PORTS
+                && ports
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(port)
@@ -388,14 +426,11 @@ impl TestServerImpl {
 
     async fn shutdown_server(
         mut process: ServerProcess,
-        mut address: String,
+        address: String,
+        retry_attempts: u16,
     ) -> Result<(), TestError> {
         if process.try_wait().await.is_some() {
             return Ok(());
-        }
-
-        if !address.starts_with("http") {
-            address = format!("http://{address}");
         }
 
         let mut admin = HashMap::<&str, String>::new();
@@ -418,7 +453,7 @@ impl TestServerImpl {
         // WHY: graceful shutdown waits for connections to close.
         drop(client);
 
-        for _ in 0..SHUTDOWN_RETRY_ATTEMPTS {
+        for _ in 0..retry_attempts {
             if process.try_wait().await.is_some() {
                 return Ok(());
             }
@@ -430,9 +465,16 @@ impl TestServerImpl {
         Ok(())
     }
 
-    fn remove_dir_if_exists(dir: &str) -> Result<(), TestError> {
-        if platform().fs().exists(dir)? {
-            platform().fs().remove_dir_all(dir)?;
+    fn prepare_directory(fs: &impl Fs, dir: &Path, config: &ConfigImpl) -> Result<(), TestError> {
+        Self::remove_dir_if_exists(fs, dir)?;
+        fs.create_dir(dir)?;
+        fs.write(dir.join(CONFIG_FILE), config_to_str(config))?;
+        Ok(())
+    }
+
+    fn remove_dir_if_exists(fs: &impl Fs, dir: &Path) -> Result<(), TestError> {
+        if fs.exists(dir)? {
+            fs.remove_dir_all(dir)?;
         }
 
         Ok(())
@@ -446,7 +488,7 @@ impl Drop for TestServerImpl {
             let dir = self.dir.clone();
 
             let f = runtime().spawn(async move {
-                let _ = Self::shutdown_server(p, address)
+                let _ = Self::shutdown_server(p, address, SHUTDOWN_RETRY_ATTEMPTS)
                     .await
                     .inspect_err(|e| println!("{e:?}"));
             });
@@ -459,7 +501,8 @@ impl Drop for TestServerImpl {
                 std::thread::sleep(SHUTDOWN_RETRY_TIMEOUT);
             }
 
-            let _ = Self::remove_dir_if_exists(&dir).inspect_err(|e| println!("{e:?}"));
+            let _ = Self::remove_dir_if_exists(platform().fs(), Path::new(&dir))
+                .inspect_err(|e| println!("{e:?}"));
         }
     }
 }
@@ -479,30 +522,490 @@ fn free_on_loopback(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod agent_name {
+        #[test]
+        fn agent_name_should_prefer_the_test_name_and_fall_back_to_the_thread_or_default() {
+            use super::super::agent_name;
+            assert_eq!(agent_name(Some("test".into()), Some("thread")), "test");
+            assert_eq!(agent_name(Some(String::new()), Some("thread")), "thread");
+            assert_eq!(agent_name(None, Some("")), "agdb_api_test");
+            assert_eq!(agent_name(None, None), "agdb_api_test");
+        }
+    }
+
+    mod exit_description {
+        #[test]
+        fn exit_description_without_an_exit_code_should_show_the_signal_when_available() {
+            use super::super::*;
+            let mut output = CommandOutput {
+                status: None,
+                signal: Some(9),
+                ..CommandOutput::default()
+            };
+            assert_eq!(exit_description(&output), "signal: 9");
+            output.signal = None;
+            assert_eq!(exit_description(&output), "no exit status");
+        }
+    }
+
+    mod server_bin {
+        #[test]
+        fn server_bin_without_a_built_server_should_name_the_executable_and_search_origin() {
+            use super::super::*;
+            let platform = agplatform::test_platform::test_platform();
+            let error = server_bin(&platform).unwrap_err().to_string();
+            assert!(error.contains(&format!(
+                "{BINARY}{} not found above",
+                std::env::consts::EXE_SUFFIX
+            )));
+            assert!(error.contains(&platform.env().current_exe().display().to_string()));
+        }
+    }
+
+    mod server_process {
+        mod wait {
+            #[tokio::test]
+            async fn wait_after_a_spawn_failure_should_report_the_cause() {
+                use super::super::super::*;
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let directory = server_dir(&port.to_string());
+                assert!(!platform().fs().exists(&directory).unwrap());
+
+                // WHEN
+                let mut process = ServerProcess::spawn(directory.to_str().unwrap()).unwrap();
+                let exit = process.wait().await;
+
+                // THEN
+                assert!(exit.contains(BINARY), "{exit}");
+                assert_eq!(process.try_wait().await.as_deref(), Some(exit.as_str()));
+            }
+
+            #[tokio::test]
+            async fn wait_after_a_task_panic_should_report_the_join_error() {
+                use super::super::super::*;
+                // GIVEN
+                let run = tokio::spawn(async { panic!("process task failed") });
+                let mut process = ServerProcess {
+                    run: Some(run),
+                    exit: None,
+                };
+
+                // WHEN
+                let exit = process.wait().await;
+
+                // THEN
+                assert!(exit.contains("process task failed"), "{exit}");
+            }
+        }
+
+        mod kill {
+            #[tokio::test]
+            async fn kill_should_wait_for_the_process_and_remember_its_exit() {
+                use super::super::super::*;
+
+                // GIVEN
+                let mut server = TestServerImpl::with_config(default_config()).await.unwrap();
+                let process = server.process.as_mut().unwrap();
+
+                // WHEN
+                let exit = process.kill().await;
+
+                // THEN
+                assert_eq!(exit, "killed");
+                assert_eq!(process.try_wait().await.as_deref(), Some("killed"));
+                assert_eq!(process.kill().await, exit);
+            }
+        }
+    }
+
+    mod test_server_impl {
+        mod prepare_directory {
+            #[test]
+            fn prepare_directory_with_failed_io_should_report_the_error_and_allow_retry() {
+                use super::super::super::*;
+                use agplatform::test_platform::test_fs::FsOp;
+
+                // GIVEN
+                let dir = Path::new("/server");
+                let config = default_config();
+                for (operation, path) in [
+                    (FsOp::Metadata, dir.to_path_buf()),
+                    (FsOp::Remove, dir.to_path_buf()),
+                    (FsOp::CreateDir, dir.to_path_buf()),
+                    (FsOp::Open, dir.join(CONFIG_FILE)),
+                ] {
+                    let platform = agplatform::test_platform::test_platform();
+                    platform.fs.create_dir(dir).unwrap();
+                    let old = dir.join("old");
+                    platform.fs.write(&old, "old server").unwrap();
+                    platform.fs.set_io_error(
+                        operation,
+                        &path,
+                        std::io::ErrorKind::PermissionDenied,
+                    );
+
+                    // WHEN
+                    let error =
+                        TestServerImpl::prepare_directory(&platform.fs, dir, &config).unwrap_err();
+
+                    // THEN
+                    assert!(
+                        error.to_string().contains("failure"),
+                        "{operation:?}: {error}"
+                    );
+                    platform.fs.clear_faults();
+                    TestServerImpl::prepare_directory(&platform.fs, dir, &config).unwrap();
+                    assert!(!platform.fs.exists(old).unwrap());
+                    assert_eq!(
+                        platform.fs.read_to_string(dir.join(CONFIG_FILE)).unwrap(),
+                        config_to_str(&config),
+                    );
+                }
+            }
+        }
+
+        mod reserve_port {
+            #[test]
+            fn reserve_port_should_skip_unavailable_ports_and_report_binding_failure() {
+                use super::super::super::*;
+
+                // GIVEN
+                let held = std::net::TcpListener::bind((HOST, 0)).unwrap();
+                let held_port = held.local_addr().unwrap().port();
+                let reserved = TestServerImpl::next_port().unwrap();
+                let available = TestServerImpl::next_port().unwrap();
+                let ports = Mutex::new(BTreeSet::from([reserved]));
+                let reserve = |candidates: Vec<std::io::Result<u16>>| {
+                    let mut candidates = candidates.into_iter();
+                    TestServerImpl::reserve_port(&ports, || candidates.next().unwrap())
+                };
+
+                // WHEN
+                let port = reserve(vec![Ok(held_port), Ok(reserved), Ok(available)]).unwrap();
+
+                // THEN
+                assert_eq!(port, available);
+                assert_eq!(
+                    *ports.lock().unwrap(),
+                    BTreeSet::from([reserved, available])
+                );
+
+                // WHEN
+                let error = reserve(vec![Err(std::io::Error::other("no test ports available"))])
+                    .unwrap_err();
+
+                // THEN
+                assert!(error.to_string().contains("no test ports available"));
+                assert_eq!(
+                    *ports.lock().unwrap(),
+                    BTreeSet::from([reserved, available])
+                );
+            }
+        }
+
+        mod start {
+            #[tokio::test]
+            async fn start_with_an_unready_status_should_retry_then_stop_and_clean_up() {
+                use super::super::super::*;
+                use axum::Router;
+                use axum::http::StatusCode;
+                use axum::routing::get;
+                use std::sync::Arc;
+                use std::sync::atomic::AtomicUsize;
+                use std::sync::atomic::Ordering;
+
+                // GIVEN
+                let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let polls = Arc::new(AtomicUsize::new(0));
+                let count = polls.clone();
+                let app = Router::new().route(
+                    "/api/v1/status",
+                    get(move || {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        async { StatusCode::SERVICE_UNAVAILABLE }
+                    }),
+                );
+                let status_endpoint = tokio::spawn(std::future::IntoFuture::into_future(
+                    axum::serve(listener, app),
+                ));
+                let port = TestServerImpl::next_port().unwrap();
+                let config = ConfigImpl {
+                    bind: format!("{HOST}:{port}"),
+                    address: format!("http://{address}"),
+                    ..default_config()
+                };
+
+                // WHEN
+                let result = TestServerImpl::start(&config, Duration::from_secs(1)).await;
+                status_endpoint.abort();
+
+                // THEN
+                assert!(polls.load(Ordering::Relaxed) >= 2);
+                assert!(
+                    result
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("did not become ready")
+                );
+                assert!(
+                    !platform()
+                        .fs()
+                        .exists(server_dir(&address.port().to_string()))
+                        .unwrap()
+                );
+            }
+        }
+
+        mod shutdown_server {
+            #[tokio::test]
+            async fn shutdown_server_when_the_process_keeps_running_should_cancel_it() {
+                use super::super::super::*;
+                use axum::Router;
+                use axum::routing::post;
+
+                // GIVEN
+                let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+                let address = format!("http://{}", listener.local_addr().unwrap());
+                let accepted = std::sync::Arc::new(tokio::sync::Notify::new());
+                let shutdown = accepted.clone();
+                let router = Router::new()
+                    .route("/api/v1/user/login", post(|| async { "\"token\"" }))
+                    .route(
+                        "/api/v1/admin/shutdown",
+                        post(move || async move {
+                            shutdown.notify_one();
+                        }),
+                    );
+                let http = tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+                    listener, router,
+                )));
+                let run = tokio::spawn(std::future::pending());
+                let task = run.abort_handle();
+                let process = ServerProcess {
+                    run: Some(run),
+                    exit: None,
+                };
+
+                // WHEN
+                TestServerImpl::shutdown_server(process, address, 1)
+                    .await
+                    .unwrap();
+
+                // THEN
+                tokio::time::timeout(Duration::from_secs(1), accepted.notified())
+                    .await
+                    .unwrap();
+                assert!(task.is_finished());
+                http.abort();
+            }
+
+            #[tokio::test]
+            async fn shutdown_server_with_an_invalid_login_or_refused_shutdown_should_stop_its_process()
+             {
+                use super::super::super::*;
+                use axum::Router;
+                use axum::http::StatusCode;
+                use axum::routing::post;
+
+                for (login, expected) in [("invalid", "expected value"), ("\"token\"", "502")] {
+                    // GIVEN
+                    let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+                    let address = format!("http://{}", listener.local_addr().unwrap());
+                    let router = Router::new()
+                        .route("/api/v1/user/login", post(move || async move { login }))
+                        .route(
+                            "/api/v1/admin/shutdown",
+                            post(|| async { StatusCode::BAD_GATEWAY }),
+                        );
+                    let http = tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+                        listener, router,
+                    )));
+                    let run = tokio::spawn(std::future::pending());
+                    let task = run.abort_handle();
+                    let process = ServerProcess {
+                        run: Some(run),
+                        exit: None,
+                    };
+
+                    // WHEN
+                    let error = TestServerImpl::shutdown_server(process, address, 1)
+                        .await
+                        .unwrap_err();
+
+                    // THEN
+                    assert!(error.to_string().contains(expected), "{login}: {error}");
+                    tokio::time::timeout(Duration::from_secs(1), async {
+                        while !task.is_finished() {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    http.abort();
+                }
+            }
+        }
+
+        mod drop {
+            #[test]
+            fn drop_without_a_process_should_keep_the_directory() {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let directory = server_dir(&port.to_string());
+                platform().fs().create_dir(&directory).unwrap();
+                let server = TestServerImpl {
+                    dir: directory.to_str().unwrap().into(),
+                    data_dir: String::new(),
+                    address: String::new(),
+                    process: None,
+                };
+
+                // WHEN
+                drop(server);
+
+                // THEN
+                assert!(platform().fs().exists(&directory).unwrap());
+                platform().fs().remove_dir(&directory).unwrap();
+            }
+
+            #[test]
+            fn drop_with_failed_shutdown_and_cleanup_should_return() {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let path = server_dir(&port.to_string());
+                platform().fs().write(&path, "keep this file").unwrap();
+                let server = TestServerImpl {
+                    dir: path.to_str().unwrap().into(),
+                    data_dir: String::new(),
+                    address: "http://[".into(),
+                    process: Some(ServerProcess {
+                        run: Some(runtime().spawn(std::future::pending())),
+                        exit: None,
+                    }),
+                };
+
+                // WHEN
+                drop(server);
+
+                // THEN
+                assert_eq!(platform().fs().read(&path).unwrap(), b"keep this file");
+                platform().fs().remove_file(&path).unwrap();
+            }
+        }
+
+        mod with_port_allocator {
+            #[tokio::test]
+            async fn with_port_allocator_that_cannot_bind_should_report_the_port_error() {
+                use super::super::super::*;
+
+                let result = TestServerImpl::with_port_allocator(default_config(), || {
+                    Err(TestError::new("no free port"))
+                })
+                .await;
+
+                assert_eq!(result.err().unwrap().to_string(), "no free port");
+            }
+        }
+
+        mod with_config {
+            #[tokio::test]
+            async fn with_config_with_a_file_at_the_server_directory_should_report_the_file_error()
+            {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let dir = server_dir(&port.to_string());
+                let config = ConfigImpl {
+                    bind: format!("{HOST}:{port}"),
+                    address: format!("http://{HOST}:{port}"),
+                    ..default_config()
+                };
+                platform().fs().write(&dir, b"existing file").unwrap();
+
+                // WHEN
+                let error = TestServerImpl::with_config(config).await.err().unwrap();
+
+                // THEN
+                assert!(error.to_string().contains(&format!("{BINARY}.{port}.test")));
+                assert_eq!(platform().fs().read(&dir).unwrap(), b"existing file");
+                platform().fs().remove_file(dir).unwrap();
+            }
+
+            #[tokio::test]
+            async fn with_config_with_an_invalid_config_should_fail_after_retrying_ports() {
+                use super::super::super::*;
+
+                // GIVEN
+                let config = ConfigImpl {
+                    token_expiry_seconds: 0,
+                    ..default_config()
+                };
+
+                // WHEN
+                let error = TestServerImpl::with_config(config).await.err().unwrap();
+
+                // THEN
+                assert_eq!(
+                    error.to_string(),
+                    format!("Server exited {START_ATTEMPTS} times before it answered")
+                );
+            }
+
+            #[tokio::test]
+            async fn with_config_with_an_invalid_config_and_explicit_port_should_report_the_exit() {
+                use super::super::super::*;
+
+                // GIVEN
+                let port = TestServerImpl::next_port().unwrap();
+                let config = ConfigImpl {
+                    bind: format!("{HOST}:{port}"),
+                    address: format!("http://{HOST}:{port}"),
+                    token_expiry_seconds: 0,
+                    ..default_config()
+                };
+
+                // WHEN
+                let error = TestServerImpl::with_config(config).await.err().unwrap();
+
+                // THEN
+                assert!(
+                    error
+                        .to_string()
+                        .contains("exited (exit status: 1) before it answered")
+                );
+                assert!(
+                    !platform()
+                        .fs()
+                        .exists(server_dir(&port.to_string()))
+                        .unwrap()
+                );
+            }
+        }
+    }
+
     mod free_on_loopback {
 
         #[test]
-        fn free_on_loopback_with_the_port_held_on_ipv4_should_be_false() {
+        fn free_on_loopback_should_reject_the_port_held_on_either_ip_family() {
             // GIVEN
-            let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-            let port = held.local_addr().unwrap().port();
-            // WHEN
-            let free = super::super::free_on_loopback(port);
-            // THEN
-            assert!(!free);
-        }
+            let ipv4 = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let ipv6 = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0));
 
-        #[test]
-        fn free_on_loopback_with_the_port_held_on_ipv6_should_be_false() {
-            // GIVEN
-            let Ok(held) = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) else {
-                return;
-            };
-            let port = held.local_addr().unwrap().port();
-            // WHEN
-            let free = super::super::free_on_loopback(port);
-            // THEN
-            assert!(!free);
+            for held in std::iter::once(ipv4).chain(ipv6) {
+                // WHEN
+                let free = super::super::free_on_loopback(held.local_addr().unwrap().port());
+
+                // THEN
+                assert!(!free);
+            }
         }
 
         #[test]

@@ -175,6 +175,15 @@ pub struct AdminOptimize {
     pub cluster_log: StorageOptimized,
 }
 
+/// The backup of the node written by the admin backup endpoint: its size in bytes, the time it
+/// completed (Unix seconds) and the databases that were unavailable and copied as their files.
+#[derive(Debug, Default, Clone, Deserialize, Serialize, ToSchema, PartialEq)]
+pub struct AdminBackup {
+    pub size: u64,
+    pub time: u64,
+    pub unavailable: Vec<String>,
+}
+
 /// Server-wide status information returned by the admin status endpoint.
 #[derive(Debug, Default, Clone, Deserialize, Serialize, ToSchema, PartialEq)]
 pub struct AdminStatus {

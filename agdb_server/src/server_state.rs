@@ -1,6 +1,6 @@
 use crate::cluster::Cluster;
 use crate::config::Config;
-use crate::db_pool::DbPool;
+use crate::db_files::DbFiles;
 use crate::server_db::ServerDb;
 use agplatform::Platform;
 use agplatform::PlatformImpl;
@@ -13,7 +13,7 @@ pub(crate) trait ServerPlatform: Platform + Default + 'static {}
 impl<P: Platform + Default + 'static> ServerPlatform for P {}
 
 pub(crate) struct ServerState<P: ServerPlatform = PlatformImpl> {
-    pub(crate) db_pool: DbPool<P>,
+    pub(crate) db_files: DbFiles<P>,
     pub(crate) config: Config,
     pub(crate) cluster: Cluster<P>,
     pub(crate) server_db: ServerDb<P>,
@@ -24,7 +24,7 @@ pub(crate) struct ServerState<P: ServerPlatform = PlatformImpl> {
 impl<P: ServerPlatform> Clone for ServerState<P> {
     fn clone(&self) -> Self {
         Self {
-            db_pool: self.db_pool.clone(),
+            db_files: self.db_files.clone(),
             config: self.config.clone(),
             cluster: self.cluster.clone(),
             server_db: self.server_db.clone(),
@@ -34,9 +34,9 @@ impl<P: ServerPlatform> Clone for ServerState<P> {
     }
 }
 
-impl<P: ServerPlatform> FromRef<ServerState<P>> for DbPool<P> {
+impl<P: ServerPlatform> FromRef<ServerState<P>> for DbFiles<P> {
     fn from_ref(input: &ServerState<P>) -> Self {
-        input.db_pool.clone()
+        input.db_files.clone()
     }
 }
 
@@ -94,15 +94,15 @@ pub(crate) async fn test_state_on(
     let server_db = crate::server_db::new(platform.clone(), &config, shutdown_receiver)
         .await
         .unwrap();
-    let db_pool = crate::db_pool::new(platform.clone(), config.clone(), &server_db)
+    let db_files = crate::db_files::new(platform.clone(), config.clone(), &server_db)
         .await
         .unwrap();
-    let cluster = crate::cluster::new(&config, &server_db, &db_pool)
+    let cluster = crate::cluster::new(&config, &server_db, &db_files)
         .await
         .unwrap();
 
     ServerState {
-        db_pool,
+        db_files,
         config,
         cluster,
         server_db,

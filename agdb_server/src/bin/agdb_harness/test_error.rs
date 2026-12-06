@@ -74,3 +74,31 @@ impl From<agdb::DbError> for TestError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    mod test_error {
+        #[tokio::test]
+        async fn test_error_conversion_should_preserve_each_cause_description() {
+            use super::super::TestError;
+
+            fn assert_message<E: Into<TestError> + std::fmt::Display>(cause: E) {
+                let expected = cause.to_string();
+                assert_eq!(cause.into().to_string(), expected);
+            }
+
+            let pending = tokio::spawn(std::future::pending::<()>());
+            pending.abort();
+
+            assert_message(std::io::Error::other("I/O failure"));
+            assert_message(agplatform::Error::other("platform failure"));
+            assert_message(agdb_api::AgdbApiError {
+                status: 404,
+                description: "not found".into(),
+            });
+            assert_message(serde_json::from_str::<String>("{").unwrap_err());
+            assert_message(pending.await.unwrap_err());
+            assert_message(agdb::DbError::db(agdb::DbErrorType::NotFound, "missing"));
+        }
+    }
+}

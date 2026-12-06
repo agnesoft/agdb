@@ -540,6 +540,14 @@ impl<P: ServerPlatform> DbFiles<P> {
             let phase = record.finish[record.done as usize].clone();
             for step in &phase {
                 if let Err(e) = self.run(step).await {
+                    if self.lost(step) {
+                        crate::warn!(
+                            "The journal record {id} of {:?} lost its staged entry and is rolled back: {}",
+                            record.names,
+                            e.description
+                        );
+                        return Err(self.abort(id, record, e).await);
+                    }
                     self.release(id);
                     return Err(e);
                 }
@@ -568,6 +576,24 @@ impl<P: ServerPlatform> DbFiles<P> {
         } else {
             self.undo(id, record).await
         }
+    }
+
+    fn lost(&self, step: &Step) -> bool {
+        let absent = |path: &String| self.fs().exists(path).is_ok_and(|exists| !exists);
+        matches!(step, Step::MoveRequired(from, to) if absent(from) && absent(to))
+    }
+
+    async fn settled(&self, id: u64, record: &mut Record) -> ServerResult {
+        match self.resolve(id, record).await {
+            Err(e) if self.is_pending(id) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn is_pending(&self, id: u64) -> bool {
+        self.journal.pending().map_or(true, |pending| {
+            pending.iter().any(|(pending, _)| *pending == id)
+        })
     }
 
     async fn committed(&self, commit: &Commit) -> ServerResult<bool> {
@@ -716,7 +742,7 @@ impl<P: ServerPlatform> Held<P> {
             .iter()
             .flatten()
             .any(|step| matches!(step, Step::ReplaceServer(_)));
-        self.resolve(id, &mut record).await?;
+        self.settled(id, &mut record).await?;
         if replaces_server {
             return self.reload().await;
         }
@@ -738,7 +764,7 @@ impl<P: ServerPlatform> Held<P> {
     async fn settle_own(&self, name: &DbName) -> ServerResult {
         for (id, mut record) in self.journal.pending()? {
             if !self.actives().contains(&id) && record.names == [name.clone()] {
-                self.resolve(id, &mut record).await?;
+                self.settled(id, &mut record).await?;
             }
         }
         Ok(())
@@ -1207,6 +1233,10 @@ impl<P: ServerPlatform> Held<P> {
         }
 
         record.commit = Commit::Record(true);
+        record.undo = vec![
+            Step::Move(text(&old), text(&paths.main)),
+            Step::Move(text(&old_wal), text(&paths.wal)),
+        ];
         record.finish = [
             vec![
                 vec![
@@ -1228,9 +1258,12 @@ impl<P: ServerPlatform> Held<P> {
 
         drop(user_db);
         self.close(name, kind, "restoring");
-        self.finish(id, &mut record).await.inspect_err(|e| {
-            self.close(name, kind, &e.description);
-        })?;
+        if let Err(e) = self.finish(id, &mut record).await {
+            if self.reopen(name).is_err() {
+                self.close(name, kind, &e.description);
+            }
+            return Err(e);
+        }
         self.reopen(name).map(drop)
     }
 
@@ -2869,42 +2902,66 @@ mod tests {
         mod restore_db {
             use super::*;
 
-            #[tokio::test]
-            async fn restore_db_with_a_missing_staged_file_should_keep_the_old_file_for_recovery() {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn restore_db_with_a_lost_staged_file_should_roll_back_to_the_old_db() {
                 // GIVEN
                 let state = seeded(DbKind::File).await;
-                let fs = &state.platform.fs;
+                run(&state, 4, insert(1)).await.unwrap();
                 let held = held(&state).await;
                 let live = held.paths(&name()).main;
-                let staged = held.stage(vec![name()]).await.unwrap();
-                let old = staged.root.join("old");
-                let missing = staged.root.join("db");
-                let mut record = staged.record.finish(vec![
-                    vec![Step::Move(text(&live), text(&old))],
-                    vec![Step::MoveRequired(text(&missing), text(&live))],
-                    vec![Step::Stamp(name(), DbKind::File, 5)],
-                ]);
-                record.commit = Commit::Record(true);
-                held.save(staged.id, &record).unwrap();
-                held.close(&name(), DbKind::File, "restoring");
+                let gate = state.platform.fs.set_pending(FsOp::Rename, &live);
+                let restore =
+                    tokio::spawn(async move { held.restore_db(&name(), DbKind::File).await });
+                let id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        if let [(id, record)] = pending_records(&state.db_files).as_slice()
+                            && record.commit == Commit::Record(true)
+                        {
+                            return *id;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .unwrap();
 
                 // WHEN
-                let result = held.finish(staged.id, &mut record).await;
+                remove_any(&state.platform.fs, &state.db_files.staging(id).join("db")).unwrap();
+                gate.release();
+                let restored = restore.await.unwrap();
 
                 // THEN
                 assert!(
-                    result
+                    restored
                         .unwrap_err()
                         .description
                         .contains("missing staged file")
                 );
-                assert!(fs.exists(&old).unwrap());
-                assert!(!fs.exists(&live).unwrap());
-                assert_eq!(pending_records(&state.db_files).len(), 1);
-                assert!(held.accept_db(&name()).await.is_err());
-                assert!(fs.exists(&old).unwrap());
-                fs.set_io_error(FsOp::Metadata, &live, ErrorKind::PermissionDenied);
-                assert!(held.finish(staged.id, &mut record).await.is_err());
+                assert!(pending_records(&state.db_files).is_empty());
+                assert_eq!(nodes(&state).await, 3);
+            }
+
+            #[tokio::test]
+            async fn restore_db_interrupted_and_its_staged_file_lost_should_be_rolled_back_by_the_retry()
+             {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                run(&state, 4, insert(1)).await.unwrap();
+                let fs = &state.platform.fs;
+                fs.set_io_error(FsOp::Rename, "/data/.staging", ErrorKind::Other);
+                let restored = held(&state).await.restore_db(&name(), DbKind::File).await;
+                assert!(restored.is_err());
+                let pending = pending_records(&state.db_files);
+                assert_eq!(pending[0].1.done, 1);
+                remove_any(fs, &state.db_files.staging(pending[0].0).join("db")).unwrap();
+                fs.clear_faults();
+
+                // WHEN
+                state.db_files.retry_pending().await.unwrap();
+
+                // THEN
+                assert!(pending_records(&state.db_files).is_empty());
+                assert_eq!(nodes(&state).await, 3);
             }
 
             #[tokio::test]

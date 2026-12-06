@@ -71,7 +71,7 @@ pub(crate) async fn shutdown(
          (status = 200, description = "databases, server db and cluster log of this node backed up", body = AdminBackup),
          (status = 401, description = "unauthorized"),
          (status = 471, description = "storage error"),
-         (status = 503, description = "a backup of this node is already running"),
+         (status = 503, description = "another backup or a snapshot install is running on this node, or the node is not running"),
     )
 )]
 pub(crate) async fn backup<P: ServerPlatform>(
@@ -274,6 +274,7 @@ mod tests {
         use crate::db_files::testing::pending_records;
         use crate::db_files::testing::sweep;
         use crate::db_files::write_all;
+        use crate::utilities::remove_any;
         use agdb_api::AdminBackup;
         use std::future::Future;
         use std::task::Poll;
@@ -575,6 +576,55 @@ mod tests {
                 assert!(failed > 0, "{path}");
                 state.db_files.retry_pending().await.unwrap();
             }
+        }
+
+        async fn lose_the_stage(state: &ServerState<agplatform::test_platform::TestPlatform>) {
+            let fs = &state.platform.fs;
+            fs.set_io_error(
+                FsOp::Rename,
+                "/data_stage",
+                std::io::ErrorKind::PermissionDenied,
+            );
+            assert!(backup_of(state).await.is_err());
+            fs.clear_faults();
+            remove_any(fs, Path::new("/data_stage")).unwrap();
+            assert!(fs.exists("/data_old").unwrap());
+        }
+
+        #[tokio::test]
+        async fn backup_with_a_lost_stage_should_be_rolled_back_to_the_previous_backup() {
+            // GIVEN
+            let state = seeded(DbKind::File).await;
+            let _ = backup_of(&state).await.unwrap();
+            let fs = &state.platform.fs;
+            let previous = fs.read("/data_bak/agdb_server.agdb").unwrap();
+            lose_the_stage(&state).await;
+
+            // WHEN
+            state.db_files.retry_pending().await.unwrap();
+
+            // THEN
+            assert_eq!(fs.read("/data_bak/agdb_server.agdb").unwrap(), previous);
+            assert!(!fs.exists("/data_old").unwrap());
+            assert!(pending_records(&state.db_files).is_empty());
+        }
+
+        #[tokio::test]
+        async fn backup_after_a_lost_stage_should_succeed() {
+            // GIVEN
+            let state = seeded(DbKind::File).await;
+            let _ = backup_of(&state).await.unwrap();
+            lose_the_stage(&state).await;
+
+            // WHEN
+            let (status, Json(_)) = backup_of(&state).await.unwrap();
+
+            // THEN
+            let fs = &state.platform.fs;
+            assert_eq!(status, StatusCode::OK);
+            assert!(fs.exists("/data_bak/alice/db").unwrap());
+            assert!(!fs.exists("/data_old").unwrap());
+            assert!(pending_records(&state.db_files).is_empty());
         }
 
         #[tokio::test]

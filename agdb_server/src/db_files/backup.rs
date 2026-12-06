@@ -66,11 +66,13 @@ impl<P: ServerPlatform> DbFiles<P> {
 
         sync_dirs(fs, &stage).and_then(|()| sync_parents(fs, &[&stage]))?;
 
-        let mut record = Record::new(vec![], false, Commit::Record(true)).finish(vec![
-            vec![Step::Move(text(&bak), text(&old))],
-            vec![Step::MoveRequired(text(&stage), text(&bak))],
-            vec![Step::Remove(text(&old))],
-        ]);
+        let mut record = Record::new(vec![], false, Commit::Record(true))
+            .undo(vec![Step::Move(text(&old), text(&bak))])
+            .finish(vec![
+                vec![Step::Move(text(&bak), text(&old))],
+                vec![Step::MoveRequired(text(&stage), text(&bak))],
+                vec![Step::Remove(text(&old))],
+            ]);
         let id = self.begin(&record)?;
         self.finish(id, &mut record).await?;
 
@@ -88,7 +90,7 @@ impl<P: ServerPlatform> DbFiles<P> {
                 && record.commit == Commit::Record(true)
                 && !self.actives().contains(&id)
             {
-                self.resolve(id, &mut record).await?;
+                self.settled(id, &mut record).await?;
             }
         }
         Ok(())

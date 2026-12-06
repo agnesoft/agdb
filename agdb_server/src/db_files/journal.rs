@@ -1,7 +1,8 @@
 //! The local journal of the file operations. A record is written before an operation touches any
 //! file and dropped once it is done, so after a crash or a failure the record tells what to undo or
-//! to finish. Each record has its own staging directory under the data directory for the files it
-//! prepares. The journal is an agdb database synced on every commit, never replicated.
+//! to finish. A committed record whose staged entry is gone before it is moved in is rolled back by
+//! its undo instead. Each record has its own staging directory under the data directory for the
+//! files it prepares. The journal is an agdb database synced on every commit, never replicated.
 
 use crate::db_files::DbName;
 use crate::server_db::ServerStorage;

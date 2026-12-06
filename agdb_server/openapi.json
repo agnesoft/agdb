@@ -40,7 +40,7 @@
             "description": "storage error"
           },
           "503": {
-            "description": "a backup of this node is already running"
+            "description": "another backup or a snapshot install is running on this node, or the node is not running"
           }
         },
         "security": [

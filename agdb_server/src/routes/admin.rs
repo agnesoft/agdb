@@ -82,7 +82,7 @@ pub(crate) async fn backup<P: ServerPlatform>(
     let node = db_files
         .node_lock()
         .try_lock_owned()
-        .map_err(|_| unavailable("a backup of this node is already running"))?;
+        .map_err(|_| unavailable("another backup or a snapshot install is running on this node"))?;
     let backup = tokio::spawn(async move {
         let _node = node;
         if !cluster.node.hold_log(true).await {
@@ -466,7 +466,7 @@ mod tests {
             assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(
                 error.description,
-                "a backup of this node is already running"
+                "another backup or a snapshot install is running on this node"
             );
         }
 

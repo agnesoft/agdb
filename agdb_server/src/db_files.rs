@@ -683,7 +683,10 @@ impl<P: ServerPlatform> DbFiles<P> {
 
     async fn settle(&self, names: &[DbName]) -> ServerResult {
         for (id, mut record) in self.journal.pending()? {
-            if self.actives().contains(&id) || !record.names.iter().all(|n| names.contains(n)) {
+            if self.actives().contains(&id)
+                || record.names.is_empty()
+                || !record.names.iter().all(|n| names.contains(n))
+            {
                 continue;
             }
             if let Err(e) = self.resolve(id, &mut record).await {
@@ -2498,6 +2501,29 @@ mod tests {
                 // THEN
                 assert!(accepted.is_err());
             }
+
+            #[tokio::test]
+            async fn accept_db_with_an_interrupted_restore_should_keep_it_pending() {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let fs = &state.platform.fs;
+                fs.set_io_error(FsOp::Rename, "/data/.staging", ErrorKind::Other);
+                let held = held(&state).await;
+                assert!(held.restore_db(&name(), DbKind::File).await.is_err());
+                fs.clear_faults();
+
+                // WHEN
+                let accepted = held.accept_db(&name()).await;
+
+                // THEN
+                assert!(
+                    accepted
+                        .unwrap_err()
+                        .description
+                        .contains("restore is pending in the file journal")
+                );
+                assert_eq!(pending_records(&state.db_files).len(), 1);
+            }
         }
 
         mod add_db {
@@ -2524,6 +2550,27 @@ mod tests {
                 // THEN
                 assert!(added.is_err());
                 assert!(!state.db_files.is_open(&name()).await);
+            }
+
+            #[tokio::test]
+            async fn add_db_with_a_stuck_backup_should_leave_it_pending() {
+                // GIVEN
+                let state = with_alice().await;
+                let fs = &state.platform.fs;
+                fs.create_dir_all("/data_stage").unwrap();
+                let backup = Record::new(vec![], false, Commit::Record(true)).finish(vec![vec![
+                    Step::MoveRequired("/data_stage".to_string(), "/data_bak".to_string()),
+                ]]);
+                state.db_files.journal.begin(&backup).unwrap();
+                fs.set_io_error(FsOp::Rename, "/data_stage", ErrorKind::PermissionDenied);
+
+                // WHEN
+                let added = add(&state).await;
+
+                // THEN
+                assert!(added.is_ok());
+                assert!(state.db_files.is_open(&name()).await);
+                assert_eq!(pending_records(&state.db_files).len(), 1);
             }
 
             #[tokio::test]
@@ -2908,8 +2955,8 @@ mod tests {
                 let state = seeded(DbKind::File).await;
                 run(&state, 4, insert(1)).await.unwrap();
                 let held = held(&state).await;
-                let live = held.paths(&name()).main;
-                let gate = state.platform.fs.set_pending(FsOp::Rename, &live);
+                let wal = held.paths(&name()).wal;
+                let gate = state.platform.fs.set_pending(FsOp::SetLen, &wal);
                 let restore =
                     tokio::spawn(async move { held.restore_db(&name(), DbKind::File).await });
                 let id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -2962,6 +3009,29 @@ mod tests {
                 // THEN
                 assert!(pending_records(&state.db_files).is_empty());
                 assert_eq!(nodes(&state).await, 3);
+            }
+
+            #[tokio::test]
+            async fn restore_db_interrupted_with_its_staged_file_lost_and_an_unreadable_db_should_stay_pending()
+             {
+                // GIVEN
+                let state = seeded(DbKind::File).await;
+                let fs = &state.platform.fs;
+                fs.set_io_error(FsOp::Rename, "/data/.staging", ErrorKind::Other);
+                let held = held(&state).await;
+                assert!(held.restore_db(&name(), DbKind::File).await.is_err());
+                let (id, _) = pending_records(&state.db_files)[0];
+                remove_any(fs, &state.db_files.staging(id).join("db")).unwrap();
+                fs.clear_faults();
+                let live = held.paths(&name()).main;
+                fs.set_io_error(FsOp::Metadata, &live, ErrorKind::PermissionDenied);
+
+                // WHEN
+                let retried = held.retry(id).await;
+
+                // THEN
+                assert!(retried.is_err());
+                assert_eq!(pending_records(&state.db_files)[0].1.done, 1);
             }
 
             #[tokio::test]

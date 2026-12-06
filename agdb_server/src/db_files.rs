@@ -2908,8 +2908,8 @@ mod tests {
                 let state = seeded(DbKind::File).await;
                 run(&state, 4, insert(1)).await.unwrap();
                 let held = held(&state).await;
-                let live = held.paths(&name()).main;
-                let gate = state.platform.fs.set_pending(FsOp::Rename, &live);
+                let wal = held.paths(&name()).wal;
+                let gate = state.platform.fs.set_pending(FsOp::SetLen, &wal);
                 let restore =
                     tokio::spawn(async move { held.restore_db(&name(), DbKind::File).await });
                 let id = tokio::time::timeout(std::time::Duration::from_secs(5), async {

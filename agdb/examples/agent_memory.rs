@@ -47,10 +47,10 @@ fn main() -> Result<(), DbError> {
 
     remember(&mut db)?;
 
-    // A new user message comes in mentioning "agdb_web". Before calling the
+    // A new user message comes in mentioning "agdb_server". Before calling the
     // model the agent recalls what it knows starting at that entity: the
     // facts reachable along the outgoing edges within two hops.
-    for fact in recall(&db, "agdb_web")? {
+    for fact in recall(&db, "agdb_server")? {
         println!("{fact}");
     }
 
@@ -58,13 +58,13 @@ fn main() -> Result<(), DbError> {
     // are its direct neighbours along the incoming edges (distance 2, where
     // `neighbor()` also stops the search). The `role` key tells them apart
     // from the "entities" root and the entities with facts about it.
-    if let Some(nuxt) = entity(&db, "Nuxt")? {
+    if let Some(database) = entity(&db, "agdb")? {
         let sources: Vec<Message> = db
             .exec(
                 QueryBuilder::select()
                     .elements::<Message>()
                     .search()
-                    .to(nuxt)
+                    .to(database)
                     .where_()
                     .neighbor()
                     .and()
@@ -109,12 +109,12 @@ fn remember(db: &mut DbMemory) -> Result<(), DbError> {
                     &Message {
                         db_id: None,
                         role: "user".to_string(),
-                        text: "agdb_web is built with Nuxt.".to_string(),
+                        text: "agdb_server is built on agdb.".to_string(),
                     },
                     &Message {
                         db_id: None,
                         role: "assistant".to_string(),
-                        text: "Noted, and Nuxt runs on Vue.".to_string(),
+                        text: "Noted, and agdb is written in Rust.".to_string(),
                     },
                 ])
                 .query(),
@@ -133,18 +133,18 @@ fn remember(db: &mut DbMemory) -> Result<(), DbError> {
                 .values([
                     &Entity {
                         db_id: None,
-                        kind: "project".to_string(),
-                        name: "agdb_web".to_string(),
+                        kind: "server".to_string(),
+                        name: "agdb_server".to_string(),
                     },
                     &Entity {
                         db_id: None,
-                        kind: "framework".to_string(),
-                        name: "Nuxt".to_string(),
+                        kind: "database".to_string(),
+                        name: "agdb".to_string(),
                     },
                     &Entity {
                         db_id: None,
-                        kind: "framework".to_string(),
-                        name: "Vue".to_string(),
+                        kind: "language".to_string(),
+                        name: "Rust".to_string(),
                     },
                 ])
                 .query(),
@@ -158,14 +158,14 @@ fn remember(db: &mut DbMemory) -> Result<(), DbError> {
         )?;
 
         let [message1, message2] = ids::<2>(&messages);
-        let [agdb_web, nuxt, vue] = ids::<3>(&entities);
+        let [server, database, rust] = ids::<3>(&entities);
 
         // Which message mentions which entity.
         t.exec_mut(
             QueryBuilder::insert()
                 .edges()
                 .from([message1, message1, message2, message2])
-                .to([agdb_web, nuxt, nuxt, vue])
+                .to([server, database, database, rust])
                 .query(),
         )?;
 
@@ -173,11 +173,11 @@ fn remember(db: &mut DbMemory) -> Result<(), DbError> {
         t.exec_mut(
             QueryBuilder::insert()
                 .edges()
-                .from([agdb_web, nuxt])
-                .to([nuxt, vue])
+                .from([server, database])
+                .to([database, rust])
                 .values([
-                    [("relation", "is built with").into()],
-                    [("relation", "runs on").into()],
+                    [("relation", "is built on").into()],
+                    [("relation", "is written in").into()],
                 ])
                 .query(),
         )?;

@@ -2204,9 +2204,64 @@ impl<T: AgdbApiClient> AgdbApi<T> {
 mod tests {
     use super::*;
     use crate::ReqwestClient;
+    use crate::http_client::tests::serve;
 
     mod agdb_api {
         use super::*;
+
+        #[tokio::test]
+        async fn agdb_api_session_requests_should_preserve_transport_errors_and_token() {
+            let mut client = AgdbApi::new(ReqwestClient::new(), "http://[");
+            let token = Some("token".to_string());
+            client.token.clone_from(&token);
+
+            let results = [
+                client.admin_user_logout_session("user", "session").await,
+                client.cluster_admin_user_logout("user").await,
+                client
+                    .cluster_admin_user_logout_session("user", "session")
+                    .await,
+                client.cluster_user_login("user", "password").await,
+                client.cluster_user_logout().await,
+                client.cluster_user_logout_others().await,
+                client.cluster_user_logout_all().await,
+                client.user_logout_others().await,
+            ];
+
+            for result in results {
+                assert_eq!(result.unwrap_err().description, "builder error");
+            }
+            assert_eq!(client.token, token);
+        }
+
+        #[tokio::test]
+        async fn agdb_api_cluster_session_requests_should_update_the_token_on_success() {
+            let address =
+                serve("HTTP/1.1 200 OK\r\ncontent-length: 7\r\nconnection: close\r\n\r\n\"token\"")
+                    .await;
+            let mut client = AgdbApi::new(ReqwestClient::new(), &address);
+            assert_eq!(
+                client.cluster_user_login("user", "password").await.unwrap(),
+                200
+            );
+            let token = Some("token".to_string());
+            assert_eq!(client.token, token);
+
+            for all in [false, true] {
+                let address =
+                    serve("HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await;
+                let mut client = AgdbApi::new(ReqwestClient::new(), &address);
+                client.token.clone_from(&token);
+                let status = if all {
+                    client.cluster_user_logout_all().await.unwrap()
+                } else {
+                    client.cluster_user_logout().await.unwrap()
+                };
+                assert_eq!(status, 201);
+                assert_eq!(client.token, None);
+            }
+        }
 
         mod new {
             use super::*;

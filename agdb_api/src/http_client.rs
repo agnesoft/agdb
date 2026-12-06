@@ -285,11 +285,11 @@ impl HttpClient for ReqwestClient {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use agdb::QueryBuilder;
 
-    async fn serve(response: &'static str) -> String {
+    pub(crate) async fn serve(response: &'static str) -> String {
         use tokio::io::AsyncReadExt;
         use tokio::io::AsyncWriteExt;
 
@@ -314,6 +314,24 @@ mod tests {
 
     const CHUNKED: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n7\r\n\"token\"\r\n0\r\n\r\n";
     const EMPTY: &str = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    const UNAVAILABLE: &str =
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy";
+
+    const INVALID_URI: &str = "http://[";
+    const TRUNCATED_OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n!";
+    const TRUNCATED_ERROR: &str =
+        "HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\n!";
+    const INVALID_JSON: &str = "HTTP/1.1 200 OK\r\ncontent-length: 1\r\nconnection: close\r\n\r\n!";
+    const TRUNCATED_BINARY: &str = "HTTP/1.1 200 OK\r\n\
+        content-type: application/vnd.agdb.api.v1\r\n\
+        content-length: 2\r\nconnection: close\r\n\r\n!";
+    const INVALID_BINARY: &str = "HTTP/1.1 200 OK\r\n\
+        content-type: application/vnd.agdb.api.v1\r\n\
+        content-length: 1\r\nconnection: close\r\n\r\n!";
+    const EMPTY_BINARY: &str = "HTTP/1.1 200 OK\r\n\
+        content-type: application/vnd.agdb.api.v1\r\n\
+        content-length: 8\r\nconnection: close\r\n\r\n\0\0\0\0\0\0\0\0";
+    const EMPTY_JSON: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]";
 
     mod encode_queries {
         use super::*;
@@ -361,8 +379,68 @@ mod tests {
     mod reqwest_client {
         use super::*;
 
+        mod send_queries {
+            use super::*;
+
+            #[tokio::test]
+            async fn send_queries_should_decode_success_and_preserve_server_error() {
+                let client = ReqwestClient::new();
+                let token = Some("token".to_string());
+
+                let address = serve(EMPTY_BINARY).await;
+                let result = client
+                    .send_queries(&address, &[], &token, true)
+                    .await
+                    .unwrap();
+                assert_eq!(result, (200, vec![]));
+
+                let address = serve(EMPTY_JSON).await;
+                let result = client
+                    .send_queries(&address, &[], &None, false)
+                    .await
+                    .unwrap();
+                assert_eq!(result, (200, vec![]));
+
+                let address = serve(UNAVAILABLE).await;
+                let error = client
+                    .send_queries(&address, &[], &None, true)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.status, 503);
+                assert_eq!(error.description, "busy");
+            }
+        }
+
         mod http_client {
             use super::*;
+
+            mod delete {
+                use super::*;
+
+                #[tokio::test]
+                async fn delete_should_return_success_status_or_server_error() {
+                    let client = ReqwestClient::new();
+                    let token = Some("token".to_string());
+                    let address = serve(EMPTY).await;
+                    assert_eq!(client.delete(&address, &token).await.unwrap(), 200);
+
+                    let address = serve(UNAVAILABLE).await;
+                    let error = client.delete(&address, &None).await.unwrap_err();
+                    assert_eq!(error.status, 503);
+                    assert_eq!(error.description, "busy");
+                }
+
+                #[tokio::test]
+                async fn delete_should_propagate_request_and_error_body_failures() {
+                    let client = ReqwestClient::new();
+                    let error = client.delete(INVALID_URI, &None).await.unwrap_err();
+                    assert_eq!(error.description, "builder error");
+
+                    let address = serve(TRUNCATED_ERROR).await;
+                    let error = client.delete(&address, &None).await.unwrap_err();
+                    assert_eq!(error.status, 500);
+                }
+            }
 
             mod exec {
                 use super::*;
@@ -380,6 +458,21 @@ mod tests {
                     // THEN
                     assert!(result.is_err());
                 }
+
+                #[tokio::test]
+                async fn exec_bad_response_should_propagate_the_body_error() {
+                    let client = ReqwestClient::new();
+
+                    for response in [TRUNCATED_ERROR, TRUNCATED_BINARY, INVALID_JSON] {
+                        let address = serve(response).await;
+                        let error = client.exec(&address, &[], &None).await.unwrap_err();
+                        assert_eq!(error.status, 500);
+                    }
+
+                    let address = serve(INVALID_BINARY).await;
+                    let error = client.exec(&address, &[], &None).await.unwrap_err();
+                    assert_eq!(error.status, 0);
+                }
             }
 
             mod get {
@@ -391,10 +484,36 @@ mod tests {
                     let address = serve(CHUNKED).await;
 
                     // WHEN
-                    let result = ReqwestClient::new().get::<String>(&address, &None).await;
+                    let result = ReqwestClient::new()
+                        .get::<String>(&address, &Some("token".to_string()))
+                        .await;
 
                     // THEN
                     assert_eq!(result.unwrap(), (200, "token".to_string()));
+                }
+
+                #[tokio::test]
+                async fn get_should_propagate_request_body_and_json_failures() {
+                    let client = ReqwestClient::new();
+                    let error = client.get::<String>(INVALID_URI, &None).await.unwrap_err();
+                    assert_eq!(error.description, "builder error");
+
+                    for response in [TRUNCATED_ERROR, TRUNCATED_OK] {
+                        let address = serve(response).await;
+                        let error = client.get::<String>(&address, &None).await.unwrap_err();
+                        assert_eq!(error.status, 500);
+                    }
+
+                    let address = serve(UNAVAILABLE).await;
+                    let error = client.get::<String>(&address, &None).await.unwrap_err();
+                    assert_eq!(error.status, 503);
+                    assert_eq!(error.description, "busy");
+
+                    for response in [EMPTY, INVALID_JSON] {
+                        let address = serve(response).await;
+                        let error = client.get::<String>(&address, &None).await.unwrap_err();
+                        assert_eq!(error.status, 0);
+                    }
                 }
             }
 
@@ -408,7 +527,7 @@ mod tests {
 
                     // WHEN
                     let result = ReqwestClient::new()
-                        .post::<(), String>(&address, None, &None)
+                        .post::<(), String>(&address, Some(()), &Some("token".to_string()))
                         .await;
 
                     // THEN
@@ -427,6 +546,64 @@ mod tests {
 
                     // THEN
                     assert_eq!(result.unwrap(), (200, None));
+                }
+
+                #[tokio::test]
+                async fn post_should_propagate_request_and_body_failures() {
+                    let client = ReqwestClient::new();
+                    let error = client
+                        .post::<(), String>(INVALID_URI, None, &None)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.description, "builder error");
+
+                    for response in [TRUNCATED_ERROR, TRUNCATED_OK] {
+                        let address = serve(response).await;
+                        let error = client
+                            .post::<(), String>(&address, None, &None)
+                            .await
+                            .unwrap_err();
+                        assert_eq!(error.status, 500);
+                    }
+
+                    let address = serve(UNAVAILABLE).await;
+                    let error = client
+                        .post::<(), String>(&address, None, &None)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.status, 503);
+                    assert_eq!(error.description, "busy");
+                }
+            }
+
+            mod put {
+                use super::*;
+
+                #[tokio::test]
+                async fn put_should_return_success_status_or_server_error() {
+                    let client = ReqwestClient::new();
+                    let token = Some("token".to_string());
+                    let address = serve(EMPTY).await;
+                    assert_eq!(client.put(&address, Some(()), &token).await.unwrap(), 200);
+
+                    let address = serve(UNAVAILABLE).await;
+                    let error = client.put::<()>(&address, None, &None).await.unwrap_err();
+                    assert_eq!(error.status, 503);
+                    assert_eq!(error.description, "busy");
+                }
+
+                #[tokio::test]
+                async fn put_should_propagate_request_and_error_body_failures() {
+                    let client = ReqwestClient::new();
+                    let error = client
+                        .put::<()>(INVALID_URI, None, &None)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.description, "builder error");
+
+                    let address = serve(TRUNCATED_ERROR).await;
+                    let error = client.put::<()>(&address, None, &None).await.unwrap_err();
+                    assert_eq!(error.status, 500);
                 }
             }
         }

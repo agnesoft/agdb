@@ -8,6 +8,7 @@ use crate::test_server::test_cluster::create_cluster;
 use crate::test_server::test_cluster::create_cluster_with_max_log_entries;
 use crate::test_server::test_cluster::wait_for_leader;
 use crate::test_server::test_cluster::wait_for_same_status;
+use crate::test_server::test_cluster::wait_for_statuses;
 use crate::test_server::test_error::TestError;
 use crate::test_server::wait_for_ready;
 use agdb::QueryBuilder;
@@ -86,27 +87,37 @@ async fn snapshot_transfer() -> Result<(), TestError> {
         .parse::<u64>()
         .unwrap();
 
-    // Restart the leader to flush queued messages for downed follower (required on Win)
-    leader.admin_shutdown().await?;
-    servers[0].wait().await?;
-    servers[0].restart()?;
-    wait_for_ready(&leader).await?;
-    let node1 = AgdbApi::new(
+    let up_to_date = AgdbApi::new(
         ReqwestClient::with_client(reqwest_client()),
         &servers[1].address,
     );
-    wait_for_leader(&node1).await?;
+    let applied = |node: &agdb_api::ClusterStatus| {
+        node.status && !node.resync && node.executed_index >= expected_index
+    };
+    wait_for_statuses(&[&leader, &up_to_date], |nodes| {
+        nodes
+            .iter()
+            .any(|node| node.address == servers[1].address && applied(node))
+    })
+    .await?;
 
+    // The up-to-date follower prunes its log while the leader retains entries
+    // for the offline node. Keep the old leader down so the pruned node sends
+    // the snapshot when the offline node rejoins.
+    leader.admin_shutdown().await?;
+    servers[0].wait().await?;
     servers[2].restart()?;
     wait_for_ready(&follower).await?;
 
-    let statuses = wait_for_converged_executed_index_at_least(&follower, expected_index).await?;
-    assert!(
-        statuses
+    wait_for_statuses(&[&up_to_date, &follower], |nodes| {
+        nodes
             .iter()
-            .all(|node| node.status && !node.resync && node.executed_index >= expected_index),
-        "nodes did not apply index {expected_index}: {statuses:?}"
-    );
+            .any(|node| node.address == servers[1].address && node.leader && applied(node))
+            && nodes
+                .iter()
+                .any(|node| node.address == servers[2].address && applied(node))
+    })
+    .await?;
     let result = follower
         .db_exec(
             ADMIN,
@@ -763,23 +774,15 @@ async fn server_db_resync_after_corruption() -> Result<(), TestError> {
 async fn wait_for_converged_executed_index(
     api: &AgdbApi<ReqwestClient>,
 ) -> Result<Vec<agdb_api::ClusterStatus>, TestError> {
-    wait_for_converged_executed_index_at_least(api, 0).await
-}
-
-async fn wait_for_converged_executed_index_at_least(
-    api: &AgdbApi<ReqwestClient>,
-    minimum: u64,
-) -> Result<Vec<agdb_api::ClusterStatus>, TestError> {
     let mut statuses = Vec::new();
 
     for _ in 0..50 {
         statuses = api.cluster_status().await?.1;
         let first = statuses[0].executed_index;
 
-        if first >= minimum
-            && statuses
-                .iter()
-                .all(|s| s.status && !s.resync && s.executed_index == first)
+        if statuses
+            .iter()
+            .all(|s| s.status && !s.resync && s.executed_index == first)
         {
             break;
         }

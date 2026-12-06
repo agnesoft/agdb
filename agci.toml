@@ -100,6 +100,13 @@ os = ["linux"]
 coverage = false
 dependencies = ["agdb_server"]
 
+[projects.agdb_memory]
+os = ["linux", "windows"]
+# The coverage is not enforced: the regions left are the `?` of database errors
+# that cannot be triggered without a failing storage.
+checks = ["format", "lint", "testcheck", "doc", "examples", "coverage"]
+feature_combinations = ["", "serde"]
+
 [projects.agdb_server]
 add_toolchains = ["node"]
 coverage_with = ["agdb_api"]

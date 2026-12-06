@@ -1,0 +1,28 @@
+[package]
+name = "agdb_memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "Long-term graph memory for AI agents built on agdb, with an MCP server"
+keywords = ["graph", "database", "memory", "agent", "mcp"]
+categories = ["database"]
+include = ["examples/**/*", "src/**/*", "README.md"]
+
+[[bin]]
+name = "agdb_memory_mcp"
+required-features = ["mcp"]
+
+[features]
+default = []
+serde = ["dep:serde"]
+mcp = ["serde", "dep:serde_json"]
+
+[dependencies]
+agdb.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

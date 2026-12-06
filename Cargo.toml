@@ -6,6 +6,7 @@ members = [
     "agdb_api",
     "agdb_benchmark",
     "agdb_derive",
+    "agdb_memory",
     "agdb_server",
     "agdb",
     "agplatform",

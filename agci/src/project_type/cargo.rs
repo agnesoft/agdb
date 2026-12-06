@@ -174,8 +174,8 @@ impl Cargo {
                 };
 
                 for combination in &self.feature_combinations {
-                    for targets in targets {
-                        let mut args = vec!["clippy", "-p", name, targets, "--no-default-features"];
+                    for target in targets {
+                        let mut args = vec!["clippy", "-p", name, target, "--no-default-features"];
 
                         if !combination.is_empty() {
                             args.extend(["--features", combination]);

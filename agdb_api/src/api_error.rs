@@ -16,7 +16,7 @@ impl std::fmt::Display for AgdbApiError {
     }
 }
 
-impl From<reqwest::Error> for AgdbApiError {
+impl std::convert::From<reqwest::Error> for AgdbApiError {
     fn from(error: reqwest::Error) -> Self {
         Self {
             status: error
@@ -28,7 +28,7 @@ impl From<reqwest::Error> for AgdbApiError {
     }
 }
 
-impl From<serde_json::Error> for AgdbApiError {
+impl std::convert::From<serde_json::Error> for AgdbApiError {
     fn from(value: serde_json::Error) -> Self {
         Self {
             status: 0,
@@ -37,7 +37,7 @@ impl From<serde_json::Error> for AgdbApiError {
     }
 }
 
-impl From<agdb::DbError> for AgdbApiError {
+impl std::convert::From<agdb::DbError> for AgdbApiError {
     fn from(value: agdb::DbError) -> Self {
         Self {
             status: 0,
@@ -67,10 +67,9 @@ mod tests {
             }
         }
 
-        mod from {
+        mod std_convert_from {
             use super::*;
 
-            #[allow(clippy::module_inception)]
             mod from {
                 use super::*;
 

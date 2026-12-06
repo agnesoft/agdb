@@ -282,7 +282,7 @@ impl From<&str> for DbResource {
     }
 }
 
-impl From<&str> for DbUserRole {
+impl std::convert::From<&str> for DbUserRole {
     fn from(value: &str) -> Self {
         match value {
             "admin" => Self::Admin,
@@ -349,7 +349,7 @@ impl Display for DbResource {
     }
 }
 
-impl From<&DbValue> for DbUserRole {
+impl std::convert::From<&DbValue> for DbUserRole {
     fn from(value: &DbValue) -> Self {
         Self::from(value.to_string().as_str())
     }
@@ -512,10 +512,9 @@ mod tests {
     mod db_user_role {
         use super::*;
 
-        mod from {
+        mod std_convert_from {
             use super::*;
 
-            #[allow(clippy::module_inception)]
             mod from {
                 use super::*;
 

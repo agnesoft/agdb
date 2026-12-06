@@ -7,6 +7,22 @@ from agdb_api._runtime import expect, find, map_some, unwrap, unwrap_err
 from test_server import *
 
 
+def test_admin_backup_test_non_admin() -> None:
+    server = TestServer.new()
+    user = next_user_name()
+    server.api.user_login("admin", "admin")
+    server.api.admin_user_add(user, user)
+    server.api.user_login(user, user)
+    status = unwrap_err(lambda: server.api.admin_backup(), AgdbApiError).status
+    assert status == 401
+
+
+def test_admin_backup_test_no_token() -> None:
+    server = TestServer.new()
+    status = unwrap_err(lambda: server.api.admin_backup(), AgdbApiError).status
+    assert status == 401
+
+
 def test_admin_dashboard_test_non_admin() -> None:
     server = TestServer.new()
     owner = next_user_name()

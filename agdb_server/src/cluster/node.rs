@@ -2456,7 +2456,11 @@ mod tests {
                 let cluster = Cluster::new(1);
                 let node = cluster.node(0);
                 cluster.stop(0);
-                cluster.advance(10 * MS).await;
+                assert!(
+                    cluster
+                        .until(Duration::from_secs(1), |c| c.finished(0))
+                        .await
+                );
 
                 // WHEN
                 let result = node.propose(1).await;

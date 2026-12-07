@@ -246,7 +246,11 @@ mod tests {
             let error = lock_data_dir(platform.fs(), "/data").err().unwrap();
 
             // THEN
-            assert!(error.description.contains("/data"), "{}", error.description);
+            assert!(
+                error.description.replace('\\', "/").contains("/data"),
+                "{}",
+                error.description
+            );
         }
 
         #[test]

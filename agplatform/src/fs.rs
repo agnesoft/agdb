@@ -2535,12 +2535,18 @@ fn native_available_space(path: &Path) -> std::io::Result<u64> {
         ) -> i32;
     }
 
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-
-    if name[..name.len() - 1].contains(&0) {
+    if path.as_os_str().encode_wide().any(|unit| unit == 0) {
         return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
     }
 
+    // WHY: `GetDiskFreeSpaceExW` accepts only a directory.
+    let path = if std::fs::metadata(path)?.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut available = 0;
 
     // SAFETY: `name` is NUL terminated and `available` is valid for writes,

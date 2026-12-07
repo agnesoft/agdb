@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.18.1"
+version = "0.18.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/agnesoft/agdb"
@@ -23,12 +23,12 @@ readme = "README.md"
 
 [workspace.dependencies]
 # local
-agbench = { version = "0.18.1", path = "agbench" }
-agdb = { version = "0.18.1", path = "agdb" }
-agdb_api = { version = "0.18.1", path = "agdb_api" }
-agdb_derive = { version = "=0.18.1", path = "agdb_derive" }
-agplatform = { version = "0.18.1", path = "agplatform" }
-agsource = { version = "0.18.1", path = "agsource" }
+agbench = { version = "0.18.0", path = "agbench" }
+agdb = { version = "0.18.0", path = "agdb" }
+agdb_api = { version = "0.18.0", path = "agdb_api" }
+agdb_derive = { version = "=0.18.0", path = "agdb_derive" }
+agplatform = { version = "0.18.0", path = "agplatform" }
+agsource = { version = "0.18.0", path = "agsource" }
 
 # external
 anyhow = "1"

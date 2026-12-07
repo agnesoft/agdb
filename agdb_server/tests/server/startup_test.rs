@@ -24,6 +24,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+const LOCK_FILE: &str = ".agdb_server.lock";
+
 struct Exit {
     status: Option<i32>,
     stdout: String,
@@ -62,10 +64,18 @@ fn files(dir: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, TestError> {
             if entry.file_type().is_dir() {
                 dirs.push(entry.path().to_path_buf());
             } else {
-                files.insert(
-                    entry.path().to_path_buf(),
-                    platform().fs().read(entry.path())?,
-                );
+                // WHY: Windows refuses to read a file while another process holds its lock.
+                let content = if entry.file_name() == LOCK_FILE {
+                    platform()
+                        .fs()
+                        .metadata(entry.path())?
+                        .len
+                        .to_le_bytes()
+                        .to_vec()
+                } else {
+                    platform().fs().read(entry.path())?
+                };
+                files.insert(entry.path().to_path_buf(), content);
             }
         }
     }

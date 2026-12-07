@@ -635,7 +635,7 @@ async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
     let log = failed_start(&config, &[(&log_file, &corrupt_log)]).await?;
     assert!(log.contains("storage error"), "{log}");
     assert!(
-        log.contains(&format!(
+        log.replace('\\', "/").contains(&format!(
             "{SERVER_DATA_DIR}/agdb_server.log cannot be opened"
         )),
         "{log}"
@@ -643,7 +643,9 @@ async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
     let server_db_file = format!("{SERVER_DATA_DIR}/agdb_server.agdb");
     let server_db = failed_start(&config, &[(&server_db_file, &corrupt_log)]).await?;
     assert!(
-        server_db.contains(&format!("{server_db_file} cannot be opened")),
+        server_db
+            .replace('\\', "/")
+            .contains(&format!("{server_db_file} cannot be opened")),
         "{server_db}"
     );
 

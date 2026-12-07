@@ -182,7 +182,18 @@ class AdminStatus implements \JsonSerializable
         /** Audit entries the server failed to write since it started. */
         public int $lost_audit_entries = 0,
         /** Snapshot installs that failed on the node in a row, reset by a successful install. */
-        public int $failed_snapshot_installs = 0
+        public int $failed_snapshot_installs = 0,
+        /** The Raft term of the node. */
+        public int $cluster_term = 0,
+        /** The Raft role of the node: `follower`, `pre-candidate`, `candidate` or `leader`. */
+        public string $cluster_role = "",
+        /** The address of the leader the node follows, empty without one. */
+        public string $cluster_leader = "",
+        /**
+         * The last pre-vote or vote request the node answered, e.g. `refused the pre-vote of node 0
+         * for term 5: its log is behind`, empty if none.
+         */
+        public string $cluster_vote = ""
     ) {}
 
     public function jsonSerialize(): mixed
@@ -197,6 +208,10 @@ class AdminStatus implements \JsonSerializable
             "log_level" => $this->log_level,
             "lost_audit_entries" => $this->lost_audit_entries,
             "failed_snapshot_installs" => $this->failed_snapshot_installs,
+            "cluster_term" => $this->cluster_term,
+            "cluster_role" => $this->cluster_role,
+            "cluster_leader" => $this->cluster_leader,
+            "cluster_vote" => $this->cluster_vote,
         ];
     }
 
@@ -219,7 +234,19 @@ class AdminStatus implements \JsonSerializable
                 $a
             )
                 ? json_int($a["failed_snapshot_installs"])
-                : 0
+                : 0,
+            cluster_term: array_key_exists("cluster_term", $a)
+                ? json_int($a["cluster_term"])
+                : 0,
+            cluster_role: array_key_exists("cluster_role", $a)
+                ? json_string($a["cluster_role"])
+                : "",
+            cluster_leader: array_key_exists("cluster_leader", $a)
+                ? json_string($a["cluster_leader"])
+                : "",
+            cluster_vote: array_key_exists("cluster_vote", $a)
+                ? json_string($a["cluster_vote"])
+                : ""
         );
     }
 }

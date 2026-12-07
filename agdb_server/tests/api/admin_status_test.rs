@@ -29,10 +29,7 @@ async fn status() -> Result<(), TestError> {
     assert_eq!(admin_status.log_level, agdb_api::LogLevelFilter::Info);
     assert_eq!(admin_status.cluster_role, "leader");
     assert_ne!(admin_status.cluster_term, 0);
-    assert_eq!(
-        admin_status.cluster_leader,
-        server.api.base_url().trim_end_matches("/api/v1")
-    );
+    assert_eq!(admin_status.cluster_leader, server.api.address());
 
     Ok(())
 }
@@ -40,28 +37,28 @@ async fn status() -> Result<(), TestError> {
 async fn cluster_node_state() -> Result<(), TestError> {
     // GIVEN
     let cluster = TestCluster::new().await?;
-    let mut nodes = Vec::new();
-    for address in &cluster.addresses {
-        let mut api = api_for_test(address);
-        api.user_login(ADMIN, ADMIN).await?;
-        nodes.push(api);
-    }
+    let mut leader = cluster.leader();
+    let mut first_follower = cluster.follower();
+    let mut second_follower = api_for_test(&cluster.addresses[2]);
+    leader.user_login(ADMIN, ADMIN).await?;
+    first_follower.user_login(ADMIN, ADMIN).await?;
+    second_follower.user_login(ADMIN, ADMIN).await?;
 
     // WHEN
-    let mut statuses = Vec::new();
-    for api in &nodes {
-        statuses.push(api.admin_status().await?.1);
-    }
+    let leader_status = leader.admin_status().await?.1;
+    let first_status = first_follower.admin_status().await?.1;
+    let second_status = second_follower.admin_status().await?.1;
 
     // THEN
-    let leader = &statuses[0].cluster_leader;
-    assert_eq!(statuses[0].cluster_role, "leader");
-    assert_eq!(leader, &cluster.addresses[0]);
-    for status in &statuses[1..] {
-        assert_eq!(status.cluster_role, "follower");
-        assert_eq!(&status.cluster_leader, leader);
-        assert_eq!(status.cluster_term, statuses[0].cluster_term);
-    }
+    assert_eq!(leader_status.cluster_role, "leader");
+    assert_eq!(leader_status.cluster_leader, leader.address());
+    assert_ne!(leader_status.cluster_term, 0);
+    assert_eq!(first_status.cluster_role, "follower");
+    assert_eq!(first_status.cluster_leader, leader.address());
+    assert!(first_status.cluster_term == leader_status.cluster_term);
+    assert_eq!(second_status.cluster_role, "follower");
+    assert_eq!(second_status.cluster_leader, leader.address());
+    assert!(second_status.cluster_term == leader_status.cluster_term);
     Ok(())
 }
 

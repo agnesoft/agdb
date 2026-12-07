@@ -246,6 +246,17 @@ def test_admin_db_add_test_db_already_exists() -> None:
     assert status_2 == 465
 
 
+def test_admin_db_add_test_db_name_invalid() -> None:
+    server = TestServer.new()
+    owner = next_user_name()
+    server.api.user_login("admin", "admin")
+    server.api.admin_user_add(owner, owner)
+    status = unwrap_err(
+        lambda: server.api.admin_db_add(owner, "a\u0000a", DbKind.Mapped), AgdbApiError
+    ).status
+    assert status == 467
+
+
 def test_admin_db_add_test_user_not_found() -> None:
     server = TestServer.new()
     server.api.user_login("admin", "admin")
@@ -1460,6 +1471,31 @@ def test_admin_status_test_status() -> None:
     assert admin_status.size != 0
     assert admin_status.memory != 0
     assert admin_status.log_level == LogLevelFilter.Info
+    assert admin_status.cluster_role == "leader"
+    assert admin_status.cluster_term != 0
+    assert admin_status.cluster_leader == server.api.address()
+
+
+def test_admin_status_test_cluster_node_state() -> None:
+    cluster = TestCluster.new()
+    leader = cluster.leader()
+    first_follower = cluster.follower()
+    second_follower = api_for_test(cluster.addresses[2])
+    leader.user_login("admin", "admin")
+    first_follower.user_login("admin", "admin")
+    second_follower.user_login("admin", "admin")
+    leader_status = leader.admin_status()[1]
+    first_status = first_follower.admin_status()[1]
+    second_status = second_follower.admin_status()[1]
+    assert leader_status.cluster_role == "leader"
+    assert leader_status.cluster_leader == leader.address()
+    assert leader_status.cluster_term != 0
+    assert first_status.cluster_role == "follower"
+    assert first_status.cluster_leader == leader.address()
+    assert first_status.cluster_term == leader_status.cluster_term
+    assert second_status.cluster_role == "follower"
+    assert second_status.cluster_leader == leader.address()
+    assert second_status.cluster_term == leader_status.cluster_term
 
 
 def test_admin_status_test_non_admin() -> None:

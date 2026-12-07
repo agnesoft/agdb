@@ -82,6 +82,16 @@ class AdminStatus:
     """Audit entries the server failed to write since it started."""
     failed_snapshot_installs: int = 0
     """Snapshot installs that failed on the node in a row, reset by a successful install."""
+    cluster_term: int = 0
+    """The Raft term of the node."""
+    cluster_role: str = ""
+    """The Raft role of the node: `follower`, `pre-candidate`, `candidate` or `leader`."""
+    cluster_leader: str = ""
+    """The address of the leader the node follows, empty without one."""
+    cluster_vote: str = ""
+    """The last pre-vote or vote request the node answered, e.g. `refused the pre-vote of node 0
+    for term 5: its log is behind`, empty if none.
+    """
 
     def to_json(self) -> object:
         return {
@@ -94,6 +104,10 @@ class AdminStatus:
             "log_level": json_value(self.log_level),
             "lost_audit_entries": json_value(self.lost_audit_entries),
             "failed_snapshot_installs": json_value(self.failed_snapshot_installs),
+            "cluster_term": json_value(self.cluster_term),
+            "cluster_role": json_value(self.cluster_role),
+            "cluster_leader": json_value(self.cluster_leader),
+            "cluster_vote": json_value(self.cluster_vote),
         }
 
     @staticmethod
@@ -115,6 +129,12 @@ class AdminStatus:
                 if "failed_snapshot_installs" in a
                 else 0
             ),
+            cluster_term=(json_int(a["cluster_term"]) if "cluster_term" in a else 0),
+            cluster_role=(json_str(a["cluster_role"]) if "cluster_role" in a else ""),
+            cluster_leader=(
+                json_str(a["cluster_leader"]) if "cluster_leader" in a else ""
+            ),
+            cluster_vote=(json_str(a["cluster_vote"]) if "cluster_vote" in a else ""),
         )
 
 

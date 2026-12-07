@@ -242,6 +242,15 @@ describe("routes", () => {
             expect(status_2).toEqual<number | undefined>(465);
         });
 
+        it("db_name_invalid", async () => {
+            const server = (await TestServer.new());
+            const owner = next_user_name();
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            (await server.api.admin_user_add({ username: owner, password: owner }));
+            const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_add({ owner, db: "a\u{0}a", db_type: "mapped" }))).status;
+            expect(status).toEqual<number | undefined>(467);
+        });
+
         it("user_not_found", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
@@ -1297,6 +1306,31 @@ describe("routes", () => {
             expect(admin_status.size).not.toEqual<number>(0);
             expect(admin_status.memory).not.toEqual<number>(0);
             expect(admin_status.log_level).toEqual<LogLevelFilter>("info");
+            expect(admin_status.cluster_role).toEqual<string>("leader");
+            expect(admin_status.cluster_term).not.toEqual<number>(0);
+            expect(admin_status.cluster_leader).toEqual<string>(server.api.address());
+        });
+
+        it("cluster_node_state", async () => {
+            const cluster = (await TestCluster.new());
+            const leader = cluster.leader();
+            const first_follower = cluster.follower();
+            const second_follower = api_for_test(cluster.addresses[2]);
+            (await leader.user_login({ username: "admin", password: "admin" }));
+            (await first_follower.user_login({ username: "admin", password: "admin" }));
+            (await second_follower.user_login({ username: "admin", password: "admin" }));
+            const leader_status = (await leader.admin_status())[1];
+            const first_status = (await first_follower.admin_status())[1];
+            const second_status = (await second_follower.admin_status())[1];
+            expect(leader_status.cluster_role).toEqual<string>("leader");
+            expect(leader_status.cluster_leader).toEqual<string>(leader.address());
+            expect(leader_status.cluster_term).not.toEqual<number>(0);
+            expect(first_status.cluster_role).toEqual<string>("follower");
+            expect(first_status.cluster_leader).toEqual<string>(leader.address());
+            expect(first_status.cluster_term === leader_status.cluster_term).toBe(true);
+            expect(second_status.cluster_role).toEqual<string>("follower");
+            expect(second_status.cluster_leader).toEqual<string>(leader.address());
+            expect(second_status.cluster_term === leader_status.cluster_term).toBe(true);
         });
 
         it("non_admin", async () => {

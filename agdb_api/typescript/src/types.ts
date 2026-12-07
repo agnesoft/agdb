@@ -29,6 +29,17 @@ export interface AdminStatus {
     lost_audit_entries?: number;
     /** Snapshot installs that failed on the node in a row, reset by a successful install. */
     failed_snapshot_installs?: number;
+    /** The Raft term of the node. */
+    cluster_term?: number;
+    /** The Raft role of the node: `follower`, `pre-candidate`, `candidate` or `leader`. */
+    cluster_role?: string;
+    /** The address of the leader the node follows, empty without one. */
+    cluster_leader?: string;
+    /**
+     * The last pre-vote or vote request the node answered, e.g. `refused the pre-vote of node 0
+     * for term 5: its log is behind`, empty if none.
+     */
+    cluster_vote?: string;
 }
 
 /** What failed in an API operation. */

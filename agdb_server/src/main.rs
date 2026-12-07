@@ -96,9 +96,10 @@ async fn run(platform: Arc<PlatformImpl>) -> ServerResult {
         shutdown_sender.clone(),
         platform.clone(),
     )?;
+    let shutdown_signal = shutdown_signal()?;
     let cluster_handle = async move {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {},
+            _ = shutdown_signal => {},
             _ = shutdown_receiver.recv() => {},
         }
         cluster.shutdown().await;
@@ -158,4 +159,27 @@ async fn run(platform: Arc<PlatformImpl>) -> ServerResult {
         .with_graceful_shutdown(cluster_handle)
         .await
         .map_err(Into::into)
+}
+
+/// Resolves on Ctrl-C, or on SIGTERM on unix, the signal a service manager or Kubernetes stops
+/// the server with.
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::SignalKind;
+
+    let mut terminate = tokio::signal::unix::signal(SignalKind::terminate())?;
+
+    Ok(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
 }

@@ -63,12 +63,13 @@ impl From<f64> for DbF64 {
 }
 
 impl Serialize for DbF64 {
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        Ok(DbF64::from(f64::deserialize(bytes)?))
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (value, size) = f64::deserialize_from(bytes)?;
+        Ok((DbF64::from(value), size))
     }
 
-    fn serialize(&self) -> Vec<u8> {
-        self.0.serialize()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.0.serialize_into(bytes);
     }
 
     fn serialized_size(&self) -> u64 {

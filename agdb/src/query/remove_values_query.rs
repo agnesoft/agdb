@@ -6,6 +6,7 @@ use crate::SearchQuery;
 use crate::SelectValuesQuery;
 use crate::StorageData;
 use crate::TransactionMut;
+use crate::query::query_ids::IdsView;
 use crate::query_builder::search::SearchQueryBuilder;
 
 /// Query to remove properties from existing elements
@@ -15,8 +16,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// do not exist on any of the elements).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct RemoveValuesQuery(pub SelectValuesQuery);
 
 impl QueryMut for RemoveValuesQuery {
@@ -26,14 +26,14 @@ impl QueryMut for RemoveValuesQuery {
     ) -> Result<QueryResult, DbError> {
         let mut result = QueryResult::default();
 
-        match &self.0.ids {
-            QueryIds::Ids(ids) => {
+        match self.0.ids.view() {
+            IdsView::Ids(ids) => {
                 for id in ids {
                     let db_id = db.db_id(id)?;
                     result.result += db.remove_keys(db_id, &self.0.keys)?;
                 }
             }
-            QueryIds::Search(search_query) => {
+            IdsView::Search(search_query) => {
                 for db_id in search_query.search(&db.read())? {
                     result.result += db.remove_keys(db_id, &self.0.keys)?;
                 }
@@ -103,7 +103,6 @@ mod tests {
             derives(remove(&["k"], nodes()), remove(&["k"], 1));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn remove_values_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&remove(&["k", "l"], vec![1, 2]));

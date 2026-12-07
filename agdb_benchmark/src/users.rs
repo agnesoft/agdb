@@ -148,7 +148,7 @@ async fn ensure_user_exists(admin_api: &AgdbApi<ReqwestClient>, username: &str) 
     let password = benchmark_password(username);
     match admin_api.admin_user_add(username, &password).await {
         Ok(_) => {}
-        Err(error) if error.status == 463 => {}
+        Err(error) if error.status == Some(463) => {}
         Err(error) => return Err(error.into()),
     }
 

@@ -211,7 +211,7 @@ mod tests {
 
             #[test]
             fn from_should_set_origins() {
-                let query = QueryBuilder::insert().edges().from([1, 2]).to(3).query();
+                let query = QueryBuilder::insert().edges().from([1, 2]).to([3]).query();
 
                 assert_eq!(
                     query,
@@ -227,9 +227,9 @@ mod tests {
             fn ids_should_set_ids_of_existing_edges() {
                 let query = QueryBuilder::insert()
                     .edges()
-                    .ids(-1)
-                    .from(1)
-                    .to(2)
+                    .ids([-1])
+                    .from([1])
+                    .to([2])
                     .values_uniform([("w", 9).into()])
                     .query();
 
@@ -252,8 +252,8 @@ mod tests {
                 let query = QueryBuilder::insert()
                     .edges()
                     .ids([-1, -2])
-                    .from(1)
-                    .to(2)
+                    .from([1])
+                    .to([2])
                     .query();
 
                 assert_eq!(

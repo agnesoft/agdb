@@ -8,7 +8,7 @@ use crate::utilities::stable_hash::StableHash;
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Ord, PartialOrd)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub struct DbId(pub i64);
 
 impl StableHash for DbId {

@@ -48,7 +48,7 @@ pub fn derive_impl(item: TokenStream, element_id: bool) -> TokenStream {
     });
 
     let db_id = impl_db_id(&data);
-    let from_db_element = data.fields.iter().filter_map(impl_from_db_element);
+    let from_db_element = from_db_element(&data);
     let db_values = to_db_values(&data, if element_id { Some(name.clone()) } else { None });
     let keys = if has_option {
         quote! { Vec::new() }
@@ -82,10 +82,8 @@ pub fn derive_impl(item: TokenStream, element_id: bool) -> TokenStream {
             }
 
             #[track_caller]
-            fn from_db_element(element: &::agdb::DbElement) -> std::result::Result<Self::ValueType, ::agdb::DbError> {
-                Ok(Self {
-                    #(#from_db_element),*
-                })
+            fn from_db_element(element: ::agdb::DbElement) -> std::result::Result<Self::ValueType, ::agdb::DbError> {
+                #from_db_element
             }
 
             #[track_caller]
@@ -102,6 +100,16 @@ pub fn derive_impl(item: TokenStream, element_id: bool) -> TokenStream {
             #[track_caller]
             fn try_from(value: &::agdb::DbElement) -> ::std::result::Result<Self, Self::Error> {
                 use ::agdb::DbType;
+                #name::from_db_element(value.clone())
+            }
+        }
+
+        impl TryFrom<::agdb::DbElement> for #name {
+            type Error = ::agdb::DbError;
+
+            #[track_caller]
+            fn try_from(value: ::agdb::DbElement) -> ::std::result::Result<Self, Self::Error> {
+                use ::agdb::DbType;
                 #name::from_db_element(value)
             }
         }
@@ -114,8 +122,9 @@ pub fn derive_impl(item: TokenStream, element_id: bool) -> TokenStream {
                 use ::agdb::DbType;
                 value
                     .elements
-                    .first()
-                    .ok_or(Self::Error::db(::agdb::DbErrorType::NotEnoughData, "No element found"))?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| Self::Error::db(::agdb::DbErrorType::NotEnoughData, "No element found"))?
                     .try_into()
             }
         }
@@ -220,82 +229,216 @@ fn impl_to_db_value(f: &syn::Field) -> Option<TokenStream> {
     None
 }
 
-fn impl_from_db_element(f: &syn::Field) -> Option<TokenStream> {
-    if let Some(name) = &f.ident {
-        if name == DB_ID {
-            if is_option_type(f) {
-                return Some(quote! {
-                    #name: ::std::option::Option::Some(element.id.into())
-                });
+fn from_db_element(data: &syn::DataStruct) -> TokenStream {
+    let keyed = data
+        .fields
+        .iter()
+        .filter(|f| is_keyed(f))
+        .map(field_name)
+        .collect::<Vec<String>>();
+    let mut distinct = Vec::<String>::new();
+    keyed.iter().for_each(|key| {
+        if !distinct.contains(key) {
+            distinct.push(key.clone());
+        }
+    });
+    let slots = distinct
+        .iter()
+        .enumerate()
+        .map(|(index, _)| quote::format_ident!("__slot_{}", index))
+        .collect::<Vec<_>>();
+    let flatten_count = data
+        .fields
+        .iter()
+        .filter(|f| f.ident.is_some() && is_flatten_type(f))
+        .count();
+    let mut uses = distinct.iter().map(|_| 0_usize).collect::<Vec<_>>();
+    let mut flattened = 0;
+    let fields = data
+        .fields
+        .iter()
+        .filter_map(|f| {
+            let slot = if is_keyed(f) {
+                let key = field_name(f);
+                let index = distinct.iter().position(|k| *k == key).unwrap_or_default();
+                uses[index] += 1;
+                let last = uses[index] == keyed.iter().filter(|k| **k == key).count();
+                let slot = &slots[index];
+                Some(if last {
+                    quote! { #slot }
+                } else {
+                    quote! { #slot.clone() }
+                })
             } else {
-                return Some(quote! {
-                    #name: element.id.into()
-                });
+                None
+            };
+            let rest = if f.ident.is_some() && is_flatten_type(f) {
+                flattened += 1;
+                if flattened == flatten_count {
+                    quote! { __rest }
+                } else {
+                    quote! { __rest.clone() }
+                }
+            } else {
+                quote! {}
+            };
+            impl_from_db_element(f, slot, rest)
+        })
+        .collect::<Vec<_>>();
+    let rest = if flatten_count == 0 {
+        quote! {}
+    } else {
+        quote! { __rest.push(::agdb::DbKeyValue { key: __key, value: __value }); }
+    };
+    let declare_rest = if flatten_count == 0 {
+        quote! {}
+    } else {
+        quote! { let mut __rest: ::std::vec::Vec<::agdb::DbKeyValue> = ::std::vec::Vec::new(); }
+    };
+    let take = if distinct.is_empty() && flatten_count == 0 {
+        quote! {}
+    } else if distinct.is_empty() {
+        quote! {
+            #declare_rest
+            for ::agdb::DbKeyValue { key: __key, value: __value } in __values {
+                #rest
             }
         }
-
-        let str_name = field_name(f);
-        let ty = &f.ty;
-
-        if is_option_type(f) {
-            if is_flatten_type(f) {
-                return Some(quote! {
-                    #name: if let ::std::result::Result::Ok(value) = <#ty as ::agdb::DbType>::from_db_element(element) {
-                        ::std::option::Option::Some(value)
-                    } else {
-                        ::std::option::Option::None
-                    }
-                });
-            }
-
-            if is_skip_type(f) {
-                return Some(quote! {
-                    #name: None
-                });
-            }
-
-            return Some(quote! {
-                #name: element.values.iter().find_map(|kv| {
-                        if let ::std::result::Result::Ok(key) = kv.key.string() {
-                            if key == #str_name { return ::std::option::Option::Some(kv.value.clone().try_into());
-                        }
-                    }
-                    ::std::option::Option::None })
-                        .map_or_else(|| ::std::result::Result::Ok(::std::option::Option::None), |v| {
-                            if let ::std::result::Result::Ok(v) = v {
-                                ::std::result::Result::Ok(::std::option::Option::Some(v))
-                            } else {
-                                ::std::result::Result::Err(::agdb::DbError::db(::agdb::DbErrorType::TypeError, &format!("Failed to convert value of '{}': {}", #str_name, v.unwrap_err())))
+    } else if flatten_count == 0 {
+        quote! {
+            #(let mut #slots: ::std::option::Option<::agdb::DbValue> = ::std::option::Option::None;)*
+            for ::agdb::DbKeyValue { key: __key, value: __value } in __values {
+                if let ::agdb::DbValue::String(__name) = &__key {
+                    match __name.as_str() {
+                        #(#distinct => {
+                            if #slots.is_none() {
+                                #slots = ::std::option::Option::Some(__value);
                             }
-                        })?
+                            continue;
+                        })*
+                        _ => {}
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {
+            #(let mut #slots: ::std::option::Option<::agdb::DbValue> = ::std::option::Option::None;)*
+            #declare_rest
+            for ::agdb::DbKeyValue { key: __key, value: __value } in __values {
+                if let ::agdb::DbValue::String(__name) = &__key {
+                    match __name.as_str() {
+                        #(#distinct => {
+                            if #slots.is_none() {
+                                #slots = ::std::option::Option::Some(__value.clone());
+                            }
+                        })*
+                        _ => {}
+                    }
+                }
+                #rest
+            }
+        }
+    };
+
+    quote! {
+        let ::agdb::DbElement { id: __id, from: __from, to: __to, values: __values } = element;
+        #take
+        ::std::result::Result::Ok(Self {
+            #(#fields),*
+        })
+    }
+}
+
+fn is_keyed(f: &syn::Field) -> bool {
+    f.ident.as_ref().is_some_and(|name| name != DB_ID) && !is_skip_type(f) && !is_flatten_type(f)
+}
+
+fn impl_from_db_element(
+    f: &syn::Field,
+    slot: Option<TokenStream>,
+    rest: TokenStream,
+) -> Option<TokenStream> {
+    let name = f.ident.as_ref()?;
+
+    if name == DB_ID {
+        if is_option_type(f) {
+            return Some(quote! {
+                #name: ::std::option::Option::Some(__id.into())
+            });
+        } else {
+            return Some(quote! {
+                #name: __id.into()
             });
         }
+    }
 
-        if is_flatten_type(f) {
-            return Some(quote! {
-                #name: <#ty as ::agdb::DbType>::from_db_element(element)?
-            });
-        }
+    let str_name = field_name(f);
+    let ty = &f.ty;
 
-        if is_skip_type(f) {
+    if is_flatten_type(f) {
+        let element =
+            quote! { ::agdb::DbElement { id: __id, from: __from, to: __to, values: #rest } };
+
+        if let Some(inner) = option_inner(ty) {
             return Some(quote! {
-                #name: <#ty as ::std::default::Default>::default()
+                #name: <#inner as ::agdb::DbType>::from_db_element(#element).ok()
             });
         }
 
         return Some(quote! {
-            #name: element.values.iter().find_map(|kv| { if let ::std::result::Result::Ok(key) = kv.key.string() {
-                    if key == #str_name {
-                        return ::std::option::Option::Some(kv.value.clone().try_into());
-                    }
-                } ::std::option::Option::None
-            })
-            .ok_or(::agdb::DbError::db(::agdb::DbErrorType::NotFound, format!("Key '{}' not found", #str_name)))?
-            .map_err(|e| ::agdb::DbError::db(::agdb::DbErrorType::TypeError, &format!("Failed to convert value of '{}': {}", #str_name, e)))?
+            #name: <#ty as ::agdb::DbType>::from_db_element(#element)?
         });
     }
 
-    None
+    if is_skip_type(f) {
+        if is_option_type(f) {
+            return Some(quote! {
+                #name: None
+            });
+        }
+
+        return Some(quote! {
+            #name: <#ty as ::std::default::Default>::default()
+        });
+    }
+
+    let convert = quote! {
+        __value.try_into().map_err(|e| ::agdb::DbError::db(::agdb::DbErrorType::TypeError, format!("Failed to convert value of '{}': {}", #str_name, e)))?
+    };
+
+    if is_option_type(f) {
+        return Some(quote! {
+            #name: match #slot {
+                ::std::option::Option::Some(__value) => ::std::option::Option::Some(#convert),
+                ::std::option::Option::None => ::std::option::Option::None,
+            }
+        });
+    }
+
+    Some(quote! {
+        #name: match #slot {
+            ::std::option::Option::Some(__value) => #convert,
+            ::std::option::Option::None => return ::std::result::Result::Err(::agdb::DbError::db(::agdb::DbErrorType::NotFound, format!("Key '{}' not found", #str_name))),
+        }
+    })
+}
+
+fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(type_path) = ty else {
+        return None;
+    };
+
+    type_path.path.segments.iter().find_map(|seg| {
+        if seg.ident == "Option"
+            && let syn::PathArguments::AngleBracketed(args) = &seg.arguments
+            && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+        {
+            return Some(inner);
+        }
+
+        None
+    })
 }
 
 fn impl_db_id(data: &syn::DataStruct) -> TokenStream {
@@ -326,20 +469,7 @@ fn impl_db_id(data: &syn::DataStruct) -> TokenStream {
 }
 
 fn is_option_type(f: &syn::Field) -> bool {
-    if let syn::Type::Path(type_path) = &f.ty {
-        return type_path.path.segments.iter().any(|seg| {
-            if seg.ident == "Option"
-                && let syn::PathArguments::AngleBracketed(ref args) = seg.arguments
-                && let Some(syn::GenericArgument::Type(_)) = args.args.first()
-            {
-                return true;
-            }
-
-            false
-        });
-    }
-
-    false
+    option_inner(&f.ty).is_some()
 }
 
 fn is_flatten_type(f: &syn::Field) -> bool {
@@ -551,14 +681,14 @@ mod tests {
                 &optional,
                 vec![
                     quote! { if let ::std::option::Option::Some(id) = &self.db_id { return ::std::option::Option::Some(id.clone().into()); } else { return ::std::option::Option::None; } },
-                    quote! { db_id: ::std::option::Option::Some(element.id.into()) },
+                    quote! { db_id: ::std::option::Option::Some(__id.into()) },
                 ],
             );
             assert_has(
                 &plain,
                 vec![
                     quote! { Some(self.db_id.into()) },
-                    quote! { db_id: element.id.into() },
+                    quote! { db_id: __id.into() },
                 ],
             );
             assert_has(
@@ -715,6 +845,85 @@ mod tests {
         }
     }
 
+    mod from_db_element {
+        use super::*;
+
+        #[test]
+        fn from_db_element_should_move_each_key_into_its_slot_once() {
+            let output = from_db_element(&data(
+                quote! { struct Foo { db_id: DbId, a: i64, #[agdb(rename = "a")] b: i64, c: Option<i64> } },
+            ));
+
+            assert_has(
+                &output,
+                vec![
+                    quote! { let ::agdb::DbElement { id: __id, from: __from, to: __to, values: __values } = element; },
+                    quote! { let mut __slot_0: ::std::option::Option<::agdb::DbValue> = ::std::option::Option::None; },
+                    quote! { let mut __slot_1: ::std::option::Option<::agdb::DbValue> = ::std::option::Option::None; },
+                    quote! { "a" => { if __slot_0.is_none() { __slot_0 = ::std::option::Option::Some(__value); } continue; } },
+                    quote! { "c" => { if __slot_1.is_none() { __slot_1 = ::std::option::Option::Some(__value); } continue; } },
+                    quote! { a: match __slot_0.clone() },
+                    quote! { b: match __slot_0 },
+                    quote! { c: match __slot_1 },
+                ],
+            );
+            assert_lacks(
+                &output,
+                vec![
+                    quote! { __rest },
+                    quote! { b: match __slot_0.clone() },
+                    quote! { c: match __slot_1.clone() },
+                ],
+            );
+        }
+
+        #[test]
+        fn from_db_element_flatten_should_get_the_remaining_values() {
+            let output = from_db_element(&data(
+                quote! { struct Foo { a: i64, #[agdb(flatten)] b: Bar, #[agdb(flatten)] c: Option<Baz> } },
+            ));
+
+            assert_has(
+                &output,
+                vec![
+                    quote! { let mut __rest: ::std::vec::Vec<::agdb::DbKeyValue> = ::std::vec::Vec::new(); },
+                    quote! { __rest.push(::agdb::DbKeyValue { key: __key, value: __value }); },
+                    quote! { "a" => { if __slot_0.is_none() { __slot_0 = ::std::option::Option::Some(__value.clone()); } } },
+                    quote! { b: <Bar as ::agdb::DbType>::from_db_element(::agdb::DbElement { id: __id, from: __from, to: __to, values: __rest.clone() })? },
+                    quote! { c: <Baz as ::agdb::DbType>::from_db_element(::agdb::DbElement { id: __id, from: __from, to: __to, values: __rest }).ok() },
+                ],
+            );
+        }
+
+        #[test]
+        fn from_db_element_only_flatten_should_not_match_keys() {
+            let output = from_db_element(&data(quote! { struct Foo { #[agdb(flatten)] b: Bar } }));
+
+            assert_has(
+                &output,
+                vec![
+                    quote! { for ::agdb::DbKeyValue { key: __key, value: __value } in __values { __rest.push(::agdb::DbKeyValue { key: __key, value: __value }); } },
+                ],
+            );
+            assert_lacks(&output, vec![quote! { __slot_0 }, quote! { as_str }]);
+        }
+
+        #[test]
+        fn from_db_element_without_values_should_not_read_them() {
+            let output = from_db_element(&data(
+                quote! { struct Foo { db_id: Option<DbId>, #[agdb(skip)] a: i64 } },
+            ));
+
+            assert_lacks(&output, vec![quote! { in __values }, quote! { __rest }]);
+            assert_has(
+                &output,
+                vec![
+                    quote! { ::std::result::Result::Ok(Self { db_id: ::std::option::Option::Some(__id.into()), a: <i64 as ::std::default::Default>::default() }) },
+                ],
+            );
+        }
+    }
+
     mod impl_from_db_element {
         use super::*;
 
@@ -722,75 +931,98 @@ mod tests {
         fn impl_from_db_element_should_skip_unnamed_fields() {
             let unnamed = Field::parse_unnamed.parse2(quote! { i64 }).unwrap();
 
-            assert!(impl_from_db_element(&unnamed).is_none());
+            assert!(impl_from_db_element(&unnamed, None, quote! {}).is_none());
         }
 
         #[test]
         fn impl_from_db_element_should_read_db_id_from_the_element_id() {
-            let optional = impl_from_db_element(&field(quote! { db_id: Option<DbId> })).unwrap();
-            let plain = impl_from_db_element(&field(quote! { db_id: DbId })).unwrap();
+            let optional =
+                impl_from_db_element(&field(quote! { db_id: Option<DbId> }), None, quote! {})
+                    .unwrap();
+            let plain =
+                impl_from_db_element(&field(quote! { db_id: DbId }), None, quote! {}).unwrap();
 
             assert_eq!(
                 optional.to_string(),
-                quote! { db_id: ::std::option::Option::Some(element.id.into()) }.to_string()
+                quote! { db_id: ::std::option::Option::Some(__id.into()) }.to_string()
             );
-            assert_eq!(
-                plain.to_string(),
-                quote! { db_id: element.id.into() }.to_string()
-            );
+            assert_eq!(plain.to_string(), quote! { db_id: __id.into() }.to_string());
         }
 
         #[test]
         fn impl_from_db_element_should_require_plain_values_and_report_conversion_failures() {
-            let output =
-                impl_from_db_element(&field(quote! { #[agdb(rename = "k")] a: i64 })).unwrap();
+            let output = impl_from_db_element(
+                &field(quote! { #[agdb(rename = "k")] a: i64 }),
+                Some(quote! { __slot_0 }),
+                quote! {},
+            )
+            .unwrap();
 
             assert_has(
                 &output,
                 vec![
-                    quote! { a: element.values.iter().find_map },
-                    quote! { if key == "k" },
-                    quote! { ::agdb::DbError::db(::agdb::DbErrorType::NotFound, format!("Key '{}' not found", "k")) },
-                    quote! { ::agdb::DbError::db(::agdb::DbErrorType::TypeError, &format!("Failed to convert value of '{}': {}", "k", e)) },
+                    quote! { a: match __slot_0 },
+                    quote! { ::std::option::Option::None => return ::std::result::Result::Err(::agdb::DbError::db(::agdb::DbErrorType::NotFound, format!("Key '{}' not found", "k"))) },
+                    quote! { ::agdb::DbError::db(::agdb::DbErrorType::TypeError, format!("Failed to convert value of '{}': {}", "k", e)) },
                 ],
             );
         }
 
         #[test]
         fn impl_from_db_element_option_should_default_to_none_and_report_conversion_failures() {
-            let output = impl_from_db_element(&field(quote! { a: Option<i64> })).unwrap();
+            let output = impl_from_db_element(
+                &field(quote! { a: Option<i64> }),
+                Some(quote! { __slot_0 }),
+                quote! {},
+            )
+            .unwrap();
 
             assert_has(
                 &output,
                 vec![
-                    quote! { ::std::result::Result::Ok(::std::option::Option::None) },
-                    quote! { ::std::result::Result::Ok(::std::option::Option::Some(v)) },
-                    quote! { ::agdb::DbError::db(::agdb::DbErrorType::TypeError, &format!("Failed to convert value of '{}': {}", "a", v.unwrap_err())) },
+                    quote! { ::std::option::Option::None => ::std::option::Option::None },
+                    quote! { ::std::option::Option::Some(__value) => ::std::option::Option::Some },
+                    quote! { ::agdb::DbError::db(::agdb::DbErrorType::TypeError, format!("Failed to convert value of '{}': {}", "a", e)) },
                 ],
             );
         }
 
         #[test]
         fn impl_from_db_element_flatten_should_read_the_nested_type() {
-            let plain = impl_from_db_element(&field(quote! { #[agdb(flatten)] a: Bar })).unwrap();
-            let optional =
-                impl_from_db_element(&field(quote! { #[agdb(flatten)] a: Option<Bar> })).unwrap();
+            let plain = impl_from_db_element(
+                &field(quote! { #[agdb(flatten)] a: Bar }),
+                None,
+                quote! { __rest },
+            )
+            .unwrap();
+            let optional = impl_from_db_element(
+                &field(quote! { #[agdb(flatten)] a: Option<Bar> }),
+                None,
+                quote! { __rest },
+            )
+            .unwrap();
 
             assert_eq!(
                 plain.to_string(),
-                quote! { a: <Bar as ::agdb::DbType>::from_db_element(element)? }.to_string()
+                quote! { a: <Bar as ::agdb::DbType>::from_db_element(::agdb::DbElement { id: __id, from: __from, to: __to, values: __rest })? }.to_string()
             );
-            assert!(has_tokens(
-                &optional,
-                quote! { a: if let ::std::result::Result::Ok(value) = <Option<Bar> as ::agdb::DbType>::from_db_element(element) { ::std::option::Option::Some(value) } else { ::std::option::Option::None } }
-            ));
+            assert_eq!(
+                optional.to_string(),
+                quote! { a: <Bar as ::agdb::DbType>::from_db_element(::agdb::DbElement { id: __id, from: __from, to: __to, values: __rest }).ok() }.to_string()
+            );
         }
 
         #[test]
         fn impl_from_db_element_skip_should_use_the_default() {
-            let plain = impl_from_db_element(&field(quote! { #[agdb(skip)] a: i64 })).unwrap();
-            let optional =
-                impl_from_db_element(&field(quote! { #[agdb(skip)] a: Option<i64> })).unwrap();
+            let plain =
+                impl_from_db_element(&field(quote! { #[agdb(skip)] a: i64 }), None, quote! {})
+                    .unwrap();
+            let optional = impl_from_db_element(
+                &field(quote! { #[agdb(skip)] a: Option<i64> }),
+                None,
+                quote! {},
+            )
+            .unwrap();
 
             assert_eq!(
                 plain.to_string(),

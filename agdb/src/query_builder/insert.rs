@@ -73,7 +73,7 @@ impl Insert {
     /// replaced.
     pub fn element<T: DbType + std::borrow::Borrow<T>>(self, elem: T) -> InsertValuesIds {
         InsertValuesIds(InsertValuesQuery {
-            ids: QueryIds::Ids(vec![elem.db_id().unwrap_or_default()]),
+            ids: QueryIds::One(elem.db_id().unwrap_or_default()),
             values: QueryValues::Multi(vec![elem.to_db_values()]),
             amend: Amend::None,
         })
@@ -337,7 +337,7 @@ mod tests {
 
     fn values_query(values: QueryValues, amend: Amend) -> InsertValuesQuery {
         InsertValuesQuery {
-            ids: QueryIds::Ids(vec![1.into()]),
+            ids: QueryIds::One(1.into()),
             values,
             amend,
         }
@@ -406,7 +406,7 @@ mod tests {
                 assert_eq!(
                     query,
                     InsertValuesQuery {
-                        ids: QueryIds::Ids(vec![5.into()]),
+                        ids: QueryIds::One(5.into()),
                         values: QueryValues::Multi(vec![vec![kv("k", 7)]]),
                         amend: Amend::None,
                     }
@@ -419,7 +419,7 @@ mod tests {
                     .element(Elem { id: None, k: 7 })
                     .query();
 
-                assert_eq!(query.ids, QueryIds::Ids(vec![0.into()]));
+                assert_eq!(query.ids, QueryIds::One(0.into()));
             }
 
             #[test]

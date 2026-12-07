@@ -199,7 +199,7 @@ mod insert_edges_query {
                             .from(["alias1", "alias2"])
                             .to(["alias3", "alias4"])
                             .each()
-                            .values_uniform([("key", "value").into(), ("key", "value2").into()])
+                            .values_uniform([("key", "value").into(), ("key2", "value2").into()])
                             .query(),
                         4,
                     );
@@ -210,27 +210,81 @@ mod insert_edges_query {
                                 id: DbId(-1),
                                 from: DbId(1),
                                 to: DbId(3),
-                                values: vec![("key", "value").into(), ("key", "value2").into()],
+                                values: vec![("key", "value").into(), ("key2", "value2").into()],
                             },
                             DbElement {
                                 id: DbId(-2),
                                 from: DbId(1),
                                 to: DbId(4),
-                                values: vec![("key", "value").into(), ("key", "value2").into()],
+                                values: vec![("key", "value").into(), ("key2", "value2").into()],
                             },
                             DbElement {
                                 id: DbId(-3),
                                 from: DbId(2),
                                 to: DbId(3),
-                                values: vec![("key", "value").into(), ("key", "value2").into()],
+                                values: vec![("key", "value").into(), ("key2", "value2").into()],
                             },
                             DbElement {
                                 id: DbId(-4),
                                 from: DbId(2),
                                 to: DbId(4),
-                                values: vec![("key", "value").into(), ("key", "value2").into()],
+                                values: vec![("key", "value").into(), ("key2", "value2").into()],
                             },
                         ],
+                    );
+                });
+            }
+
+            #[test]
+            fn process_from_to_values_duplicate_key_should_keep_the_last_value() {
+                each_db!(|db| {
+                    db.exec_mut(QueryBuilder::insert().index("key").query(), 0);
+                    db.exec_mut(QueryBuilder::insert().nodes().count(2).query(), 2);
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .edges()
+                            .from(1)
+                            .to(2)
+                            .values([[("key", 1).into(), ("key", 2).into()]])
+                            .query(),
+                        1,
+                    );
+                    db.exec_elements(
+                        QueryBuilder::select().ids(-1).query(),
+                        &[DbElement {
+                            id: DbId(-1),
+                            from: DbId(1),
+                            to: DbId(2),
+                            values: vec![("key", 2).into()],
+                        }],
+                    );
+                    db.exec_ids(QueryBuilder::search().index("key").value(2).query(), &[-1]);
+                    db.exec_ids(QueryBuilder::search().index("key").value(1).query(), &[]);
+                });
+            }
+
+            #[test]
+            fn process_from_to_each_values_duplicate_key_should_keep_the_last_value() {
+                each_db!(|db| {
+                    db.exec_mut(QueryBuilder::insert().nodes().count(2).query(), 2);
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .edges()
+                            .from(1)
+                            .to(2)
+                            .each()
+                            .values([[("key", 1).into(), ("key", 2).into()]])
+                            .query(),
+                        1,
+                    );
+                    db.exec_elements(
+                        QueryBuilder::select().ids(-1).query(),
+                        &[DbElement {
+                            id: DbId(-1),
+                            from: DbId(1),
+                            to: DbId(2),
+                            values: vec![("key", 2).into()],
+                        }],
                     );
                 });
             }
@@ -334,7 +388,7 @@ mod insert_edges_query {
                             .edges()
                             .from(["alias1", "alias2"])
                             .to("alias3")
-                            .values_uniform([("key", "value").into(), ("key", "value2").into()])
+                            .values_uniform([("key", "value").into(), ("key2", "value2").into()])
                             .query(),
                         2,
                     );
@@ -345,13 +399,13 @@ mod insert_edges_query {
                                 id: DbId(-1),
                                 from: DbId(1),
                                 to: DbId(3),
-                                values: vec![("key", "value").into(), ("key", "value2").into()],
+                                values: vec![("key", "value").into(), ("key2", "value2").into()],
                             },
                             DbElement {
                                 id: DbId(-2),
                                 from: DbId(2),
                                 to: DbId(3),
-                                values: vec![("key", "value").into(), ("key", "value2").into()],
+                                values: vec![("key", "value").into(), ("key2", "value2").into()],
                             },
                         ],
                     );

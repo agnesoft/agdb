@@ -11,8 +11,7 @@ use crate::Transaction;
 /// the value `String`.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectAllAliasesQuery {}
 
 impl Query for SelectAllAliasesQuery {
@@ -63,7 +62,6 @@ mod tests {
             assert!(!format!("{:?}", SelectAllAliasesQuery {}).is_empty());
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_all_aliases_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&SelectAllAliasesQuery {});

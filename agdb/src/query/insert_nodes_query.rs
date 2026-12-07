@@ -7,6 +7,7 @@ use crate::QueryMut;
 use crate::QueryResult;
 use crate::StorageData;
 use crate::TransactionMut;
+use crate::query::query_ids::IdsView;
 use crate::query::query_values::QueryValues;
 
 /// Query to insert nodes to the database. Only one of
@@ -27,8 +28,7 @@ use crate::query::query_values::QueryValues;
 /// with their ids but no properties.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct InsertNodesQuery {
     /// Number of nodes to be inserted.
     pub count: u64,
@@ -53,12 +53,12 @@ impl QueryMut for InsertNodesQuery {
         let mut result = QueryResult::default();
         let mut ids = vec![];
         let count = std::cmp::max(self.count, self.aliases.len() as u64);
-        let query_ids = match &self.ids {
-            QueryIds::Ids(ids) => ids
+        let query_ids = match self.ids.view() {
+            IdsView::Ids(ids) => ids
                 .iter()
                 .map(|query_id| db.db_id(query_id))
                 .collect::<Result<Vec<DbId>, DbError>>()?,
-            QueryIds::Search(search_query) => search_query.search(&db.read())?,
+            IdsView::Search(search_query) => search_query.search(&db.read())?,
         };
         let values = match &self.values {
             QueryValues::Single(v) => vec![v; std::cmp::max(query_ids.len(), count as usize)],
@@ -136,11 +136,7 @@ impl QueryMut for InsertNodesQuery {
                     db.insert_alias(db_id, alias)?;
                 }
 
-                db.reserve_key_value_capacity(db_id, key_values.len() as u64)?;
-
-                for key_value in *key_values {
-                    db.insert_key_value(db_id, key_value)?;
-                }
+                db.insert_key_values(db_id, key_values)?;
             }
         }
 
@@ -224,7 +220,6 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn insert_nodes_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&new_nodes(0));

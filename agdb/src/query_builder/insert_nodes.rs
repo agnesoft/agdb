@@ -397,7 +397,7 @@ mod tests {
 
             #[test]
             fn aliases_should_set_aliases_after_ids() {
-                let query = QueryBuilder::insert().nodes().ids(1).aliases("x").query();
+                let query = QueryBuilder::insert().nodes().ids([1]).aliases("x").query();
 
                 assert_eq!(query, nodes(0, QueryValues::Single(vec![]), &["x"], &[1]));
             }
@@ -408,7 +408,7 @@ mod tests {
 
             #[test]
             fn count_should_set_count_after_ids() {
-                let query = QueryBuilder::insert().nodes().ids(1).count(2).query();
+                let query = QueryBuilder::insert().nodes().ids([1]).count(2).query();
 
                 assert_eq!(query, nodes(2, QueryValues::Single(vec![]), &[], &[1]));
             }

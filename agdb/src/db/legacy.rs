@@ -998,7 +998,7 @@ pub(crate) mod tests {
                     assert_eq!(
                         Legacy::open(&Faulty::new(&mut Reader::new(&storage), NEVER))
                             .err()
-                            .map(|error| error.description),
+                            .map(|error| error.into_details().description),
                         Some(description.to_string())
                     );
                 }

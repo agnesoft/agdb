@@ -18,8 +18,7 @@ use std::cmp::Ordering;
 /// Search algorithm to be used
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(agdb::DbSerialize, Debug, Clone, Copy, PartialEq)]
 pub enum SearchQueryAlgorithm {
     /// Examines each distance level from the search origin in full
     /// before continuing with the next level. E.g. when starting at
@@ -50,7 +49,7 @@ pub enum SearchQueryAlgorithm {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub struct SearchQuery {
     /// Search algorithm to be used. Will be bypassed for path
     /// searches that unconditionally use A*.
@@ -127,22 +126,24 @@ impl SearchQuery {
                 }
 
                 if self.conditions.len() > 1 {
-                    let remaining = &self.conditions[1..];
-                    let mut filtered = Vec::new();
-
-                    for id in ids {
-                        if db.evaluate_conditions(id, 0, remaining)?.is_true() {
-                            filtered.push(id);
-                        }
-                    }
-
-                    ids = filtered;
+                    let remaining = &db.resolve(&self.conditions[1..])?;
+                    let end = if self.order_by.is_empty() && self.limit != 0 {
+                        usize::try_from(self.offset.saturating_add(self.limit))
+                            .unwrap_or(usize::MAX)
+                    } else {
+                        usize::MAX
+                    };
+                    ids = ids
+                        .into_iter()
+                        .filter_map(|id| match db.evaluate_conditions(id, 0, remaining) {
+                            Ok(result) => result.is_true().then_some(Ok(id)),
+                            Err(e) => Some(Err(e)),
+                        })
+                        .take(end)
+                        .collect::<Result<_, _>>()?;
                 }
 
-                if !self.order_by.is_empty() {
-                    self.sort(&mut ids, db)?;
-                }
-
+                self.sort(&mut ids, db)?;
                 return Ok(self.slice(ids));
             } else {
                 return Err(DbError::query(
@@ -216,6 +217,10 @@ impl SearchQuery {
         ids: &mut Vec<DbId>,
         db: &Transaction<Store>,
     ) -> Result<(), DbError> {
+        if self.order_by.is_empty() {
+            return Ok(());
+        }
+
         let keys = self
             .order_by
             .iter()
@@ -441,7 +446,7 @@ mod tests {
     fn outcome(result: Result<QueryResult, DbError>) -> Outcome {
         match result {
             Ok(result) => Ok(ids(&result)),
-            Err(error) => Err((error.ty, error.description)),
+            Err(error) => Err((error.ty, error.into_details().description)),
         }
     }
 
@@ -507,7 +512,6 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn search_query_algorithm_should_round_trip_through_agdb_serialize() {
             for algorithm in EVERY {
@@ -565,7 +569,6 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn search_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&search());
@@ -1578,6 +1581,27 @@ mod tests {
                             .query()
                     ),
                     Vec::<i64>::new()
+                );
+            }
+
+            #[test]
+            fn search_index_with_limit_should_stop_filtering_at_the_limit() {
+                let db = scores();
+                db.exec_mut(QueryBuilder::insert().index("a").query())
+                    .unwrap();
+
+                assert_eq!(
+                    found(
+                        &db,
+                        QueryBuilder::search()
+                            .index("a")
+                            .value(1)
+                            .limit(1)
+                            .where_()
+                            .keys("b")
+                            .query()
+                    ),
+                    vec![1]
                 );
             }
 

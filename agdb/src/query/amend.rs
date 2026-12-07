@@ -4,7 +4,7 @@
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum BitwiseOp {
     /// Bitwise AND (`existing & value`).
     And,
@@ -19,7 +19,7 @@ pub enum BitwiseOp {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum Amend {
     /// Default behavior: overwrite the existing value.
     #[default]
@@ -90,7 +90,6 @@ mod tests {
             assert_eq!(format!("{:?}", BitwiseOp::Xor), "Xor");
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn bitwise_op_should_round_trip_through_agdb_serialize() {
             for op in [BitwiseOp::And, BitwiseOp::Or, BitwiseOp::Xor] {
@@ -134,7 +133,6 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn amend_should_round_trip_through_agdb_serialize() {
             for amend in every() {
@@ -142,7 +140,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn amend_should_deserialize_what_it_serialized() {
             use crate::AgdbSerialize;
@@ -152,7 +149,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn amend_deserialize_invalid_variant_should_fail() {
             use crate::AgdbSerialize;

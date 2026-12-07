@@ -9,8 +9,7 @@ use crate::Transaction;
 /// The node count is returned in `QueryResult::result`.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectNodeCountQuery {}
 
 impl Query for SelectNodeCountQuery {
@@ -43,7 +42,6 @@ mod tests {
             assert!(!format!("{:?}", SelectNodeCountQuery {}).is_empty());
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_node_count_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&SelectNodeCountQuery {});

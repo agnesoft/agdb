@@ -20,8 +20,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// might be greater than number of unique db elements.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectEdgeCountQuery {
     /// Ids of the nodes to select edge count for.
     pub ids: QueryIds,
@@ -118,7 +117,6 @@ mod tests {
             derives(select(nodes(), true, true), select(1, true, true));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_edge_count_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&select(vec![1, 2], true, false));

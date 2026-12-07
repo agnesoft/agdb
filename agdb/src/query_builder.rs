@@ -172,7 +172,7 @@ pub(crate) mod test_helpers {
             vec!["k".into()]
         }
 
-        fn from_db_element(element: &DbElement) -> Result<Self::ValueType, DbError> {
+        fn from_db_element(element: DbElement) -> Result<Self::ValueType, DbError> {
             Ok(Elem {
                 id: Some(element.id.0),
                 k: element.values[0].value.to_i64()?,
@@ -198,7 +198,7 @@ pub(crate) mod test_helpers {
             vec!["t1".into(), "t2".into()]
         }
 
-        fn from_db_element(_element: &DbElement) -> Result<Self::ValueType, DbError> {
+        fn from_db_element(_element: DbElement) -> Result<Self::ValueType, DbError> {
             Ok(Tagged)
         }
 
@@ -237,7 +237,7 @@ pub(crate) mod test_helpers {
             vec!["k".into()]
         }
 
-        fn from_db_element(_element: &DbElement) -> Result<Self::ValueType, DbError> {
+        fn from_db_element(_element: DbElement) -> Result<Self::ValueType, DbError> {
             Ok(Switched)
         }
 
@@ -255,7 +255,7 @@ pub(crate) mod test_helpers {
     static FILES: AtomicUsize = AtomicUsize::new(0);
 
     fn outcome(result: Result<QueryResult, DbError>) -> Outcome {
-        result.map_err(|e| (e.category, e.ty, e.description))
+        result.map_err(|e| (e.category, e.ty, e.into_details().description))
     }
 
     fn file() -> TestFile {
@@ -409,7 +409,7 @@ mod tests {
             fn remove_should_start_a_remove_query() {
                 let query = QueryBuilder::remove().ids(1).query();
 
-                assert_eq!(query, crate::RemoveQuery(QueryIds::Ids(vec![1.into()])));
+                assert_eq!(query, crate::RemoveQuery(QueryIds::One(1.into())));
             }
         }
 
@@ -450,7 +450,6 @@ mod tests {
                 );
             }
 
-            #[cfg(feature = "derive")]
             #[test]
             fn search_builder_output_should_round_trip_through_agdb_serialize() {
                 use crate::query::test_helpers::agdb_round_trip;

@@ -6,6 +6,7 @@ use crate::QueryResult;
 use crate::SearchQuery;
 use crate::StorageData;
 use crate::Transaction;
+use crate::query::query_ids::IdsView;
 use crate::query_builder::search::SearchQueryBuilder;
 
 /// Query to select aliases of given ids. All of the ids
@@ -16,16 +17,15 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// the value `String`.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectAliasesQuery(pub QueryIds);
 
 impl Query for SelectAliasesQuery {
     fn process<Store: StorageData>(&self, db: &Transaction<Store>) -> Result<QueryResult, DbError> {
         let mut result = QueryResult::default();
 
-        match &self.0 {
-            QueryIds::Ids(ids) => {
+        match self.0.view() {
+            IdsView::Ids(ids) => {
                 result.elements.reserve(ids.len());
                 result.result += ids.len() as u64;
 
@@ -46,7 +46,7 @@ impl Query for SelectAliasesQuery {
                     }
                 }
             }
-            QueryIds::Search(search_query) => {
+            IdsView::Search(search_query) => {
                 for db_id in search_query.search(db)? {
                     if let Some(alias) = db.find_alias(db_id)? {
                         result
@@ -115,7 +115,6 @@ mod tests {
             derives(select(nodes()), select(1));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_aliases_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&select(vec![1, 2]));

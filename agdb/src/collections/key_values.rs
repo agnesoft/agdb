@@ -5,6 +5,7 @@ use crate::DbKeyValue;
 use crate::DbValue;
 use crate::collections::graph::GraphHeader;
 use crate::collections::keys::ALIAS;
+use crate::collections::keys::KeyCache;
 use crate::collections::keys::KeyId;
 use crate::collections::keys::Keys;
 use crate::collections::value;
@@ -293,15 +294,19 @@ impl KeyValues<'_> {
         self.write_at(view, alloc, id, list, list.used, &bytes)
     }
 
-    /// Loads and frees the value of the `entry`, releasing its key.
     fn free_entry(
         &self,
         view: &mut impl ViewMut,
         alloc: &mut Allocator,
         keys: &mut Keys,
         entry: &Entry,
-    ) -> Result<DbValue, DbError> {
-        let value = value::load(view, &entry.value)?;
+        loaded: bool,
+    ) -> Result<Option<DbValue>, DbError> {
+        let value = if loaded {
+            Some(value::load(view, &entry.value)?)
+        } else {
+            None
+        };
         value::free(view, alloc, &entry.value)?;
 
         if entry.key != ALIAS {
@@ -341,12 +346,13 @@ impl KeyValues<'_> {
         &self,
         view: &impl View,
         keys: &Keys,
+        cache: &mut KeyCache,
         id: DbId,
     ) -> Result<Vec<DbValue>, DbError> {
         let mut names = Vec::new();
         self.each(view, id, |entry| {
             if entry.key != ALIAS {
-                names.push(keys.key(view, entry.key)?);
+                names.push(keys.cached_key(view, cache, entry.key)?);
             }
 
             Ok(true)
@@ -354,17 +360,50 @@ impl KeyValues<'_> {
         Ok(names)
     }
 
+    pub(crate) fn has_keys(
+        &self,
+        view: &impl View,
+        id: DbId,
+        keys: &[KeyId],
+    ) -> Result<bool, DbError> {
+        let mut found = 0_u64;
+        let mut found_beyond = vec![false; keys.len().saturating_sub(64)];
+        let mut missing = keys.len();
+        self.each(view, id, |entry| {
+            if let Some(pos) = keys
+                .iter()
+                .position(|key| *key == entry.key && entry.key != ALIAS)
+            {
+                let seen = if pos < 64 {
+                    let seen = found & (1 << pos) != 0;
+                    found |= 1 << pos;
+                    seen
+                } else {
+                    std::mem::replace(&mut found_beyond[pos - 64], true)
+                };
+
+                if !seen {
+                    missing -= 1;
+                }
+            }
+
+            Ok(missing != 0)
+        })?;
+        Ok(missing == 0)
+    }
+
     pub(crate) fn values(
         &self,
         view: &impl View,
         keys: &Keys,
+        cache: &mut KeyCache,
         id: DbId,
     ) -> Result<Vec<DbKeyValue>, DbError> {
         let mut values = Vec::new();
         self.each(view, id, |entry| {
             if entry.key != ALIAS {
                 values.push(DbKeyValue {
-                    key: keys.key(view, entry.key)?,
+                    key: keys.cached_key(view, cache, entry.key)?,
                     value: value::load(view, &entry.value)?,
                 });
             }
@@ -514,26 +553,25 @@ impl KeyValues<'_> {
 
         if entries.len() == 1 {
             return Ok(self
-                .remove_all(view, alloc, keys, id)?
+                .remove_all(view, alloc, keys, id, &|_| true)?
                 .pop()
                 .map(|entry| entry.1));
         }
 
-        let removed = self.free_entry(view, alloc, keys, &entries[i])?;
+        let removed = self.free_entry(view, alloc, keys, &entries[i], true)?;
         let bytes = entries_bytes(&entries[i + 1..]);
         self.write_at(view, alloc, id, &mut list, entries[i].at, &bytes)?;
-        Ok(Some(removed))
+        Ok(removed)
     }
 
     /// Removes all values of the element, the alias included, returning
-    /// them with the ids of their keys, which are freed unless referenced
-    /// elsewhere.
     pub(crate) fn remove_all(
         &self,
         view: &mut impl ViewMut,
         alloc: &mut Allocator,
         keys: &mut Keys,
         id: DbId,
+        loaded: &dyn Fn(KeyId) -> bool,
     ) -> Result<Vec<(KeyId, DbValue)>, DbError> {
         let list = self.list(view, id)?;
 
@@ -544,7 +582,9 @@ impl KeyValues<'_> {
         let mut removed = Vec::new();
 
         for entry in entries(view, &list)? {
-            removed.push((entry.key, self.free_entry(view, alloc, keys, &entry)?));
+            if let Some(value) = self.free_entry(view, alloc, keys, &entry, loaded(entry.key))? {
+                removed.push((entry.key, value));
+            }
         }
 
         if list.pos() != 0 {
@@ -657,10 +697,20 @@ mod tests {
                 all.iter().cloned().partition(|kv| kv.key == DbValue::None);
             let alias = alias.first().map(|kv| kv.value.clone());
             assert_eq!(values.value(view, id, ALIAS).unwrap(), alias);
-            assert_eq!(values.values(view, keys, id).unwrap(), expected);
+            assert_eq!(
+                values
+                    .values(view, keys, &mut KeyCache::default(), id)
+                    .unwrap(),
+                expected
+            );
             assert_eq!(values.key_count(view, id).unwrap(), expected.len() as u64);
             let expected_keys = expected.iter().map(|kv| kv.key.clone()).collect::<Vec<_>>();
-            assert_eq!(values.keys(view, keys, id).unwrap(), expected_keys);
+            assert_eq!(
+                values
+                    .keys(view, keys, &mut KeyCache::default(), id)
+                    .unwrap(),
+                expected_keys
+            );
             let mut pool = keys_pool();
             pool.reverse();
             let ids = pool
@@ -753,7 +803,7 @@ mod tests {
             }
             _ => {
                 let removed = KeyValues(graph)
-                    .remove_all(view, alloc, keys, id)
+                    .remove_all(view, alloc, keys, id, &|_| true)
                     .unwrap()
                     .into_iter()
                     .map(|pair| pair.1)
@@ -870,12 +920,13 @@ mod tests {
                     values.set(view, alloc, keys, edge, ALIAS, &long)?;
                     values.remove(view, alloc, keys, edge, ALIAS)?;
                     values.key_count(view, node)?;
-                    values.keys(view, keys, node)?;
-                    values.values(view, keys, node)?;
+                    values.keys(view, keys, &mut KeyCache::default(), node)?;
+                    values.values(view, keys, &mut KeyCache::default(), node)?;
                     values.value(view, node, key)?;
                     values.values_by_keys(view, node, &[key, KeyId(2)])?;
+                    values.has_keys(view, node, &[key, KeyId(2)])?;
                     values.remove(view, alloc, keys, node, key)?;
-                    values.remove_all(view, alloc, keys, node)?;
+                    values.remove_all(view, alloc, keys, node, &|_| true)?;
                     values.push(view, alloc, keys, node, &kv(&long, &long))?;
                     values.remove(view, alloc, keys, node, key)?;
                     Ok(())
@@ -919,6 +970,76 @@ mod tests {
                         error.description,
                         format!("Invalid values at '{}'", list.data)
                     );
+                });
+            }
+        }
+
+        mod has_keys {
+            use super::*;
+
+            #[test]
+            fn has_keys_should_need_every_key() {
+                with_view(|view, alloc| {
+                    let (graph, node, edge) = graph(view, alloc);
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let values = KeyValues(&graph);
+                    let a = values
+                        .push(view, alloc, &mut keys, node, &kv(&1.into(), &1.into()))
+                        .unwrap();
+                    let b = values
+                        .push(view, alloc, &mut keys, node, &kv(&2.into(), &2.into()))
+                        .unwrap();
+                    let c = values
+                        .push(view, alloc, &mut keys, edge, &kv(&3.into(), &3.into()))
+                        .unwrap();
+                    values
+                        .set(view, alloc, &mut keys, node, ALIAS, &"a".into())
+                        .unwrap();
+                    assert!(values.has_keys(view, node, &[]).unwrap());
+                    assert!(values.has_keys(view, node, &[a]).unwrap());
+                    assert!(values.has_keys(view, node, &[b, a]).unwrap());
+                    assert!(!values.has_keys(view, node, &[a, c]).unwrap());
+                    assert!(!values.has_keys(view, node, &[ALIAS]).unwrap());
+                    assert!(!values.has_keys(view, edge, &[a]).unwrap());
+                });
+            }
+
+            #[test]
+            fn has_keys_with_more_than_64_keys_should_need_every_key() {
+                with_view(|view, alloc| {
+                    let (graph, node, _) = graph(view, alloc);
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let values = KeyValues(&graph);
+                    let mut ids = (0..70_i64)
+                        .map(|key| {
+                            values
+                                .push(view, alloc, &mut keys, node, &kv(&key.into(), &key.into()))
+                                .unwrap()
+                        })
+                        .collect::<Vec<KeyId>>();
+                    values
+                        .push(view, alloc, &mut keys, node, &kv(&69.into(), &0.into()))
+                        .unwrap();
+                    assert!(values.has_keys(view, node, &ids).unwrap());
+                    ids.push(keys.insert(view, alloc, &70.into()).unwrap());
+                    assert!(!values.has_keys(view, node, &ids).unwrap());
+                });
+            }
+
+            #[test]
+            fn has_keys_with_duplicate_key_should_count_it_once() {
+                with_view(|view, alloc| {
+                    let (graph, node, _) = graph(view, alloc);
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let values = KeyValues(&graph);
+                    let a = values
+                        .push(view, alloc, &mut keys, node, &kv(&1.into(), &1.into()))
+                        .unwrap();
+                    values
+                        .push(view, alloc, &mut keys, node, &kv(&1.into(), &2.into()))
+                        .unwrap();
+                    let b = keys.insert(view, alloc, &2.into()).unwrap();
+                    assert!(!values.has_keys(view, node, &[a, b]).unwrap());
                 });
             }
         }
@@ -994,7 +1115,9 @@ mod tests {
                         INLINE | u64::from(key.0)
                     );
                     assert_eq!(
-                        values.values(view, &keys, edge).unwrap(),
+                        values
+                            .values(view, &keys, &mut KeyCache::default(), edge)
+                            .unwrap(),
                         vec![label.clone()]
                     );
                     assert_eq!(values.value(view, edge, key).unwrap(), Some(DbValue::None));
@@ -1002,7 +1125,12 @@ mod tests {
                     verify(alloc, view, &live(view, &graph, &keys, &[node, edge]));
                     let pair = kv(&1.into(), &LONG.into());
                     values.push(view, alloc, &mut keys, edge, &pair).unwrap();
-                    assert_eq!(values.values(view, &keys, edge).unwrap(), vec![label, pair]);
+                    assert_eq!(
+                        values
+                            .values(view, &keys, &mut KeyCache::default(), edge)
+                            .unwrap(),
+                        vec![label, pair]
+                    );
                     verify(alloc, view, &live(view, &graph, &keys, &[node, edge]));
                 });
             }
@@ -1022,7 +1150,9 @@ mod tests {
                     assert_eq!(first, second);
                     assert_eq!(refs(&keys, view, first), 2);
                     assert_eq!(
-                        values.values(view, &keys, node).unwrap(),
+                        values
+                            .values(view, &keys, &mut KeyCache::default(), node)
+                            .unwrap(),
                         vec![kv(&1.into(), &1.into()), kv(&1.into(), &2.into())]
                     );
                 });
@@ -1054,10 +1184,41 @@ mod tests {
                             .unwrap()
                             .1;
                         assert_eq!(old, Some(std::mem::replace(&mut expected[i].value, value)));
-                        assert_eq!(values.values(view, &keys, node).unwrap(), expected);
+                        assert_eq!(
+                            values
+                                .values(view, &keys, &mut KeyCache::default(), node)
+                                .unwrap(),
+                            expected
+                        );
                     }
 
                     assert_eq!(values.list(view, node).unwrap().used, 4 + 20 + 4);
+                    verify(alloc, view, &live(view, &graph, &keys, &[node, edge]));
+                });
+            }
+        }
+
+        mod remove_all {
+            use super::*;
+
+            #[test]
+            fn remove_all_should_return_only_the_loaded_values_and_free_all() {
+                with_view(|view, alloc| {
+                    let (graph, node, edge) = graph(view, alloc);
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let values = KeyValues(&graph);
+                    values
+                        .push(view, alloc, &mut keys, node, &kv(&1.into(), &LONG.into()))
+                        .unwrap();
+                    let loaded = values
+                        .push(view, alloc, &mut keys, node, &kv(&2.into(), &LONG.into()))
+                        .unwrap();
+                    let removed = values
+                        .remove_all(view, alloc, &mut keys, node, &|key| key == loaded)
+                        .unwrap();
+                    assert_eq!(removed, [(loaded, LONG.into())]);
+                    assert_eq!(values.key_count(view, node).unwrap(), 0);
+                    assert_eq!(keys.len(), 0);
                     verify(alloc, view, &live(view, &graph, &keys, &[node, edge]));
                 });
             }
@@ -1079,14 +1240,26 @@ mod tests {
                         .set(view, alloc, &mut keys, node, ALIAS, &alias)
                         .unwrap();
                     assert_eq!(old, None);
-                    assert_eq!(values.values(view, &keys, node).unwrap(), vec![pair]);
-                    assert_eq!(values.keys(view, &keys, node).unwrap(), vec![1.into()]);
+                    assert_eq!(
+                        values
+                            .values(view, &keys, &mut KeyCache::default(), node)
+                            .unwrap(),
+                        vec![pair]
+                    );
+                    assert_eq!(
+                        values
+                            .keys(view, &keys, &mut KeyCache::default(), node)
+                            .unwrap(),
+                        vec![1.into()]
+                    );
                     assert_eq!(values.key_count(view, node).unwrap(), 1);
                     let value = values.value(view, node, ALIAS).unwrap();
                     assert_eq!(value, Some(alias.clone()));
                     assert_eq!(keys.len(), 1);
                     verify(alloc, view, &live(view, &graph, &keys, &[node, edge]));
-                    let removed = values.remove_all(view, alloc, &mut keys, node).unwrap();
+                    let removed = values
+                        .remove_all(view, alloc, &mut keys, node, &|_| true)
+                        .unwrap();
                     assert_eq!(removed, [(KeyId(1), LONG.into()), (ALIAS, alias)]);
                     assert_eq!(keys.len(), 0);
                     verify(alloc, view, &live(view, &graph, &keys, &[node, edge]));
@@ -1132,7 +1305,12 @@ mod tests {
                     values.reserve(view, alloc, node, 1).unwrap();
                     let list = values.list(view, node).unwrap();
                     assert_eq!((list.pos(), list.used, list.cap), (list.data, 4, 24));
-                    assert_eq!(values.values(view, &keys, node).unwrap(), vec![label]);
+                    assert_eq!(
+                        values
+                            .values(view, &keys, &mut KeyCache::default(), node)
+                            .unwrap(),
+                        vec![label]
+                    );
                     verify(alloc, view, &live(view, &graph, &keys, &[node, edge]));
                 });
             }

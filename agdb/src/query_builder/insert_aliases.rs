@@ -53,7 +53,7 @@ mod tests {
                 assert_eq!(
                     query,
                     InsertAliasesQuery {
-                        ids: QueryIds::Ids(vec![1.into()]),
+                        ids: QueryIds::One(1.into()),
                         aliases: vec!["x".into()],
                     }
                 );

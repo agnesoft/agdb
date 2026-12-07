@@ -56,7 +56,7 @@ pub trait DbType: Sized {
     /// Constructs the user value from the `element`
     /// extracting the values from element `values`
     /// and the `db_id` if that field is present.
-    fn from_db_element(element: &DbElement) -> Result<Self::ValueType, DbError>;
+    fn from_db_element(element: DbElement) -> Result<Self::ValueType, DbError>;
 
     /// Converts the fields (skipping `db_id` if present)
     /// to the database key-values.
@@ -81,7 +81,7 @@ impl<T: DbType> DbType for &T {
         T::db_keys()
     }
 
-    fn from_db_element(element: &DbElement) -> Result<Self::ValueType, DbError> {
+    fn from_db_element(element: DbElement) -> Result<Self::ValueType, DbError> {
         T::from_db_element(element)
     }
 
@@ -147,11 +147,15 @@ impl DbType for DbFields {
         Vec::new()
     }
 
-    fn from_db_element(element: &DbElement) -> Result<Self::ValueType, DbError> {
-        let mut fields = vec![(DB_ID.into(), Some(element.id.0.into()))];
-        element.values.iter().for_each(|kv| {
-            fields.push((kv.key.clone(), Some(kv.value.clone())));
-        });
+    fn from_db_element(element: DbElement) -> Result<Self::ValueType, DbError> {
+        let mut fields = Vec::with_capacity(element.values.len() + 1);
+        fields.push((DB_ID.into(), Some(element.id.0.into())));
+        fields.extend(
+            element
+                .values
+                .into_iter()
+                .map(|kv| (kv.key, Some(kv.value))),
+        );
         Ok(DbFields(fields))
     }
 
@@ -235,7 +239,7 @@ mod tests {
             vec!["name".into()]
         }
 
-        fn from_db_element(element: &DbElement) -> Result<Self::ValueType, DbError> {
+        fn from_db_element(element: DbElement) -> Result<Self::ValueType, DbError> {
             Ok(User {
                 id: Some(QueryId::Id(element.id)),
                 name: element.values[0].value.string()?.clone(),
@@ -260,7 +264,7 @@ mod tests {
             Vec::new()
         }
 
-        fn from_db_element(_element: &DbElement) -> Result<Self::ValueType, DbError> {
+        fn from_db_element(_element: DbElement) -> Result<Self::ValueType, DbError> {
             Ok(Named)
         }
 
@@ -340,7 +344,7 @@ mod tests {
             fn from_db_element_of_reference_should_delegate_to_type() {
                 let element = element(4, vec![("name", "x").into()]);
 
-                let user = <&User>::from_db_element(&element).unwrap();
+                let user = <&User>::from_db_element(element).unwrap();
 
                 assert_eq!(
                     user,
@@ -355,14 +359,14 @@ mod tests {
             fn from_db_element_of_reference_should_delegate_for_unit_type() {
                 let element = element(4, vec![]);
 
-                assert!(<&Named>::from_db_element(&element).is_ok());
+                assert!(<&Named>::from_db_element(element).is_ok());
             }
 
             #[test]
             fn from_db_element_of_reference_should_propagate_error() {
                 let element = element(4, vec![("name", 1).into()]);
 
-                assert!(<&User>::from_db_element(&element).is_err());
+                assert!(<&User>::from_db_element(element).is_err());
             }
         }
 
@@ -598,7 +602,7 @@ mod tests {
                 fn from_db_element_should_put_id_first_then_values() {
                     let element = element(3, vec![("key", "value").into(), ("key", 2).into()]);
 
-                    let fields = DbFields::from_db_element(&element).unwrap();
+                    let fields = DbFields::from_db_element(element.clone()).unwrap();
 
                     assert_eq!(
                         fields,
@@ -614,7 +618,7 @@ mod tests {
 
                 #[test]
                 fn from_db_element_edge_and_empty_should_keep_negative_id() {
-                    let fields = DbFields::from_db_element(&element(-5, vec![])).unwrap();
+                    let fields = DbFields::from_db_element(element(-5, vec![])).unwrap();
 
                     assert_eq!(fields.db_id(), Some(QueryId::Id(DbId(-5))));
                     assert!(fields.to_db_values().is_empty());
@@ -630,7 +634,7 @@ mod tests {
                         ("f", 1.5).into(),
                     ];
 
-                    let fields = DbFields::from_db_element(&element(1, values.clone())).unwrap();
+                    let fields = DbFields::from_db_element(element(1, values.clone())).unwrap();
 
                     assert_eq!(fields.to_db_values(), values);
                 }

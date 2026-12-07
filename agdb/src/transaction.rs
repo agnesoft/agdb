@@ -1,3 +1,5 @@
+use crate::Comparison;
+use crate::CountComparison;
 use crate::DbElement;
 use crate::DbError;
 use crate::DbErrorType;
@@ -9,6 +11,7 @@ use crate::SearchQueryAlgorithm;
 use crate::StorageData;
 use crate::collections::key_values::KeyValues;
 use crate::collections::keys::ALIAS;
+use crate::collections::keys::KeyCache;
 use crate::collections::keys::KeyId;
 use crate::db::db_search_handlers::DefaultHandler;
 use crate::db::db_search_handlers::LimitHandler;
@@ -57,6 +60,26 @@ impl<S: StorageData> View for ReadView<'_, S> {
             Self::Concurrent(view) => view.read(pos, len),
         }
     }
+}
+
+pub(crate) struct Resolved<'q> {
+    logic: QueryConditionLogic,
+    modifier: QueryConditionModifier,
+    plain: bool,
+    data: ResolvedData<'q>,
+}
+
+enum ResolvedData<'q> {
+    Distance(&'q CountComparison),
+    Edge,
+    EdgeCount(&'q CountComparison),
+    EdgeCountFrom(&'q CountComparison),
+    EdgeCountTo(&'q CountComparison),
+    Ids(Vec<DbId>),
+    KeyValue(Option<KeyId>, &'q Comparison),
+    Keys(Option<Vec<KeyId>>),
+    Node,
+    Where(Vec<Resolved<'q>>),
 }
 
 /// The `Transaction` is a read-only view of the database as of when it
@@ -158,13 +181,7 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
 
     /// The node with the `alias`.
     pub(crate) fn alias_id(&self, alias: &str) -> Result<Option<DbId>, DbError> {
-        Ok(self
-            .meta
-            .indexes
-            .aliases()
-            .search(&self.view, &DbValue::from(alias))?
-            .first()
-            .copied())
+        self.meta.indexes.alias_id(&self.view, alias)
     }
 
     pub(crate) fn db_id(&self, query_id: &QueryId) -> Result<DbId, DbError> {
@@ -179,10 +196,9 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
                     ))
                 }
             }
-            QueryId::Alias(alias) => self.alias_id(alias)?.ok_or(DbError::db(
-                DbErrorType::NotFound,
-                format!("Alias '{alias}' not found"),
-            )),
+            QueryId::Alias(alias) => self.alias_id(alias)?.ok_or_else(|| {
+                DbError::db(DbErrorType::NotFound, format!("Alias '{alias}' not found"))
+            }),
         }
     }
 
@@ -242,8 +258,9 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
             .collect()
     }
 
-    pub(crate) fn keys(&self, id: DbId) -> Result<Vec<DbValue>, DbError> {
-        self.key_values().keys(&self.view, &self.meta.keys, id)
+    pub(crate) fn keys(&self, cache: &mut KeyCache, id: DbId) -> Result<Vec<DbValue>, DbError> {
+        self.key_values()
+            .keys(&self.view, &self.meta.keys, cache, id)
     }
 
     pub(crate) fn key_count(&self, id: DbId) -> Result<u64, DbError> {
@@ -278,10 +295,7 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         self.meta
             .indexes
             .search(&self.view, key, value)?
-            .ok_or(DbError::db(
-                DbErrorType::NotFound,
-                format!("Index '{key}' not found"),
-            ))
+            .ok_or_else(|| DbError::db(DbErrorType::NotFound, format!("Index '{key}' not found")))
     }
 
     fn search(&self) -> GraphSearch<'_, ReadView<'a, Store>> {
@@ -294,8 +308,9 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         algorithm: SearchQueryAlgorithm,
         limit: u64,
         offset: u64,
-        conditions: &Vec<QueryCondition>,
+        conditions: &[QueryCondition],
     ) -> Result<Vec<DbId>, DbError> {
+        let conditions = &self.resolve(conditions)?;
         let search = self.search();
         let depth_first = algorithm == SearchQueryAlgorithm::DepthFirst;
         let elements = !depth_first && algorithm != SearchQueryAlgorithm::BreadthFirst;
@@ -354,8 +369,9 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         algorithm: SearchQueryAlgorithm,
         limit: u64,
         offset: u64,
-        conditions: &Vec<QueryCondition>,
+        conditions: &[QueryCondition],
     ) -> Result<Vec<DbId>, DbError> {
+        let conditions = &self.resolve(conditions)?;
         let search = self.search();
         let breadth_first = algorithm == SearchQueryAlgorithm::BreadthFirst;
 
@@ -403,8 +419,9 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         &self,
         from: DbId,
         to: DbId,
-        conditions: &Vec<QueryCondition>,
+        conditions: &[QueryCondition],
     ) -> Result<Vec<DbId>, DbError> {
+        let conditions = &self.resolve(conditions)?;
         self.search()
             .path(from, to, PathHandler::new(self, conditions))
     }
@@ -413,14 +430,20 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         &self,
         from: DbId,
         to: DbId,
-        conditions: &Vec<QueryCondition>,
+        conditions: &[QueryCondition],
     ) -> Result<Vec<DbId>, DbError> {
+        let conditions = &self.resolve(conditions)?;
         self.search()
             .path_reverse(from, to, PathHandler::new(self, conditions))
     }
 
-    pub(crate) fn values(&self, id: DbId) -> Result<Vec<DbKeyValue>, DbError> {
-        self.key_values().values(&self.view, &self.meta.keys, id)
+    pub(crate) fn values(
+        &self,
+        cache: &mut KeyCache,
+        id: DbId,
+    ) -> Result<Vec<DbKeyValue>, DbError> {
+        self.key_values()
+            .values(&self.view, &self.meta.keys, cache, id)
     }
 
     /// The values of the `keys` the element has, in the order of the keys,
@@ -453,53 +476,102 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         }
     }
 
-    pub(crate) fn evaluate_condition(
+    pub(crate) fn resolve<'q>(
+        &self,
+        conditions: &'q [QueryCondition],
+    ) -> Result<Vec<Resolved<'q>>, DbError> {
+        conditions
+            .iter()
+            .map(|condition| {
+                Ok(Resolved {
+                    logic: condition.logic,
+                    modifier: condition.modifier,
+                    plain: condition.is_plain(),
+                    data: self.resolve_data(&condition.data)?,
+                })
+            })
+            .collect()
+    }
+
+    fn resolve_data<'q>(&self, data: &'q QueryConditionData) -> Result<ResolvedData<'q>, DbError> {
+        Ok(match data {
+            QueryConditionData::Distance(value) => ResolvedData::Distance(value),
+            QueryConditionData::Edge => ResolvedData::Edge,
+            QueryConditionData::EdgeCount(value) => ResolvedData::EdgeCount(value),
+            QueryConditionData::EdgeCountFrom(value) => ResolvedData::EdgeCountFrom(value),
+            QueryConditionData::EdgeCountTo(value) => ResolvedData::EdgeCountTo(value),
+            QueryConditionData::Ids(values) => {
+                let mut ids = Vec::with_capacity(values.len());
+
+                for value in values {
+                    match value {
+                        QueryId::Id(id) => ids.push(*id),
+                        QueryId::Alias(alias) => ids.extend(self.alias_id(alias)?),
+                    }
+                }
+
+                ResolvedData::Ids(ids)
+            }
+            QueryConditionData::KeyValue(kvc) => {
+                ResolvedData::KeyValue(self.meta.keys.id(&self.view, &kvc.key)?, &kvc.value)
+            }
+            QueryConditionData::Keys(values) => {
+                let mut keys = Some(Vec::with_capacity(values.len()));
+
+                for value in values {
+                    keys = match (keys, self.meta.keys.id(&self.view, value)?) {
+                        (Some(mut keys), Some(key)) => {
+                            if !keys.contains(&key) {
+                                keys.push(key);
+                            }
+
+                            Some(keys)
+                        }
+                        _ => None,
+                    };
+                }
+
+                ResolvedData::Keys(keys)
+            }
+            QueryConditionData::Node => ResolvedData::Node,
+            QueryConditionData::Where(conditions) => ResolvedData::Where(self.resolve(conditions)?),
+        })
+    }
+
+    fn evaluate_condition(
         &self,
         id: DbId,
         distance: u64,
-        condition: &QueryConditionData,
+        condition: &ResolvedData,
     ) -> Result<SearchControl, DbError> {
         let node = |id: DbId| self.meta.graph.node(&self.view, id);
 
         Ok(match condition {
-            QueryConditionData::Distance(value) => value.compare_distance(distance),
-            QueryConditionData::Edge => SearchControl::Continue(id.0 < 0),
-            QueryConditionData::EdgeCount(value) => SearchControl::Continue(
+            ResolvedData::Distance(value) => value.compare_distance(distance),
+            ResolvedData::Edge => SearchControl::Continue(id.0 < 0),
+            ResolvedData::EdgeCount(value) => SearchControl::Continue(
                 node(id)?.is_some_and(|node| value.compare(node.from_count + node.to_count)),
             ),
-            QueryConditionData::EdgeCountFrom(value) => SearchControl::Continue(
+            ResolvedData::EdgeCountFrom(value) => SearchControl::Continue(
                 node(id)?.is_some_and(|node| value.compare(node.from_count)),
             ),
-            QueryConditionData::EdgeCountTo(value) => {
+            ResolvedData::EdgeCountTo(value) => {
                 SearchControl::Continue(node(id)?.is_some_and(|node| value.compare(node.to_count)))
             }
-            QueryConditionData::Ids(values) => {
-                let mut found = false;
-
-                for value in values {
-                    let other = match value {
-                        QueryId::Id(other) => *other,
-                        QueryId::Alias(alias) => self.alias_id(alias)?.unwrap_or_default(),
-                    };
-
-                    if other == id {
-                        found = true;
-                        break;
-                    }
-                }
-
-                SearchControl::Continue(found)
-            }
-            QueryConditionData::KeyValue(kvc) => SearchControl::Continue(
-                self.value(id, &kvc.key)?
-                    .is_some_and(|value| kvc.value.compare(&value)),
-            ),
-            QueryConditionData::Keys(values) => {
-                let keys = self.keys(id)?;
-                SearchControl::Continue(values.iter().all(|key| keys.contains(key)))
-            }
-            QueryConditionData::Node => SearchControl::Continue(0 < id.0),
-            QueryConditionData::Where(conditions) => {
+            ResolvedData::Ids(ids) => SearchControl::Continue(ids.contains(&id)),
+            ResolvedData::KeyValue(key, comparison) => SearchControl::Continue(match key {
+                Some(key) => self
+                    .key_values()
+                    .value(&self.view, id, *key)?
+                    .is_some_and(|value| comparison.compare(&value)),
+                None => false,
+            }),
+            ResolvedData::Keys(keys) => SearchControl::Continue(match keys {
+                Some(keys) => self.key_values().has_keys(&self.view, id, keys)?,
+                None => false,
+            }),
+            ResolvedData::Node => SearchControl::Continue(0 < id.0),
+            ResolvedData::Where(conditions) => {
                 self.evaluate_conditions(id, distance, conditions)?
             }
         })
@@ -509,12 +581,20 @@ impl<'a, Store: StorageData> Transaction<'a, Store> {
         &self,
         id: DbId,
         distance: u64,
-        conditions: &[QueryCondition],
+        conditions: &[Resolved],
     ) -> Result<SearchControl, DbError> {
         let mut result = SearchControl::Continue(true);
 
         for condition in conditions {
-            let mut control = self.evaluate_condition(id, distance, &condition.data)?;
+            let decided = match condition.logic {
+                QueryConditionLogic::And => !result.is_true(),
+                QueryConditionLogic::Or => result.is_true(),
+            };
+            let mut control = if decided && condition.plain {
+                SearchControl::Continue(false)
+            } else {
+                self.evaluate_condition(id, distance, &condition.data)?
+            };
 
             match condition.modifier {
                 QueryConditionModifier::Beyond => {
@@ -602,13 +682,14 @@ impl<S: StorageData> Source for Transaction<'_, S> {
         _fixed: &mut Vec<String>,
     ) -> Result<Vec<(DbId, DbKeyValue)>, DbError> {
         let mut values = Vec::new();
+        let mut cache = KeyCache::default();
 
         for (slot, (node, edge)) in (start..).zip(Source::graph(self, start, count)?) {
             let id = slot as i64;
 
             for (exists, id) in [(node.is_some(), DbId(id)), (edge.is_some(), DbId(-id))] {
                 if exists {
-                    for key_value in Transaction::values(self, id)? {
+                    for key_value in Transaction::values(self, &mut cache, id)? {
                         values.push((id, key_value));
                     }
                 }
@@ -750,6 +831,14 @@ mod tests {
         QueryCondition {
             modifier: QueryConditionModifier::NotBeyond,
             ..key_above(value)
+        }
+    }
+
+    fn alias_ids(alias: &str) -> QueryCondition {
+        QueryCondition {
+            logic: QueryConditionLogic::And,
+            modifier: QueryConditionModifier::None,
+            data: QueryConditionData::Ids(vec![alias.into()]),
         }
     }
 
@@ -914,12 +1003,12 @@ mod tests {
                     ] {
                         let (all, sliced) = db
                             .transaction(|t| {
-                                let all = t.search_from(DbId(1), algorithm, 0, 0, &vec![]).unwrap();
+                                let all = t.search_from(DbId(1), algorithm, 0, 0, &[]).unwrap();
                                 let mut sliced = vec![];
 
                                 for (limit, offset) in [(0, 0), (3, 0), (0, 2), (2, 1)] {
                                     sliced.push(
-                                        t.search_from(DbId(1), algorithm, limit, offset, &vec![])
+                                        t.search_from(DbId(1), algorithm, limit, offset, &[])
                                             .unwrap(),
                                     );
                                 }
@@ -954,6 +1043,7 @@ mod tests {
                             vec![not_beyond_key_above(2)],
                             vec![not_beyond_key_above(3)],
                             vec![not_beyond_edge()],
+                            vec![alias_ids("a")],
                         ] {
                             assert_read_failures(|db| {
                                 db.transaction(|t| {
@@ -975,7 +1065,7 @@ mod tests {
                     let db = converging(backend);
 
                     let path = db
-                        .transaction(|t| t.search_from_to(DbId(1), DbId(5), &vec![]))
+                        .transaction(|t| t.search_from_to(DbId(1), DbId(5), &[]))
                         .unwrap();
 
                     assert_eq!(path.len(), 7);
@@ -985,7 +1075,12 @@ mod tests {
 
             #[test]
             fn search_from_to_read_failure_should_return_error() {
-                for conditions in [vec![], vec![key_above(1)], vec![not_beyond_key_above(2)]] {
+                for conditions in [
+                    vec![],
+                    vec![key_above(1)],
+                    vec![not_beyond_key_above(2)],
+                    vec![alias_ids("d")],
+                ] {
                     assert_read_failures(|db| {
                         db.transaction(|t| t.search_from_to(DbId(1), DbId(4), &conditions))
                     });
@@ -1002,7 +1097,7 @@ mod tests {
                     let db = converging(backend);
 
                     let path = db
-                        .transaction(|t| t.search_to_from(DbId(1), DbId(5), &vec![]))
+                        .transaction(|t| t.search_to_from(DbId(1), DbId(5), &[]))
                         .unwrap();
 
                     assert_eq!(path.len(), 7);
@@ -1012,7 +1107,12 @@ mod tests {
 
             #[test]
             fn search_to_from_read_failure_should_return_error() {
-                for conditions in [vec![], vec![key_above(1)], vec![not_beyond_key_above(2)]] {
+                for conditions in [
+                    vec![],
+                    vec![key_above(1)],
+                    vec![not_beyond_key_above(2)],
+                    vec![alias_ids("d")],
+                ] {
                     assert_read_failures(|db| {
                         db.transaction(|t| t.search_to_from(DbId(1), DbId(4), &conditions))
                     });
@@ -1023,10 +1123,25 @@ mod tests {
         mod evaluate_condition {
             use super::*;
 
+            fn control(
+                db: &TestDb,
+                id: i64,
+                distance: u64,
+                data: QueryConditionData,
+            ) -> SearchControl {
+                let conditions = [QueryCondition {
+                    logic: QueryConditionLogic::And,
+                    modifier: QueryConditionModifier::None,
+                    data,
+                }];
+                db.transaction(|t| {
+                    t.evaluate_conditions(DbId(id), distance, &t.resolve(&conditions).unwrap())
+                })
+                .unwrap()
+            }
+
             fn holds(db: &TestDb, id: i64, distance: u64, data: QueryConditionData) -> bool {
-                db.transaction(|t| t.evaluate_condition(DbId(id), distance, &data))
-                    .unwrap()
-                    .is_true()
+                control(db, id, distance, data).is_true()
             }
 
             fn condition(logic: QueryConditionLogic, data: QueryConditionData) -> QueryCondition {
@@ -1035,6 +1150,23 @@ mod tests {
                     modifier: QueryConditionModifier::None,
                     data,
                 }
+            }
+
+            #[test]
+            fn evaluate_condition_with_unknown_or_repeated_keys_should_need_every_key() {
+                let db = diamond(file);
+                let keys = |keys: &[&str]| {
+                    QueryConditionData::Keys(keys.iter().map(|key| (*key).into()).collect())
+                };
+                let unknown = QueryConditionData::KeyValue(KeyValueComparison {
+                    key: "unknown".into(),
+                    value: Comparison::Equal(1.into()),
+                });
+
+                assert!(holds(&db, 1, 0, keys(&["k", "k"])));
+                assert!(!holds(&db, 1, 0, keys(&["k", "unknown"])));
+                assert!(!holds(&db, 1, 0, keys(&["unknown", "k"])));
+                assert!(!holds(&db, 1, 0, unknown));
             }
 
             #[test]
@@ -1143,14 +1275,12 @@ mod tests {
 
                 let controls = (0..4)
                     .map(|distance| {
-                        db.transaction(|t| {
-                            t.evaluate_condition(
-                                DbId(1),
-                                distance,
-                                &QueryConditionData::Distance(CountComparison::LessThanOrEqual(1)),
-                            )
-                        })
-                        .unwrap()
+                        control(
+                            &db,
+                            1,
+                            distance,
+                            QueryConditionData::Distance(CountComparison::LessThanOrEqual(1)),
+                        )
                     })
                     .collect::<Vec<_>>();
 
@@ -1175,8 +1305,10 @@ mod tests {
                 let node = QueryConditionData::Node;
                 let leaf = QueryConditionData::EdgeCountFrom(CountComparison::Equal(0));
                 let eval = |id: i64, distance: u64, conditions: Vec<QueryCondition>| {
-                    db.transaction(|t| t.evaluate_conditions(DbId(id), distance, &conditions))
-                        .unwrap()
+                    db.transaction(|t| {
+                        t.evaluate_conditions(DbId(id), distance, &t.resolve(&conditions).unwrap())
+                    })
+                    .unwrap()
                 };
                 let with = |logic, modifier, data: &QueryConditionData| QueryCondition {
                     logic,
@@ -1245,9 +1377,11 @@ mod tests {
                     with(QueryConditionLogic::Or, &node),
                 ];
                 let eval = |conditions: &[QueryCondition]| {
-                    db.transaction(|t| t.evaluate_conditions(DbId(1), 0, conditions))
-                        .unwrap()
-                        .is_true()
+                    db.transaction(|t| {
+                        t.evaluate_conditions(DbId(1), 0, &t.resolve(conditions).unwrap())
+                    })
+                    .unwrap()
+                    .is_true()
                 };
 
                 // THEN `(node OR edge) AND edge` is false, `AND` does not bind tighter

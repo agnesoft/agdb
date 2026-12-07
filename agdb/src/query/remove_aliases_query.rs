@@ -12,8 +12,7 @@ use crate::TransactionMut;
 /// many aliases have been actually removed.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct RemoveAliasesQuery(pub Vec<String>);
 
 impl QueryMut for RemoveAliasesQuery {
@@ -66,7 +65,6 @@ mod tests {
             derives(query(&["a"]), query(&["b"]));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn remove_aliases_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&query(&["a", "b"]));

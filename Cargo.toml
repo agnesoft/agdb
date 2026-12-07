@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/agnesoft/agdb"
@@ -23,12 +23,12 @@ readme = "README.md"
 
 [workspace.dependencies]
 # local
-agbench = { version = "0.17.0", path = "agbench" }
-agdb = { version = "0.17.0", path = "agdb" }
-agdb_api = { version = "0.17.0", path = "agdb_api" }
-agdb_derive = { version = "=0.17.0", path = "agdb_derive" }
-agplatform = { version = "0.17.0", path = "agplatform" }
-agsource = { version = "0.17.0", path = "agsource" }
+agbench = { version = "0.18.0", path = "agbench" }
+agdb = { version = "0.18.0", path = "agdb" }
+agdb_api = { version = "0.18.0", path = "agdb_api" }
+agdb_derive = { version = "=0.18.0", path = "agdb_derive" }
+agplatform = { version = "0.18.0", path = "agplatform" }
+agsource = { version = "0.18.0", path = "agsource" }
 
 # external
 anyhow = "1"
@@ -42,6 +42,7 @@ http = "1"
 http-body = "1"
 http-body-util = "0.1"
 include_dir = "0.7"
+libc = "0.2"
 num-format = "0.4"
 percent-encoding = "2"
 proc-macro2 = "1"
@@ -67,3 +68,4 @@ utoipa = "6"
 utoipa-rapidoc = "7"
 uuid = "1"
 windows-sys = "0.61"
+zstd-safe = { version = "7", default-features = false, features = ["std"] }

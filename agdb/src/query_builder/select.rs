@@ -188,7 +188,7 @@ mod tests {
             fn aliases_should_build_select_aliases_query() {
                 assert_eq!(
                     QueryBuilder::select().aliases().ids(1).query(),
-                    SelectAliasesQuery(QueryIds::Ids(vec![1.into()]))
+                    SelectAliasesQuery(QueryIds::One(1.into()))
                 );
                 assert_eq!(
                     QueryBuilder::select().aliases().query(),
@@ -204,7 +204,7 @@ mod tests {
             fn edge_count_should_count_both_directions() {
                 assert_eq!(
                     QueryBuilder::select().edge_count().ids(1).query(),
-                    edge_count(QueryIds::Ids(vec![1.into()]), true, true)
+                    edge_count(QueryIds::One(1.into()), true, true)
                 );
             }
 
@@ -225,7 +225,7 @@ mod tests {
             fn edge_count_from_should_count_outgoing_only() {
                 assert_eq!(
                     QueryBuilder::select().edge_count_from().ids(1).query(),
-                    edge_count(QueryIds::Ids(vec![1.into()]), true, false)
+                    edge_count(QueryIds::One(1.into()), true, false)
                 );
             }
 
@@ -244,7 +244,7 @@ mod tests {
             fn edge_count_to_should_count_incoming_only() {
                 assert_eq!(
                     QueryBuilder::select().edge_count_to().ids(1).query(),
-                    edge_count(QueryIds::Ids(vec![1.into()]), false, true)
+                    edge_count(QueryIds::One(1.into()), false, true)
                 );
             }
 
@@ -353,7 +353,7 @@ mod tests {
             fn keys_should_build_select_keys_query() {
                 assert_eq!(
                     QueryBuilder::select().keys().ids(1).query(),
-                    SelectKeysQuery(QueryIds::Ids(vec![1.into()]))
+                    SelectKeysQuery(QueryIds::One(1.into()))
                 );
             }
         }
@@ -365,7 +365,7 @@ mod tests {
             fn key_count_should_build_select_key_count_query() {
                 assert_eq!(
                     QueryBuilder::select().key_count().ids(1).query(),
-                    SelectKeyCountQuery(QueryIds::Ids(vec![1.into()]))
+                    SelectKeyCountQuery(QueryIds::One(1.into()))
                 );
             }
         }

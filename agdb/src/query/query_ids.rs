@@ -15,13 +15,21 @@ use crate::Transaction;
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum QueryIds {
     /// List of [`QueryId`]s
     Ids(Vec<QueryId>),
 
     /// Search query
     Search(SearchQuery),
+
+    /// Single [`QueryId`]
+    One(QueryId),
+}
+
+pub(crate) enum IdsView<'a> {
+    Ids(&'a [QueryId]),
+    Search(&'a SearchQuery),
 }
 
 impl QueryIds {
@@ -29,6 +37,15 @@ impl QueryIds {
         match self {
             QueryIds::Ids(ids) => ids,
             QueryIds::Search(_) => vec![],
+            QueryIds::One(id) => vec![id],
+        }
+    }
+
+    pub(crate) fn view(&self) -> IdsView<'_> {
+        match self {
+            QueryIds::Ids(ids) => IdsView::Ids(ids),
+            QueryIds::Search(search) => IdsView::Search(search),
+            QueryIds::One(id) => IdsView::Ids(std::slice::from_ref(id)),
         }
     }
 
@@ -36,8 +53,8 @@ impl QueryIds {
         &self,
         db: &Transaction<Store>,
     ) -> Result<Vec<DbId>, DbError> {
-        match self {
-            QueryIds::Ids(ids) => {
+        match self.view() {
+            IdsView::Ids(ids) => {
                 let mut db_ids = Vec::with_capacity(ids.len());
 
                 for query_id in ids {
@@ -46,7 +63,7 @@ impl QueryIds {
 
                 Ok(db_ids)
             }
-            QueryIds::Search(search_query) => search_query.search(db),
+            IdsView::Search(search_query) => search_query.search(db),
         }
     }
 }
@@ -77,7 +94,7 @@ impl<T: Into<QueryId> + Clone, const N: usize> From<[T; N]> for QueryIds {
 
 impl<T: Into<QueryId>> From<T> for QueryIds {
     fn from(value: T) -> Self {
-        QueryIds::Ids(vec![value.into()])
+        QueryIds::One(value.into())
     }
 }
 
@@ -220,22 +237,19 @@ mod tests {
 
                 #[test]
                 fn from_single_should_make_one_id() {
-                    assert_eq!(QueryIds::from(1), QueryIds::Ids(vec![QueryId::Id(DbId(1))]));
-                    assert_eq!(
-                        QueryIds::from(DbId(1)),
-                        QueryIds::Ids(vec![QueryId::Id(DbId(1))])
-                    );
+                    assert_eq!(QueryIds::from(1), QueryIds::One(QueryId::Id(DbId(1))));
+                    assert_eq!(QueryIds::from(DbId(1)), QueryIds::One(QueryId::Id(DbId(1))));
                     assert_eq!(
                         QueryIds::from("alias"),
-                        QueryIds::Ids(vec![QueryId::Alias("alias".to_string())])
+                        QueryIds::One(QueryId::Alias("alias".to_string()))
                     );
                     assert_eq!(
                         QueryIds::from("alias".to_string()),
-                        QueryIds::Ids(vec![QueryId::Alias("alias".to_string())])
+                        QueryIds::One(QueryId::Alias("alias".to_string()))
                     );
                     assert_eq!(
                         QueryIds::from(&"alias".to_string()),
-                        QueryIds::Ids(vec![QueryId::Alias("alias".to_string())])
+                        QueryIds::One(QueryId::Alias("alias".to_string()))
                     );
                 }
 

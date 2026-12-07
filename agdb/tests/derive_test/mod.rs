@@ -175,7 +175,7 @@ mod db_type {
 
         assert_eq!(MyData::db_keys(), keys);
         assert_eq!(&my_data.to_db_values(), &element.values);
-        assert_eq!(MyData::from_db_element(&element).unwrap(), my_data);
+        assert_eq!(MyData::from_db_element(element).unwrap(), my_data);
     }
 
     #[test]
@@ -856,6 +856,144 @@ mod db_type {
 
         flattened.db_id = Some(DbId(1));
         assert_eq!(flattened, retrieved);
+    }
+
+    #[test]
+    fn db_type_from_db_element_duplicate_keys_should_take_the_first_value() {
+        #[derive(DbType, PartialEq, Debug)]
+        struct Named {
+            name: String,
+            age: Option<u64>,
+        }
+
+        let element = DbElement {
+            id: DbId(1),
+            from: DbId::default(),
+            to: DbId::default(),
+            values: vec![
+                ("name", "first").into(),
+                (1, 2).into(),
+                ("age", 1_u64).into(),
+                ("name", "second").into(),
+                ("age", 2_u64).into(),
+            ],
+        };
+
+        assert_eq!(
+            Named::from_db_element(element).unwrap(),
+            Named {
+                name: "first".into(),
+                age: Some(1),
+            }
+        );
+    }
+
+    #[test]
+    fn db_type_flatten_multiple_nested_structs_should_fill_each() {
+        #[derive(DbType, PartialEq, Debug)]
+        struct Address {
+            street: String,
+        }
+
+        #[derive(DbType, PartialEq, Debug)]
+        struct Contact {
+            db_id: DbId,
+            phone: String,
+        }
+
+        #[derive(DbType, PartialEq, Debug)]
+        struct Person {
+            db_id: Option<DbId>,
+            name: String,
+            #[agdb(flatten)]
+            address: Address,
+            #[agdb(flatten)]
+            contact: Option<Contact>,
+            #[agdb(flatten)]
+            missing: Option<MyValue>,
+        }
+
+        let element = DbElement {
+            id: DbId(3),
+            from: DbId::default(),
+            to: DbId::default(),
+            values: vec![
+                ("phone", "123").into(),
+                ("name", "joe").into(),
+                ("street", "main").into(),
+            ],
+        };
+
+        assert_eq!(
+            Person::from_db_element(element).unwrap(),
+            Person {
+                db_id: Some(DbId(3)),
+                name: "joe".into(),
+                address: Address {
+                    street: "main".into()
+                },
+                contact: Some(Contact {
+                    db_id: DbId(3),
+                    phone: "123".into()
+                }),
+                missing: None,
+            }
+        );
+    }
+
+    #[test]
+    fn db_type_flatten_should_see_keys_of_the_outer_struct() {
+        #[derive(DbType, PartialEq, Debug)]
+        struct Inner {
+            name: String,
+            extra: u64,
+        }
+
+        #[derive(DbType, PartialEq, Debug)]
+        struct Outer {
+            name: String,
+            #[agdb(flatten)]
+            inner: Inner,
+        }
+
+        let element = DbElement {
+            id: DbId(1),
+            from: DbId::default(),
+            to: DbId::default(),
+            values: vec![("name", "joe").into(), ("extra", 7_u64).into()],
+        };
+
+        assert_eq!(
+            Outer::from_db_element(element).unwrap(),
+            Outer {
+                name: "joe".into(),
+                inner: Inner {
+                    name: "joe".into(),
+                    extra: 7,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn db_type_try_from_element_should_convert_by_value_and_by_reference() {
+        #[derive(DbType, PartialEq, Debug)]
+        struct Named {
+            name: String,
+        }
+
+        let element = DbElement {
+            id: DbId(1),
+            from: DbId::default(),
+            to: DbId::default(),
+            values: vec![("name", "joe").into()],
+        };
+
+        let by_reference = Named::try_from(&element).unwrap();
+        let by_value = Named::try_from(element).unwrap();
+
+        assert_eq!(by_reference, by_value);
+        assert_eq!(by_value.name, "joe");
     }
 
     #[test]

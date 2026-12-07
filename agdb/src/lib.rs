@@ -50,7 +50,6 @@ pub mod test_utilities;
 #[cfg(any(feature = "serde", feature = "openapi"))]
 pub use query::QueryType;
 
-#[cfg(feature = "derive")]
 pub use agdb_derive::{DbElement, DbSerialize, DbType, DbTypeMarker, DbValue};
 
 pub use db::DB_VERSION;
@@ -70,6 +69,7 @@ pub use db::DbTransactionMut;
 pub use db::db_element::DbElement;
 pub use db::db_error::DbError;
 pub use db::db_error::DbErrorCategory;
+pub use db::db_error::DbErrorDetails;
 pub use db::db_error::DbErrorType;
 pub use db::db_f64::DbF64;
 pub use db::db_id::DbId;

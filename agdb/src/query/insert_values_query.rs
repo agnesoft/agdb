@@ -10,6 +10,7 @@ use crate::QueryResult;
 use crate::SearchQuery;
 use crate::StorageData;
 use crate::TransactionMut;
+use crate::query::query_ids::IdsView;
 use crate::query::query_values::QueryValues;
 use crate::query_builder::search::SearchQueryBuilder;
 
@@ -25,8 +26,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// NOTE: The result is NOT number of affected elements but individual properties.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct InsertValuesQuery {
     /// Ids whose properties should be updated
     pub ids: QueryIds,
@@ -50,8 +50,8 @@ impl QueryMut for InsertValuesQuery {
     ) -> Result<QueryResult, DbError> {
         let mut result = QueryResult::default();
 
-        match &self.ids {
-            QueryIds::Ids(ids) => match &self.values {
+        match self.ids.view() {
+            IdsView::Ids(ids) => match &self.values {
                 QueryValues::Single(values) => {
                     for id in ids {
                         insert_values(db, id, values, &self.amend, &mut result)?;
@@ -70,7 +70,7 @@ impl QueryMut for InsertValuesQuery {
                     }
                 }
             },
-            QueryIds::Search(search_query) => {
+            IdsView::Search(search_query) => {
                 let db_ids = search_query.search(&db.read())?;
 
                 match &self.values {
@@ -119,17 +119,15 @@ fn insert_values<Store: StorageData>(
     amend: &Amend,
     result: &mut QueryResult,
 ) -> Result<(), DbError> {
-    match db.db_id(id) {
-        Ok(db_id) => insert_values_id(db, db_id, values, amend, result),
-        Err(e) => match id {
-            QueryId::Id(id) => {
-                if id.0 == 0 {
-                    insert_values_new(db, None, values, amend, result)
-                } else {
-                    Err(e)
-                }
-            }
-            QueryId::Alias(alias) => insert_values_new(db, Some(alias), values, amend, result),
+    match id {
+        QueryId::Id(DbId(0)) => insert_values_new(db, None, values, amend, result),
+        QueryId::Id(_) => {
+            let db_id = db.db_id(id)?;
+            insert_values_id(db, db_id, values, amend, result)
+        }
+        QueryId::Alias(alias) => match db.read().alias_id(alias)? {
+            Some(db_id) => insert_values_id(db, db_id, values, amend, result),
+            None => insert_values_new(db, Some(alias), values, amend, result),
         },
     }
 }
@@ -154,11 +152,7 @@ fn insert_values_new<Store: StorageData>(
         db.insert_alias(db_id, alias)?;
     }
 
-    db.reserve_key_value_capacity(db_id, values.len() as u64)?;
-
-    for key_value in values {
-        db.insert_key_value(db_id, key_value)?;
-    }
+    db.insert_key_values(db_id, values)?;
 
     result.result += values.len() as u64;
     result.elements.push(db.element(db_id, vec![])?);
@@ -293,7 +287,6 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn insert_values_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&insert(1, single(vec![kv("k", 1)]), Amend::None));

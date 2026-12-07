@@ -103,9 +103,9 @@ fn serialize_enum(name: Ident, generics: &Generics, enum_data: DataEnum) -> Toke
                 .collect::<Vec<_>>();
 
             if named {
-                quote! { #name::#variant_name { #(#names),* } => { __buffer.push(#variant_index); #(__buffer.extend(::agdb::AgdbSerialize::serialize(#names));)* } }
+                quote! { #name::#variant_name { #(#names),* } => { __buffer.push(#variant_index); #(::agdb::AgdbSerialize::serialize_into(#names, __buffer);)* } }
             } else {
-                quote! { #name::#variant_name(#(#names),*) => { __buffer.push(#variant_index); #(__buffer.extend(::agdb::AgdbSerialize::serialize(#names));)* } }
+                quote! { #name::#variant_name(#(#names),*) => { __buffer.push(#variant_index); #(::agdb::AgdbSerialize::serialize_into(#names, __buffer);)* } }
             }
         }
     });
@@ -114,7 +114,7 @@ fn serialize_enum(name: Ident, generics: &Generics, enum_data: DataEnum) -> Toke
         let variant_name = &variant.ident;
 
         if variant.fields.is_empty() {
-            quote! { ::std::option::Option::Some(#variant_index) => { ::std::result::Result::Ok(#name::#variant_name) } }
+            quote! { ::std::option::Option::Some(#variant_index) => { ::std::result::Result::Ok((#name::#variant_name, 1)) } }
         } else {
             let mut named = true;
             let fields = variant
@@ -123,18 +123,18 @@ fn serialize_enum(name: Ident, generics: &Generics, enum_data: DataEnum) -> Toke
                 .map(|field| {
                     let ty = &field.ty;
                     if let Some(ident) = &field.ident {
-                        quote! { #ident: { let #ident = <#ty as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; __offset += ::agdb::AgdbSerialize::serialized_size(&#ident); #ident } }
+                        quote! { #ident: { let (#ident, __size) = <#ty as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; __offset += __size; #ident } }
                     } else {
                         named = false;
-                        quote! { { let v = <#ty as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; __offset += ::agdb::AgdbSerialize::serialized_size(&v); v } }
+                        quote! { { let (v, __size) = <#ty as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; __offset += __size; v } }
                     }
                 })
                 .collect::<Vec<_>>();
 
             if named {
-                quote! { ::std::option::Option::Some(#variant_index) => { let mut __offset = 1_u64; ::std::result::Result::Ok(#name::#variant_name { #(#fields),* } ) } }
+                quote! { ::std::option::Option::Some(#variant_index) => { let mut __offset = 1_usize; let __value = #name::#variant_name { #(#fields),* }; ::std::result::Result::Ok((__value, __offset)) } }
             } else {
-                quote! { ::std::option::Option::Some(#variant_index) => { let mut __offset = 1_u64; ::std::result::Result::Ok(#name::#variant_name( #(#fields),* )) } }
+                quote! { ::std::option::Option::Some(#variant_index) => { let mut __offset = 1_usize; let __value = #name::#variant_name( #(#fields),* ); ::std::result::Result::Ok((__value, __offset)) } }
             }
         }
     });
@@ -151,17 +151,15 @@ fn serialize_enum(name: Ident, generics: &Generics, enum_data: DataEnum) -> Toke
                 size
             }
 
-            fn serialize(&self) -> ::std::vec::Vec<u8> {
-                let mut __buffer = ::std::vec::Vec::with_capacity(::agdb::AgdbSerialize::serialized_size(self) as usize);
+            fn serialize_into(&self, __buffer: &mut ::std::vec::Vec<u8>) {
                 match self {
                     #(
                         #serializers
                     )*
                 }
-                __buffer
             }
 
-            fn deserialize(buffer: &[u8]) -> ::std::result::Result<Self, ::agdb::DbError> {
+            fn deserialize_from(buffer: &[u8]) -> ::std::result::Result<(Self, usize), ::agdb::DbError> {
                 match buffer.first() {
                     #(
                         #deserializers
@@ -199,14 +197,14 @@ fn serialize_tuple(
         .map(|(index, (_name, _ty))| {
             let num = Index::from(index);
             quote! {
-                __buffer.extend(::agdb::AgdbSerialize::serialize(&self.#num));
+                ::agdb::AgdbSerialize::serialize_into(&self.#num, __buffer);
             }
         });
     let deserializers = fields_types.iter().enumerate().map(|(index, (_name, ty))| {
         let name = format_ident!("__{}", index);
         quote! {
-            let #name = <#ty as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?;
-            __offset += ::agdb::AgdbSerialize::serialized_size(&#name);
+            let (#name, __size) = <#ty as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?;
+            __offset += __size;
         }
     });
 
@@ -220,24 +218,22 @@ fn serialize_tuple(
                 size
             }
 
-            fn serialize(&self) -> ::std::vec::Vec<u8> {
-                let mut __buffer = ::std::vec::Vec::with_capacity(::agdb::AgdbSerialize::serialized_size(self) as usize);
+            fn serialize_into(&self, __buffer: &mut ::std::vec::Vec<u8>) {
                 #(
                     #serializers
                 )*
-                __buffer
             }
 
-            fn deserialize(buffer: &[u8]) -> ::std::result::Result<Self, ::agdb::DbError> {
-                let mut __offset = 0;
+            fn deserialize_from(buffer: &[u8]) -> ::std::result::Result<(Self, usize), ::agdb::DbError> {
+                let mut __offset = 0_usize;
                 #(
                    #deserializers
                 )*
-                ::std::result::Result::Ok(Self(
+                ::std::result::Result::Ok((Self(
                     #(
                         #names
                     ),*
-                ))
+                ), __offset))
             }
         }
     }
@@ -259,14 +255,14 @@ fn serialize_struct(
     let serializers = fields_types.iter().map(|(name, _ty)| {
         let name = name.unwrap();
         quote! {
-            __buffer.extend(::agdb::AgdbSerialize::serialize(&self.#name));
+            ::agdb::AgdbSerialize::serialize_into(&self.#name, __buffer);
         }
     });
     let deserializers = fields_types.iter().map(|(name, ty)| {
         let name = name.unwrap();
         quote! {
-            let #name = <#ty as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?;
-            __offset += ::agdb::AgdbSerialize::serialized_size(&#name);
+            let (#name, __size) = <#ty as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?;
+            __offset += __size;
         }
     });
 
@@ -280,24 +276,22 @@ fn serialize_struct(
                 size
             }
 
-            fn serialize(&self) -> ::std::vec::Vec<u8> {
-                let mut __buffer = ::std::vec::Vec::with_capacity(::agdb::AgdbSerialize::serialized_size(self) as usize);
+            fn serialize_into(&self, __buffer: &mut ::std::vec::Vec<u8>) {
                 #(
                     #serializers
                 )*
-                __buffer
             }
 
-            fn deserialize(buffer: &[u8]) -> ::std::result::Result<Self, ::agdb::DbError> {
-                let mut __offset = 0;
+            fn deserialize_from(buffer: &[u8]) -> ::std::result::Result<(Self, usize), ::agdb::DbError> {
+                let mut __offset = 0_usize;
                 #(
                    #deserializers
                 )*
-                ::std::result::Result::Ok(Self {
+                ::std::result::Result::Ok((Self {
                     #(
                         #names
                     ),*
-                })
+                }, __offset))
             }
         }
     }
@@ -332,11 +326,11 @@ mod tests {
                     quote! { impl ::agdb::AgdbSerialize for Foo },
                     quote! { size += ::agdb::AgdbSerialize::serialized_size(&self.a); },
                     quote! { size += ::agdb::AgdbSerialize::serialized_size(&self.b); },
-                    quote! { __buffer.extend(::agdb::AgdbSerialize::serialize(&self.a)); },
-                    quote! { __buffer.extend(::agdb::AgdbSerialize::serialize(&self.b)); },
-                    quote! { let a = <i64 as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; },
-                    quote! { let b = <String as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; },
-                    quote! { ::std::result::Result::Ok(Self { a, b }) },
+                    quote! { ::agdb::AgdbSerialize::serialize_into(&self.a, __buffer); },
+                    quote! { ::agdb::AgdbSerialize::serialize_into(&self.b, __buffer); },
+                    quote! { let (a, __size) = <i64 as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; },
+                    quote! { let (b, __size) = <String as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; },
+                    quote! { ::std::result::Result::Ok((Self { a, b }, __offset)) },
                 ],
             );
         }
@@ -350,7 +344,7 @@ mod tests {
                     &output,
                     vec![
                         quote! { impl ::agdb::AgdbSerialize for Foo },
-                        quote! { ::std::result::Result::Ok(Self {}) },
+                        quote! { ::std::result::Result::Ok((Self {}, __offset)) },
                     ],
                 );
             }
@@ -365,10 +359,10 @@ mod tests {
                 vec![
                     quote! { size += ::agdb::AgdbSerialize::serialized_size(&self.0); },
                     quote! { size += ::agdb::AgdbSerialize::serialized_size(&self.1); },
-                    quote! { __buffer.extend(::agdb::AgdbSerialize::serialize(&self.1)); },
-                    quote! { let __0 = <i64 as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; },
-                    quote! { let __1 = <String as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; },
-                    quote! { ::std::result::Result::Ok(Self(__0, __1)) },
+                    quote! { ::agdb::AgdbSerialize::serialize_into(&self.1, __buffer); },
+                    quote! { let (__0, __size) = <i64 as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; },
+                    quote! { let (__1, __size) = <String as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; },
+                    quote! { ::std::result::Result::Ok((Self(__0, __1), __offset)) },
                 ],
             );
         }
@@ -382,8 +376,8 @@ mod tests {
                 vec![
                     quote! { impl ::agdb::AgdbSerialize for Foo },
                     quote! { Foo::A => { __buffer.push(0u8); } },
-                    quote! { Foo::B(__0) => { __buffer.push(1u8); __buffer.extend(::agdb::AgdbSerialize::serialize(__0)); } },
-                    quote! { Foo::C { x } => { __buffer.push(2u8); __buffer.extend(::agdb::AgdbSerialize::serialize(x)); } },
+                    quote! { Foo::B(__0) => { __buffer.push(1u8); ::agdb::AgdbSerialize::serialize_into(__0, __buffer); } },
+                    quote! { Foo::C { x } => { __buffer.push(2u8); ::agdb::AgdbSerialize::serialize_into(x, __buffer); } },
                 ],
             );
         }
@@ -466,9 +460,9 @@ mod tests {
             assert_has(
                 &output,
                 vec![
-                    quote! { ::std::option::Option::Some(0u8) => { ::std::result::Result::Ok(Foo::A) } },
-                    quote! { ::std::option::Option::Some(1u8) => { let mut __offset = 1_u64; ::std::result::Result::Ok(Foo::B( { let v = <i64 as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; __offset += ::agdb::AgdbSerialize::serialized_size(&v); v }, { let v = <u64 as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; __offset += ::agdb::AgdbSerialize::serialized_size(&v); v } )) } },
-                    quote! { ::std::option::Option::Some(2u8) => { let mut __offset = 1_u64; ::std::result::Result::Ok(Foo::C { x: { let x = <u64 as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; __offset += ::agdb::AgdbSerialize::serialized_size(&x); x }, y: { let y = <String as ::agdb::AgdbSerialize>::deserialize(&buffer[__offset as usize..])?; __offset += ::agdb::AgdbSerialize::serialized_size(&y); y } } ) } },
+                    quote! { ::std::option::Option::Some(0u8) => { ::std::result::Result::Ok((Foo::A, 1)) } },
+                    quote! { ::std::option::Option::Some(1u8) => { let mut __offset = 1_usize; let __value = Foo::B( { let (v, __size) = <i64 as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; __offset += __size; v }, { let (v, __size) = <u64 as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; __offset += __size; v } ); ::std::result::Result::Ok((__value, __offset)) } },
+                    quote! { ::std::option::Option::Some(2u8) => { let mut __offset = 1_usize; let __value = Foo::C { x: { let (x, __size) = <u64 as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; __offset += __size; x }, y: { let (y, __size) = <String as ::agdb::AgdbSerialize>::deserialize_from(&buffer[__offset..])?; __offset += __size; y } }; ::std::result::Result::Ok((__value, __offset)) } },
                     quote! { _ => ::std::result::Result::Err(::agdb::DbError::db(::agdb::DbErrorType::TypeError, "Invalid enum variant")) },
                 ],
             );

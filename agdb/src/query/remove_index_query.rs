@@ -9,8 +9,7 @@ use crate::TransactionMut;
 /// a given key.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct RemoveIndexQuery(pub DbValue);
 
 impl QueryMut for RemoveIndexQuery {
@@ -64,7 +63,6 @@ mod tests {
             derives(RemoveIndexQuery("k".into()), RemoveIndexQuery("l".into()));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn remove_index_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&RemoveIndexQuery("k".into()));

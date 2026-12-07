@@ -200,7 +200,7 @@ mod search_query {
             }
 
             #[test]
-            fn process_index_with_integer_operand_should_find_other_integer_types() {
+            fn process_index_with_integer_operand_should_find_other_numeric_types() {
                 let db = TestDb::new();
                 db.exec_mut(QueryBuilder::insert().index("n").query(), 0);
                 db.exec_mut(
@@ -216,10 +216,13 @@ mod search_query {
                     4,
                 );
 
-                db.exec_ids(QueryBuilder::search().index("n").value(5).query(), &[1, 2]);
+                db.exec_ids(
+                    QueryBuilder::search().index("n").value(5).query(),
+                    &[1, 2, 3],
+                );
                 db.exec_ids(
                     QueryBuilder::search().index("n").value(5_u64).query(),
-                    &[2, 1],
+                    &[2, 1, 3],
                 );
                 db.exec_ids(
                     QueryBuilder::search().index("n").value(5.0).query(),

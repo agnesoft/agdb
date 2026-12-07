@@ -1,4 +1,4 @@
-#![cfg(all(feature = "derive", feature = "serde"))]
+#![cfg(feature = "serde")]
 
 use agdb::Amend;
 use agdb::BitwiseOp;
@@ -64,7 +64,7 @@ mod insert_aliases {
             assert_eq!(
                 QueryType::from(QueryBuilder::insert().aliases("a").ids(1).query()),
                 QueryType::InsertAlias(InsertAliasesQuery {
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
+                    ids: QueryIds::One(QueryId::Id(DbId(1))),
                     aliases: vec!["a".to_string()]
                 })
             );
@@ -75,7 +75,7 @@ mod insert_aliases {
             assert_eq!(
                 QueryType::from(QueryBuilder::insert().aliases("a").ids("b").query()),
                 QueryType::InsertAlias(InsertAliasesQuery {
-                    ids: QueryIds::Ids(vec![QueryId::Alias("b".to_string())]),
+                    ids: QueryIds::One(QueryId::Alias("b".to_string())),
                     aliases: vec!["a".to_string()]
                 })
             );
@@ -1755,8 +1755,8 @@ mod insert_edges_from {
             assert_eq!(
                 QueryType::from(QueryBuilder::insert().edges().from(1).to(2).query()),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
-                    to: QueryIds::Ids(vec![QueryId::Id(DbId(2))]),
+                    from: QueryIds::One(QueryId::Id(DbId(1))),
+                    to: QueryIds::One(QueryId::Id(DbId(2))),
                     ids: QueryIds::Ids(vec![]),
                     values: QueryValues::Single(vec![]),
                     each: false
@@ -1769,8 +1769,8 @@ mod insert_edges_from {
             assert_eq!(
                 QueryType::from(QueryBuilder::insert().edges().from("a").to("b").query()),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Alias("a".to_string())]),
-                    to: QueryIds::Ids(vec![QueryId::Alias("b".to_string())]),
+                    from: QueryIds::One(QueryId::Alias("a".to_string())),
+                    to: QueryIds::One(QueryId::Alias("b".to_string())),
                     ids: QueryIds::Ids(vec![]),
                     values: QueryValues::Single(vec![]),
                     each: false
@@ -1783,7 +1783,7 @@ mod insert_edges_from {
             assert_eq!(
                 QueryType::from(QueryBuilder::insert().edges().from("a").to([1, 2]).query()),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Alias("a".to_string())]),
+                    from: QueryIds::One(QueryId::Alias("a".to_string())),
                     to: QueryIds::Ids(vec![QueryId::Id(DbId(1)), QueryId::Id(DbId(2))]),
                     ids: QueryIds::Ids(vec![]),
                     values: QueryValues::Single(vec![]),
@@ -1863,9 +1863,9 @@ mod insert_edges_from {
             assert_eq!(
                 QueryType::from(QueryBuilder::insert().edges().ids(-3).from(1).to(2).query()),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
-                    to: QueryIds::Ids(vec![QueryId::Id(DbId(2))]),
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(-3))]),
+                    from: QueryIds::One(QueryId::Id(DbId(1))),
+                    to: QueryIds::One(QueryId::Id(DbId(2))),
+                    ids: QueryIds::One(QueryId::Id(DbId(-3))),
                     values: QueryValues::Single(vec![]),
                     each: false
                 })
@@ -1884,8 +1884,8 @@ mod insert_edges_from {
                         .query()
                 ),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
-                    to: QueryIds::Ids(vec![QueryId::Id(DbId(2))]),
+                    from: QueryIds::One(QueryId::Id(DbId(1))),
+                    to: QueryIds::One(QueryId::Id(DbId(2))),
                     ids: QueryIds::Ids(vec![QueryId::Id(DbId(-3)), QueryId::Id(DbId(-4))]),
                     values: QueryValues::Single(vec![]),
                     each: false
@@ -1905,8 +1905,8 @@ mod insert_edges_from {
                         .query()
                 ),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
-                    to: QueryIds::Ids(vec![QueryId::Id(DbId(2))]),
+                    from: QueryIds::One(QueryId::Id(DbId(1))),
+                    to: QueryIds::One(QueryId::Id(DbId(2))),
                     ids: QueryIds::Search(SearchQuery {
                         algorithm: SearchQueryAlgorithm::BreadthFirst,
                         origin: QueryId::Id(DbId(1)),
@@ -1972,7 +1972,7 @@ mod insert_edges_from_to {
                         .query()
                 ),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Alias("a".to_string())]),
+                    from: QueryIds::One(QueryId::Alias("a".to_string())),
                     to: QueryIds::Ids(vec![QueryId::Id(DbId(1)), QueryId::Id(DbId(2))]),
                     ids: QueryIds::Ids(vec![]),
                     values: QueryValues::Multi(vec![
@@ -2062,7 +2062,7 @@ mod insert_edges_from_to {
                         .query()
                 ),
                 QueryType::InsertEdges(InsertEdgesQuery {
-                    from: QueryIds::Ids(vec![QueryId::Alias("a".to_string())]),
+                    from: QueryIds::One(QueryId::Alias("a".to_string())),
                     to: QueryIds::Ids(vec![QueryId::Id(DbId(1)), QueryId::Id(DbId(2))]),
                     ids: QueryIds::Ids(vec![]),
                     values: QueryValues::Single(vec![
@@ -2235,7 +2235,7 @@ mod insert {
             assert_eq!(
                 QueryType::from(QueryBuilder::insert().element(T::default()).query()),
                 QueryType::InsertValues(InsertValuesQuery {
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(0))]),
+                    ids: QueryIds::One(QueryId::Id(DbId(0))),
                     values: QueryValues::Multi(vec![vec![
                         DbKeyValue {
                             key: DbValue::String("value1".to_string()),
@@ -2593,7 +2593,7 @@ mod insert_nodes_ids {
                     count: 1,
                     values: QueryValues::Single(vec![]),
                     aliases: vec![],
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))])
+                    ids: QueryIds::One(QueryId::Id(DbId(1)))
                 })
             );
         }
@@ -2619,7 +2619,7 @@ mod insert_nodes_ids {
                     count: 1,
                     values: QueryValues::Single(vec![]),
                     aliases: vec![],
-                    ids: QueryIds::Ids(vec![QueryId::Alias("a".to_string())])
+                    ids: QueryIds::One(QueryId::Alias("a".to_string()))
                 })
             );
         }
@@ -2686,7 +2686,7 @@ mod insert_nodes_ids {
                     count: 0,
                     values: QueryValues::Single(vec![]),
                     aliases: vec!["a".to_string()],
-                    ids: QueryIds::Ids(vec![QueryId::Alias("a".to_string())])
+                    ids: QueryIds::One(QueryId::Alias("a".to_string()))
                 })
             );
         }
@@ -2913,7 +2913,7 @@ mod insert_values {
                         .query()
                 ),
                 QueryType::InsertValues(InsertValuesQuery {
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
+                    ids: QueryIds::One(QueryId::Id(DbId(1))),
                     values: QueryValues::Single(vec![
                         DbKeyValue {
                             key: DbValue::String("value1".to_string()),
@@ -2949,7 +2949,7 @@ mod insert_values {
                         .query()
                 ),
                 QueryType::InsertValues(InsertValuesQuery {
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
+                    ids: QueryIds::One(QueryId::Id(DbId(1))),
                     values: QueryValues::Single(vec![
                         DbKeyValue {
                             key: DbValue::String("bool".to_string()),
@@ -3010,7 +3010,7 @@ mod insert_values {
                         .query()
                 ),
                 QueryType::InsertValues(InsertValuesQuery {
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))]),
+                    ids: QueryIds::One(QueryId::Id(DbId(1))),
                     values: QueryValues::Single(vec![
                         DbKeyValue {
                             key: DbValue::String("bytes".to_string()),
@@ -3843,7 +3843,7 @@ mod remove {
         fn ids_id_should_build_query() {
             assert_eq!(
                 QueryType::from(QueryBuilder::remove().ids(1).query()),
-                QueryType::Remove(RemoveQuery(QueryIds::Ids(vec![QueryId::Id(DbId(1))])))
+                QueryType::Remove(RemoveQuery(QueryIds::One(QueryId::Id(DbId(1)))))
             );
         }
 
@@ -3851,9 +3851,7 @@ mod remove {
         fn ids_alias_should_build_query() {
             assert_eq!(
                 QueryType::from(QueryBuilder::remove().ids("a").query()),
-                QueryType::Remove(RemoveQuery(QueryIds::Ids(vec![QueryId::Alias(
-                    "a".to_string()
-                )])))
+                QueryType::Remove(RemoveQuery(QueryIds::One(QueryId::Alias("a".to_string()))))
             );
         }
 
@@ -4046,7 +4044,7 @@ mod select {
                 QueryType::from(QueryBuilder::select().ids("a").query()),
                 QueryType::SelectValues(SelectValuesQuery {
                     keys: vec![],
-                    ids: QueryIds::Ids(vec![QueryId::Alias("a".to_string())])
+                    ids: QueryIds::One(QueryId::Alias("a".to_string()))
                 })
             );
         }
@@ -4096,7 +4094,7 @@ mod select {
                 ),
                 QueryType::SelectValues(SelectValuesQuery {
                     keys: vec![],
-                    ids: QueryIds::Ids(vec![QueryId::Alias("a".to_string())])
+                    ids: QueryIds::One(QueryId::Alias("a".to_string()))
                 })
             );
         }
@@ -4528,9 +4526,9 @@ mod select_keys {
         fn ids_alias_should_build_query() {
             assert_eq!(
                 QueryType::from(QueryBuilder::select().keys().ids("a").query()),
-                QueryType::SelectKeys(SelectKeysQuery(QueryIds::Ids(vec![QueryId::Alias(
+                QueryType::SelectKeys(SelectKeysQuery(QueryIds::One(QueryId::Alias(
                     "a".to_string()
-                )])))
+                ))))
             );
         }
 
@@ -4579,9 +4577,9 @@ mod select_key_count {
         fn ids_alias_should_build_query() {
             assert_eq!(
                 QueryType::from(QueryBuilder::select().key_count().ids("a").query()),
-                QueryType::SelectKeyCount(SelectKeyCountQuery(QueryIds::Ids(vec![
-                    QueryId::Alias("a".to_string())
-                ])))
+                QueryType::SelectKeyCount(SelectKeyCountQuery(QueryIds::One(QueryId::Alias(
+                    "a".to_string()
+                ))))
             );
         }
 
@@ -4635,7 +4633,7 @@ mod select_values {
                         DbValue::String("k".to_string()),
                         DbValue::String("k2".to_string())
                     ],
-                    ids: QueryIds::Ids(vec![QueryId::Alias("a".to_string())])
+                    ids: QueryIds::One(QueryId::Alias("a".to_string()))
                 })
             );
         }
@@ -4693,7 +4691,7 @@ mod select_values {
                 QueryType::from(QueryBuilder::select().values(1).ids(1).query()),
                 QueryType::SelectValues(SelectValuesQuery {
                     keys: vec![DbValue::I64(1)],
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))])
+                    ids: QueryIds::One(QueryId::Id(DbId(1)))
                 })
             );
         }
@@ -4704,7 +4702,7 @@ mod select_values {
                 QueryType::from(QueryBuilder::select().values(1.5).ids(1).query()),
                 QueryType::SelectValues(SelectValuesQuery {
                     keys: vec![DbValue::F64(1.5.into())],
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))])
+                    ids: QueryIds::One(QueryId::Id(DbId(1)))
                 })
             );
         }
@@ -4720,7 +4718,7 @@ mod select_values {
                 ),
                 QueryType::SelectValues(SelectValuesQuery {
                     keys: vec![DbValue::String("k".to_string()), DbValue::I64(1)],
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))])
+                    ids: QueryIds::One(QueryId::Id(DbId(1)))
                 })
             );
         }
@@ -4734,7 +4732,7 @@ mod select_values {
                         DbValue::String("value1".to_string()),
                         DbValue::String("value2".to_string())
                     ],
-                    ids: QueryIds::Ids(vec![QueryId::Id(DbId(1))])
+                    ids: QueryIds::One(QueryId::Id(DbId(1)))
                 })
             );
         }

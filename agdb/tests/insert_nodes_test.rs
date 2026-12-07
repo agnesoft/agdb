@@ -664,6 +664,55 @@ mod insert_nodes_query {
             }
 
             #[test]
+            fn process_values_duplicate_key_should_keep_the_last_value() {
+                each_db!(|db| {
+                    db.exec_mut(QueryBuilder::insert().index("key").query(), 0);
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .nodes()
+                            .values([[("key", 1).into(), ("key", 2).into()]])
+                            .query(),
+                        1,
+                    );
+                    db.exec_elements(
+                        QueryBuilder::select().ids(1).query(),
+                        &[DbElement {
+                            id: DbId(1),
+                            from: DbId::default(),
+                            to: DbId::default(),
+                            values: vec![("key", 2).into()],
+                        }],
+                    );
+                    db.exec_ids(QueryBuilder::search().index("key").value(2).query(), &[1]);
+                    db.exec_ids(QueryBuilder::search().index("key").value(1).query(), &[]);
+                });
+            }
+
+            #[test]
+            fn process_values_duplicate_key_should_keep_its_first_position() {
+                for count in [1_i64, 20] {
+                    each_db!(|db| {
+                        let mut values: Vec<agdb::DbKeyValue> = vec![("key", 1).into()];
+                        values.extend((0..count).map(|i| (i, i).into()));
+                        values.push(("key", 2).into());
+                        db.exec_mut(QueryBuilder::insert().nodes().values([values]).query(), 1);
+
+                        let mut expected: Vec<agdb::DbKeyValue> = vec![("key", 2).into()];
+                        expected.extend((0..count).map(|i| (i, i).into()));
+                        db.exec_elements(
+                            QueryBuilder::select().ids(1).query(),
+                            &[DbElement {
+                                id: DbId(1),
+                                from: DbId::default(),
+                                to: DbId::default(),
+                                values: expected,
+                            }],
+                        );
+                    });
+                }
+            }
+
+            #[test]
             fn process_large_values_should_round_trip() {
                 each_db!(|db| {
                     let big_string = "v".repeat(50_000);

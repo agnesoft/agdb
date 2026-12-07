@@ -17,6 +17,9 @@ use crate::query::query_id::QueryId;
 use crate::storage::root::RootMut;
 use crate::transaction::ReadView;
 use std::borrow::Cow;
+use std::collections::HashMap;
+
+const LINEAR_DEDUP_LIMIT: usize = 16;
 
 /// The `TransactionMut` is a write transaction over the database. It
 /// allows running queries via [`exec()`](#method.exec) and
@@ -117,9 +120,14 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
     /// writes may be partial so the transaction is dropped instead.
     pub(crate) fn commit(self) -> Result<(), DbError> {
         match self.failed {
-            Some(error) => Err(error),
+            Some(error) => self.root.rollback().and(Err(error)),
             None => self.root.commit(),
         }
+    }
+
+    /// Discards the transaction, see [`RootMut::rollback`].
+    pub(crate) fn rollback(self) -> Result<(), DbError> {
+        self.root.rollback()
     }
 
     /// The database as written by the transaction so far.
@@ -170,21 +178,15 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
                 .remove(&mut root.view, &mut root.meta.alloc, ALIAS, &old, id)?;
         }
 
-        let owner = root.meta.indexes.aliases().search(&root.view, &value)?;
-
-        if let Some(owner) = owner.first() {
-            root.meta.indexes.remove(
-                &mut root.view,
-                &mut root.meta.alloc,
-                ALIAS,
-                &value,
-                *owner,
-            )?;
+        if let Some(owner) = root.meta.indexes.alias_id(&root.view, alias)? {
+            root.meta
+                .indexes
+                .remove(&mut root.view, &mut root.meta.alloc, ALIAS, &value, owner)?;
             key_values.remove(
                 &mut root.view,
                 &mut root.meta.alloc,
                 &mut root.meta.keys,
-                *owner,
+                owner,
                 ALIAS,
             )?;
         }
@@ -271,13 +273,44 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
             .insert_node(&mut root.view, &mut root.meta.alloc)
     }
 
-    /// Adds the `key_value` to the element `id` that does not have the
-    /// key yet.
-    pub(crate) fn insert_key_value(
+    pub(crate) fn insert_key_values(
         &mut self,
         id: DbId,
-        key_value: &DbKeyValue,
+        key_values: &[DbKeyValue],
     ) -> Result<(), DbError> {
+        self.reserve_key_value_capacity(id, key_values.len() as u64)?;
+        let mut last: Option<HashMap<&DbValue, usize>> = (key_values.len() > LINEAR_DEDUP_LIMIT)
+            .then(|| {
+                key_values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, key_value)| (&key_value.key, index))
+                    .collect()
+            });
+
+        for (index, key_value) in key_values.iter().enumerate() {
+            let value = match &mut last {
+                Some(last) => last.remove(&key_value.key).map(|last| &key_values[last]),
+                None => (!key_values[..index]
+                    .iter()
+                    .any(|earlier| earlier.key == key_value.key))
+                .then(|| {
+                    key_values[index..]
+                        .iter()
+                        .rfind(|later| later.key == key_value.key)
+                        .unwrap_or(key_value)
+                }),
+            };
+
+            if let Some(value) = value {
+                self.insert_key_value(id, value)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn insert_key_value(&mut self, id: DbId, key_value: &DbKeyValue) -> Result<(), DbError> {
         let root = &mut self.root;
         let key = KeyValues(&root.meta.graph).push(
             &mut root.view,
@@ -403,20 +436,18 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
     pub(crate) fn remove_alias(&mut self, alias: &str) -> Result<bool, DbError> {
         let value = DbValue::from(alias);
         let root = &mut self.root;
-        let owner = root.meta.indexes.aliases().search(&root.view, &value)?;
-
-        let Some(id) = owner.first() else {
+        let Some(id) = root.meta.indexes.alias_id(&root.view, alias)? else {
             return Ok(false);
         };
 
         root.meta
             .indexes
-            .remove(&mut root.view, &mut root.meta.alloc, ALIAS, &value, *id)?;
+            .remove(&mut root.view, &mut root.meta.alloc, ALIAS, &value, id)?;
         KeyValues(&root.meta.graph).remove(
             &mut root.view,
             &mut root.meta.alloc,
             &mut root.meta.keys,
-            *id,
+            id,
             ALIAS,
         )?;
 
@@ -500,11 +531,13 @@ impl<'a, Store: StorageData> TransactionMut<'a, Store> {
     /// their index entries.
     fn remove_all_values(&mut self, id: DbId) -> Result<(), DbError> {
         let root = &mut self.root;
+        let indexes = &root.meta.indexes;
         let removed = KeyValues(&root.meta.graph).remove_all(
             &mut root.view,
             &mut root.meta.alloc,
             &mut root.meta.keys,
             id,
+            &|key| indexes.is_indexed(key),
         )?;
 
         for (key, value) in removed {
@@ -537,6 +570,7 @@ mod tests {
     use std::sync::Arc;
 
     const NAME: &str = "/db";
+    const WAL: &str = "/.db";
 
     type Any = AnyStorageImpl<TestPlatform>;
     type TestDb = DbImpl<Any>;
@@ -873,6 +907,44 @@ mod tests {
             }
         }
 
+        mod insert_key_values {
+            use super::*;
+
+            #[test]
+            fn insert_key_values_many_with_duplicates_should_keep_the_last_values() {
+                for backend in BACKENDS {
+                    let db = DbImpl::with_data(backend(&Arc::new(test_platform()))).unwrap();
+                    let mut values: Vec<DbKeyValue> =
+                        (0..20_i64).map(|i| (format!("k{i}"), i).into()).collect();
+                    values.push(("k0", 100_i64).into());
+                    values.push(("k5", 105_i64).into());
+                    db.exec_mut(QueryBuilder::insert().index("k0").query())
+                        .unwrap();
+
+                    db.exec_mut(QueryBuilder::insert().nodes().values([values]).query())
+                        .unwrap();
+
+                    let stored = db
+                        .exec(QueryBuilder::select().ids(1).query())
+                        .unwrap()
+                        .elements
+                        .remove(0)
+                        .values;
+                    let expected: Vec<DbKeyValue> = (0..20_i64)
+                        .map(|i| match i {
+                            0 | 5 => (format!("k{i}"), i + 100).into(),
+                            _ => (format!("k{i}"), i).into(),
+                        })
+                        .collect();
+                    assert_eq!(stored, expected);
+                    let found = db
+                        .exec(QueryBuilder::search().index("k0").value(0).query())
+                        .unwrap();
+                    assert_eq!(found.result, 0);
+                }
+            }
+        }
+
         mod remove {
             use super::*;
 
@@ -1063,6 +1135,32 @@ mod tests {
                 });
 
                 assert!(result.is_err());
+                assert_eq!(db.transaction(|t| t.alias(DbId(1))).unwrap(), "a");
+            }
+
+            #[test]
+            fn exec_mut_failed_query_with_a_failed_rollback_should_report_it() {
+                // GIVEN
+                let platform = Arc::new(test_platform());
+                let db = graph(&platform, file);
+                db.set_storage_config(config(0));
+
+                // WHEN
+                let result = db.transaction_mut(|t| -> Result<(), DbError> {
+                    t.exec_mut(QueryBuilder::insert().nodes().count(2).query())
+                        .unwrap();
+                    let failed = t.exec_mut(QueryBuilder::insert().aliases("").ids("a").query());
+                    assert!(failed.is_err());
+                    platform
+                        .fs()
+                        .set_io_error(FsOp::Read, WAL, ErrorKind::Other);
+                    Ok(())
+                });
+
+                // THEN
+                platform.fs().clear_faults();
+                let error = result.unwrap_err();
+                assert_eq!(error.ty, DbErrorType::Poisoned, "{error}");
                 assert_eq!(db.transaction(|t| t.alias(DbId(1))).unwrap(), "a");
             }
         }

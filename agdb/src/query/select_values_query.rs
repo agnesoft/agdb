@@ -7,6 +7,7 @@ use crate::QueryResult;
 use crate::SearchQuery;
 use crate::StorageData;
 use crate::Transaction;
+use crate::collections::keys::KeyCache;
 use crate::query_builder::search::SearchQueryBuilder;
 
 /// Query to select elements with only certain properties of
@@ -17,8 +18,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// list of elements with the requested properties.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectValuesQuery {
     pub keys: Vec<DbValue>,
     pub ids: QueryIds,
@@ -34,10 +34,11 @@ impl Query for SelectValuesQuery {
         result.elements.reserve(db_ids.len());
         result.result = db_ids.len() as u64;
         let key_ids = db.key_ids(&self.keys)?;
+        let mut cache = KeyCache::for_elements(db_ids.len());
 
         for id in db_ids {
             let values = if self.keys.is_empty() {
-                db.values(id)?
+                db.values(&mut cache, id)?
             } else {
                 db.values_by_keys(id, &key_ids)?
             };
@@ -115,7 +116,6 @@ mod tests {
             derives(select(&["k"], nodes()), select(&["k"], 1));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_values_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&select(&["k", "l"], vec![1, 2]));

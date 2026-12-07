@@ -1,10 +1,13 @@
 use std::array::TryFromSliceError;
 use std::error::Error;
+use std::fmt::Debug;
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::fmt::Result as FMTResult;
 use std::io::Error as IOError;
 use std::num::TryFromIntError;
+use std::ops::Deref;
+use std::ops::DerefMut;
 use std::panic::Location;
 use std::string::FromUtf8Error;
 use std::sync::PoisonError;
@@ -26,6 +29,8 @@ pub enum DbErrorType {
     OutOfBounds,
     /// A lock was poisoned by a panicked thread.
     Poisoned,
+    /// The storage ran out of space.
+    StorageFull,
     /// A type conversion or mismatch error.
     TypeError,
 }
@@ -50,8 +55,15 @@ pub enum DbErrorCategory {
 /// Universal `agdb` database error. It represents
 /// any error caused by the database processing such as
 /// loading a database, running queries, writing data etc.
+/// Its [`DbErrorDetails`] are boxed to keep the error (and
+/// every `Result` carrying it) one pointer in size. They are
+/// accessible directly, e.g. `error.ty` or `error.description`.
+#[derive(Clone, PartialEq)]
+pub struct DbError(Box<DbErrorDetails>);
+
+/// The details of a [`DbError`].
 #[derive(Clone, Debug)]
-pub struct DbError {
+pub struct DbErrorDetails {
     /// Error description
     pub description: String,
 
@@ -62,7 +74,7 @@ pub struct DbError {
     pub ty: DbErrorType,
 
     /// Optional error that caused this error
-    pub cause: Option<Box<DbError>>,
+    pub cause: Option<DbError>,
 
     /// Location where the error originated in the sources
     pub source_location: Location<'static>,
@@ -72,13 +84,13 @@ impl DbError {
     /// Creates an error with an explicit category and type.
     #[track_caller]
     pub fn new(category: DbErrorCategory, ty: DbErrorType, description: impl Into<String>) -> Self {
-        DbError {
+        DbError(Box::new(DbErrorDetails {
             description: description.into(),
             category,
             ty,
             cause: None,
             source_location: *Location::caller(),
-        }
+        }))
     }
 
     /// Shorthand for [`DbErrorCategory::Collections`].
@@ -117,9 +129,14 @@ impl DbError {
         Self::new(DbErrorCategory::Storage, ty, description)
     }
 
+    /// Unboxes the [`DbErrorDetails`] to take their fields.
+    pub fn into_details(self) -> DbErrorDetails {
+        *self.0
+    }
+
     /// Sets the `cause` of this error to `error`.
     pub fn caused_by(mut self, error: Self) -> Self {
-        self.cause = Some(Box::new(error));
+        self.cause = Some(error);
 
         self
     }
@@ -134,6 +151,7 @@ impl Display for DbErrorType {
             DbErrorType::NotFound => write!(f, "NotFound"),
             DbErrorType::OutOfBounds => write!(f, "OutOfBounds"),
             DbErrorType::Poisoned => write!(f, "Poisoned"),
+            DbErrorType::StorageFull => write!(f, "StorageFull"),
             DbErrorType::NotAllowed => write!(f, "NotAllowed"),
             DbErrorType::TypeError => write!(f, "TypeError"),
         }
@@ -150,6 +168,32 @@ impl Display for DbErrorCategory {
             DbErrorCategory::Serialization => write!(f, "Serialization"),
             DbErrorCategory::Storage => write!(f, "Storage"),
         }
+    }
+}
+
+impl Deref for DbError {
+    type Target = DbErrorDetails;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for DbError {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Debug for DbError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FMTResult {
+        f.debug_struct("DbError")
+            .field("description", &self.description)
+            .field("category", &self.category)
+            .field("ty", &self.ty)
+            .field("cause", &self.cause)
+            .field("source_location", &self.source_location)
+            .finish()
     }
 }
 
@@ -174,11 +218,9 @@ impl Display for DbError {
 
 impl Error for DbError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        if let Some(cause) = &self.cause {
-            return Some(cause);
-        }
-
-        None
+        self.cause
+            .as_ref()
+            .map(|cause| cause as &(dyn Error + 'static))
     }
 }
 
@@ -192,14 +234,23 @@ impl<T> From<PoisonError<T>> for DbError {
 impl From<IOError> for DbError {
     #[track_caller]
     fn from(error: IOError) -> Self {
-        DbError::storage(DbErrorType::TypeError, error.to_string())
+        DbError::storage(io_type(Some(&error)), error.to_string())
     }
 }
 
 impl From<agplatform::Error> for DbError {
     #[track_caller]
     fn from(error: agplatform::Error) -> Self {
-        DbError::storage(DbErrorType::TypeError, error.to_string())
+        DbError::storage(io_type(error.source_as()), error.to_string())
+    }
+}
+
+fn io_type(error: Option<&IOError>) -> DbErrorType {
+    match error.map(IOError::kind) {
+        Some(std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) => {
+            DbErrorType::StorageFull
+        }
+        _ => DbErrorType::TypeError,
     }
 }
 
@@ -224,7 +275,7 @@ impl From<TryFromIntError> for DbError {
     }
 }
 
-impl PartialEq for DbError {
+impl PartialEq for DbErrorDetails {
     fn eq(&self, other: &Self) -> bool {
         self.description == other.description
             && self.category == other.category
@@ -238,7 +289,7 @@ mod tests {
     use super::*;
     use std::io::ErrorKind;
 
-    const TYPES: [(DbErrorType, &str); 8] = [
+    const TYPES: [(DbErrorType, &str); 9] = [
         (DbErrorType::DbCreate, "DbCreate"),
         (DbErrorType::InvalidIndex, "InvalidIndex"),
         (DbErrorType::NotAllowed, "NotAllowed"),
@@ -246,6 +297,7 @@ mod tests {
         (DbErrorType::NotFound, "NotFound"),
         (DbErrorType::OutOfBounds, "OutOfBounds"),
         (DbErrorType::Poisoned, "Poisoned"),
+        (DbErrorType::StorageFull, "StorageFull"),
         (DbErrorType::TypeError, "TypeError"),
     ];
 
@@ -357,6 +409,13 @@ mod tests {
         }
 
         #[test]
+        fn db_error_should_be_pointer_sized() {
+            assert_eq!(size_of::<DbError>(), size_of::<usize>());
+            assert_eq!(size_of::<Result<(), DbError>>(), size_of::<usize>());
+            assert_eq!(size_of::<Option<DbError>>(), size_of::<usize>());
+        }
+
+        #[test]
         fn db_error_debug_should_show_fields() {
             let error = DbError::db(DbErrorType::NotEnoughData, "error");
 
@@ -375,55 +434,6 @@ mod tests {
             assert_eq!(clone, error);
             assert_eq!(clone.to_string(), error.to_string());
             assert_eq!(clone.source_location, error.source_location);
-        }
-
-        mod partial_eq {
-            use super::*;
-
-            mod eq {
-                use super::*;
-
-                #[test]
-                fn eq_should_compare_description_category_type_and_cause() {
-                    let base = DbError::db(DbErrorType::NotFound, "error");
-
-                    assert_eq!(base, DbError::db(DbErrorType::NotFound, "error"));
-                    assert_ne!(base, DbError::db(DbErrorType::NotFound, "other"));
-                    assert_ne!(base, DbError::db(DbErrorType::TypeError, "error"));
-                    assert_ne!(base, DbError::graph(DbErrorType::NotFound, "error"));
-                    assert_ne!(
-                        base,
-                        DbError::db(DbErrorType::NotFound, "error")
-                            .caused_by(DbError::db(DbErrorType::NotFound, "cause"))
-                    );
-                }
-
-                #[test]
-                fn eq_should_ignore_location() {
-                    let left = DbError::db(DbErrorType::NotFound, "error");
-                    let right = DbError::db(DbErrorType::NotFound, "error");
-
-                    assert_ne!(left.source_location, right.source_location);
-                    assert_eq!(left, right);
-                }
-
-                #[test]
-                fn eq_should_compare_causes_recursively() {
-                    let left = DbError::db(DbErrorType::NotFound, "a")
-                        .caused_by(DbError::db(DbErrorType::NotFound, "b"));
-                    let same = DbError::db(DbErrorType::NotFound, "a")
-                        .caused_by(DbError::db(DbErrorType::NotFound, "b"));
-                    let other = DbError::db(DbErrorType::NotFound, "a")
-                        .caused_by(DbError::db(DbErrorType::NotFound, "c"));
-
-                    let other_category = DbError::db(DbErrorType::NotFound, "a")
-                        .caused_by(DbError::graph(DbErrorType::NotFound, "b"));
-
-                    assert_eq!(left, same);
-                    assert_ne!(left, other);
-                    assert_ne!(left, other_category);
-                }
-            }
         }
 
         mod new {
@@ -570,10 +580,7 @@ mod tests {
 
                 assert_eq!(
                     new_error.cause,
-                    Some(Box::new(DbError::db(
-                        DbErrorType::NotEnoughData,
-                        "file not found"
-                    )))
+                    Some(DbError::db(DbErrorType::NotEnoughData, "file not found"))
                 );
             }
 
@@ -583,7 +590,7 @@ mod tests {
                     .caused_by(DbError::db(DbErrorType::NotFound, "first"))
                     .caused_by(DbError::db(DbErrorType::TypeError, "second"));
 
-                assert_eq!(error.cause.unwrap().description, "second");
+                assert_eq!(error.into_details().cause.unwrap().description, "second");
             }
 
             #[test]
@@ -755,6 +762,32 @@ mod tests {
                 }
 
                 #[test]
+                fn from_io_error_of_a_full_storage_should_be_storage_full() {
+                    let io = DbError::from(IOError::from(ErrorKind::StorageFull));
+                    let platform = DbError::from(
+                        agplatform::Error::fs("full")
+                            .with_source(IOError::from(ErrorKind::StorageFull)),
+                    );
+
+                    assert_eq!(io.ty, DbErrorType::StorageFull);
+                    assert_eq!(io.category, DbErrorCategory::Storage);
+                    assert_eq!(platform.ty, DbErrorType::StorageFull);
+                    assert_eq!(DbErrorType::StorageFull.to_string(), "StorageFull");
+                }
+
+                #[test]
+                fn from_io_error_of_an_exceeded_quota_should_be_storage_full() {
+                    let io = DbError::from(IOError::from(ErrorKind::QuotaExceeded));
+                    let platform = DbError::from(
+                        agplatform::Error::fs("quota")
+                            .with_source(IOError::from(ErrorKind::QuotaExceeded)),
+                    );
+
+                    assert_eq!(io.ty, DbErrorType::StorageFull);
+                    assert_eq!(platform.ty, DbErrorType::StorageFull);
+                }
+
+                #[test]
                 fn from_io_error_without_message_should_describe_kind() {
                     let error = DbError::from(IOError::from(ErrorKind::NotFound));
 
@@ -838,6 +871,59 @@ mod tests {
                     }
 
                     assert_eq!(fails().unwrap_err().ty, DbErrorType::TypeError);
+                }
+            }
+        }
+    }
+
+    mod db_error_details {
+        use super::*;
+
+        mod partial_eq {
+            use super::*;
+
+            mod eq {
+                use super::*;
+
+                #[test]
+                fn eq_should_compare_description_category_type_and_cause() {
+                    let base = DbError::db(DbErrorType::NotFound, "error");
+
+                    assert_eq!(base, DbError::db(DbErrorType::NotFound, "error"));
+                    assert_ne!(base, DbError::db(DbErrorType::NotFound, "other"));
+                    assert_ne!(base, DbError::db(DbErrorType::TypeError, "error"));
+                    assert_ne!(base, DbError::graph(DbErrorType::NotFound, "error"));
+                    assert_ne!(
+                        base,
+                        DbError::db(DbErrorType::NotFound, "error")
+                            .caused_by(DbError::db(DbErrorType::NotFound, "cause"))
+                    );
+                }
+
+                #[test]
+                fn eq_should_ignore_location() {
+                    let left = DbError::db(DbErrorType::NotFound, "error");
+                    let right = DbError::db(DbErrorType::NotFound, "error");
+
+                    assert_ne!(left.source_location, right.source_location);
+                    assert_eq!(left, right);
+                }
+
+                #[test]
+                fn eq_should_compare_causes_recursively() {
+                    let left = DbError::db(DbErrorType::NotFound, "a")
+                        .caused_by(DbError::db(DbErrorType::NotFound, "b"));
+                    let same = DbError::db(DbErrorType::NotFound, "a")
+                        .caused_by(DbError::db(DbErrorType::NotFound, "b"));
+                    let other = DbError::db(DbErrorType::NotFound, "a")
+                        .caused_by(DbError::db(DbErrorType::NotFound, "c"));
+
+                    let other_category = DbError::db(DbErrorType::NotFound, "a")
+                        .caused_by(DbError::graph(DbErrorType::NotFound, "b"));
+
+                    assert_eq!(left, same);
+                    assert_ne!(left, other);
+                    assert_ne!(left, other_category);
                 }
             }
         }

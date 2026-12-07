@@ -6,6 +6,7 @@ use crate::QueryResult;
 use crate::SearchQuery;
 use crate::StorageData;
 use crate::Transaction;
+use crate::collections::keys::KeyCache;
 use crate::query_builder::search::SearchQueryBuilder;
 
 /// Query to select only property keys of given ids. All
@@ -16,8 +17,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// `DbValue::None`.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectKeysQuery(pub QueryIds);
 
 impl Query for SelectKeysQuery {
@@ -29,10 +29,13 @@ impl Query for SelectKeysQuery {
         result.elements.reserve(db_ids.len());
         result.result = db_ids.len() as u64;
 
+        let mut cache = KeyCache::for_elements(db_ids.len());
+
         for id in db_ids {
+            let keys = db.keys(&mut cache, id)?;
             result
                 .elements
-                .push(db.element(id, db.keys(id)?.into_iter().map(DbKeyValue::from).collect())?);
+                .push(db.element(id, keys.into_iter().map(DbKeyValue::from).collect())?);
         }
 
         Ok(result)
@@ -88,7 +91,6 @@ mod tests {
             derives(select(nodes()), select(1));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_keys_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&select(vec![1, 2]));

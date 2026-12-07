@@ -1,4 +1,4 @@
-#![cfg(all(feature = "derive", feature = "serde"))]
+#![cfg(feature = "serde")]
 
 use agdb::Comparison;
 use agdb::CountComparison;
@@ -39,9 +39,9 @@ fn ids(values: &[i64]) -> QueryIds {
 
 macro_rules! check_ids_kinds {
     ($build:expr) => {{
-        let one = ids(&[1]);
+        let one = QueryIds::One(QueryId::Id(DbId(1)));
         let two = ids(&[1, 2]);
-        let alias = QueryIds::Ids(vec![QueryId::Alias("a".to_string())]);
+        let alias = QueryIds::One(QueryId::Alias("a".to_string()));
         let aliases = QueryIds::Ids(vec![
             QueryId::Alias("a".to_string()),
             QueryId::Alias("b".to_string()),
@@ -210,7 +210,7 @@ mod query_builder {
         fn remove_should_start_a_builder_producing_a_remove_query() {
             assert_eq!(
                 QueryBuilder::remove().ids(1).query(),
-                RemoveQuery(ids(&[1]))
+                RemoveQuery(QueryIds::One(QueryId::Id(DbId(1))))
             );
         }
     }
@@ -233,7 +233,7 @@ mod query_builder {
                 QueryBuilder::select().values(["k"]).ids(1).query(),
                 SelectValuesQuery {
                     keys: vec!["k".into()],
-                    ids: ids(&[1]),
+                    ids: QueryIds::One(QueryId::Id(DbId(1))),
                 }
             );
         }

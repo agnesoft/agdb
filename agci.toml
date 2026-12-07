@@ -68,7 +68,6 @@ dependencies = [
     "agdb_api/typescript/tests/routes.test.ts",
     "agdb_server/openapi.json",
     "agdb_server/src",
-    "agdb_server/test_queries.json",
     "agdb_server/tests/api",
     "agdb_server/tests/test_server",
 ]
@@ -87,6 +86,15 @@ dependencies = ["agdb_server"]
 
 [projects.agdb]
 coverage_with = ["agdb_derive"]
+feature_combinations = [
+    "",
+    "openapi",
+    "regex",
+    "serde",
+    "openapi,regex",
+    "openapi,serde",
+    "regex,serde",
+]
 
 [projects.agdb_api]
 coverage = false

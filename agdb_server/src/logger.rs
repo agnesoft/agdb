@@ -414,12 +414,12 @@ fn write_output(queue: Option<&LineQueue>, line: &str) {
 }
 
 #[cfg(test)]
-fn capture_start() {
+pub(crate) fn capture_start() {
     CAPTURE.with_borrow_mut(|capture| *capture = Some(Vec::new()));
 }
 
 #[cfg(test)]
-fn capture_take() -> Vec<String> {
+pub(crate) fn capture_take() -> Vec<String> {
     CAPTURE.with_borrow_mut(|capture| capture.take().unwrap_or_default())
 }
 

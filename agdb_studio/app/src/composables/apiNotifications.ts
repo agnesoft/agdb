@@ -12,12 +12,16 @@ import { watch } from "vue";
  */
 export const REPEAT_WINDOW_MS = 60_000;
 
-/** Network failures reach the client as 500s whose text is the fetch error. */
+/** Network failures reach the client without a status, or as 500s whose text is the fetch error. */
 const isNetworkFailure = (description: string): boolean =>
   /failed to fetch|networkerror|load failed|fetch failed/i.test(description);
 
-export const errorTitle = (status: number, description: string): string => {
-  if (isNetworkFailure(description)) return "Can't reach the server";
+export const errorTitle = (
+  status: number | undefined,
+  description: string,
+): string => {
+  if (status === undefined || isNetworkFailure(description))
+    return "Can't reach the server";
   if (status === 403) return "Not allowed";
   if (status === 404) return "Not found";
   if (status === 409) return "Already exists";
@@ -42,7 +46,9 @@ export const setupApiNotifications = (): void => {
     const now = Date.now();
     // A repeated request error (e.g. a form sent again) is news each time.
     const serverDown =
-      error.status >= 500 || isNetworkFailure(error.description);
+      error.status === undefined ||
+      error.status >= 500 ||
+      isNetworkFailure(error.description);
     const recent =
       serverDown && key === lastKey && now - lastAt < REPEAT_WINDOW_MS;
     if (shown || recent) return;

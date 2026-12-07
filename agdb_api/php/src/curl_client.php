@@ -4,10 +4,11 @@ namespace Agnesoft\AgdbApi;
 
 /**
  * The transport of the generated `AgdbApi` over native cURL: bodies are JSON
- * and the token is a bearer one. A response that is not a success throws an
- * `AgdbApiError`, a failed request throws with status 500.
+ * and the token is a bearer one. Redirects are not followed. A response that is
+ * not a success throws an `AgdbApiError` with its status, a failed request one
+ * without a status and a body that is not JSON a decode one.
  */
-class CurlClient extends HttpClient
+class CurlClient implements HttpClient
 {
     public function __construct(private string $userAgent = "agdb_api") {}
 
@@ -34,6 +35,17 @@ class CurlClient extends HttpClient
     }
 
     /**
+     * @param array<QueryType> $queries
+     * @return array{int, array<QueryResult>}
+     */
+    public function exec(string $uri, array $queries, ?string $token): array
+    {
+        [$status, $body] = $this->send("POST", $uri, $queries, $token);
+
+        return [$status, json_list($body, QueryResult::fromJson(...))];
+    }
+
+    /**
      * @param non-empty-string $method
      * @return array{0: int, 1: mixed}
      */
@@ -46,7 +58,10 @@ class CurlClient extends HttpClient
         $ch = curl_init($uri);
 
         if ($ch === false) {
-            throw new AgdbApiError(500, "Failed to initialize cURL");
+            throw AgdbApiError::new(
+                AgdbApiErrorKind::Request,
+                "Failed to initialize cURL"
+            );
         }
 
         $headers = ["User-Agent: " . $this->userAgent];
@@ -70,8 +85,15 @@ class CurlClient extends HttpClient
 
         if ($responseBody === false) {
             $error = curl_error($ch);
+            $kind = in_array(
+                curl_errno($ch),
+                [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT],
+                true
+            )
+                ? AgdbApiErrorKind::Connect
+                : AgdbApiErrorKind::Transport;
             curl_close($ch);
-            throw new AgdbApiError(500, $error);
+            throw AgdbApiError::new($kind, $error);
         }
 
         /** @var int $status */
@@ -80,10 +102,17 @@ class CurlClient extends HttpClient
         $body = is_string($responseBody) ? $responseBody : "";
 
         if ($status < 200 || $status >= 300) {
-            throw new AgdbApiError($status, $body);
+            throw AgdbApiError::with_status($status, $body);
         }
 
-        $decoded = $body === "" ? null : json_decode($body, true);
+        try {
+            $decoded =
+                $body === ""
+                    ? null
+                    : json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw AgdbApiError::new(AgdbApiErrorKind::Decode, $e->getMessage());
+        }
 
         return [$status, $decoded];
     }

@@ -9,7 +9,7 @@ use std::mem::discriminant;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum QueryConditionLogic {
     /// Logical AND (&&)
     And,
@@ -22,7 +22,7 @@ pub enum QueryConditionLogic {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum QueryConditionModifier {
     /// No modifier
     None,
@@ -45,7 +45,7 @@ pub enum QueryConditionModifier {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum QueryConditionData {
     /// Distance from the search origin. Takes count comparison
     /// (e.g. Equal, GreaterThan).
@@ -92,7 +92,7 @@ pub enum QueryConditionData {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub struct QueryCondition {
     /// Logic operator (e.g. And, Or)
     pub logic: QueryConditionLogic,
@@ -106,13 +106,25 @@ pub struct QueryCondition {
     pub data: QueryConditionData,
 }
 
+impl QueryCondition {
+    pub(crate) fn is_plain(&self) -> bool {
+        matches!(
+            self.modifier,
+            QueryConditionModifier::None | QueryConditionModifier::Not
+        ) && !matches!(
+            self.data,
+            QueryConditionData::Distance(_) | QueryConditionData::Where(_)
+        )
+    }
+}
+
 /// Comparison of unsigned integers (`u64`) used
 /// by `distance()` and `edge_count*()` conditions. Supports
 /// the usual set of named comparisons: `==, !=, <, <=, >, >=`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum CountComparison {
     /// property == this
     Equal(u64),
@@ -151,7 +163,7 @@ pub enum CountComparison {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub enum Comparison {
     /// property == this
     Equal(DbValue),
@@ -200,7 +212,7 @@ pub enum Comparison {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub struct KeyValueComparison {
     /// Property key
     pub key: DbValue,
@@ -280,9 +292,10 @@ impl Comparison {
             | Comparison::EndsWith(right)
             | Comparison::Any(right) => {
                 if same_type(left, right) {
-                    self.collection(left)
+                    self.collection(left, right)
                 } else {
-                    align(left, right).is_some_and(|left| self.collection(&left))
+                    let right = widen(left, right);
+                    align(left, &right).is_some_and(|left| self.collection(&left, &right))
                 }
             }
             #[cfg(feature = "regex")]
@@ -298,9 +311,9 @@ impl Comparison {
         }
     }
 
-    fn collection(&self, left: &DbValue) -> bool {
+    fn collection(&self, left: &DbValue, right: &DbValue) -> bool {
         match self {
-            Comparison::Contains(right) => match (left, right) {
+            Comparison::Contains(_) => match (left, right) {
                 (DbValue::String(left), DbValue::String(right)) => left.contains(right),
                 (DbValue::String(left), DbValue::VecString(right)) => {
                     right.iter().all(|x| left.contains(x))
@@ -328,7 +341,7 @@ impl Comparison {
                 _ => false,
             },
 
-            Comparison::StartsWith(right) => match (left, right) {
+            Comparison::StartsWith(_) => match (left, right) {
                 (DbValue::String(left), DbValue::String(right)) => left.starts_with(right),
                 (DbValue::String(left), DbValue::VecString(right)) => {
                     left.starts_with(&right.concat())
@@ -350,7 +363,7 @@ impl Comparison {
                 _ => false,
             },
 
-            Comparison::EndsWith(right) => match (left, right) {
+            Comparison::EndsWith(_) => match (left, right) {
                 (DbValue::String(left), DbValue::String(right)) => left.ends_with(right),
                 (DbValue::String(left), DbValue::VecString(right)) => {
                     left.ends_with(&right.concat())
@@ -376,7 +389,7 @@ impl Comparison {
                 _ => false,
             },
 
-            _ => match (left, self.value()) {
+            _ => match (left, right) {
                 (DbValue::String(left), DbValue::String(right)) => left.contains(right),
                 (DbValue::String(left), DbValue::VecString(right)) => {
                     right.iter().any(|x| left.contains(x))
@@ -441,7 +454,8 @@ fn equals(left: &DbValue, right: &DbValue) -> bool {
 
 #[inline(never)]
 fn equals_converted(left: &DbValue, right: &DbValue) -> bool {
-    align(left, right).is_some_and(|left| same_type(&left, right) && *left == *right)
+    let right = widen(left, right);
+    align(left, &right).is_some_and(|left| same_type(&left, &right) && *left == *right)
 }
 
 fn order(left: &DbValue, right: &DbValue) -> Option<Ordering> {
@@ -458,9 +472,32 @@ fn order(left: &DbValue, right: &DbValue) -> Option<Ordering> {
 
 #[inline(never)]
 fn order_converted(left: &DbValue, right: &DbValue) -> Option<Ordering> {
-    align(left, right)
-        .filter(|left| same_type(left, right))
-        .map(|left| (*left).cmp(right))
+    let right = widen(left, right);
+    align(left, &right)
+        .filter(|left| same_type(left, &right))
+        .map(|left| (*left).cmp(&right))
+}
+
+#[inline(never)]
+fn widen<'a>(left: &DbValue, right: &'a DbValue) -> Cow<'a, DbValue> {
+    let widened = match (left, right) {
+        (DbValue::F64(_) | DbValue::VecF64(_), DbValue::I64(_) | DbValue::U64(_)) => {
+            right.to_f64().ok().map(DbValue::F64)
+        }
+        (DbValue::F64(_) | DbValue::VecF64(_), DbValue::VecI64(v)) => v
+            .iter()
+            .map(|x| DbValue::I64(*x).to_f64().ok())
+            .collect::<Option<_>>()
+            .map(DbValue::VecF64),
+        (DbValue::F64(_) | DbValue::VecF64(_), DbValue::VecU64(v)) => v
+            .iter()
+            .map(|x| DbValue::U64(*x).to_f64().ok())
+            .collect::<Option<_>>()
+            .map(DbValue::VecF64),
+        _ => None,
+    };
+
+    widened.map_or(Cow::Borrowed(right), Cow::Owned)
 }
 
 /// Converts the stored `left` to the type of the query operand `right` (the
@@ -531,8 +568,14 @@ fn align<'a>(left: &'a DbValue, right: &DbValue) -> Option<Cow<'a, DbValue>> {
 /// equality with `value` matches too, for the lookups in an index.
 pub(crate) fn equal_variants(value: &DbValue) -> Vec<DbValue> {
     let candidates = match value {
-        DbValue::I64(v) => vec![u64::try_from(*v).ok().map(DbValue::U64)],
-        DbValue::U64(v) => vec![i64::try_from(*v).ok().map(DbValue::I64)],
+        DbValue::I64(v) => vec![
+            u64::try_from(*v).ok().map(DbValue::U64),
+            value.to_f64().ok().map(DbValue::F64),
+        ],
+        DbValue::U64(v) => vec![
+            i64::try_from(*v).ok().map(DbValue::I64),
+            value.to_f64().ok().map(DbValue::F64),
+        ],
         DbValue::F64(v) => {
             let v = v.to_f64();
             vec![Some(DbValue::I64(v as i64)), Some(DbValue::U64(v as u64))]
@@ -542,12 +585,20 @@ pub(crate) fn equal_variants(value: &DbValue) -> Vec<DbValue> {
                 .map(|x| u64::try_from(*x).ok())
                 .collect::<Option<_>>()
                 .map(DbValue::VecU64),
+            v.iter()
+                .map(|x| DbValue::I64(*x).to_f64().ok())
+                .collect::<Option<_>>()
+                .map(DbValue::VecF64),
         ],
         DbValue::VecU64(v) => vec![
             v.iter()
                 .map(|x| i64::try_from(*x).ok())
                 .collect::<Option<_>>()
                 .map(DbValue::VecI64),
+            v.iter()
+                .map(|x| DbValue::U64(*x).to_f64().ok())
+                .collect::<Option<_>>()
+                .map(DbValue::VecF64),
         ],
         DbValue::VecF64(v) => vec![
             Some(DbValue::VecI64(
@@ -703,7 +754,6 @@ mod tests {
             assert_eq!(format!("{:?}", QueryConditionLogic::Or), "Or");
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_condition_logic_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&QueryConditionLogic::And);
@@ -732,7 +782,6 @@ mod tests {
             assert_eq!(format!("{beyond:?}"), "Beyond");
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_condition_modifier_should_round_trip_through_agdb_serialize() {
             for modifier in [
@@ -791,7 +840,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_condition_data_should_round_trip_through_agdb_serialize() {
             for data in every_data() {
@@ -838,7 +886,6 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_condition_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&condition(QueryConditionData::Node));
@@ -850,6 +897,51 @@ mod tests {
         fn query_condition_should_round_trip_through_serde() {
             serde_round_trip(&condition(QueryConditionData::Node));
             serde_round_trip(&nested());
+        }
+
+        mod is_plain {
+            use super::*;
+
+            #[test]
+            fn is_plain_should_hold_for_element_data_with_none_or_not() {
+                let data = [
+                    QueryConditionData::Edge,
+                    QueryConditionData::EdgeCount(CountComparison::Equal(1)),
+                    QueryConditionData::EdgeCountFrom(CountComparison::Equal(1)),
+                    QueryConditionData::EdgeCountTo(CountComparison::Equal(1)),
+                    QueryConditionData::Ids(vec![QueryId::from(1)]),
+                    QueryConditionData::KeyValue(KeyValueComparison {
+                        key: "k".into(),
+                        value: Comparison::Equal(1.into()),
+                    }),
+                    QueryConditionData::Keys(vec!["k".into()]),
+                    QueryConditionData::Node,
+                ];
+
+                for data in data {
+                    for (modifier, plain) in [
+                        (QueryConditionModifier::None, true),
+                        (QueryConditionModifier::Not, true),
+                        (QueryConditionModifier::Beyond, false),
+                        (QueryConditionModifier::NotBeyond, false),
+                    ] {
+                        let condition = QueryCondition {
+                            modifier,
+                            ..condition(data.clone())
+                        };
+                        assert_eq!(condition.is_plain(), plain, "{condition:?}");
+                    }
+                }
+            }
+
+            #[test]
+            fn is_plain_of_distance_or_where_should_be_false() {
+                assert!(
+                    !condition(QueryConditionData::Distance(CountComparison::Equal(1))).is_plain()
+                );
+                assert!(!nested().is_plain());
+                assert!(!condition(QueryConditionData::Where(vec![])).is_plain());
+            }
         }
     }
 
@@ -877,7 +969,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn count_comparison_should_round_trip_through_agdb_serialize() {
             for comparison in EVERY(u64::MAX) {
@@ -1012,7 +1103,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn comparison_should_round_trip_through_agdb_serialize() {
             for comparison in every_comparison(strings(&["a", "b"])) {
@@ -1069,7 +1159,8 @@ mod tests {
                         (1.into(), true),
                         (2.into(), false),
                         (1_u64.into(), true),
-                        (1.0.into(), false),
+                        (1.0.into(), true),
+                        (1.5.into(), false),
                         ("1".into(), false),
                         (vec![1].into(), false),
                         (DbValue::None, false),
@@ -1239,7 +1330,8 @@ mod tests {
                         (2_u64.into(), true),
                         (1_u64.into(), false),
                         (u64::MAX.into(), false),
-                        (2.5.into(), false),
+                        (2.5.into(), true),
+                        (0.5.into(), false),
                         (vec![1_u8].into(), false),
                     ],
                 );
@@ -1257,7 +1349,7 @@ mod tests {
                         (6_u64.into(), ordered),
                         (5_u64.into(), false),
                         (big.clone(), false),
-                        (9.0.into(), false),
+                        (9.0.into(), ordered),
                         ("9".into(), false),
                         (DbValue::None, false),
                     ]
@@ -1269,7 +1361,7 @@ mod tests {
                     &[
                         (5_u64.into(), true),
                         (big.clone(), false),
-                        (5.0.into(), false),
+                        (5.0.into(), true),
                     ],
                 );
                 check(
@@ -1277,7 +1369,7 @@ mod tests {
                     &[
                         (4_u64.into(), true),
                         (big.clone(), false),
-                        (4.0.into(), false),
+                        (4.0.into(), true),
                     ],
                 );
                 check(
@@ -1294,7 +1386,7 @@ mod tests {
                         (5.into(), true),
                         (5_u64.into(), true),
                         (big.clone(), false),
-                        (5.0.into(), false),
+                        (5.0.into(), true),
                         ("5".into(), false),
                         (vec![5].into(), false),
                     ],
@@ -1306,7 +1398,7 @@ mod tests {
                         (5_u64.into(), false),
                         (6_u64.into(), true),
                         (big, true),
-                        (5.0.into(), true),
+                        (5.0.into(), false),
                         ("5".into(), true),
                         (DbValue::None, true),
                     ],
@@ -1333,11 +1425,11 @@ mod tests {
                 );
                 check(
                     Comparison::GreaterThanOrEqual(5_u64.into()),
-                    &[(5.into(), true), (4.into(), false), (5.0.into(), false)],
+                    &[(5.into(), true), (4.into(), false), (5.0.into(), true)],
                 );
                 check(
                     Comparison::NotEqual(5_u64.into()),
-                    &[((-5).into(), true), (5.into(), false), (5.0.into(), true)],
+                    &[((-5).into(), true), (5.into(), false), (5.0.into(), false)],
                 );
                 check(
                     Comparison::Equal(u64::MAX.into()),
@@ -1419,20 +1511,52 @@ mod tests {
             }
 
             #[test]
-            fn compare_integers_should_not_be_made_from_floats() {
-                for comparison in [
-                    Comparison::Equal(5.into()),
-                    Comparison::GreaterThan(5.into()),
-                    Comparison::LessThan(5_u64.into()),
-                    Comparison::LessThanOrEqual(5_u64.into()),
-                    Comparison::GreaterThanOrEqual(5.into()),
-                ] {
-                    check(comparison, &[(5.0.into(), false), (5.5.into(), false)]);
-                }
+            fn compare_integer_operands_should_compare_stored_floats_as_floats() {
+                let exact = 1_i64 << 53;
 
                 check(
+                    Comparison::Equal(5.into()),
+                    &[
+                        (5.0.into(), true),
+                        (5.5.into(), false),
+                        ((-0.0).into(), false),
+                    ],
+                );
+                check(
+                    Comparison::Equal(5_u64.into()),
+                    &[(5.0.into(), true), (5.5.into(), false)],
+                );
+                check(
+                    Comparison::Equal(0.into()),
+                    &[(0.0.into(), true), ((-0.0).into(), false)],
+                );
+                check(
+                    Comparison::GreaterThan(5.into()),
+                    &[(5.5.into(), true), (5.0.into(), false)],
+                );
+                check(
+                    Comparison::GreaterThanOrEqual(5.into()),
+                    &[(5.0.into(), true), (4.5.into(), false)],
+                );
+                check(
+                    Comparison::LessThan(5_u64.into()),
+                    &[(4.5.into(), true), (5.0.into(), false)],
+                );
+                check(
+                    Comparison::LessThanOrEqual(5_u64.into()),
+                    &[(5.0.into(), true), (5.5.into(), false)],
+                );
+                check(
+                    Comparison::Equal((exact + 1).into()),
+                    &[(((exact + 1) as f64).into(), false)],
+                );
+                check(
+                    Comparison::Equal(u64::MAX.into()),
+                    &[((u64::MAX as f64).into(), false)],
+                );
+                check(
                     Comparison::NotEqual(5.into()),
-                    &[(5.0.into(), true), (f64::NAN.into(), true)],
+                    &[(5.0.into(), false), (f64::NAN.into(), true)],
                 );
             }
 
@@ -1473,7 +1597,8 @@ mod tests {
                         (vec![1_u64, 2].into(), true),
                         (vec![1_u64, u64::MAX].into(), false),
                         (vec![1_i64, 2].into(), true),
-                        (vec![1.0, 2.0].into(), false),
+                        (vec![1.0, 2.0].into(), true),
+                        (vec![1.0, 2.5].into(), false),
                     ],
                 );
                 check(
@@ -1481,7 +1606,7 @@ mod tests {
                     &[
                         (vec![1_i64, 2].into(), true),
                         (vec![1_i64, -2].into(), false),
-                        (vec![1.0, 2.0].into(), false),
+                        (vec![1.0, 2.0].into(), true),
                     ],
                 );
                 check(
@@ -1499,7 +1624,7 @@ mod tests {
                     &[
                         (vec![1_u64].into(), false),
                         (vec![u64::MAX].into(), true),
-                        (vec![1.0].into(), true),
+                        (vec![1.0].into(), false),
                         ("a".into(), true),
                     ],
                 );
@@ -1509,6 +1634,7 @@ mod tests {
                         (vec![1_u64].into(), true),
                         (vec![3_u64].into(), false),
                         (vec![u64::MAX].into(), false),
+                        (vec![1.5].into(), true),
                     ],
                 );
                 check(
@@ -1525,7 +1651,8 @@ mod tests {
                         (vec![1_u64, 2].into(), true),
                         (vec![2_u64].into(), false),
                         (vec![1_u64, u64::MAX].into(), false),
-                        (vec![1.0, 2.0].into(), false),
+                        (vec![1.0, 2.0].into(), true),
+                        (vec![1.5, 2.0].into(), false),
                     ],
                 );
                 check(
@@ -1579,7 +1706,8 @@ mod tests {
                         (2_u64.into(), true),
                         (3_u64.into(), false),
                         (u64::MAX.into(), false),
-                        (2.0.into(), false),
+                        (2.0.into(), true),
+                        (2.5.into(), false),
                     ],
                 );
                 check(
@@ -1646,7 +1774,8 @@ mod tests {
                     Comparison::Any(2_u64.into()),
                     &[
                         (mixed(vec![DbValue::I64(2)]), true),
-                        (mixed(vec![DbValue::F64(2.0.into())]), false),
+                        (mixed(vec![DbValue::F64(2.0.into())]), true),
+                        (mixed(vec![DbValue::F64(2.5.into())]), false),
                     ],
                 );
             }
@@ -2351,10 +2480,23 @@ mod tests {
 
         #[test]
         fn equal_variants_of_integers_should_be_the_other_integer_and_float_types() {
-            assert_eq!(equal_variants(&5.into()), vec![DbValue::U64(5)]);
-            assert_eq!(equal_variants(&(-5).into()), Vec::<DbValue>::new());
-            assert_eq!(equal_variants(&5_u64.into()), vec![DbValue::I64(5)]);
+            assert_eq!(
+                equal_variants(&5.into()),
+                vec![DbValue::U64(5), DbValue::F64(5.0.into())]
+            );
+            assert_eq!(
+                equal_variants(&(-5).into()),
+                vec![DbValue::F64((-5.0).into())]
+            );
+            assert_eq!(
+                equal_variants(&5_u64.into()),
+                vec![DbValue::I64(5), DbValue::F64(5.0.into())]
+            );
             assert_eq!(equal_variants(&u64::MAX.into()), Vec::<DbValue>::new());
+            assert_eq!(
+                equal_variants(&((1_i64 << 53) + 1).into()),
+                vec![DbValue::U64((1 << 53) + 1)]
+            );
         }
 
         #[test]
@@ -2384,12 +2526,15 @@ mod tests {
         fn equal_variants_of_vectors_should_be_the_convertible_vectors() {
             assert_eq!(
                 equal_variants(&vec![1_i64, 2].into()),
-                vec![DbValue::VecU64(vec![1, 2])]
+                vec![DbValue::VecU64(vec![1, 2]), vec![1.0, 2.0].into()]
             );
-            assert!(equal_variants(&vec![-1_i64].into()).is_empty());
+            assert_eq!(
+                equal_variants(&vec![-1_i64].into()),
+                vec![vec![-1.0].into()]
+            );
             assert_eq!(
                 equal_variants(&vec![1_u64].into()),
-                vec![DbValue::VecI64(vec![1])]
+                vec![DbValue::VecI64(vec![1]), vec![1.0].into()]
             );
             assert!(equal_variants(&vec![u64::MAX].into()).is_empty());
             assert_eq!(
@@ -2445,7 +2590,6 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn key_value_comparison_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&comparison());

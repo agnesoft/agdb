@@ -210,11 +210,11 @@ describe("useWidgetQuery", () => {
     });
     widget.value = { ...widget.value, db: "other" };
     await flushPromises();
-    rejectFirst(new AgdbApiError(403, ""));
+    rejectFirst(AgdbApiError.with_status(403, ""));
     await flushPromises();
     expect(data.error.value).toBeUndefined();
 
-    executeDbQueries.mockRejectedValueOnce(new AgdbApiError(403, ""));
+    executeDbQueries.mockRejectedValueOnce(AgdbApiError.with_status(403, ""));
     await data.run();
     expect(data.error.value).toBe("No access to this database");
   });
@@ -237,9 +237,9 @@ describe("useWidgetQuery", () => {
   });
 
   it.each([
-    [new AgdbApiError(403, ""), "No access to this database"],
-    [new AgdbApiError(404, ""), "Database not found"],
-    [new AgdbApiError(400, "bad query"), "bad query"],
+    [AgdbApiError.with_status(403, ""), "No access to this database"],
+    [AgdbApiError.with_status(404, ""), "Database not found"],
+    [AgdbApiError.with_status(400, "bad query"), "bad query"],
     [new Error("network"), "network"],
     ["plain", "plain"],
   ])("explains errors (%#)", (error, message) => {
@@ -337,7 +337,7 @@ describe("useWidgetQuery", () => {
 
   it("stops auto refresh after a failure until a run succeeds", async () => {
     vi.useFakeTimers();
-    executeDbQueries.mockRejectedValueOnce(new AgdbApiError(404, ""));
+    executeDbQueries.mockRejectedValueOnce(AgdbApiError.with_status(404, ""));
     const { data } = setup({
       rows: { exec: [{ id: "r1", query: USERS }], context: [] },
       refreshSeconds: 10,

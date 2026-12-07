@@ -173,6 +173,8 @@ pub enum Intrinsic {
     MapOk,
     /// `str::starts_with`.
     StartsWith,
+    ToAsciiLowercase,
+    TrimEndMatches,
     /// `Option::unwrap`, and `Result::unwrap`/`expect` until the errors are
     /// thrown.
     Unwrap,
@@ -334,6 +336,18 @@ impl Expr {
 
     pub fn boxed(self) -> Box<Expr> {
         Box::new(self)
+    }
+
+    pub fn single_char(&self) -> Option<char> {
+        match &self.k {
+            K::Lit(Lit::Str(s)) => {
+                let mut chars = s.chars();
+                chars
+                    .next()
+                    .filter(|c| (' '..='~').contains(c) && chars.next().is_none())
+            }
+            _ => None,
+        }
     }
 
     pub fn local(name: &str, ty: Ty) -> Expr {

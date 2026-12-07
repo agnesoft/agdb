@@ -25,7 +25,41 @@ export interface AdminStatus {
     size: number;
     memory: number;
     log_level: LogLevelFilter;
+    /** Audit entries the server failed to write since it started. */
+    lost_audit_entries?: number;
+    /** Snapshot installs that failed on the node in a row, reset by a successful install. */
+    failed_snapshot_installs?: number;
+    /** The Raft term of the node. */
+    cluster_term?: number;
+    /** The Raft role of the node: `follower`, `pre-candidate`, `candidate` or `leader`. */
+    cluster_role?: string;
+    /** The address of the leader the node follows, empty without one. */
+    cluster_leader?: string;
+    /**
+     * The last pre-vote or vote request the node answered, e.g. `refused the pre-vote of node 0
+     * for term 5: its log is behind`, empty if none.
+     */
+    cluster_vote?: string;
 }
+
+/** What failed in an API operation. */
+export type AgdbApiErrorKind =
+    /** The request could not be built (e.g. an invalid URL) and was not sent. */
+    | "request"
+    /**
+     * The connection to the server could not be established so the request
+     * was not sent.
+     */
+    | "connect"
+    /**
+     * The connection failed after the request may have been sent (e.g. a
+     * timeout or a reset) or the response body could not be read.
+     */
+    | "transport"
+    /** The server answered with an error status. */
+    | "status"
+    /** The response could not be decoded. */
+    | "decode";
 
 /**
  * Amend operation for insert/remove value queries.
@@ -602,7 +636,9 @@ export type QueryIds =
     /** List of [`QueryId`]s */
     | { Ids: QueryId[] }
     /** Search query */
-    | { Search: SearchQuery };
+    | { Search: SearchQuery }
+    /** Single [`QueryId`] */
+    | { One: QueryId };
 
 /**
  * Universal database result. Successful

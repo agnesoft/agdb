@@ -80,7 +80,7 @@ async fn change_owner_role() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -97,7 +97,7 @@ async fn db_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -114,7 +114,7 @@ async fn user_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -130,7 +130,7 @@ async fn non_admin() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -142,7 +142,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

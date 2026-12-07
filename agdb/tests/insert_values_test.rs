@@ -315,6 +315,31 @@ mod insert_values_query {
             }
 
             #[test]
+            fn process_new_element_duplicate_key_should_keep_the_last_value() {
+                each_db!(|db| {
+                    db.exec_mut(QueryBuilder::insert().index("key").query(), 0);
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .values([[("key", 1).into(), ("key", 2).into()]])
+                            .ids("alias")
+                            .query(),
+                        2,
+                    );
+                    db.exec_elements(
+                        QueryBuilder::select().ids("alias").query(),
+                        &[DbElement {
+                            id: DbId(1),
+                            from: DbId::default(),
+                            to: DbId::default(),
+                            values: vec![("key", 2).into()],
+                        }],
+                    );
+                    db.exec_ids(QueryBuilder::search().index("key").value(2).query(), &[1]);
+                    db.exec_ids(QueryBuilder::search().index("key").value(1).query(), &[]);
+                });
+            }
+
+            #[test]
             fn process_existing_key_should_overwrite_value() {
                 each_db!(|db| {
                     db.exec_mut(

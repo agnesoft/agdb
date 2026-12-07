@@ -9,6 +9,7 @@ use crate::QueryResult;
 use crate::StorageData;
 use crate::Transaction;
 use crate::TransactionMut;
+use crate::query::query_ids::IdsView;
 use crate::query::query_values::QueryValues;
 
 /// Query to inserts edges to the database. The `from`
@@ -36,8 +37,7 @@ use crate::query::query_values::QueryValues;
 /// with their ids, origin and destination, but no properties.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct InsertEdgesQuery {
     /// Origins
     pub from: QueryIds,
@@ -65,12 +65,12 @@ impl QueryMut for InsertEdgesQuery {
     ) -> Result<QueryResult, DbError> {
         let mut result = QueryResult::default();
 
-        let query_ids = match &self.ids {
-            QueryIds::Ids(ids) => ids
+        let query_ids = match self.ids.view() {
+            IdsView::Ids(ids) => ids
                 .iter()
                 .map(|query_id| db.db_id(query_id))
                 .collect::<Result<Vec<DbId>, DbError>>()?,
-            QueryIds::Search(search_query) => search_query.search(&db.read())?,
+            IdsView::Search(search_query) => search_query.search(&db.read())?,
         };
 
         let ids = if !query_ids.is_empty() {
@@ -134,8 +134,8 @@ impl InsertEdgesQuery {
         query_ids: &QueryIds,
         db: &Transaction<Store>,
     ) -> Result<Vec<DbId>, DbError> {
-        Ok(match &query_ids {
-            QueryIds::Ids(query_ids) => {
+        Ok(match query_ids.view() {
+            IdsView::Ids(query_ids) => {
                 let mut ids = Vec::with_capacity(query_ids.len());
 
                 for query_id in query_ids {
@@ -144,7 +144,7 @@ impl InsertEdgesQuery {
 
                 ids
             }
-            QueryIds::Search(search_query) => search_query
+            IdsView::Search(search_query) => search_query
                 .search(db)?
                 .into_iter()
                 .filter(|id| id.0 > 0)
@@ -165,11 +165,7 @@ impl InsertEdgesQuery {
             let db_id = db.insert_edge(*from, *to)?;
             ids.push(db_id);
 
-            db.reserve_key_value_capacity(db_id, key_values.len() as u64)?;
-
-            for key_value in key_values {
-                db.insert_key_value(db_id, key_value)?;
-            }
+            db.insert_key_values(db_id, key_values)?;
         }
 
         Ok(ids)
@@ -191,11 +187,7 @@ impl InsertEdgesQuery {
                 let db_id = db.insert_edge(*from, *to)?;
                 ids.push(db_id);
 
-                db.reserve_key_value_capacity(db_id, values[index].len() as u64)?;
-
-                for key_value in values[index] {
-                    db.insert_key_value(db_id, key_value)?;
-                }
+                db.insert_key_values(db_id, values[index])?;
 
                 index += 1;
             }
@@ -298,7 +290,6 @@ mod tests {
             derives(update(-1, none()), edges(1, 2, none(), false));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn insert_edges_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&edges(1, 2, none(), false));

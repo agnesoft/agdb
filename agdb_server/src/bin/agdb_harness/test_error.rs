@@ -1,15 +1,26 @@
 use agdb_api::AgdbApiError;
 
-#[derive(Debug)]
+use std::panic::Location;
+
+/// Prints where it was created or converted with `?` in its `Debug`.
 pub struct TestError {
     description: String,
+    location: &'static Location<'static>,
 }
 
 impl TestError {
+    #[track_caller]
     pub(crate) fn new(description: impl Into<String>) -> Self {
         TestError {
             description: description.into(),
+            location: Location::caller(),
         }
+    }
+}
+
+impl std::fmt::Debug for TestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}\n    at {}", self.description, self.location)
     }
 }
 
@@ -24,54 +35,42 @@ impl std::error::Error for TestError {}
 impl From<std::io::Error> for TestError {
     #[track_caller]
     fn from(error: std::io::Error) -> Self {
-        TestError {
-            description: error.to_string(),
-        }
+        TestError::new(error.to_string())
     }
 }
 
 impl From<agplatform::Error> for TestError {
     #[track_caller]
     fn from(error: agplatform::Error) -> Self {
-        TestError {
-            description: error.to_string(),
-        }
+        TestError::new(error.to_string())
     }
 }
 
 impl From<AgdbApiError> for TestError {
     #[track_caller]
     fn from(error: AgdbApiError) -> Self {
-        TestError {
-            description: error.to_string(),
-        }
+        TestError::new(error.to_string())
     }
 }
 
 impl From<serde_json::Error> for TestError {
     #[track_caller]
     fn from(error: serde_json::Error) -> Self {
-        TestError {
-            description: error.to_string(),
-        }
+        TestError::new(error.to_string())
     }
 }
 
 impl From<tokio::task::JoinError> for TestError {
     #[track_caller]
     fn from(error: tokio::task::JoinError) -> Self {
-        TestError {
-            description: error.to_string(),
-        }
+        TestError::new(error.to_string())
     }
 }
 
 impl From<agdb::DbError> for TestError {
     #[track_caller]
     fn from(error: agdb::DbError) -> Self {
-        TestError {
-            description: error.to_string(),
-        }
+        TestError::new(error.to_string())
     }
 }
 
@@ -92,13 +91,27 @@ mod tests {
 
             assert_message(std::io::Error::other("I/O failure"));
             assert_message(agplatform::Error::other("platform failure"));
-            assert_message(agdb_api::AgdbApiError {
-                status: 404,
-                description: "not found".into(),
-            });
+            assert_message(agdb_api::AgdbApiError::with_status(404, "not found"));
             assert_message(serde_json::from_str::<String>("{").unwrap_err());
             assert_message(pending.await.unwrap_err());
             assert_message(agdb::DbError::db(agdb::DbErrorType::NotFound, "missing"));
+        }
+
+        #[test]
+        fn test_error_debug_should_name_where_it_was_converted() {
+            use super::super::TestError;
+
+            fn fail() -> Result<(), TestError> {
+                Err(std::io::Error::other("I/O failure"))?
+            }
+
+            let error = format!("{:?}", fail().unwrap_err());
+
+            assert!(error.starts_with("I/O failure\n    at "), "{error}");
+            assert!(
+                error.contains(&format!("{}:{}:", file!(), line!() - 7)),
+                "{error}"
+            );
         }
     }
 }

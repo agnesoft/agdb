@@ -22,6 +22,7 @@ use crate::server_db::SERVER_DB_FILE;
 use crate::server_db::ServerDb;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_error::storage_error;
 use crate::server_error::unavailable_fault;
 use crate::server_state::ServerPlatform;
 use crate::utilities::is_not_found;
@@ -33,10 +34,12 @@ use crate::utilities::remove_file_if_exists;
 use crate::utilities::sync_parents;
 use crate::utilities::unix_secs;
 use agdb::QueryResult;
+use agdb::StableHash;
 use agdb_api::DbAudit;
 use agdb_api::DbKind;
 use agdb_api::DbResource;
 use agdb_api::Queries;
+use agplatform::Clock;
 use agplatform::Fs;
 use agplatform::OpenWriteOptions;
 use agplatform::Platform;
@@ -56,6 +59,7 @@ use locks::LockTable;
 use locks::Part;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io::Read;
 use std::ops::Deref;
 use std::path::Path;
 use std::path::PathBuf;
@@ -63,6 +67,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
 use tokio::sync::RwLock;
 use user_db::UserDb;
 
@@ -86,6 +95,17 @@ pub(crate) enum Slot<P: ServerPlatform = PlatformImpl> {
     Unavailable(DbKind, String),
 }
 
+pub(crate) const FREE_SPACE_RESERVE: u64 = 64 * 1024 * 1024;
+pub(crate) const FREE_SPACE_TTL: Duration = Duration::from_secs(1);
+const FREE_SPACE_WAIT: Duration = Duration::from_secs(1);
+const HASH_CHUNK: usize = 1024 * 1024;
+
+#[derive(Default)]
+struct FreeSpace {
+    last: Mutex<Option<(Instant, u64)>>,
+    reading: AtomicBool,
+}
+
 pub(crate) struct DbFiles<P: ServerPlatform = PlatformImpl> {
     handles: Arc<Mutex<HashMap<DbName, Slot<P>>>>,
     locks: Arc<LockTable>,
@@ -98,6 +118,8 @@ pub(crate) struct DbFiles<P: ServerPlatform = PlatformImpl> {
     pub(crate) config: Config,
     pub(crate) platform: Arc<P>,
     index: u64,
+    lost_audit_entries: Arc<AtomicU64>,
+    free_space: Arc<FreeSpace>,
 }
 
 impl<P: ServerPlatform> Clone for DbFiles<P> {
@@ -113,6 +135,8 @@ impl<P: ServerPlatform> Clone for DbFiles<P> {
             config: self.config.clone(),
             platform: self.platform.clone(),
             index: self.index,
+            lost_audit_entries: self.lost_audit_entries.clone(),
+            free_space: self.free_space.clone(),
         }
     }
 }
@@ -144,6 +168,13 @@ struct Paths {
     audit_legacy: PathBuf,
     backup_audit: PathBuf,
     backup_audit_legacy: PathBuf,
+}
+
+/// Where an action copies the audit of a db.
+pub(crate) enum AuditCopy {
+    Backup,
+    Restore,
+    To(DbName),
 }
 
 impl Paths {
@@ -213,6 +244,8 @@ pub(crate) async fn new<P: ServerPlatform>(
         config,
         platform,
         index: 0,
+        lost_audit_entries: Arc::default(),
+        free_space: Arc::default(),
     };
 
     for (id, mut record) in db_files.journal.pending()? {
@@ -249,6 +282,65 @@ impl<P: ServerPlatform> DbFiles<P> {
 
     fn actives(&self) -> MutexGuard<'_, HashSet<u64>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) async fn preflight(&self, needed: u64) -> ServerResult {
+        let Some(available) = self.available_space().await else {
+            return Ok(());
+        };
+
+        if available < needed.saturating_add(FREE_SPACE_RESERVE) {
+            return Err(ServerError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                &format!(
+                    "insufficient storage: {available} bytes available, {needed} needed besides the reserve of {FREE_SPACE_RESERVE}"
+                ),
+            ));
+        }
+
+        Ok(())
+    }
+
+    async fn available_space(&self) -> Option<u64> {
+        let clock = self.platform.clock();
+        let last = *self
+            .free_space
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        if let Some((at, available)) = last
+            && clock.instant() < at + FREE_SPACE_TTL
+        {
+            return Some(available);
+        }
+
+        if self.free_space.reading.swap(true, Ordering::AcqRel) {
+            return last.map(|(_, available)| available);
+        }
+
+        let platform = self.platform.clone();
+        let free_space = self.free_space.clone();
+        let dir = self.data_dir().to_path_buf();
+        let read = tokio::task::spawn_blocking(move || {
+            let available = platform.fs().available_space(&dir).ok();
+            let mut last = free_space
+                .last
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *last = available.map(|available| (platform.clock().instant(), available));
+            free_space.reading.store(false, Ordering::Release);
+            available
+        });
+
+        match clock.timeout(FREE_SPACE_WAIT, read).await {
+            Some(Ok(available)) => available,
+            _ => last.map(|(_, available)| available),
+        }
+    }
+
+    pub(crate) fn lost_audit_entries(&self) -> u64 {
+        self.lost_audit_entries.load(Ordering::Relaxed)
     }
 
     pub(crate) fn at(&self, index: u64) -> Self {
@@ -306,6 +398,26 @@ impl<P: ServerPlatform> DbFiles<P> {
         let name = DbName::new(owner, db);
         let _held = self.acquire(LockSet::new().read(&name, &[Part::Db])).await;
         Ok(self.handle(&name)?.size())
+    }
+
+    /// The bytes of the audit of `owner/db` the `copy` copies.
+    pub(crate) async fn audit_copy_size(
+        &self,
+        owner: &str,
+        db: &str,
+        copy: AuditCopy,
+    ) -> ServerResult<u64> {
+        let name = DbName::new(owner, db);
+        let _held = self
+            .acquire(LockSet::new().read(&name, &[Part::Audit]))
+            .await;
+        let paths = self.paths(&name);
+        let (src, dst) = match copy {
+            AuditCopy::Backup => (paths.audit, paths.backup_audit),
+            AuditCopy::Restore => (paths.backup_audit, paths.audit),
+            AuditCopy::To(to) => (paths.audit, self.paths(&to).audit),
+        };
+        audit::sync_size(self.fs(), &src, &dst)
     }
 
     pub(crate) async fn audit(&self, owner: &str, db: &str) -> ServerResult<DbAudit> {
@@ -721,6 +833,39 @@ impl<P: ServerPlatform> DbFiles<P> {
         }
         Ok(())
     }
+
+    /// The hash of the files [`Held::add_db`] opens the db `name` of `kind` from, `None` if they
+    /// are missing or empty.
+    pub(crate) fn files_hash(&self, name: &DbName, kind: DbKind) -> ServerResult<Option<u64>> {
+        let paths = self.paths(name);
+        let files = if self.opens_backup(&paths, kind)? {
+            vec![&paths.backup]
+        } else {
+            vec![&paths.main, &paths.wal]
+        };
+        let mut hashes = vec![];
+        for path in files {
+            hashes.push(if self.fs().exists(path)? {
+                file_hash(self.fs(), path)?
+            } else {
+                None
+            });
+        }
+
+        Ok(hashes.iter().any(Option::is_some).then(|| {
+            hashes
+                .into_iter()
+                .map(|hash| hash.unwrap_or_default())
+                .collect::<Vec<u64>>()
+                .stable_hash()
+        }))
+    }
+
+    fn opens_backup(&self, paths: &Paths, kind: DbKind) -> ServerResult<bool> {
+        Ok(kind == DbKind::Memory
+            && !self.fs().exists(&paths.main)?
+            && self.fs().exists(&paths.backup)?)
+    }
 }
 
 impl<P: ServerPlatform> Held<P> {
@@ -781,14 +926,34 @@ impl<P: ServerPlatform> Held<P> {
         Ok(())
     }
 
+    /// The hash of the files of the db `name` once its pending changes settle, see
+    /// [`DbFiles::files_hash`].
+    pub(crate) async fn settled_files_hash(
+        &self,
+        name: &DbName,
+        kind: DbKind,
+    ) -> ServerResult<Option<u64>> {
+        validate_db_name(name)?;
+        self.settle(std::slice::from_ref(name)).await?;
+        self.files_hash(name, kind)
+    }
+
+    /// Adds the db `name` over its files, which must hash to `files`, those of the leader.
     pub(crate) async fn add_db(
         &self,
         name: &DbName,
         kind: DbKind,
+        files: Option<u64>,
         commit: impl AsyncFnOnce(u64) -> ServerResult,
     ) -> ServerResult {
         validate_db_name(name)?;
         self.settle(std::slice::from_ref(name)).await?;
+        if self.files_hash(name, kind)? != files {
+            return Err(storage_error(&format!(
+                "the files of {}/{} differ from the leader's",
+                name.owner, name.db
+            )));
+        }
         let paths = self.paths(name);
         let mut undo = vec![];
         for path in [&paths.main, &paths.wal] {
@@ -803,13 +968,20 @@ impl<P: ServerPlatform> Held<P> {
             self.fs()
                 .create_dir_all(self.data_dir().join(&name.owner))?;
             self.migrate_audit(&paths)?;
+            let from_backup = self.opens_backup(&paths, kind)?;
+            if from_backup {
+                self.fs().copy(&paths.backup, &paths.main)?;
+            }
             let user_db = UserDb::new(
                 &self.platform,
                 &text(&paths.main),
                 kind,
                 self.config.storage,
-            )
-            .map_err(db_invalid)?;
+            );
+            if from_backup {
+                remove_file_if_exists(self.fs(), &paths.main)?;
+            }
+            let user_db = user_db.map_err(db_invalid)?;
             let backup = if self.fs().exists(&paths.backup)? {
                 unix_secs(self.platform.clock())?
             } else {
@@ -1430,6 +1602,8 @@ impl<P: ServerPlatform> Held<P> {
         if !audit.is_empty()
             && let Err(e) = audit::append(self.fs(), &self.paths(name).audit, &audit)
         {
+            self.lost_audit_entries
+                .fetch_add(audit.len() as u64, Ordering::Relaxed);
             crate::warn!(
                 "Failed to write the audit of '{}/{}', {} entries lost: {}",
                 name.owner,
@@ -1459,6 +1633,22 @@ pub(crate) fn write_all(names: &[DbName]) -> LockSet {
     names
         .iter()
         .fold(LockSet::new(), |set, name| set.write(name, &ALL))
+}
+
+fn file_hash(fs: &impl Fs, path: &Path) -> ServerResult<Option<u64>> {
+    let mut file = fs.open_read(path)?;
+    let mut chunk = Vec::with_capacity(HASH_CHUNK);
+    let mut hashes = vec![];
+    loop {
+        chunk.clear();
+        (&mut file)
+            .take(HASH_CHUNK as u64)
+            .read_to_end(&mut chunk)?;
+        if chunk.is_empty() {
+            return Ok((!hashes.is_empty()).then(|| hashes.stable_hash()));
+        }
+        hashes.push(chunk.stable_hash());
+    }
 }
 
 fn text(path: &Path) -> String {
@@ -1589,6 +1779,14 @@ pub(crate) mod testing {
     use agplatform::test_platform::TestPlatform;
     use agplatform::test_platform::test_fs::FsOp;
 
+    pub(crate) fn leave_free(state: &ServerState<TestPlatform>, free: u64) {
+        let fs = &state.platform.fs;
+        fs.set_capacity(Some(u64::MAX - 1));
+        let used = u64::MAX - 1 - fs.available_space(&state.config.data_dir).unwrap();
+        fs.set_capacity(Some(used + free));
+        state.platform.clock().advance(FREE_SPACE_TTL);
+    }
+
     pub(crate) const FS_OPS: [FsOp; 13] = [
         FsOp::Open,
         FsOp::Read,
@@ -1678,6 +1876,7 @@ pub(crate) mod testing {
             owner: "alice".to_string(),
             db: "db".to_string(),
             db_type: kind,
+            files: None,
         };
         run(&state, 2, add).await.unwrap();
         run(&state, 2, insert(2)).await.unwrap();
@@ -1712,11 +1911,10 @@ pub(crate) mod testing {
         name: &DbName,
         kind: DbKind,
     ) {
-        files
-            .acquire(write_all(std::slice::from_ref(name)))
-            .await
-            .at(index)
-            .add_db(name, kind, async |_| Ok(()))
+        let held = files.acquire(write_all(std::slice::from_ref(name))).await;
+        let hash = held.settled_files_hash(name, kind).await.unwrap();
+        held.at(index)
+            .add_db(name, kind, hash, async |_| Ok(()))
             .await
             .unwrap();
     }
@@ -1764,6 +1962,7 @@ mod tests {
     use crate::server_state::ServerState;
     use crate::server_state::test_state;
     use crate::server_state::test_state_with;
+    use crate::utilities::until;
     use crate::utilities::without_blocking_workers;
     use agdb::QueryBuilder;
     use agdb::StorageConfig;
@@ -1924,6 +2123,135 @@ mod tests {
     mod db_files {
         use super::*;
 
+        mod audit_copy_size {
+            use super::*;
+
+            #[tokio::test]
+            async fn audit_copy_size_should_count_the_days_each_copy_copies() {
+                // GIVEN
+                let state = seeded(DbKind::Mapped).await;
+                let fs = &state.platform.fs;
+                fs.create_dir_all("/data/alice/audit/db").unwrap();
+                fs.write("/data/alice/audit/db/2026-12-01.log", [b'a'; 100])
+                    .unwrap();
+                fs.create_dir_all("/data/alice/backups/db.audit").unwrap();
+                fs.write("/data/alice/backups/db.audit/2026-11-30.log", [b'b'; 10])
+                    .unwrap();
+                let size = async |copy| {
+                    state
+                        .db_files
+                        .audit_copy_size("alice", "db", copy)
+                        .await
+                        .unwrap()
+                };
+
+                // WHEN
+                let backup = size(AuditCopy::Backup).await;
+                let restore = size(AuditCopy::Restore).await;
+                let copy = size(AuditCopy::To(DbName::new("alice", "copy"))).await;
+
+                // THEN
+                let audit: u64 = fs
+                    .read_dir("/data/alice/audit/db")
+                    .unwrap()
+                    .map(|entry| fs.metadata(entry.unwrap().path()).unwrap().len)
+                    .sum();
+                assert_eq!((backup, restore, copy), (100, 10, audit));
+                assert!(audit > 100);
+            }
+        }
+
+        mod files_hash {
+            use super::*;
+
+            async fn hash_of(files: &[(&str, &[u8])], kind: DbKind) -> Option<u64> {
+                let state = with_alice().await;
+                state
+                    .platform
+                    .fs
+                    .create_dir_all("/data/alice/backups")
+                    .unwrap();
+                for (path, bytes) in files {
+                    state.platform.fs.write(path, bytes).unwrap();
+                }
+                state.db_files.files_hash(&name(), kind).unwrap()
+            }
+
+            #[tokio::test]
+            async fn files_hash_should_follow_the_main_file_and_the_wal() {
+                // GIVEN
+                let main = "/data/alice/db";
+                let wal = "/data/alice/.db";
+                let chunk = vec![1; HASH_CHUNK];
+                let longer = [chunk.clone(), vec![2]].concat();
+                let other_end = [chunk, vec![3]].concat();
+
+                // WHEN
+                let none = hash_of(&[], DbKind::File).await;
+                let empty = hash_of(&[(main, b""), (wal, b"")], DbKind::File).await;
+                let a = hash_of(&[(main, b"a")], DbKind::File).await;
+                let a_with_an_empty_wal = hash_of(&[(main, b"a"), (wal, b"")], DbKind::File).await;
+                let a_in_memory = hash_of(&[(main, b"a")], DbKind::Memory).await;
+                let a_with_a_wal = hash_of(&[(main, b"a"), (wal, b"w")], DbKind::File).await;
+                let b = hash_of(&[(main, b"b")], DbKind::File).await;
+                let long = hash_of(&[(main, &longer)], DbKind::File).await;
+                let long_other_end = hash_of(&[(main, &other_end)], DbKind::File).await;
+
+                // THEN
+                assert_eq!((none, empty), (None, None));
+                assert!(a.is_some());
+                assert_eq!(a_with_an_empty_wal, a);
+                assert_eq!(a_in_memory, a);
+                assert_ne!(a_with_a_wal, a);
+                assert_ne!(b, a);
+                assert!(long.is_some());
+                assert_ne!(long, long_other_end);
+            }
+
+            #[tokio::test]
+            async fn files_hash_of_a_memory_db_without_a_main_file_should_hash_its_backup() {
+                // GIVEN
+                let backup = "/data/alice/backups/db.bak";
+
+                // WHEN
+                let memory = hash_of(&[(backup, b"bak")], DbKind::Memory).await;
+                let file = hash_of(&[(backup, b"bak")], DbKind::File).await;
+                let other = hash_of(&[(backup, b"other")], DbKind::Memory).await;
+
+                // THEN
+                assert!(memory.is_some());
+                assert_eq!(file, None);
+                assert_ne!(other, memory);
+            }
+
+            #[tokio::test]
+            async fn files_hash_with_failed_io_should_report_it() {
+                // GIVEN
+                let state = with_alice().await;
+                let fs = &state.platform.fs;
+                fs.create_dir_all("/data/alice/backups").unwrap();
+                fs.write("/data/alice/backups/db.bak", "bak").unwrap();
+                let expected = state.db_files.files_hash(&name(), DbKind::Memory).unwrap();
+
+                // WHEN
+                let failed = crate::db_files::testing::sweep(
+                    fs,
+                    "/data/alice",
+                    async || state.db_files.files_hash(&name(), DbKind::Memory),
+                    async || {},
+                )
+                .await;
+
+                // THEN
+                assert!(failed > 0);
+                assert!(expected.is_some());
+                assert_eq!(
+                    state.db_files.files_hash(&name(), DbKind::Memory).unwrap(),
+                    expected
+                );
+            }
+        }
+
         mod set_db_stamp {
             use super::*;
 
@@ -1937,6 +2265,76 @@ mod tests {
 
                 // THEN
                 assert_eq!(stamped.unwrap_err().status, StatusCode::NOT_FOUND);
+            }
+        }
+
+        mod preflight {
+            use super::*;
+
+            #[tokio::test]
+            async fn preflight_with_an_unreadable_free_space_should_let_the_write_through() {
+                // GIVEN
+                let state = test_state().await;
+                state.platform.fs.set_capacity(Some(0));
+                let data_dir = state.db_files.data_dir().to_path_buf();
+                state
+                    .platform
+                    .fs
+                    .set_io_error(FsOp::Metadata, &data_dir, ErrorKind::Other);
+
+                // WHEN
+                let preflight = state.db_files.preflight(1).await;
+
+                // THEN
+                assert!(preflight.is_ok());
+            }
+
+            #[tokio::test]
+            async fn preflight_should_reuse_the_free_space_for_its_ttl() {
+                // GIVEN
+                let state = test_state().await;
+                state.db_files.preflight(1).await.unwrap();
+                state.platform.fs.set_capacity(Some(0));
+
+                // WHEN
+                let cached = state.db_files.preflight(1).await;
+                state.platform.clock().advance(FREE_SPACE_TTL);
+                let read = state.db_files.preflight(1).await;
+
+                // THEN
+                assert!(cached.is_ok());
+                assert_eq!(read.unwrap_err().status, StatusCode::INSUFFICIENT_STORAGE);
+            }
+
+            #[tokio::test]
+            async fn preflight_during_a_hung_read_should_use_the_last_free_space() {
+                // GIVEN
+                let state = test_state().await;
+                state.db_files.preflight(1).await.unwrap();
+                state.platform.clock().advance(FREE_SPACE_TTL);
+                let data_dir = state.db_files.data_dir().to_path_buf();
+                let gate = state.platform.fs.set_pending(FsOp::Metadata, &data_dir);
+                let files = state.db_files.clone();
+                let hung = tokio::spawn(async move { files.preflight(1).await });
+                until(async || state.db_files.free_space.reading.load(Ordering::Acquire)).await;
+
+                // WHEN
+                let during = state.db_files.preflight(1).await;
+                while !hung.is_finished() {
+                    state.platform.clock().advance(FREE_SPACE_WAIT);
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                state.platform.fs.set_capacity(Some(0));
+                gate.release();
+                until(async || !state.db_files.free_space.reading.load(Ordering::Acquire)).await;
+
+                // THEN
+                assert!(during.is_ok());
+                assert!(hung.await.unwrap().is_ok());
+                assert_eq!(
+                    state.db_files.preflight(1).await.unwrap_err().status,
+                    StatusCode::INSUFFICIENT_STORAGE
+                );
             }
         }
 
@@ -2526,6 +2924,40 @@ mod tests {
             }
         }
 
+        mod settled_files_hash {
+            use super::*;
+
+            #[tokio::test]
+            async fn settled_files_hash_with_an_unreadable_journal_or_failed_io_should_fail() {
+                // GIVEN
+                let journal = test_state().await;
+                corrupt_journal(&journal.db_files);
+                let io = with_alice().await;
+                io.platform.fs.create_dir_all("/data/alice").unwrap();
+                io.platform.fs.write("/data/alice/db", "a").unwrap();
+                io.platform.fs.set_io_error(
+                    FsOp::Read,
+                    "/data/alice/db",
+                    std::io::ErrorKind::Other,
+                );
+
+                // WHEN
+                let hash = async |files: &DbFiles<_>| {
+                    files
+                        .acquire(write_all(std::slice::from_ref(&name())))
+                        .await
+                        .settled_files_hash(&name(), DbKind::File)
+                        .await
+                };
+                let unsettled = hash(&journal.db_files).await;
+                let unhashed = hash(&io.db_files).await;
+
+                // THEN
+                assert!(unsettled.is_err());
+                assert!(unhashed.is_err());
+            }
+        }
+
         mod add_db {
             use super::*;
 
@@ -2534,6 +2966,7 @@ mod tests {
                     owner: "alice".to_string(),
                     db: "db".to_string(),
                     db_type: DbKind::File,
+                    files: None,
                 };
                 run(state, 2, add).await
             }
@@ -2605,6 +3038,124 @@ mod tests {
                 assert!(added.is_err());
                 assert!(!state.platform.fs.exists("/data/alice/db").unwrap());
                 assert!(pending_records(&state.db_files).is_empty());
+            }
+
+            #[tokio::test]
+            async fn add_db_of_a_memory_db_over_a_backup_should_load_the_backup() {
+                // GIVEN
+                let state = seeded(DbKind::Memory).await;
+                run(&state, 4, insert(3)).await.unwrap();
+                let remove = crate::action::db_remove::DbRemove {
+                    owner: "alice".to_string(),
+                    db: "db".to_string(),
+                };
+                run(&state, 5, remove).await.unwrap();
+                let add = DbAdd::new(
+                    "alice".to_string(),
+                    "db".to_string(),
+                    DbKind::Memory,
+                    &state.db_files,
+                )
+                .await
+                .unwrap();
+
+                // WHEN
+                run(&state, 6, add).await.unwrap();
+
+                // THEN
+                assert_eq!(nodes(&state).await, 2);
+                assert!(!state.platform.fs.exists("/data/alice/db").unwrap());
+                assert!(
+                    state
+                        .platform
+                        .fs
+                        .exists("/data/alice/backups/db.bak")
+                        .unwrap()
+                );
+            }
+
+            #[tokio::test]
+            async fn add_db_of_a_memory_db_over_a_backup_with_failed_io_should_keep_the_backup() {
+                // GIVEN
+                let state = seeded(DbKind::Memory).await;
+                let remove = || crate::action::db_remove::DbRemove {
+                    owner: "alice".to_string(),
+                    db: "db".to_string(),
+                };
+                run(&state, 4, remove()).await.unwrap();
+                let backup = state
+                    .platform
+                    .fs
+                    .read("/data/alice/backups/db.bak")
+                    .unwrap();
+                let files = state.db_files.files_hash(&name(), DbKind::Memory).unwrap();
+                let add = || DbAdd {
+                    owner: "alice".to_string(),
+                    db: "db".to_string(),
+                    db_type: DbKind::Memory,
+                    files,
+                };
+                let mut index = 4;
+
+                // WHEN
+                let failed = crate::db_files::testing::sweep(
+                    &state.platform.fs,
+                    "/data/alice",
+                    async || {
+                        index += 2;
+                        let added = run(&state, index, add()).await;
+                        state.platform.fs.clear_faults();
+                        if added.is_ok() {
+                            assert_eq!(nodes(&state).await, 2);
+                            run(&state, index + 1, remove()).await.unwrap();
+                        }
+                        added
+                    },
+                    async || {
+                        // THEN
+                        let fs = &state.platform.fs;
+                        state.db_files.retry_pending().await.unwrap();
+                        assert!(!state.db_files.is_open(&name()).await);
+                        assert!(!fs.exists("/data/alice/db").unwrap());
+                        assert_eq!(fs.read("/data/alice/backups/db.bak").unwrap(), backup);
+                    },
+                )
+                .await;
+
+                // THEN
+                assert!(failed > 0);
+                assert_eq!(
+                    state
+                        .platform
+                        .fs
+                        .read("/data/alice/backups/db.bak")
+                        .unwrap(),
+                    backup
+                );
+            }
+
+            #[tokio::test]
+            async fn add_db_of_a_memory_db_over_an_unreadable_backup_should_fail() {
+                // GIVEN
+                let state = with_alice().await;
+                let fs = &state.platform.fs;
+                fs.create_dir_all("/data/alice/backups").unwrap();
+                fs.write("/data/alice/backups/db.bak", "not a db").unwrap();
+                let add = DbAdd {
+                    owner: "alice".to_string(),
+                    db: "db".to_string(),
+                    db_type: DbKind::Memory,
+                    files: None,
+                };
+
+                // WHEN
+                let added = run(&state, 2, add).await;
+
+                // THEN
+                assert!(added.is_err());
+                assert!(!state.db_files.is_open(&name()).await);
+                assert!(!fs.exists("/data/alice/db").unwrap());
+                assert!(fs.exists("/data/alice/backups/db.bak").unwrap());
             }
 
             #[tokio::test]
@@ -2959,18 +3510,15 @@ mod tests {
                 let gate = state.platform.fs.set_pending(FsOp::SetLen, &wal);
                 let restore =
                     tokio::spawn(async move { held.restore_db(&name(), DbKind::File).await });
-                let id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    loop {
-                        if let [(id, record)] = pending_records(&state.db_files).as_slice()
-                            && record.commit == Commit::Record(true)
-                        {
-                            return *id;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                    }
+                crate::utilities::until(async || {
+                    pending_records(&state.db_files)
+                        .iter()
+                        .any(|(_, record)| record.commit == Commit::Record(true))
                 })
-                .await
-                .unwrap();
+                .await;
+                let records = pending_records(&state.db_files);
+                assert_eq!(records.len(), 1);
+                let id = records[0].0;
 
                 // WHEN
                 remove_any(&state.platform.fs, &state.db_files.staging(id).join("db")).unwrap();

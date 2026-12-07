@@ -6,6 +6,7 @@ use crate::QueryResult;
 use crate::SearchQuery;
 use crate::StorageData;
 use crate::TransactionMut;
+use crate::query::query_ids::IdsView;
 use crate::query_builder::search::SearchQueryBuilder;
 
 /// Query to insert or update aliases of existing nodes.
@@ -16,8 +17,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// The result will contain number of aliases inserted/updated but no elements.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct InsertAliasesQuery {
     /// Ids to be aliased
     pub ids: QueryIds,
@@ -33,8 +33,8 @@ impl QueryMut for InsertAliasesQuery {
     ) -> Result<QueryResult, DbError> {
         let mut result = QueryResult::default();
 
-        match &self.ids {
-            QueryIds::Ids(ids) => {
+        match self.ids.view() {
+            IdsView::Ids(ids) => {
                 if ids.len() != self.aliases.len() {
                     return Err(DbError::query(
                         DbErrorType::NotEnoughData,
@@ -52,7 +52,7 @@ impl QueryMut for InsertAliasesQuery {
                     result.result += 1;
                 }
             }
-            QueryIds::Search(search_query) => {
+            IdsView::Search(search_query) => {
                 let db_ids = search_query.search(&db.read())?;
 
                 if db_ids.len() != self.aliases.len() {
@@ -131,7 +131,6 @@ mod tests {
             derives(query(search(), &["a"]), query(1, &["a"]));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn insert_aliases_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&query(1, &["a"]));

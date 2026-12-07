@@ -60,6 +60,7 @@ tower.workspace = true
 utoipa-rapidoc = { workspace = true, features = ["axum"] }
 utoipa.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+zstd-safe.workspace = true
 
 [dev-dependencies]
 agplatform = { workspace = true, features = ["fs", "process", "request", "tokio", "testing"] }

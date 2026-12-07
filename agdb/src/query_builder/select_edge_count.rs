@@ -144,7 +144,7 @@ mod tests {
 
                 assert!(from.from && !from.to);
                 assert!(!to.from && to.to);
-                assert_eq!(from.ids, QueryIds::Ids(vec![1.into()]));
+                assert_eq!(from.ids, QueryIds::One(1.into()));
             }
         }
 

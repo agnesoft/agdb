@@ -9,8 +9,7 @@ use crate::Transaction;
 /// The edge count is returned in `QueryResult::result`.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectAllEdgeCountQuery {}
 
 impl Query for SelectAllEdgeCountQuery {
@@ -46,7 +45,6 @@ mod tests {
             assert!(!format!("{:?}", SelectAllEdgeCountQuery {}).is_empty());
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_all_edge_count_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&SelectAllEdgeCountQuery {});

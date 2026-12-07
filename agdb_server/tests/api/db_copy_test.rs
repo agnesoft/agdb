@@ -124,7 +124,7 @@ async fn copy_to_removed() -> Result<(), TestError> {
     server.api.db_add(owner, db2, DbKind::Mapped).await?;
     server.api.db_remove(owner, db2).await?;
     let status = server.api.db_copy(owner, db, db2).await.unwrap_err().status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
     Ok(())
 }
 
@@ -139,7 +139,7 @@ async fn target_exists() -> Result<(), TestError> {
     server.api.db_add(owner, db, DbKind::Memory).await?;
     server.api.db_add(owner, db2, DbKind::Memory).await?;
     let status = server.api.db_copy(owner, db, db2).await.unwrap_err().status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
     Ok(())
 }
 
@@ -152,7 +152,7 @@ async fn target_self() -> Result<(), TestError> {
     server.api.user_login(owner, owner).await?;
     server.api.db_add(owner, db, DbKind::Memory).await?;
     let status = server.api.db_copy(owner, db, db).await.unwrap_err().status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
     Ok(())
 }
 
@@ -170,7 +170,7 @@ async fn invalid() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     Ok(())
 }
 
@@ -186,7 +186,7 @@ async fn db_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -198,7 +198,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
 
     Ok(())
 }

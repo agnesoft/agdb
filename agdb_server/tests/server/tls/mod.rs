@@ -29,7 +29,7 @@ async fn https() -> anyhow::Result<()> {
         basepath: String::new(),
         static_roots: Vec::new(),
         admin: ADMIN.to_string(),
-        log_level: LogLevelFilter::Info,
+        log_level: LogLevelFilter::Debug,
         log_body_limit: DEFAULT_LOG_BODY_LIMIT,
         request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
         data_dir: SERVER_DATA_DIR.into(),

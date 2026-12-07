@@ -51,7 +51,7 @@ async fn audit_db_empty() -> Result<(), TestError> {
 async fn audit_no_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server.api.db_audit("owner", "db").await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

@@ -138,7 +138,7 @@ async fn db_already_exists() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
     Ok(())
 }
 
@@ -154,7 +154,7 @@ async fn db_user_mismatch() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -172,7 +172,7 @@ async fn add_db_other_user() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -188,7 +188,7 @@ async fn db_type_invalid() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     Ok(())
 }
 
@@ -204,21 +204,21 @@ async fn name_outside_its_own_file() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     let status = server
         .api
         .db_add(owner, "/tmp/x", DbKind::Mapped)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     let status = server
         .api
         .db_add(owner, "backups", DbKind::Mapped)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     assert!(server.api.db_list().await?.1.is_empty());
     Ok(())
 }
@@ -231,7 +231,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

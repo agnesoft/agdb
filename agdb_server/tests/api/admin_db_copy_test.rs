@@ -120,7 +120,7 @@ async fn copy_target_exists() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
     Ok(())
 }
 
@@ -137,7 +137,7 @@ async fn target_self() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
     Ok(())
 }
 
@@ -154,7 +154,7 @@ async fn invalid() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     Ok(())
 }
 
@@ -169,7 +169,7 @@ async fn db_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -187,7 +187,7 @@ async fn non_admin() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -199,7 +199,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

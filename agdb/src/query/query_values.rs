@@ -5,8 +5,7 @@ use crate::DbType;
 /// and multiple (`Multi`) values in database queries.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub enum QueryValues {
     /// Single list of properties (key-value pairs)
     /// to be applied to all elements in a query.
@@ -162,7 +161,7 @@ mod tests {
             vec!["k".into()]
         }
 
-        fn from_db_element(element: &DbElement) -> Result<Self::ValueType, crate::DbError> {
+        fn from_db_element(element: DbElement) -> Result<Self::ValueType, crate::DbError> {
             Ok(Self {
                 k: element.values[0].value.to_i64()?,
             })
@@ -241,7 +240,7 @@ mod tests {
                     assert_eq!(s.db_id(), None);
                     assert_eq!(S::db_keys(), vec!["k".into()]);
                     assert_eq!(
-                        S::from_db_element(&DbElement {
+                        S::from_db_element(DbElement {
                             id: DbId::default(),
                             from: DbId::default(),
                             to: DbId::default(),
@@ -262,7 +261,7 @@ mod tests {
                         values: vec![("k", "text").into()],
                     };
 
-                    assert!(S::from_db_element(&element).is_err());
+                    assert!(S::from_db_element(element).is_err());
                 }
             }
         }

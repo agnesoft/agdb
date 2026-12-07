@@ -198,6 +198,17 @@ pub(crate) fn sync(fs: &impl Fs, src: &Path, dst: &Path) -> ServerResult {
     Ok(())
 }
 
+/// The bytes [`sync`] copies from `src` to `dst`.
+pub(crate) fn sync_size(fs: &impl Fs, src: &Path, dst: &Path) -> ServerResult<u64> {
+    day_files(fs, src)?
+        .iter()
+        .try_fold(0, |size, (name, path)| {
+            let source = fs.metadata(path)?;
+            let current = is_current(fs, &dst.join(name), source.len, source.modified);
+            Ok(size + if current { 0 } else { source.len })
+        })
+}
+
 pub(crate) fn rename(fs: &impl Fs, src: &Path, dst: &Path) -> ServerResult {
     remove(fs, dst)?;
     if fs.exists(src)? {
@@ -1186,6 +1197,41 @@ mod tests {
         fn sync_empty_source_failing_fs_should_fail_at_every_call() {
             assert!(
                 sweep!(platform_with_empty_dst(), |p| sync(
+                    &p.fs,
+                    Path::new("/src"),
+                    Path::new("/dst")
+                )) > 0
+            );
+        }
+    }
+
+    mod sync_size {
+        use super::*;
+
+        #[test]
+        fn sync_size_should_count_the_days_sync_copies() {
+            // GIVEN
+            let p = platform();
+            put(&p.fs, "/src", &[DAY_2020_01_01]);
+            sync(&p.fs, Path::new("/src"), Path::new("/dst")).unwrap();
+            put(&p.fs, "/src", &[DAY_2020_01_02]);
+            write(&p.fs, "/src/notes.txt", "ignored");
+            let day = p.fs.metadata("/src/2020-01-02.log").unwrap().len;
+
+            // WHEN
+            let size = sync_size(&p.fs, Path::new("/src"), Path::new("/dst")).unwrap();
+            let full = sync_size(&p.fs, Path::new("/src"), Path::new("/new")).unwrap();
+            let missing = sync_size(&p.fs, Path::new("/missing"), Path::new("/dst")).unwrap();
+
+            // THEN
+            let first = p.fs.metadata("/src/2020-01-01.log").unwrap().len;
+            assert_eq!((size, full, missing), (day, first + day, 0));
+        }
+
+        #[test]
+        fn sync_size_failing_fs_should_fail_at_every_call() {
+            assert!(
+                sweep!(platform_with_days(), |p| sync_size(
                     &p.fs,
                     Path::new("/src"),
                     Path::new("/dst")

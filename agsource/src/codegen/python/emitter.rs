@@ -1086,6 +1086,12 @@ impl<'a> Emitter<'a> {
             Intrinsic::Map | Intrinsic::IterForEach => format!("list(map({a}, {r}))"),
             Intrinsic::MapOk => format!("{}({r})", paren_lambda(a)),
             Intrinsic::StartsWith => format!("{r}.startswith({a})"),
+            Intrinsic::ToAsciiLowercase => format!("{r}.lower()"),
+            Intrinsic::TrimEndMatches if args.first().and_then(Expr::single_char).is_some() => {
+                format!("{r}.rstrip({a})")
+            }
+            Intrinsic::TrimEndMatches => self
+                .unsupported("trim_end_matches of other than a printable ASCII character literal"),
             Intrinsic::AssertEq => self.assert_eq(args, "=="),
             Intrinsic::AssertNe => self.assert_eq(args, "!="),
             Intrinsic::MemTake | Intrinsic::MemSwap | Intrinsic::UnwrapErr => {
@@ -2522,6 +2528,64 @@ fn checks() {
 
         mod module {
             use super::*;
+
+            #[test]
+            fn module_should_lowercase_the_ascii_letters() {
+                let out = emitted(
+                    r#"
+                    pub struct Root;
+                    impl Root {
+                        pub fn f(&self, s: &str) -> String {
+                            s.to_ascii_lowercase()
+                        }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert!(out.unsupported.is_empty());
+                assert_eq!(
+                    out.code,
+                    "# header\n\nfrom __future__ import annotations\n\n\nclass Root:\n    def f(self, s: str) -> str:\n        return s.lower()\n\n\n__all__ = [\"Root\"]\n"
+                );
+            }
+
+            #[test]
+            fn module_should_trim_the_end_matches_of_a_single_character() {
+                let out = emitted(
+                    r#"
+                    pub struct Root;
+                    impl Root {
+                        pub fn f(&self, s: &str) -> String {
+                            let a = s.trim_end_matches('/');
+                            let b = s.trim_end_matches('x');
+                            let c = s.trim_end_matches("ab");
+                            let d = s.trim_end_matches(s);
+                            let e = s.trim_end_matches('\n');
+                            let f = s.trim_end_matches('é');
+                            format!("{a}{b}{c}{d}{e}{f}")
+                        }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert_eq!(
+                    out.unsupported,
+                    vec![
+                        String::from(
+                            "f: `trim_end_matches of other than a printable ASCII character literal`"
+                        );
+                        4
+                    ]
+                );
+                assert_eq!(
+                    out.code,
+                    "# header\n\nfrom __future__ import annotations\n\n\nclass Root:\n    def f(self, s: str) -> str:\n        a = s.rstrip(\"/\")\n        b = s.rstrip(\"x\")\n        c = unsupported()\n        d = unsupported()\n        e = unsupported()\n        f = unsupported()\n        return a + b + c + d + e + f\n\n\n__all__ = [\"Root\"]\n"
+                );
+            }
 
             #[test]
             fn module_should_emit_the_strings_struct_variants_dicts_loops_and_checked_values() {

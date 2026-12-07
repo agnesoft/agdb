@@ -78,6 +78,20 @@ class AdminStatus:
     size: int
     memory: int
     log_level: LogLevelFilter
+    lost_audit_entries: int = 0
+    """Audit entries the server failed to write since it started."""
+    failed_snapshot_installs: int = 0
+    """Snapshot installs that failed on the node in a row, reset by a successful install."""
+    cluster_term: int = 0
+    """The Raft term of the node."""
+    cluster_role: str = ""
+    """The Raft role of the node: `follower`, `pre-candidate`, `candidate` or `leader`."""
+    cluster_leader: str = ""
+    """The address of the leader the node follows, empty without one."""
+    cluster_vote: str = ""
+    """The last pre-vote or vote request the node answered, e.g. `refused the pre-vote of node 0
+    for term 5: its log is behind`, empty if none.
+    """
 
     def to_json(self) -> object:
         return {
@@ -88,6 +102,12 @@ class AdminStatus:
             "size": json_value(self.size),
             "memory": json_value(self.memory),
             "log_level": json_value(self.log_level),
+            "lost_audit_entries": json_value(self.lost_audit_entries),
+            "failed_snapshot_installs": json_value(self.failed_snapshot_installs),
+            "cluster_term": json_value(self.cluster_term),
+            "cluster_role": json_value(self.cluster_role),
+            "cluster_leader": json_value(self.cluster_leader),
+            "cluster_vote": json_value(self.cluster_vote),
         }
 
     @staticmethod
@@ -101,7 +121,47 @@ class AdminStatus:
             size=json_int(a.get("size")),
             memory=json_int(a.get("memory")),
             log_level=LogLevelFilter.from_json(a.get("log_level")),
+            lost_audit_entries=(
+                json_int(a["lost_audit_entries"]) if "lost_audit_entries" in a else 0
+            ),
+            failed_snapshot_installs=(
+                json_int(a["failed_snapshot_installs"])
+                if "failed_snapshot_installs" in a
+                else 0
+            ),
+            cluster_term=(json_int(a["cluster_term"]) if "cluster_term" in a else 0),
+            cluster_role=(json_str(a["cluster_role"]) if "cluster_role" in a else ""),
+            cluster_leader=(
+                json_str(a["cluster_leader"]) if "cluster_leader" in a else ""
+            ),
+            cluster_vote=(json_str(a["cluster_vote"]) if "cluster_vote" in a else ""),
         )
+
+
+class AgdbApiErrorKind(enum.Enum):
+    """What failed in an API operation."""
+
+    Request = "request"
+    """The request could not be built (e.g. an invalid URL) and was not sent."""
+    Connect = "connect"
+    """The connection to the server could not be established so the request
+    was not sent.
+    """
+    Transport = "transport"
+    """The connection failed after the request may have been sent (e.g. a
+    timeout or a reset) or the response body could not be read.
+    """
+    Status = "status"
+    """The server answered with an error status."""
+    Decode = "decode"
+    """The response could not be decoded."""
+
+    def to_json(self) -> object:
+        return self.value
+
+    @staticmethod
+    def from_json(json: object) -> AgdbApiErrorKind:
+        return AgdbApiErrorKind(json_str(json))
 
 
 class Amend(abc.ABC):
@@ -1640,6 +1700,11 @@ class QueryIds(abc.ABC):
         """Search query"""
         return QueryIds_Search(value)
 
+    @staticmethod
+    def One(value: QueryId) -> QueryIds_One:
+        """Single [`QueryId`]"""
+        return QueryIds_One(value)
+
     @abc.abstractmethod
     def to_json(self) -> object: ...
 
@@ -1650,6 +1715,8 @@ class QueryIds(abc.ABC):
             return QueryIds_Ids(json_list(value, QueryId.from_json))
         if tag == "Search":
             return QueryIds_Search(SearchQuery.from_json(value))
+        if tag == "One":
+            return QueryIds_One(QueryId.from_json(value))
         raise ValueError("unknown variant of QueryIds: " + tag)
 
 
@@ -1667,6 +1734,14 @@ class QueryIds_Search(QueryIds):
 
     def to_json(self) -> object:
         return {"Search": json_value(self.value)}
+
+
+@dataclasses.dataclass
+class QueryIds_One(QueryIds):
+    value: QueryId
+
+    def to_json(self) -> object:
+        return {"One": json_value(self.value)}
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -2428,6 +2503,7 @@ __all__ = [
     "AdminBackup",
     "AdminOptimize",
     "AdminStatus",
+    "AgdbApiErrorKind",
     "Amend",
     "Amend_Add",
     "Amend_AddBitwise",
@@ -2507,6 +2583,7 @@ __all__ = [
     "QueryId_Id",
     "QueryIds",
     "QueryIds_Ids",
+    "QueryIds_One",
     "QueryIds_Search",
     "QueryResult",
     "QueryType",

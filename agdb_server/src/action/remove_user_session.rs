@@ -37,17 +37,15 @@ impl Action for RemoveUserSession {
 
 // WHY: `user` is serialized last and read only when present so the logs stored before it decode.
 impl AgdbSerialize for RemoveUserSession {
-    fn serialize(&self) -> Vec<u8> {
-        let mut bytes = AgdbSerialize::serialize(&self.session);
-        bytes.extend(AgdbSerialize::serialize(&self.user));
-        bytes
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        AgdbSerialize::serialize_into(&self.session, bytes);
+        AgdbSerialize::serialize_into(&self.user, bytes);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let session = <String as AgdbSerialize>::deserialize(bytes)?;
-        let user =
-            optional_trailing_string(&bytes[AgdbSerialize::serialized_size(&session) as usize..])?;
-        Ok(Self { session, user })
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (session, session_size) = <String as AgdbSerialize>::deserialize_from(bytes)?;
+        let (user, user_size) = optional_trailing_string(&bytes[session_size..])?;
+        Ok((Self { session, user }, session_size + user_size))
     }
 
     fn serialized_size(&self) -> u64 {

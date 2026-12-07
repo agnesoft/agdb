@@ -48,7 +48,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertAlias(
                 new InsertAliasesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1)]),
+                    ids: QueryIds::One(QueryId::Id(1)),
                     aliases: ["a"]
                 )
             ),
@@ -61,7 +61,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertAlias(
                 new InsertAliasesQuery(
-                    ids: QueryIds::Ids([QueryId::Alias("b")]),
+                    ids: QueryIds::One(QueryId::Alias("b")),
                     aliases: ["a"]
                 )
             ),
@@ -1781,8 +1781,8 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
+                    from: QueryIds::One(QueryId::Id(1)),
+                    to: QueryIds::One(QueryId::Id(2)),
                     ids: QueryIds::Ids([]),
                     values: QueryValues::Single([]),
                     each: false
@@ -1797,8 +1797,8 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
-                    to: QueryIds::Ids([QueryId::Alias("b")]),
+                    from: QueryIds::One(QueryId::Alias("a")),
+                    to: QueryIds::One(QueryId::Alias("b")),
                     ids: QueryIds::Ids([]),
                     values: QueryValues::Single([]),
                     each: false
@@ -1813,7 +1813,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
+                    from: QueryIds::One(QueryId::Alias("a")),
                     to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
                     ids: QueryIds::Ids([]),
                     values: QueryValues::Single([]),
@@ -1911,9 +1911,9 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
-                    ids: QueryIds::Ids([QueryId::Id(0 - 3)]),
+                    from: QueryIds::One(QueryId::Id(1)),
+                    to: QueryIds::One(QueryId::Id(2)),
+                    ids: QueryIds::One(QueryId::Id(0 - 3)),
                     values: QueryValues::Single([]),
                     each: false
                 )
@@ -1932,8 +1932,8 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
+                    from: QueryIds::One(QueryId::Id(1)),
+                    to: QueryIds::One(QueryId::Id(2)),
                     ids: QueryIds::Ids([
                         QueryId::Id(0 - 3),
                         QueryId::Id(0 - 4),
@@ -1956,8 +1956,8 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Id(1)]),
-                    to: QueryIds::Ids([QueryId::Id(2)]),
+                    from: QueryIds::One(QueryId::Id(1)),
+                    to: QueryIds::One(QueryId::Id(2)),
                     ids: QueryIds::Search(
                         new SearchQuery(
                             algorithm: SearchQueryAlgorithm::BreadthFirst,
@@ -2015,7 +2015,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
+                    from: QueryIds::One(QueryId::Alias("a")),
                     to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
                     ids: QueryIds::Ids([]),
                     values: QueryValues::Multi([
@@ -2127,7 +2127,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertEdges(
                 new InsertEdgesQuery(
-                    from: QueryIds::Ids([QueryId::Alias("a")]),
+                    from: QueryIds::One(QueryId::Alias("a")),
                     to: QueryIds::Ids([QueryId::Id(1), QueryId::Id(2)]),
                     ids: QueryIds::Ids([]),
                     values: QueryValues::Single([
@@ -2311,7 +2311,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertValues(
                 new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(0)]),
+                    ids: QueryIds::One(QueryId::Id(0)),
                     values: QueryValues::Multi([
                         [
                             new DbKeyValue(
@@ -2668,7 +2668,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
                     count: 1,
                     values: QueryValues::Single([]),
                     aliases: [],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
+                    ids: QueryIds::One(QueryId::Id(1))
                 )
             ),
             QueryBuilder::insert()->nodes()->ids(1)->count(1)->query()
@@ -2702,7 +2702,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
                     count: 1,
                     values: QueryValues::Single([]),
                     aliases: [],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                    ids: QueryIds::One(QueryId::Alias("a"))
                 )
             ),
             QueryBuilder::insert()->nodes()->ids("a")->count(1)->query()
@@ -2769,7 +2769,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
                     count: 0,
                     values: QueryValues::Single([]),
                     aliases: ["a"],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                    ids: QueryIds::One(QueryId::Alias("a"))
                 )
             ),
             QueryBuilder::insert()->nodes()->ids("a")->aliases("a")->query()
@@ -2997,7 +2997,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertValues(
                 new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1)]),
+                    ids: QueryIds::One(QueryId::Id(1)),
                     values: QueryValues::Single([
                         new DbKeyValue(
                             key: DbValue::String("value1"),
@@ -3024,7 +3024,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertValues(
                 new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1)]),
+                    ids: QueryIds::One(QueryId::Id(1)),
                     values: QueryValues::Single([
                         new DbKeyValue(
                             key: DbValue::String("bool"),
@@ -3087,7 +3087,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(
             QueryType::InsertValues(
                 new InsertValuesQuery(
-                    ids: QueryIds::Ids([QueryId::Id(1)]),
+                    ids: QueryIds::One(QueryId::Id(1)),
                     values: QueryValues::Single([
                         new DbKeyValue(
                             key: DbValue::String("bytes"),
@@ -4029,7 +4029,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
     public function testRemoveIdsIdsIdShouldBuildQuery(): void
     {
         $this->assertEquals(
-            QueryType::Remove(QueryIds::Ids([QueryId::Id(1)])),
+            QueryType::Remove(QueryIds::One(QueryId::Id(1))),
             QueryBuilder::remove()->ids(1)->query()
         );
     }
@@ -4037,7 +4037,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
     public function testRemoveIdsIdsAliasShouldBuildQuery(): void
     {
         $this->assertEquals(
-            QueryType::Remove(QueryIds::Ids([QueryId::Alias("a")])),
+            QueryType::Remove(QueryIds::One(QueryId::Alias("a"))),
             QueryBuilder::remove()->ids("a")->query()
         );
     }
@@ -4197,7 +4197,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
             QueryType::SelectValues(
                 new SelectValuesQuery(
                     keys: [],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                    ids: QueryIds::One(QueryId::Alias("a"))
                 )
             ),
             QueryBuilder::select()->ids("a")->query()
@@ -4251,7 +4251,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
             QueryType::SelectValues(
                 new SelectValuesQuery(
                     keys: [],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                    ids: QueryIds::One(QueryId::Alias("a"))
                 )
             ),
             QueryBuilder::select()->ids(QueryId::Alias("a"))->query()
@@ -4666,7 +4666,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
     public function testSelectKeysIdsIdsAliasShouldBuildQuery(): void
     {
         $this->assertEquals(
-            QueryType::SelectKeys(QueryIds::Ids([QueryId::Alias("a")])),
+            QueryType::SelectKeys(QueryIds::One(QueryId::Alias("a"))),
             QueryBuilder::select()->keys()->ids("a")->query()
         );
     }
@@ -4711,7 +4711,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
     public function testSelectKeyCountIdsIdsAliasShouldBuildQuery(): void
     {
         $this->assertEquals(
-            QueryType::SelectKeyCount(QueryIds::Ids([QueryId::Alias("a")])),
+            QueryType::SelectKeyCount(QueryIds::One(QueryId::Alias("a"))),
             QueryBuilder::select()->key_count()->ids("a")->query()
         );
     }
@@ -4759,7 +4759,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
             QueryType::SelectValues(
                 new SelectValuesQuery(
                     keys: [DbValue::String("k"), DbValue::String("k2")],
-                    ids: QueryIds::Ids([QueryId::Alias("a")])
+                    ids: QueryIds::One(QueryId::Alias("a"))
                 )
             ),
             QueryBuilder::select()
@@ -4818,7 +4818,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
             QueryType::SelectValues(
                 new SelectValuesQuery(
                     keys: [DbValue::I64(1)],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
+                    ids: QueryIds::One(QueryId::Id(1))
                 )
             ),
             QueryBuilder::select()->values(1)->ids(1)->query()
@@ -4831,7 +4831,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
             QueryType::SelectValues(
                 new SelectValuesQuery(
                     keys: [DbValue::F64(1.5)],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
+                    ids: QueryIds::One(QueryId::Id(1))
                 )
             ),
             QueryBuilder::select()->values(1.5)->ids(1)->query()
@@ -4844,7 +4844,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
             QueryType::SelectValues(
                 new SelectValuesQuery(
                     keys: [DbValue::String("k"), DbValue::I64(1)],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
+                    ids: QueryIds::One(QueryId::Id(1))
                 )
             ),
             QueryBuilder::select()
@@ -4863,7 +4863,7 @@ final class QueryBuilderTest extends \PHPUnit\Framework\TestCase
                         DbValue::String("value1"),
                         DbValue::String("value2"),
                     ],
-                    ids: QueryIds::Ids([QueryId::Id(1)])
+                    ids: QueryIds::One(QueryId::Id(1))
                 )
             ),
             QueryBuilder::select()

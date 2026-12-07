@@ -4,6 +4,8 @@ pub(crate) mod user;
 
 use crate::cluster::Cluster;
 use crate::cluster::LOG_FILE as CLUSTER_LOG_FILE;
+use crate::cluster::node::role_name;
+use crate::cluster::node::vote_text;
 use crate::config::Config;
 use crate::db_files::DbFiles;
 use crate::logger;
@@ -115,6 +117,7 @@ fn unavailable(message: &str) -> ServerError {
          (status = 200, description = "server db and cluster log of this node optimized", body = AdminOptimize),
          (status = 401, description = "unauthorized"),
          (status = 471, description = "storage error"),
+         (status = 507, description = "insufficient storage"),
     )
 )]
 pub(crate) async fn optimize<P: ServerPlatform>(
@@ -124,6 +127,9 @@ pub(crate) async fn optimize<P: ServerPlatform>(
     State(cluster): State<Cluster<P>>,
 ) -> ServerResponse<(StatusCode, Json<AdminOptimize>)> {
     db_files.retry_pending().await?;
+    db_files
+        .preflight(server_db.db.size().max(cluster.log.database().size()))
+        .await?;
     let optimized = tokio::task::spawn_blocking(move || -> Result<AdminOptimize, DbError> {
         Ok(AdminOptimize {
             server_db: optimized(&server_db.db)?,
@@ -168,11 +174,25 @@ pub(crate) async fn status<P: ServerPlatform>(
     })
     .await?;
 
+    let cluster = state.cluster.status();
+
     Ok((
         StatusCode::OK,
         Json(AdminStatus {
             dbs: server_db.db_count().await?,
             log_level: logger::current_level(),
+            lost_audit_entries: state.db_files.lost_audit_entries(),
+            failed_snapshot_installs: cluster.install_failures,
+            cluster_term: cluster.term,
+            cluster_role: role_name(cluster.role).to_string(),
+            cluster_leader: cluster.leader.map_or(String::new(), |leader| {
+                config
+                    .cluster
+                    .get(leader as usize)
+                    .cloned()
+                    .unwrap_or_else(|| config.server_url())
+            }),
+            cluster_vote: cluster.vote.map_or(String::new(), vote_text),
             logged_in_users: server_db.users_with_token().await?,
             memory,
             size: size?,
@@ -235,8 +255,10 @@ mod tests {
     use crate::action::db_add::DbAdd;
     use crate::action::db_delete::DbDelete;
     use crate::db_files::DbName;
+    use crate::db_files::FREE_SPACE_RESERVE;
     use crate::db_files::db_file;
     use crate::db_files::testing::corrupt_journal;
+    use crate::db_files::testing::leave_free;
     use crate::db_files::testing::run;
     use crate::db_files::testing::seeded;
     use crate::error_code::ErrorCode;
@@ -299,12 +321,14 @@ mod tests {
                 owner: "alice".to_string(),
                 db: "mem".to_string(),
                 db_type: DbKind::Memory,
+                files: None,
             };
             run(&state, 4, add).await.unwrap();
             let lost = DbAdd {
                 owner: "alice".to_string(),
                 db: "lost".to_string(),
                 db_type: DbKind::File,
+                files: None,
             };
             run(&state, 5, lost).await.unwrap();
             state
@@ -381,6 +405,7 @@ mod tests {
                     owner: "alice".to_string(),
                     db: "z".to_string(),
                     db_type: DbKind::File,
+                    files: None,
                 },
             )
             .await
@@ -542,6 +567,7 @@ mod tests {
                 owner: "alice".to_string(),
                 db: "lost".to_string(),
                 db_type: DbKind::File,
+                files: None,
             };
             run(&state, 4, lost).await.unwrap();
             state
@@ -711,6 +737,31 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn optimize_without_room_for_a_rebuild_should_be_insufficient_storage() {
+            // GIVEN
+            let state = test_state().await;
+            let size = state
+                .server_db
+                .db
+                .size()
+                .max(state.cluster.log.database().size());
+            leave_free(&state, FREE_SPACE_RESERVE + size / 2);
+
+            // WHEN
+            let error = optimize(
+                AdminId(),
+                State(state.server_db.clone()),
+                State(state.db_files.clone()),
+                State(state.cluster.clone()),
+            )
+            .await
+            .unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, StatusCode::INSUFFICIENT_STORAGE);
+        }
+
+        #[tokio::test]
         async fn optimize_with_an_unreadable_journal_should_fail() {
             // GIVEN
             let state = test_state().await;
@@ -798,6 +849,30 @@ mod tests {
             assert_eq!(status.users, 1);
             assert_eq!(status.size, size);
             assert!(status.size >= 5);
+        }
+
+        #[tokio::test]
+        async fn status_should_report_the_lost_audit_entries() {
+            // GIVEN
+            use crate::db_files::testing::*;
+            let state = seeded(agdb_api::DbKind::File).await;
+            state.platform.fs.set_io_error(
+                agplatform::test_platform::test_fs::FsOp::Open,
+                "/data/alice/audit",
+                std::io::ErrorKind::Other,
+            );
+            held(&state)
+                .await
+                .exec_mut(&name(), "alice", insert(3).queries)
+                .await
+                .unwrap();
+            state.platform.fs.clear_faults();
+
+            // WHEN
+            let (_, Json(status)) = admin_status(&state).await.unwrap();
+
+            // THEN
+            assert_eq!(status.lost_audit_entries, 1);
         }
 
         #[tokio::test]

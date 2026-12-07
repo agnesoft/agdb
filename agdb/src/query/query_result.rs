@@ -12,7 +12,7 @@ use crate::db::db_element::DbElement;
 #[derive(Debug, Default, Eq, PartialOrd, Ord, PartialEq, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
+#[derive(agdb::DbSerialize)]
 pub struct QueryResult {
     /// Query result
     pub result: u64,
@@ -33,14 +33,7 @@ impl<T: DbType<ValueType = T>> TryInto<Vec<T>> for QueryResult {
     type Error = DbError;
 
     fn try_into(self) -> Result<Vec<T>, Self::Error> {
-        let mut result = Vec::with_capacity(self.elements.len());
-        self.elements
-            .iter()
-            .try_for_each(|e| -> Result<(), DbError> {
-                result.push(T::from_db_element(e)?);
-                Ok(())
-            })?;
-        Ok(result)
+        self.elements.into_iter().map(T::from_db_element).collect()
     }
 }
 
@@ -66,7 +59,7 @@ mod tests {
             vec!["k".into()]
         }
 
-        fn from_db_element(element: &DbElement) -> Result<Self::ValueType, DbError> {
+        fn from_db_element(element: DbElement) -> Result<Self::ValueType, DbError> {
             Ok(Self {
                 k: element.values[0].value.to_i64()?,
             })
@@ -134,7 +127,6 @@ mod tests {
             assert!(result.elements.is_empty());
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_result_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&QueryResult::default());
@@ -145,7 +137,6 @@ mod tests {
             });
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_result_deserialize_truncated_bytes_should_fail() {
             let bytes = crate::AgdbSerialize::serialize(&result());

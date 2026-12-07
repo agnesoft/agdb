@@ -54,11 +54,11 @@ const unreachable = () =>
   `Can't reach the server${server.value ? ` at ${server.value}` : ""}. Check the address and that the server is running.`;
 
 const describeError = (e: unknown): string => {
-  if (e instanceof AgdbApiError) {
+  if (e instanceof AgdbApiError && e.status !== undefined) {
     if (e.status === 401) return "Invalid username or password.";
     return `The server could not log you in (${e.status})${e.description ? `: ${e.description}` : "."}`;
   }
-  // Fetch rejects with a TypeError when there is no response at all.
+  // No response at all.
   return unreachable();
 };
 

@@ -71,7 +71,8 @@ pub(crate) async fn cluster<P: ServerPlatform>(
         },
     )
     .await?;
-    let message = crate::cluster::message::decode(&body)
+    let max = config.request_body_limit;
+    let message = crate::cluster::message::unpack(&body, max)
         .map_err(|e| ServerError::new(StatusCode::BAD_REQUEST, &e.0))?;
     let reply = cluster.node.handle(message).await.ok_or_else(|| {
         ServerError::new(
@@ -425,7 +426,7 @@ mod tests {
     }
 
     fn pre_vote() -> Vec<u8> {
-        crate::cluster::message::encode(&Message::<crate::action::ClusterAction, Resource> {
+        crate::cluster::message::pack(&Message::<crate::action::ClusterAction, Resource> {
             hash: 1,
             from: 1,
             to: 0,
@@ -856,13 +857,15 @@ mod tests {
         #[tokio::test]
         async fn status_of_a_follower_without_the_leader_should_report_only_itself() {
             // GIVEN
-            let nodes = local_cluster(3).await;
+            let nodes = local_cluster(4).await;
             let (index, _) = nodes[0].cluster.exec(user_add("alice")).await.unwrap();
             until(async || {
                 nodes[0].platform.clock.advance(Duration::from_millis(10));
                 nodes[1].cluster.status().applied == index
             })
             .await;
+            nodes[3].cluster.shutdown().await;
+            nodes[2].cluster.shutdown().await;
             nodes[0].cluster.shutdown().await;
             until(async || {
                 nodes[0].platform.clock.advance(Duration::from_millis(10));
@@ -880,6 +883,7 @@ mod tests {
                     ("http://node0:3000".to_string(), false, false, 0),
                     ("http://node1:3000".to_string(), true, false, index),
                     ("http://node2:3000".to_string(), false, false, 0),
+                    ("http://node3:3000".to_string(), false, false, 0),
                 ]
             );
         }

@@ -25,13 +25,17 @@ mod server_error;
 mod server_machine;
 mod server_state;
 mod stamp;
+mod startup;
 mod user_id;
 mod utilities;
 mod wire;
 
 use agplatform::Env;
 use agplatform::Platform;
+use agplatform::PlatformImpl;
 use server_error::ServerResult;
+use startup::Command;
+use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -39,16 +43,44 @@ use tokio::sync::broadcast;
 const CONFIG_FILE: &str = "agdb_server.yaml";
 
 #[tokio::main]
-async fn main() -> ServerResult {
-    let result = run().await;
+async fn main() -> ExitCode {
+    let platform = Arc::new(agplatform::platform());
+
+    match startup::command(platform.env().args()) {
+        Ok(Command::Serve) => {}
+        Ok(Command::Help) => {
+            print!("{}", startup::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("agdb_server {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("agdb_server: {error}\n\n{}", startup::USAGE);
+            return ExitCode::from(2);
+        }
+    }
+
+    let result = run(platform).await;
     logger::flush();
-    result
+
+    if let Err(error) = result {
+        eprintln!("agdb_server: {}", error.description);
+        return ExitCode::FAILURE;
+    }
+
+    ExitCode::SUCCESS
 }
 
-async fn run() -> ServerResult {
-    let platform = Arc::new(agplatform::platform());
+async fn run(platform: Arc<PlatformImpl>) -> ServerResult {
     let config = config::new(&platform, CONFIG_FILE)?;
     logger::init(config.log_level);
+    // WHY: the lock is held until the process exits, after every file of the data directory is closed.
+    std::mem::forget(startup::lock_data_dir(platform.fs(), &config.data_dir)?);
+    let listener = TcpListener::bind(&config.bind).await?;
+
+    tokio::time::sleep(startup::rejoin(&platform, &config)?).await;
 
     password::init(config.pepper);
 
@@ -98,7 +130,7 @@ async fn run() -> ServerResult {
             platform.fs().read(&config.tls_key)?,
         )
         .await?;
-        let handle = axum_server::Handle::new();
+        let handle = axum_server::Handle::<std::net::SocketAddr>::new();
         let shutdown_handle = handle.clone();
 
         crate::info!("TLS enabled");
@@ -112,10 +144,8 @@ async fn run() -> ServerResult {
 
         crate::info!("Address: {}", config.server_url());
         crate::info!("Listening at {}", config.bind);
-        let address = std::net::ToSocketAddrs::to_socket_addrs(&config.bind)?
-            .next()
-            .expect("failed to parse the config.bind to SocketAddr");
-        return axum_server::bind_rustls(address, tls_config)
+        return axum_server::Server::from_listener(listener)
+            .acceptor(axum_server::tls_rustls::RustlsAcceptor::new(tls_config))
             .handle(handle)
             .serve(app.into_make_service())
             .await
@@ -124,7 +154,6 @@ async fn run() -> ServerResult {
 
     crate::info!("Address: {}", config.server_url());
     crate::info!("Listening at {}", config.bind);
-    let listener = TcpListener::bind(&config.bind).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(cluster_handle)
         .await

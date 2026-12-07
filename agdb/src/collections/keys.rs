@@ -42,6 +42,23 @@ const MEMO_LIMIT: usize = 1 << 12;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct KeyId(pub(crate) u32);
 
+const KEY_CACHE_LIMIT: usize = 1 << 12;
+
+#[derive(Default)]
+pub(crate) struct KeyCache {
+    keys: Vec<Option<DbValue>>,
+    off: bool,
+}
+
+impl KeyCache {
+    pub(crate) fn for_elements(count: usize) -> Self {
+        Self {
+            keys: Vec::new(),
+            off: count < 2,
+        }
+    }
+}
+
 /// The key of the alias of a node, which has no record.
 pub(crate) const ALIAS: KeyId = KeyId(0);
 /// The highest key id, the top bit marks labels in the key-values.
@@ -298,6 +315,35 @@ impl Keys {
 
     pub(crate) fn key(&self, view: &impl View, id: KeyId) -> Result<DbValue, DbError> {
         value::load(view, &self.record(view, id)?.key)
+    }
+
+    pub(crate) fn cached_key(
+        &self,
+        view: &impl View,
+        cache: &mut KeyCache,
+        id: KeyId,
+    ) -> Result<DbValue, DbError> {
+        if cache.off {
+            return self.key(view, id);
+        }
+
+        let slot = id.0 as usize;
+
+        if let Some(Some(key)) = cache.keys.get(slot) {
+            return Ok(key.clone());
+        }
+
+        let key = self.key(view, id)?;
+
+        if slot < KEY_CACHE_LIMIT {
+            if cache.keys.len() <= slot {
+                cache.keys.resize(slot + 1, None);
+            }
+
+            cache.keys[slot] = Some(key.clone());
+        }
+
+        Ok(key)
     }
 
     /// Adds a reference to the `key` returning its id, storing it under a
@@ -1036,6 +1082,71 @@ pub(crate) mod tests {
                         let error = keys.key(view, KeyId(id)).unwrap_err();
                         assert_eq!(error.description, format!("Invalid key id '{id}'"));
                     }
+                });
+            }
+        }
+
+        mod cached_key {
+            use super::*;
+
+            #[test]
+            fn cached_key_should_read_each_key_once() {
+                with_view(|view, alloc| {
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let mut cache = KeyCache::default();
+                    let id = keys.insert(view, alloc, &"k".into()).unwrap();
+
+                    assert_eq!(keys.cached_key(view, &mut cache, id).unwrap(), "k".into());
+                    keys.remove(view, alloc, id).unwrap();
+                    assert_eq!(keys.cached_key(view, &mut cache, id).unwrap(), "k".into());
+                });
+            }
+
+            #[test]
+            fn cached_key_for_one_element_should_read_the_key_every_time() {
+                with_view(|view, alloc| {
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let mut cache = KeyCache::for_elements(1);
+                    let id = keys.insert(view, alloc, &"k".into()).unwrap();
+
+                    assert_eq!(keys.cached_key(view, &mut cache, id).unwrap(), "k".into());
+                    keys.remove(view, alloc, id).unwrap();
+                    assert!(keys.cached_key(view, &mut cache, id).is_err());
+                    assert!(cache.keys.is_empty());
+                });
+            }
+
+            #[test]
+            fn cached_key_beyond_the_limit_should_not_be_kept() {
+                with_view(|view, alloc| {
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let mut cache = KeyCache::default();
+                    let ids = (0..=KEY_CACHE_LIMIT as i64)
+                        .map(|key| keys.insert(view, alloc, &key.into()).unwrap())
+                        .collect::<Vec<KeyId>>();
+                    let last = ids[KEY_CACHE_LIMIT];
+
+                    assert!(last.0 as usize >= KEY_CACHE_LIMIT);
+                    assert_eq!(
+                        keys.cached_key(view, &mut cache, last).unwrap(),
+                        (KEY_CACHE_LIMIT as i64).into()
+                    );
+                    assert!(cache.keys.is_empty());
+                    keys.cached_key(view, &mut cache, ids[1]).unwrap();
+                    assert_eq!(cache.keys.len(), ids[1].0 as usize + 1);
+                });
+            }
+
+            #[test]
+            fn cached_key_of_invalid_id_should_fail() {
+                with_view(|view, _alloc| {
+                    let keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let mut cache = KeyCache::default();
+
+                    let error = keys.cached_key(view, &mut cache, KeyId(1)).unwrap_err();
+
+                    assert_eq!(error.description, "Invalid key id '1'");
+                    assert!(cache.keys.is_empty());
                 });
             }
         }

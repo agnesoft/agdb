@@ -1512,10 +1512,10 @@ mod search_query {
 
                 assert_eq!(find(Comparison::Equal(2.into())), [DbId(2)]);
                 assert_eq!(find(Comparison::Equal(1_u64.into())), [DbId(1)]);
-                assert_eq!(find(Comparison::Equal(4.into())), []);
+                assert_eq!(find(Comparison::Equal(4.into())), [DbId(4)]);
                 assert_eq!(find(Comparison::Equal(4.0.into())), [DbId(4)]);
                 assert_eq!(find(Comparison::Equal(1.0.into())), [DbId(1)]);
-                assert_eq!(find(Comparison::GreaterThan(1.into())), [DbId(2)]);
+                assert_eq!(find(Comparison::GreaterThan(1.into())), [DbId(2), DbId(4)]);
                 assert_eq!(find(Comparison::LessThan(2_u64.into())), [DbId(1)]);
                 assert_eq!(find(Comparison::LessThan(0.5.into())), [DbId(3)]);
                 assert_eq!(

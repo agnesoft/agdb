@@ -18,6 +18,10 @@ use std::sync::atomic::Ordering;
 
 const FAILURE: u8 = 101;
 
+thread_local! {
+    static PANIC_LOCATION: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
 pub type TestFuture = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 
 pub struct Test {
@@ -181,6 +185,7 @@ pub fn main<G, E: Display, F: Future<Output = Result<G, E>>>(
             test.ignore.unwrap_or_default()
         );
     }
+    record_panic_locations();
     let start = platform().clock().instant();
     let failures = Mutex::new(Vec::new());
 
@@ -265,19 +270,34 @@ fn run(name: &str, test: &Test) -> Result<(), String> {
     std::thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?
-                .block_on(run())
+            std::panic::catch_unwind(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?
+                    .block_on(run())
+            })
+            .unwrap_or_else(|panic| {
+                let message = panic
+                    .downcast_ref::<&str>()
+                    .map(ToString::to_string)
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "panicked".to_string());
+                let location = PANIC_LOCATION.take().unwrap_or_default();
+                Err(format!("panicked at {location}:\n{message}"))
+            })
         })
         .map_err(|e| e.to_string())?
         .join()
-        .unwrap_or_else(|panic| {
-            Err(panic
-                .downcast_ref::<&str>()
-                .map(ToString::to_string)
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "panicked".to_string()))
-        })
+        .unwrap_or_else(|_| Err("panicked".to_string()))
+}
+
+/// Keeps the default hook printing every panic and remembers where the last
+/// one on this thread happened for the failure summary.
+fn record_panic_locations() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        PANIC_LOCATION.set(info.location().map(ToString::to_string));
+        default(info);
+    }));
 }

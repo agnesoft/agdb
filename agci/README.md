@@ -1,6 +1,6 @@
 # description
 
-The `agci` utility drives the CI (see [ci](#ci)) and helps automate the release process. Without arguments it determines the current version from the latest `v*` git tag and the new one from the repository root (the root `Cargo.toml` `[workspace.package].version`), updates the versions in the manifests that have the current one (e.g. `package.json` and `pyproject.toml` files) and runs the `regenerate` hooks of the projects in dependency order (after `pnpm install --frozen-lockfile` if a pnpm project has one): `agdb_server/regenerate.sh` writes the OpenAPI spec and the test queries, the `regenerate` scripts of the API clients generate from them.
+The `agci` utility drives the CI (see [ci](#ci)) and helps automate the release process. Without arguments it determines the current version from the latest `v*` git tag and the new one from the repository root (the root `Cargo.toml` `[workspace.package].version`), updates the versions in the manifests that have the current one (e.g. `package.json` and `pyproject.toml` files) and runs the `regenerate` hooks of the projects in dependency order (after `pnpm install --frozen-lockfile` if a pnpm project has one). The server hook at `agdb_server/regenerate.sh` writes the OpenAPI specification.
 
 - agdb
 - agdb_derive

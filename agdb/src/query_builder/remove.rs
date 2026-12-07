@@ -230,7 +230,7 @@ mod tests {
 
     fn amended(values: QueryValues, amend: Amend) -> InsertValuesQuery {
         InsertValuesQuery {
-            ids: QueryIds::Ids(vec![1.into()]),
+            ids: QueryIds::One(1.into()),
             values,
             amend,
         }
@@ -333,7 +333,7 @@ mod tests {
                     QueryBuilder::remove().values(["k", "l"]).ids(1).query(),
                     RemoveValuesQuery(SelectValuesQuery {
                         keys: vec!["k".into(), "l".into()],
-                        ids: QueryIds::Ids(vec![1.into()]),
+                        ids: QueryIds::One(1.into()),
                     })
                 );
             }

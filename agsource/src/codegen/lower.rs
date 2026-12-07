@@ -1446,9 +1446,9 @@ impl<'a> Lower<'a> {
                 (name, self.ty(&p.ty, follow))
             })
             .collect();
-        let ret = sig
-            .output
-            .as_ref()
+        let future = sig.output.as_ref().and_then(future_output);
+        let ret = future
+            .or(sig.output.as_ref())
             .map(|t| self.ty(t, follow))
             .unwrap_or(Ty::Unit);
         self.temps = 0;
@@ -1461,7 +1461,7 @@ impl<'a> Lower<'a> {
             params,
             ret,
             body,
-            is_async: sig.asyncness,
+            is_async: sig.asyncness || future.is_some(),
             private,
             at: Some(at),
             errors: std::mem::take(&mut self.fn_errors),
@@ -1545,8 +1545,11 @@ impl<'a> Lower<'a> {
             ir::Type::Tuple(types) => Ty::Tuple(types.iter().map(|t| self.ty(t, follow)).collect()),
             ir::Type::Slice(ty) | ir::Type::Array(ty, _) => Ty::List(Box::new(self.ty(ty, follow))),
             ir::Type::Paren(ty) => self.ty(ty, follow),
+            ir::Type::ImplTrait(bounds) => match into_target(bounds).map(|t| self.ty(t, follow)) {
+                Some(Ty::Str) => Ty::Str,
+                _ => Ty::Unknown,
+            },
             ir::Type::Qualified(_)
-            | ir::Type::ImplTrait(_)
             | ir::Type::DynTrait(_)
             | ir::Type::FnPtr(_)
             | ir::Type::Infer => Ty::Unknown,
@@ -2533,6 +2536,43 @@ fn has_let(cond: &ir::Expr) -> bool {
     }
 }
 
+fn into_target(bounds: &[ir::Bound]) -> Option<&ir::Type> {
+    match bounds {
+        [bound] => match trait_args(bound, "Into") {
+            [ir::GenericArg::Type(t)] => Some(t),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn future_output(t: &ir::Type) -> Option<&ir::Type> {
+    let ir::Type::ImplTrait(bounds) = t else {
+        return None;
+    };
+
+    bounds
+        .iter()
+        .flat_map(|b| trait_args(b, "Future"))
+        .find_map(|a| match a {
+            ir::GenericArg::AssocType { name, ty } if name == "Output" => Some(ty),
+            _ => None,
+        })
+}
+
+fn trait_args<'a>(bound: &'a ir::Bound, name: &str) -> &'a [ir::GenericArg] {
+    match bound {
+        ir::Bound::Trait(path) => match path.segments.last() {
+            Some(ir::Segment {
+                name: n,
+                args: ir::Args::Angle(args),
+            }) if n == name => args,
+            _ => &[],
+        },
+        ir::Bound::Lifetime(_) => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3330,6 +3370,37 @@ pub auto trait Tr {}
                         "async fn login(&mut self) -> Result<u16, ApiError> {\n    let tuple1: (u16, str) = self.client.get(&self.url(\"/login\")/*unresolved*/)/*unresolved*/.await?;\n    let status: ? = tuple1.0;\n    let token: ? = tuple1.1;\n    self.token = Some(token)/*unresolved*/;\n    Ok(status)/*unresolved*/;\n}",
                         "async fn kind(&self, kind: Kind, n: u64) -> Result<u16, ApiError> {\n    self.client.get::<()>(&self.url(&format!(\"/\", kind, \"/\", n.to_string()/*unresolved*/))/*unresolved*/)/*unresolved*/.await.map(|tuple1| {\n    let status: ? = tuple1.0;\n    status;\n})/*unresolved*/;\n}",
                         "async fn status(&self, uri: &str) -> Result<u16, ApiError> {\n    Ok(self.get::<()>(uri)/*unresolved*/.await?.0)/*unresolved*/;\n}",
+                    ]
+                );
+            }
+
+            #[test]
+            fn lower_client_should_lower_returned_futures_as_async_and_into_params_as_their_target()
+            {
+                let (m, _) = client(
+                    r#"pub trait Http {
+    fn get(&self, uri: &str) -> impl std::future::Future<Output = u16> + Send;
+    fn put(&self, uri: impl Into<String>, n: impl Into<u8> + Send, m: impl Send, k: impl Into<u8>) -> impl Send + 'static;
+    fn wait(&self) -> impl Future<Error = u8, Output = u16>;
+}
+pub struct Api<T: Http> { client: T }
+impl<T: Http> Api<T> {
+    pub async fn get(&self) -> u16 {
+        self.client.get("/").await
+    }
+}"#,
+                );
+
+                assert_eq!(
+                    [
+                        print::func(&m.traits["Http"][0]),
+                        print::func(&m.traits["Http"][1]),
+                        print::func(&m.traits["Http"][2]),
+                    ],
+                    [
+                        "async fn get(&self, uri: &str) -> u16 {\n}",
+                        "fn put(&self, uri: str, n: ?, m: ?, k: ?) -> ? {\n}",
+                        "async fn wait(&self) -> u16 {\n}",
                     ]
                 );
             }

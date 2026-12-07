@@ -13,6 +13,7 @@ use crate::collections::table::TableHeader;
 use crate::collections::table::fmix64;
 use crate::collections::table::stored_hash;
 use crate::collections::value;
+use crate::db::db_value::STRING_META_VALUE;
 use crate::db::db_value_index::DbValueIndex;
 use crate::storage::alloc::Allocator;
 use crate::storage::pages::View;
@@ -58,6 +59,15 @@ impl Ids {
             Self::Single(DbId(u64_at(slot, 4) as i64))
         } else {
             Self::Set(TableHeader::decode(&slot[24..48]))
+        }
+    }
+
+    fn first(&self, view: &impl View) -> Result<Option<DbId>, DbError> {
+        match self {
+            Self::Single(id) => Ok(Some(*id)),
+            Self::Set(set) => set
+                .slots(view, &IDS)
+                .map(|slots| slots.get(..8).map(|id| DbId(u64_at(id, 0) as i64))),
         }
     }
 
@@ -128,7 +138,9 @@ impl Index {
 
     /// The ids with the `value`.
     pub(crate) fn search(&self, view: &impl View, value: &DbValue) -> Result<Vec<DbId>, DbError> {
-        let Lookup::Found(_, slot) = self.find(view, value, fmix64(value.stable_hash()))? else {
+        let (kind, bytes) = value::encode(value);
+        let Lookup::Found(_, slot) = self.find(view, kind, &bytes, fmix64(value.stable_hash()))?
+        else {
             return Ok(Vec::new());
         };
 
@@ -164,12 +176,11 @@ impl Index {
         view.write(at, &entry)
     }
 
-    fn find(&self, view: &impl View, value: &DbValue, hash: u64) -> Result<Lookup, DbError> {
-        let (kind, bytes) = value::encode(value);
+    fn find(&self, view: &impl View, kind: u8, bytes: &[u8], hash: u64) -> Result<Lookup, DbError> {
         let mut probe = self.values.probe(view, &VALUES, hash)?;
 
         while let Some((at, slot)) = probe.next(&VALUES) {
-            if value::equals_bytes(view, &value_index(&slot[8..]), kind, &bytes)? {
+            if value::equals_bytes(view, &value_index(&slot[8..]), kind, bytes)? {
                 return Ok(Lookup::Found(at, slot));
             }
         }
@@ -211,6 +222,20 @@ impl Indexes {
 
     pub(crate) fn aliases(&self) -> &Index {
         &self.aliases
+    }
+
+    pub(crate) fn is_indexed(&self, key: KeyId) -> bool {
+        key == ALIAS || self.list.iter().any(|index| index.key_id == key)
+    }
+
+    pub(crate) fn alias_id(&self, view: &impl View, alias: &str) -> Result<Option<DbId>, DbError> {
+        let bytes = alias.as_bytes();
+        let hash = fmix64(bytes.stable_hash());
+
+        match self.aliases.find(view, STRING_META_VALUE, bytes, hash)? {
+            Lookup::Found(_, slot) => Ids::decode(&slot).first(view),
+            Lookup::Missing(_) => Ok(None),
+        }
     }
 
     pub(crate) fn list(&self) -> &[Index] {
@@ -301,8 +326,9 @@ impl Indexes {
         };
 
         let hash = fmix64(value.stable_hash());
+        let (kind, bytes) = value::encode(value);
 
-        match index.find(view, value, hash)? {
+        match index.find(view, kind, &bytes, hash)? {
             Lookup::Found(_, slot) if key == ALIAS => {
                 return Err(DbError::db(
                     DbErrorType::NotAllowed,
@@ -349,7 +375,9 @@ impl Indexes {
             return Ok(());
         };
 
-        let Lookup::Found(at, mut slot) = index.find(view, value, fmix64(value.stable_hash()))?
+        let (kind, bytes) = value::encode(value);
+        let Lookup::Found(at, mut slot) =
+            index.find(view, kind, &bytes, fmix64(value.stable_hash()))?
         else {
             return Ok(());
         };
@@ -632,6 +660,39 @@ mod tests {
         }
     }
 
+    mod ids {
+        use super::*;
+
+        mod first {
+            use super::*;
+
+            #[test]
+            fn first_of_a_set_should_be_its_first_id() {
+                with_view(|view, alloc| {
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let mut indexes = Indexes::default();
+                    indexes
+                        .insert_index(view, alloc, &mut keys, &1.into())
+                        .unwrap();
+                    let key = indexes.list[0].key_id;
+                    let value = DbValue::from("a");
+
+                    for id in 1..=3 {
+                        indexes.insert(view, alloc, key, &value, DbId(id)).unwrap();
+                    }
+
+                    let slots = indexes.list[0].values.slots(view, &VALUES).unwrap();
+                    let ids = Ids::decode(&slots);
+                    assert!(matches!(ids, Ids::Set(_)));
+                    assert_eq!(
+                        ids.first(view).unwrap(),
+                        ids.ids(view).unwrap().first().copied()
+                    );
+                });
+            }
+        }
+    }
+
     mod indexes {
         use super::*;
 
@@ -742,6 +803,7 @@ mod tests {
                     indexes.search(view, &long, &long)?;
                     indexes.insert(view, alloc, ALIAS, &long, DbId(1))?;
                     indexes.aliases().search(view, &long)?;
+                    indexes.alias_id(view, LONG)?;
                     indexes.aliases().values(view)?;
                     indexes.index(&long).unwrap().values(view)?;
                     indexes.remove(view, alloc, ALIAS, &long, DbId(1))?;
@@ -759,6 +821,46 @@ mod tests {
                     Ok(())
                 },
             );
+        }
+
+        mod is_indexed {
+            use super::*;
+
+            #[test]
+            fn is_indexed_should_hold_for_the_alias_and_indexed_keys() {
+                with_view(|view, alloc| {
+                    let mut keys = Keys::new(DEFAULT_PAGE_SHIFT);
+                    let other = keys.insert(view, alloc, &2.into()).unwrap();
+                    let mut indexes = Indexes::default();
+                    indexes
+                        .insert_index(view, alloc, &mut keys, &1.into())
+                        .unwrap();
+                    let key = indexes.list[0].key_id;
+                    assert!(indexes.is_indexed(ALIAS));
+                    assert!(indexes.is_indexed(key));
+                    assert!(!indexes.is_indexed(other));
+                });
+            }
+        }
+
+        mod alias_id {
+            use super::*;
+
+            #[test]
+            fn alias_id_should_find_the_node_of_the_alias() {
+                with_view(|view, alloc| {
+                    let mut indexes = Indexes::default();
+                    indexes
+                        .insert(view, alloc, ALIAS, &"a".into(), DbId(1))
+                        .unwrap();
+                    indexes
+                        .insert(view, alloc, ALIAS, &"b".into(), DbId(2))
+                        .unwrap();
+                    assert_eq!(indexes.alias_id(view, "a").unwrap(), Some(DbId(1)));
+                    assert_eq!(indexes.alias_id(view, "b").unwrap(), Some(DbId(2)));
+                    assert_eq!(indexes.alias_id(view, "c").unwrap(), None);
+                });
+            }
         }
 
         mod search {

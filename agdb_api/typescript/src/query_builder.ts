@@ -111,6 +111,7 @@ export const QueryId = {
 export const QueryIds = {
     Ids: (v: QueryId[]): QueryIds => ({ Ids: v }),
     Search: (v: SearchQuery): QueryIds => ({ Search: v }),
+    One: (v: IntoQueryId): QueryIds => ({ One: into_QueryId(v) }),
 };
 
 export type IntoComparison = Comparison | IntoDbValue;
@@ -264,13 +265,13 @@ export function into_QueryIds(v: IntoQueryIds): QueryIds {
     if (Array.isArray(v) && v.every((x) => is_into_QueryId(x))) {
         return { Ids: (v as IntoQueryId[]).map((x) => into_QueryId(x)) };
     }
-    if ((typeof v === "object" && v !== null && ("Ids" in v || "Search" in v))) {
+    if ((typeof v === "object" && v !== null && ("Ids" in v || "Search" in v || "One" in v))) {
         return (v as QueryIds);
     }
     if (typeof v === "object" && v !== null && "result" in v && "elements" in v) {
         return { Ids: (v as QueryResult).elements.map((e) => ({ Id: e.id })) };
     }
-    return { Ids: [into_QueryId((v as IntoQueryId))] };
+    return { One: into_QueryId((v as IntoQueryId)) };
 }
 
 export type IntoSingleValues = DbKeyValue[] | IntoDbKeyValue[] | object;
@@ -289,8 +290,11 @@ function QueryIds_get_ids(self: QueryIds): QueryId[] {
     if (typeof self === "object" && self !== null && "Ids" in self) {
         const ids = self.Ids;
         return ids;
-    } else {
+    } else if (typeof self === "object" && self !== null && "Search" in self) {
         return [];
+    } else {
+        const id = self.One;
+        return [id];
     }
 }
 
@@ -1401,7 +1405,7 @@ class Insert {
     }
 
     element<T extends object>(elem: T): InsertValuesIds {
-        return new InsertValuesIds({ ids: { Ids: [(DbFields_DbType.db_id(Object.entries(elem).map(([k, v]): [DbValue, DbValue | undefined] => [into_DbValue(k as IntoDbValue), v === undefined || v === null ? undefined : into_DbValue(v as IntoDbValue)])) ?? { Id: 0 })] }, values: { Multi: [DbFields_DbType.to_db_values(Object.entries(elem).map(([k, v]): [DbValue, DbValue | undefined] => [into_DbValue(k as IntoDbValue), v === undefined || v === null ? undefined : into_DbValue(v as IntoDbValue)]))] } });
+        return new InsertValuesIds({ ids: { One: (DbFields_DbType.db_id(Object.entries(elem).map(([k, v]): [DbValue, DbValue | undefined] => [into_DbValue(k as IntoDbValue), v === undefined || v === null ? undefined : into_DbValue(v as IntoDbValue)])) ?? { Id: 0 }) }, values: { Multi: [DbFields_DbType.to_db_values(Object.entries(elem).map(([k, v]): [DbValue, DbValue | undefined] => [into_DbValue(k as IntoDbValue), v === undefined || v === null ? undefined : into_DbValue(v as IntoDbValue)]))] } });
     }
 
     elements<T extends object>(elems: T[]): InsertValuesIds {

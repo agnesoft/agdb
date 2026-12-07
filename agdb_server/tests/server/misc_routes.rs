@@ -348,7 +348,7 @@ async fn large_payload() -> anyhow::Result<()> {
         )
         .await
         .unwrap_err();
-    assert_eq!(err.status, 413);
+    assert_eq!(err.status, Some(413));
 
     let (status, result) = client
         .db_exec_mut(
@@ -614,9 +614,16 @@ async fn failed_start(config: &ConfigImpl, files: &[(&str, &[u8])]) -> Result<St
     Ok(output.stderr_str()?.to_owned())
 }
 
+fn with_free_port(config: ConfigImpl) -> Result<ConfigImpl, TestError> {
+    Ok(ConfigImpl {
+        bind: format!("localhost:{}", TestServerImpl::next_port()?),
+        ..config
+    })
+}
+
 async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
 -> Result<(), TestError> {
-    let config = default_config();
+    let config = with_free_port(default_config())?;
     let data = failed_start(&config, &[(SERVER_DATA_DIR, b"not a directory")]).await?;
     assert!(data.contains(SERVER_DATA_DIR), "{data}");
 
@@ -627,12 +634,26 @@ async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
     let log_file = format!("{SERVER_DATA_DIR}/agdb_server.log");
     let log = failed_start(&config, &[(&log_file, &corrupt_log)]).await?;
     assert!(log.contains("storage error"), "{log}");
+    assert!(
+        log.replace('\\', "/").contains(&format!(
+            "{SERVER_DATA_DIR}/agdb_server.log cannot be opened"
+        )),
+        "{log}"
+    );
+    let server_db_file = format!("{SERVER_DATA_DIR}/agdb_server.agdb");
+    let server_db = failed_start(&config, &[(&server_db_file, &corrupt_log)]).await?;
+    assert!(
+        server_db
+            .replace('\\', "/")
+            .contains(&format!("{server_db_file} cannot be opened")),
+        "{server_db}"
+    );
 
     let root = failed_start(
-        &ConfigImpl {
+        &with_free_port(ConfigImpl {
             static_roots: vec!["invalid-root".into()],
             ..default_config()
-        },
+        })?,
         &[],
     )
     .await?;
@@ -647,7 +668,7 @@ async fn startup_rejects_an_invalid_data_directory_cluster_log_or_static_root()
         &[],
     )
     .await?;
-    assert!(info.contains("Error: ServerError"), "{info}");
+    assert!(info.starts_with("agdb_server: "), "{info}");
     Ok(())
 }
 
@@ -669,7 +690,11 @@ async fn startup_rejects_an_unreadable_database_catalog() -> Result<(), TestErro
     let catalog_file = format!("{SERVER_DATA_DIR}/agdb_server.agdb");
 
     // WHEN
-    let error = failed_start(&default_config(), &[(&catalog_file, &catalog)]).await?;
+    let error = failed_start(
+        &with_free_port(default_config())?,
+        &[(&catalog_file, &catalog)],
+    )
+    .await?;
 
     // THEN
     assert!(error.contains("Key 'db' not found"), "{error}");
@@ -706,7 +731,7 @@ async fn startup_serves_an_unopenable_database_as_unavailable() -> anyhow::Resul
         .admin_db_exec(ADMIN, "blocked", &count)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 503, "{}", error.description);
+    assert_eq!(error.status, Some(503), "{}", error.description);
     assert!(
         error.description.contains("blocked"),
         "{}",
@@ -747,11 +772,11 @@ async fn startup_rejects_missing_or_malformed_tls_files_and_unavailable_bind_add
     ];
     config.bind = "no-port".into();
     let invalid = failed_start(&config, &files).await?;
-    assert!(invalid.contains("Error: ServerError"), "{invalid}");
+    assert!(invalid.starts_with("agdb_server: "), "{invalid}");
     let held = std::net::TcpListener::bind("127.0.0.1:0")?;
     config.bind = held.local_addr()?.to_string();
     let occupied = failed_start(&config, &files).await?;
-    assert!(occupied.contains("Error: ServerError"), "{occupied}");
+    assert!(occupied.starts_with("agdb_server: "), "{occupied}");
     Ok(())
 }
 
@@ -801,7 +826,7 @@ async fn admin_db_missing_owner() -> Result<(), TestError> {
 
     // THEN
     for (operation, error) in errors {
-        assert_eq!(error.status, 404, "{operation}: {error}");
+        assert_eq!(error.status, Some(404), "{operation}: {error}");
         assert!(error.description.contains(owner), "{operation}: {error}");
     }
     Ok(())

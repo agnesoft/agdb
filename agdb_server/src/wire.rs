@@ -17,10 +17,9 @@ pub(crate) fn encode<T: AgdbSerialize>(value: &T) -> Vec<u8> {
 }
 
 pub(crate) fn decode<T: AgdbSerialize>(bytes: &[u8]) -> ServerResult<T> {
-    let value = T::deserialize(bytes)?;
-    let size = value.serialized_size();
+    let (value, size) = T::deserialize_from(bytes)?;
 
-    if size != bytes.len() as u64 {
+    if size != bytes.len() {
         return Err(ServerError::from(format!(
             "message has {} bytes, expected {size}",
             bytes.len()

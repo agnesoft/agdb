@@ -15,8 +15,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// key counts in property `String("key_count")` as `u64`.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct SelectKeyCountQuery(pub QueryIds);
 
 impl Query for SelectKeyCountQuery {
@@ -90,7 +89,6 @@ mod tests {
             derives(select(nodes()), select(1));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn select_key_count_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&select(vec![1, 2]));

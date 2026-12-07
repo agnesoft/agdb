@@ -105,6 +105,7 @@ pub(crate) struct ClusterImpl<P: ServerPlatform = PlatformImpl> {
     pub(crate) log: AgdbLog<ClusterAction, Resource, ServerStorage<P>>,
     pub(crate) platform: Arc<P>,
     pub(crate) staging: Arc<FsStaging<Arc<P>>>,
+    db_files: DbFiles<P>,
     chunk_size: u64,
     run: Mutex<Option<JoinHandle<()>>>,
 }
@@ -114,7 +115,15 @@ impl<P: ServerPlatform> ClusterImpl<P> {
         &self,
         action: T,
     ) -> ServerResult<(u64, ClusterActionResult)> {
-        let proposal = self.node.propose(action.into());
+        self.exec_action(action.into()).await
+    }
+
+    async fn exec_action(&self, action: ClusterAction) -> ServerResult<(u64, ClusterActionResult)> {
+        if let Some(needed) = action.space_needed(&self.db_files).await {
+            self.db_files.preflight(needed).await?;
+        }
+
+        let proposal = self.node.propose(action);
 
         match self.platform.clock().timeout(EXEC_TIMEOUT, proposal).await {
             Some(Ok((index, result))) => result.map(|result| (index, result)),
@@ -138,6 +147,16 @@ impl<P: ServerPlatform> ClusterImpl<P> {
 
     pub(crate) fn status(&self) -> Status<Resource> {
         self.node.status().borrow().clone()
+    }
+
+    pub(crate) fn route(&self) -> Route {
+        let status = self.node.status();
+        let status = status.borrow();
+        Route {
+            leader: status.leader,
+            repairing: repairing(&status),
+            behind: status.applied < status.last.index,
+        }
     }
 
     /// The frames of the staged snapshot `id` from `offset`, fetched by a follower.
@@ -228,6 +247,28 @@ fn is_legacy_log(fs: &impl Fs, path: &Path) -> ServerResult<bool> {
     Ok(index != 0 || size != 8 || version < 2)
 }
 
+/// The log of the node, a log of the previous cluster is reset.
+pub(crate) fn open_log<P: ServerPlatform>(
+    platform: &Arc<P>,
+    config: &Config,
+) -> ServerResult<AgdbLog<ClusterAction, Resource, ServerStorage<P>>> {
+    let fs = platform.fs();
+    let data_dir = Path::new(&config.data_dir);
+    let path = data_dir.join(LOG_FILE);
+
+    if is_legacy_log(fs, &path)? {
+        remove_any(fs, &path)?;
+        remove_any(fs, &data_dir.join(format!(".{LOG_FILE}")))?;
+    }
+
+    let path = path.to_string_lossy();
+    let db = ServerStorage::with_platform(platform.clone(), &path)
+        .and_then(DbImpl::with_data)
+        .map_err(|e| ServerError::from(e).opening(&path))?;
+    db.set_storage_config(server_storage(config));
+    AgdbLog::new(db).map_err(|e| ServerError::from(format!("cluster log: {e:?}")).opening(&path))
+}
+
 pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resource>>(
     config: &Config,
     server_db: &ServerDb<P>,
@@ -236,21 +277,8 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     runtime: fn() -> std::io::Result<tokio::runtime::Runtime>,
 ) -> ServerResult<Cluster<P>> {
     let platform = db_files.platform.clone();
-    let fs = platform.fs();
-    let data_dir = Path::new(&config.data_dir);
-    let dir = data_dir.join(CLUSTER_DIR);
-
-    let path = data_dir.join(LOG_FILE);
-
-    if is_legacy_log(fs, &path)? {
-        remove_any(fs, &path)?;
-        remove_any(fs, &data_dir.join(format!(".{LOG_FILE}")))?;
-    }
-
-    let storage = ServerStorage::with_platform(platform.clone(), &path.to_string_lossy())?;
-    let db = DbImpl::with_data(storage)?;
-    db.set_storage_config(server_storage(config));
-    let log = AgdbLog::new(db).map_err(|e| ServerError::from(format!("cluster log: {e:?}")))?;
+    let dir = Path::new(&config.data_dir).join(CLUSTER_DIR);
+    let log = open_log(&platform, config)?;
     let staging = FsStaging::new(platform.clone(), dir.join(STAGING_DIR))
         .map_err(|e| ServerError::from(format!("cluster staging: {}", e.0)))?;
     let staging = Arc::new(staging);
@@ -284,6 +312,7 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
         log,
         platform,
         staging,
+        db_files: db_files.clone(),
         chunk_size,
         run: Mutex::new(Some(run)),
     });
@@ -306,6 +335,12 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
 }
 
 /// Whether the node repairs its state from the leader: installs a snapshot or has faults.
+pub(crate) struct Route {
+    pub(crate) leader: Option<u64>,
+    pub(crate) repairing: bool,
+    pub(crate) behind: bool,
+}
+
 pub(crate) fn repairing(status: &Status<Resource>) -> bool {
     status.installing || status.needs_snapshot || !status.faults.is_empty()
 }
@@ -338,6 +373,10 @@ pub(crate) fn cluster_error(error: ClusterError) -> ServerError {
             "the leadership was lost, the request may or may not have been executed",
         ),
         ClusterError::Busy => unavailable("the cluster is busy"),
+        ClusterError::Stalled => unavailable("the leader cannot write its log"),
+        ClusterError::HandingOver { to } => unavailable(&format!(
+            "the leader is handing its leadership over to node {to}"
+        )),
         ClusterError::Shutdown => unavailable("the cluster node is shutting down"),
         ClusterError::Interrupted => ServerError::new(
             ErrorCode::UnknownOutcome.into(),
@@ -411,6 +450,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::action::db_add::DbAdd;
     use crate::action::db_exec::DbExec;
+    use crate::action::db_remove::DbRemove;
     use crate::action::user_add::UserAdd;
     use crate::cluster::message::Message;
     use crate::cluster::message::Reply;
@@ -597,6 +637,136 @@ pub(crate) mod tests {
 
         mod exec {
             use super::*;
+            use crate::action::db_backup::DbBackup;
+            use crate::action::db_copy::DbCopy;
+            use crate::action::save_user_token::SaveUserToken;
+            use crate::db_files::FREE_SPACE_RESERVE;
+            use crate::db_files::testing::leave_free;
+
+            #[tokio::test]
+            async fn exec_below_the_free_space_reserve_should_be_insufficient_storage() {
+                // GIVEN
+                let state = test_state().await;
+                state.cluster.exec(user_add("alice")).await.unwrap();
+                leave_free(&state, FREE_SPACE_RESERVE - 1);
+
+                // WHEN
+                let refused = state
+                    .cluster
+                    .exec(DbAdd {
+                        owner: "alice".into(),
+                        db: "db".into(),
+                        db_type: DbKind::Mapped,
+                        files: None,
+                    })
+                    .await
+                    .err()
+                    .unwrap();
+                let exempt = state
+                    .cluster
+                    .exec(SaveUserToken {
+                        user: "alice".into(),
+                        new_token: "token".into(),
+                        agent: String::new(),
+                        session: String::new(),
+                    })
+                    .await;
+
+                // THEN
+                assert_eq!(refused.status, StatusCode::INSUFFICIENT_STORAGE);
+                assert!(refused.is_deterministic());
+                assert!(state.db_files.db_size("alice", "db").await.is_err());
+                exempt.unwrap();
+            }
+
+            #[tokio::test]
+            async fn exec_of_a_copy_without_room_for_the_db_should_be_insufficient_storage() {
+                // GIVEN
+                let state = test_state().await;
+                state.cluster.exec(user_add("alice")).await.unwrap();
+                state
+                    .cluster
+                    .exec(DbAdd {
+                        owner: "alice".into(),
+                        db: "db".into(),
+                        db_type: DbKind::Mapped,
+                        files: None,
+                    })
+                    .await
+                    .unwrap();
+                let size = state.db_files.db_size("alice", "db").await.unwrap();
+                leave_free(&state, FREE_SPACE_RESERVE + size / 2);
+
+                // WHEN
+                let copy = state
+                    .cluster
+                    .exec(DbCopy {
+                        owner: "alice".into(),
+                        db: "db".into(),
+                        new_owner: "alice".into(),
+                        new_db: "copy".into(),
+                        db_type: DbKind::Mapped,
+                    })
+                    .await
+                    .err()
+                    .unwrap();
+                let exec = state
+                    .cluster
+                    .exec(DbExec {
+                        user: "alice".into(),
+                        owner: "alice".into(),
+                        db: "db".into(),
+                        queries: Queries(vec![
+                            QueryBuilder::insert().nodes().count(1).query().into(),
+                        ]),
+                    })
+                    .await;
+
+                // THEN
+                assert_eq!(copy.status, StatusCode::INSUFFICIENT_STORAGE);
+                exec.unwrap();
+            }
+
+            #[tokio::test]
+            async fn exec_of_a_backup_without_room_for_the_audit_should_be_insufficient_storage() {
+                // GIVEN
+                let state = test_state().await;
+                state.cluster.exec(user_add("alice")).await.unwrap();
+                state
+                    .cluster
+                    .exec(DbAdd {
+                        owner: "alice".into(),
+                        db: "db".into(),
+                        db_type: DbKind::Mapped,
+                        files: None,
+                    })
+                    .await
+                    .unwrap();
+                let audit = Path::new(&state.config.data_dir).join("alice/audit/db");
+                state.platform.fs.create_dir_all(&audit).unwrap();
+                state
+                    .platform
+                    .fs
+                    .write(audit.join("2026-12-01.log"), vec![b'a'; 1 << 20])
+                    .unwrap();
+                let backup = || DbBackup {
+                    owner: "alice".into(),
+                    db: "db".into(),
+                };
+                let size = state.db_files.db_size("alice", "db").await.unwrap();
+                leave_free(&state, FREE_SPACE_RESERVE + size + (1 << 19));
+
+                // WHEN
+                let refused = state.cluster.exec(backup()).await.err().unwrap();
+                leave_free(&state, FREE_SPACE_RESERVE + size + (1 << 20));
+                state.cluster.exec(backup()).await.unwrap();
+                leave_free(&state, FREE_SPACE_RESERVE + size);
+                let synced = state.cluster.exec(backup()).await;
+
+                // THEN
+                assert_eq!(refused.status, StatusCode::INSUFFICIENT_STORAGE);
+                synced.unwrap();
+            }
 
             #[tokio::test]
             async fn exec_should_answer_with_the_index_and_result() {
@@ -655,6 +825,7 @@ pub(crate) mod tests {
                     owner: "admin".to_string(),
                     db: "db".to_string(),
                     db_type: DbKind::Mapped,
+                    files: None,
                 }
             }
 
@@ -747,6 +918,54 @@ pub(crate) mod tests {
                 // THEN
                 for node in &nodes {
                     assert_eq!(node_count(node).await, 11);
+                }
+                assert_eq!(nodes[1].cluster.status().leader, Some(0));
+            }
+
+            #[tokio::test]
+            async fn exec_of_a_db_add_over_files_unlike_the_leaders_should_resync_them() {
+                // GIVEN
+                let nodes = local_cluster(3).await;
+                nodes[0].cluster.exec(db_add()).await.unwrap();
+                nodes[0].cluster.exec(insert()).await.unwrap();
+                let other = DbAdd {
+                    db: "other".to_string(),
+                    ..db_add()
+                };
+                nodes[0].cluster.exec(other).await.unwrap();
+                let three = DbExec {
+                    db: "other".to_string(),
+                    ..db_exec(QueryBuilder::insert().nodes().count(3).query())
+                };
+                nodes[0].cluster.exec(three).await.unwrap();
+                let mut removed = 0;
+                for db in ["db", "other"] {
+                    let remove = DbRemove {
+                        owner: "admin".to_string(),
+                        db: db.to_string(),
+                    };
+                    removed = nodes[0].cluster.exec(remove).await.unwrap().0;
+                }
+                settle(&nodes, removed).await;
+                let fs = &nodes[1].platform.fs;
+                fs.copy("/data/admin/other", "/data/admin/db").unwrap();
+                fs.copy("/data/admin/.other", "/data/admin/.db").unwrap();
+                let add = DbAdd::new(
+                    "admin".to_string(),
+                    "db".to_string(),
+                    DbKind::Mapped,
+                    &nodes[0].db_files,
+                )
+                .await
+                .unwrap();
+
+                // WHEN
+                let (index, _) = nodes[0].cluster.exec(add).await.unwrap();
+                settle(&nodes, index).await;
+
+                // THEN
+                for node in &nodes {
+                    assert_eq!(node_count(node).await, 1);
                 }
                 assert_eq!(nodes[1].cluster.status().leader, Some(0));
             }
@@ -1146,7 +1365,13 @@ pub(crate) mod tests {
             platform.fs.clear_faults();
 
             // THEN
-            assert!(error.description.starts_with("cluster log: "), "{error:?}");
+            assert!(
+                error
+                    .description
+                    .replace('\\', "/")
+                    .starts_with(&format!("/data/{LOG_FILE} cannot be opened: cluster log: ")),
+                "{error:?}"
+            );
             assert!(!error.is_deterministic());
         }
 
@@ -1378,6 +1603,16 @@ pub(crate) mod tests {
                     "the leadership was lost, the request may or may not have been executed",
                 ),
                 (ClusterError::Busy, 503, "the cluster is busy"),
+                (
+                    ClusterError::Stalled,
+                    503,
+                    "the leader cannot write its log",
+                ),
+                (
+                    ClusterError::HandingOver { to: 1 },
+                    503,
+                    "the leader is handing its leadership over to node 1",
+                ),
                 (
                     ClusterError::Shutdown,
                     503,

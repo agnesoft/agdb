@@ -126,6 +126,10 @@ impl TestMachine {
         *self.fail_install.lock().unwrap() = fail;
     }
 
+    pub(crate) fn clear(&self) {
+        self.resources.lock().unwrap().clear();
+    }
+
     pub(crate) fn resources(&self) -> BTreeMap<u64, Resource> {
         self.resources.lock().unwrap().clone()
     }

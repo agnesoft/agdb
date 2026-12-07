@@ -115,12 +115,14 @@ impl ServerDatabase {
         databases
             .into_iter()
             .find(|database| database.owner == self.owner && database.db == self.db)
-            .ok_or_else(|| AgdbApiError {
-                status: 404,
-                description: format!(
-                    "database '{}'/ '{}' not found in server listing",
-                    self.owner, self.db
-                ),
+            .ok_or_else(|| {
+                AgdbApiError::with_status(
+                    404,
+                    format!(
+                        "database '{}'/ '{}' not found in server listing",
+                        self.owner, self.db
+                    ),
+                )
             })
             .map_err(Into::into)
     }
@@ -146,7 +148,7 @@ async fn ensure_benchmark_user(api: &AgdbApi<ReqwestClient>) -> BenchResult<()> 
         .await
     {
         Ok(_) => {}
-        Err(error) if error.status == 463 => {}
+        Err(error) if error.status == Some(463) => {}
         Err(error) => return Err(error.into()),
     }
 
@@ -162,7 +164,7 @@ async fn reset_benchmark_database(
         .await
     {
         Ok(_) => {}
-        Err(error) if error.status == 404 => {}
+        Err(error) if error.status == Some(404) => {}
         Err(error) => return Err(error.into()),
     }
 

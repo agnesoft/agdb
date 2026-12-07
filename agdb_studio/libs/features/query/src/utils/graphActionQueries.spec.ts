@@ -19,7 +19,7 @@ const kv = (key: string, value: string) => ({
 describe("graphActionQueries", () => {
   it("builds a select by id query", () => {
     expect(selectElementQuery(5)).toEqual({
-      SelectValues: { keys: [], ids: { Ids: [{ Id: 5 }] } },
+      SelectValues: { keys: [], ids: { One: { Id: 5 } } },
     });
     expect(selectElementQuery([5, -6])).toEqual({
       SelectValues: { keys: [], ids: { Ids: [{ Id: 5 }, { Id: -6 }] } },
@@ -53,7 +53,7 @@ describe("graphActionQueries", () => {
   });
 
   it("builds a remove by id query", () => {
-    expect(deleteElementQuery(-3)).toEqual({ Remove: { Ids: [{ Id: -3 }] } });
+    expect(deleteElementQuery(-3)).toEqual({ Remove: { One: { Id: -3 } } });
   });
 
   it("removes deleted keys and inserts edited values", () => {
@@ -65,13 +65,13 @@ describe("graphActionQueries", () => {
     expect(queries).toEqual([
       {
         RemoveValues: {
-          ids: { Ids: [{ Id: 1 }] },
+          ids: { One: { Id: 1 } },
           keys: [{ String: "b" }],
         },
       },
       {
         InsertValues: {
-          ids: { Ids: [{ Id: 1 }] },
+          ids: { One: { Id: 1 } },
           values: { Multi: [[kv("a", "10"), kv("c", "3")]] },
         },
       },
@@ -87,7 +87,7 @@ describe("graphActionQueries", () => {
     expect(queries).toEqual([
       {
         InsertValues: {
-          ids: { Ids: [{ Id: 1 }] },
+          ids: { One: { Id: 1 } },
           values: { Multi: [[kv("b", "3")]] },
         },
       },
@@ -110,8 +110,8 @@ describe("graphActionQueries", () => {
   it("builds an insert edge query without values", () => {
     expect(insertEdgeQuery(1, 2)).toMatchObject({
       InsertEdges: {
-        from: { Ids: [{ Id: 1 }] },
-        to: { Ids: [{ Id: 2 }] },
+        from: { One: { Id: 1 } },
+        to: { One: { Id: 2 } },
         values: { Single: [] },
       },
     });

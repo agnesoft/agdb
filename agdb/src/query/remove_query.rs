@@ -5,6 +5,7 @@ use crate::QueryResult;
 use crate::SearchQuery;
 use crate::StorageData;
 use crate::TransactionMut;
+use crate::query::query_ids::IdsView;
 use crate::query_builder::search::SearchQueryBuilder;
 
 /// Query to remove database elements (nodes & edges). It
@@ -16,8 +17,7 @@ use crate::query_builder::search::SearchQueryBuilder;
 /// also removed along with their properties.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 pub struct RemoveQuery(pub QueryIds);
 
 impl QueryMut for RemoveQuery {
@@ -27,15 +27,15 @@ impl QueryMut for RemoveQuery {
     ) -> Result<QueryResult, DbError> {
         let mut result = QueryResult::default();
 
-        match &self.0 {
-            QueryIds::Ids(ids) => {
+        match self.0.view() {
+            IdsView::Ids(ids) => {
                 for id in ids {
                     if db.remove(id)? {
                         result.result += 1;
                     }
                 }
             }
-            QueryIds::Search(search_query) => {
+            IdsView::Search(search_query) => {
                 for db_id in search_query.search(&db.read())? {
                     if db.remove_id(db_id)? {
                         result.result += 1;
@@ -110,7 +110,6 @@ mod tests {
             derives(remove(nodes()), remove(1));
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn remove_query_should_round_trip_through_agdb_serialize() {
             agdb_round_trip(&remove(vec![1, -2]));

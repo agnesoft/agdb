@@ -3,7 +3,7 @@
 //! A snapshot, of the whole state machine or of one resource, is one file the state machine writes
 //! and installs itself, so it never has to fit in memory. The leader creates a staged file under an
 //! id, the machine writes the snapshot into it and the follower fetches it as one stream of frames
-//! that `serve` reads from the staging, each a length and a `Chunk` of the file. Every chunk
+//! that `serve` reads from the staging, each a length and a packed `Chunk` of the file. Every chunk
 //! carries a checksum, so a corrupted chunk is refused before it is stored. The follower splits the
 //! stream back into chunks with `Frames`, stores them in its own staging under the same id and
 //! hands the complete file to the machine, which may move it away. A transfer resumes from the size
@@ -17,8 +17,8 @@
 //! chunks: the machine makes an installed snapshot durable.
 
 use crate::cluster::message::Chunk;
-use crate::cluster::message::decode;
-use crate::cluster::message::encode;
+use crate::cluster::message::pack;
+use crate::cluster::message::unpack;
 use agplatform::FileType;
 use agplatform::Fs;
 use agplatform::OpenWriteOptions;
@@ -48,7 +48,7 @@ pub fn checksum(data: &[u8]) -> u64 {
 }
 
 pub fn frame(chunk: &Chunk) -> Vec<u8> {
-    let body = encode(chunk);
+    let body = pack(chunk);
     let mut frame = Vec::with_capacity(FRAME_HEADER + body.len());
     frame.extend((body.len() as u64).to_le_bytes());
     frame.extend(body);
@@ -92,7 +92,8 @@ impl Frames {
             return Ok(None);
         }
 
-        let chunk = decode(&self.buffer[FRAME_HEADER..end]).map_err(|e| SnapshotError(e.0))?;
+        let chunk =
+            unpack(&self.buffer[FRAME_HEADER..end], self.max).map_err(|e| SnapshotError(e.0))?;
         self.buffer.drain(..end);
         Ok(Some(chunk))
     }
@@ -123,19 +124,21 @@ pub async fn serve<S: Staging + ?Sized>(
                 return None;
             }
 
-            let read = blocking(move || staging.read(id, offset, len)).await;
+            let read = blocking(move || {
+                let data = staging.read(id, offset, len)?;
+                let next = offset + data.len() as u64;
+                let chunk = Chunk {
+                    offset,
+                    crc: checksum(&data),
+                    data,
+                };
+                Ok((!chunk.data.is_empty()).then(|| (frame(&chunk), next)))
+            })
+            .await;
 
             match read {
-                Ok(data) if !data.is_empty() => {
-                    let next = offset + data.len() as u64;
-                    let chunk = Chunk {
-                        offset,
-                        crc: checksum(&data),
-                        data,
-                    };
-                    Some((Ok(frame(&chunk)), next))
-                }
-                Ok(_) => Some((Err(SnapshotError(format!("snapshot {id} shrank"))), size)),
+                Ok(Some((frame, next))) => Some((Ok(frame), next)),
+                Ok(None) => Some((Err(SnapshotError(format!("snapshot {id} shrank"))), size)),
                 Err(error) => Some((Err(error), size)),
             }
         }

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick, ref, type Ref } from "vue";
 
 type ApiError = {
-  status: number;
+  status: number | undefined;
   description: string;
 };
 
@@ -97,6 +97,9 @@ describe("setupApiNotifications", () => {
     expect(errorTitle(500, "TypeError: Failed to fetch")).toBe(
       "Can't reach the server",
     );
+    expect(errorTitle(undefined, "connection refused")).toBe(
+      "Can't reach the server",
+    );
     expect(errorTitle(403, "")).toBe("Not allowed");
     expect(errorTitle(404, "")).toBe("Not found");
     expect(errorTitle(409, "")).toBe("Already exists");
@@ -130,6 +133,13 @@ describe("setupApiNotifications", () => {
     lastApiError.value = { status: 500, description: "down" };
     await nextTick();
     expect(addNotification).toHaveBeenCalledTimes(4);
+
+    // So does a request that got no response.
+    lastApiError.value = { status: undefined, description: "refused" };
+    await nextTick();
+    lastApiError.value = { status: undefined, description: "refused" };
+    await nextTick();
+    expect(addNotification).toHaveBeenCalledTimes(5);
     vi.useRealTimers();
   });
 });

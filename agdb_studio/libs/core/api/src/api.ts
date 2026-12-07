@@ -112,7 +112,9 @@ export const removeToken = (): void => {
 };
 
 const toApiError = (error: unknown): AgdbApiError =>
-  error instanceof AgdbApiError ? error : new AgdbApiError(500, String(error));
+  error instanceof AgdbApiError
+    ? error
+    : AgdbApiError.new("transport", String(error));
 
 export const onApiError = (error: unknown, quiet: boolean): void => {
   const apiError = toApiError(error);

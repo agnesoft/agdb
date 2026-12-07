@@ -1,10 +1,7 @@
-#[cfg(feature = "derive")]
-mod derive_feature_test;
-#[cfg(feature = "derive")]
+mod derive_test;
 mod efficient_agdb;
 #[cfg(feature = "openapi")]
 mod openapi_feature_test;
-#[cfg(feature = "derive")]
 mod quickstart;
 #[cfg(feature = "serde")]
 mod serde_feature_test;
@@ -915,7 +912,7 @@ mod db_impl {
                 format!("Failed to create database: {}", test_file.file_name())
             );
             assert_eq!(
-                error.cause.unwrap().description,
+                error.into_details().cause.unwrap().description,
                 "Invalid version record size (0 < 8)"
             );
         }
@@ -1293,7 +1290,7 @@ mod db_impl {
                 }
 
                 fn from_db_element(
-                    _element: &agdb::DbElement,
+                    _element: agdb::DbElement,
                 ) -> Result<Self::ValueType, agdb::DbError> {
                     Ok(S {})
                 }
@@ -1349,6 +1346,38 @@ mod db_impl {
             assert!(db.exec(QueryBuilder::select().ids("b").query()).is_err());
 
             Ok(())
+        }
+        #[test]
+        fn transaction_mut_panic_should_roll_back_and_keep_db_writable() {
+            let file1 = TestFile::new();
+            let file2 = TestFile::new();
+
+            for db in [
+                DbAny::new_file(file1.file_name()).unwrap(),
+                DbAny::new_mapped(file2.file_name()).unwrap(),
+                DbAny::new_memory("memdb").unwrap(),
+            ] {
+                db.exec_mut(QueryBuilder::insert().nodes().aliases("a").query())
+                    .unwrap();
+
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = db.transaction_mut(|t| -> Result<(), agdb::DbError> {
+                        t.exec_mut(QueryBuilder::insert().nodes().aliases("b").query())?;
+                        panic!("boom")
+                    });
+                }));
+
+                assert!(result.is_err());
+                assert!(db.exec(QueryBuilder::select().ids("b").query()).is_err());
+                db.exec_mut(QueryBuilder::insert().nodes().aliases("c").query())
+                    .unwrap();
+                assert_eq!(
+                    db.exec(QueryBuilder::select().node_count().query())
+                        .unwrap()
+                        .result,
+                    2
+                );
+            }
         }
     }
 

@@ -439,7 +439,7 @@ def into_QueryIds(
     if isinstance(v, QueryType_Search):
         return QueryIds.Search(v.value)
     value4: QueryId | str | int = cast(Any, v)
-    return QueryIds.Ids([into_QueryId(value4)])
+    return QueryIds.One(into_QueryId(value4))
 
 
 def into_SingleValues(v: object) -> list[DbKeyValue]:
@@ -493,8 +493,12 @@ def QueryIds_get_ids(self: QueryIds) -> list[QueryId]:
     if isinstance(self, QueryIds_Ids):
         ids = self.value
         return ids
-    else:
+    elif isinstance(self, QueryIds_Search):
         return []
+    else:
+        assert isinstance(self, QueryIds_One)
+        id = self.value
+        return [id]
 
 
 def DbFields_is_db_id(key: DbValue) -> bool:
@@ -2347,25 +2351,19 @@ class Insert:
     def element(self, elem: object) -> InsertValuesIds:
         return InsertValuesIds(
             InsertValuesQuery(
-                ids=QueryIds.Ids(
-                    [
-                        unwrap_or(
-                            DbFields_DbType.db_id(
-                                [
-                                    (
-                                        try_into_DbValue(e[0]),
-                                        (
-                                            None
-                                            if e[1] is None
-                                            else try_into_DbValue(e[1])
-                                        ),
-                                    )
-                                    for e in entries(elem)
-                                ]
-                            ),
-                            QueryId.Id(0),
-                        )
-                    ]
+                ids=QueryIds.One(
+                    unwrap_or(
+                        DbFields_DbType.db_id(
+                            [
+                                (
+                                    try_into_DbValue(e[0]),
+                                    (None if e[1] is None else try_into_DbValue(e[1])),
+                                )
+                                for e in entries(elem)
+                            ]
+                        ),
+                        QueryId.Id(0),
+                    )
                 ),
                 values=QueryValues.Multi(
                     [

@@ -27,6 +27,13 @@ pub(crate) trait ViewMut: View {
     fn set_len(&mut self, len: u64);
 }
 
+pub(crate) fn poisoned() -> DbError {
+    DbError::storage(
+        DbErrorType::Poisoned,
+        "Storage was not restored after a failed transaction",
+    )
+}
+
 fn out_of_bounds(op: &str, pos: u64, end: u64, len: u64) -> DbError {
     DbError::storage(
         DbErrorType::OutOfBounds,
@@ -258,13 +265,15 @@ impl<'a, S: StorageData> Writer<'a, S> {
             }
             Err(error) => Err(match self.restore() {
                 Ok(()) => error,
-                Err(restore) => DbError::storage(
-                    DbErrorType::Poisoned,
-                    "Storage was not restored after a failed transaction",
-                )
-                .caused_by(restore.caused_by(error)),
+                Err(restore) => poisoned().caused_by(restore.caused_by(error)),
             }),
         }
+    }
+
+    /// Discards the writes, restoring the storage if some of them reached it.
+    pub(crate) fn rollback(mut self) -> Result<(), DbError> {
+        self.restore()
+            .map_err(|restore| poisoned().caused_by(restore))
     }
 
     fn apply(&mut self) -> Result<(), DbError> {
@@ -1009,6 +1018,50 @@ pub(crate) mod tests {
                     .set_io_error(FsOp::Write, NAME, ErrorKind::Other);
 
                 assert!(writer.commit().is_err());
+                assert!(overlay.poisoned());
+            }
+        }
+
+        mod rollback {
+            use super::*;
+
+            #[test]
+            fn rollback_spilled_should_restore_storage() {
+                // GIVEN
+                let platform = platform();
+                let mut storage = file(&platform, 3000, 0);
+                let mut overlay = Overlay::new(DEFAULT_PAGE_SHIFT);
+                let mut writer = Writer::new(&mut storage, &mut overlay).unwrap();
+                writer.write(1000, &[9; 100]).unwrap();
+                writer.set_len(1500);
+
+                // WHEN
+                let rolled_back = writer.rollback();
+
+                // THEN
+                assert_eq!(rolled_back, Ok(()));
+                assert!(!overlay.poisoned());
+                assert_eq!(storage.read_all().unwrap(), bytes(3000));
+            }
+
+            #[test]
+            fn rollback_spilled_restore_failure_should_fail_and_poison_overlay() {
+                // GIVEN
+                let platform = platform();
+                let mut storage = file(&platform, 3000, 0);
+                let mut overlay = Overlay::new(DEFAULT_PAGE_SHIFT);
+                let mut writer = Writer::new(&mut storage, &mut overlay).unwrap();
+                writer.write(1000, &[9]).unwrap();
+                platform
+                    .fs()
+                    .set_io_error(FsOp::Read, WAL, ErrorKind::Other);
+
+                // WHEN
+                let error = writer.rollback().unwrap_err();
+
+                // THEN
+                assert_eq!(error.ty, DbErrorType::Poisoned);
+                assert!(error.cause.is_some(), "{error}");
                 assert!(overlay.poisoned());
             }
         }

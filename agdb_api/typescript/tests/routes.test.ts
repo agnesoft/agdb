@@ -42,13 +42,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_backup())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_backup())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -65,9 +65,9 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_user_add({ owner, name: "ops", username: user, db_role: "read" }))).status;
-            expect(status_2).toEqual<number>(401);
+            expect(status_2).toEqual<number | undefined>(401);
         });
 
         it("list_get_save", async () => {
@@ -96,9 +96,9 @@ describe("routes", () => {
             expect(dashboard.role).toEqual<DbUserRole>("admin");
             expect(!dashboard.public).toBe(true);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_get({ owner, name: "missing" }))).status;
-            expect(status_3).toEqual<number>(404);
+            expect(status_3).toEqual<number | undefined>(404);
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_save({ owner, name: "missing", config: "{}" }))).status;
-            expect(status_4).toEqual<number>(404);
+            expect(status_4).toEqual<number | undefined>(404);
         });
 
         it("add", async () => {
@@ -114,9 +114,9 @@ describe("routes", () => {
             const status = (await server.api.admin_dashboard_add({ owner, name: "added", config: "{}" }));
             expect(status).toEqual<number>(201);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_add({ owner, name: "added", config: "{}" }))).status;
-            expect(status_2).toEqual<number>(409);
+            expect(status_2).toEqual<number | undefined>(409);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_add({ owner: "missing_user", name: "added", config: "{}" }))).status;
-            expect(status_3).toEqual<number>(404);
+            expect(status_3).toEqual<number | undefined>(404);
             (await server.api.user_login({ username: owner, password: owner }));
             const tuple1 = (await server.api.dashboard_get({ owner, name: "added" }));
             const dashboard = tuple1[1];
@@ -136,7 +136,7 @@ describe("routes", () => {
             const status = (await server.api.admin_dashboard_rename({ owner, name: "ops", new_name: "sales" }));
             expect(status).toEqual<number>(201);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_rename({ owner, name: "missing", new_name: "x" }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
             const status_3 = (await server.api.admin_dashboard_remove({ owner, name: "sales" }));
             expect(status_3).toEqual<number>(204);
             (await server.api.user_login({ username: owner, password: owner }));
@@ -188,11 +188,11 @@ describe("routes", () => {
             expect(users.length).toEqual<number>(2);
             expect(users.some((u) => u.username === user && u.role === "write")).toBe(true);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_user_add({ owner, name: "ops", username: owner, db_role: "read" }))).status;
-            expect(status_2).toEqual<number>(403);
+            expect(status_2).toEqual<number | undefined>(403);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_user_remove({ owner, name: "ops", username: owner }))).status;
-            expect(status_3).toEqual<number>(403);
+            expect(status_3).toEqual<number | undefined>(403);
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.admin_dashboard_user_add({ owner, name: "ops", username: "missing_user", db_role: "read" }))).status;
-            expect(status_4).toEqual<number>(404);
+            expect(status_4).toEqual<number | undefined>(404);
             const status_5 = (await server.api.admin_dashboard_user_remove({ owner, name: "ops", username: user }));
             expect(status_5).toEqual<number>(204);
             const tuple2 = (await server.api.admin_dashboard_user_list({ owner, name: "ops" }));
@@ -239,14 +239,23 @@ describe("routes", () => {
             const status = (await server.api.admin_db_add({ owner, db, db_type: "file" }));
             expect(status).toEqual<number>(201);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_db_add({ owner, db, db_type: "file" }))).status;
-            expect(status_2).toEqual<number>(465);
+            expect(status_2).toEqual<number | undefined>(465);
+        });
+
+        it("db_name_invalid", async () => {
+            const server = (await TestServer.new());
+            const owner = next_user_name();
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            (await server.api.admin_user_add({ username: owner, password: owner }));
+            const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_add({ owner, db: "a\u{0}a", db_type: "mapped" }))).status;
+            expect(status).toEqual<number | undefined>(467);
         });
 
         it("user_not_found", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_add({ owner: "owner", db: "db", db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -257,13 +266,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_add({ owner, db, db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_add({ owner: "owner", db: "db", db_type: "memory" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -310,13 +319,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_audit({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("audit_no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_audit({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -327,7 +336,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_audit_trim({ owner, db: "missing_db", keep_days: 1 }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("audit_trim_non_admin", async () => {
@@ -337,13 +346,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_audit_trim({ owner, db: "db", keep_days: 1 }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("audit_trim_no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_audit_trim({ owner: "owner", db: "db", keep_days: 1 }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -419,9 +428,9 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_restore({ owner, db }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_db_rollback({ owner, db }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -433,21 +442,21 @@ describe("routes", () => {
             (await server.api.admin_db_add({ owner, db, db_type: "memory" }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_backup({ owner, db }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_db_restore({ owner, db }))).status;
-            expect(status_2).toEqual<number>(401);
+            expect(status_2).toEqual<number | undefined>(401);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.admin_db_rollback({ owner, db }))).status;
-            expect(status_3).toEqual<number>(401);
+            expect(status_3).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_backup({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_db_restore({ owner: "owner", db: "db" }))).status;
-            expect(status_2).toEqual<number>(401);
+            expect(status_2).toEqual<number | undefined>(401);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.admin_db_rollback({ owner: "owner", db: "db" }))).status;
-            expect(status_3).toEqual<number>(401);
+            expect(status_3).toEqual<number | undefined>(401);
         });
     });
 
@@ -566,13 +575,13 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "write" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_clear({ owner, db, resource: "all" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_clear({ owner: "owner", db: "db", resource: "all" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -612,13 +621,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_convert({ owner: user, db: "db", db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_convert({ owner: "owner", db: "db", db_type: "memory" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -678,7 +687,7 @@ describe("routes", () => {
             (await server.api.admin_db_add({ owner, db, db_type: "memory" }));
             (await server.api.admin_db_add({ owner, db: db2, db_type: "memory" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_copy({ owner, db, new_owner: owner, new_db: db2 }))).status;
-            expect(status).toEqual<number>(465);
+            expect(status).toEqual<number | undefined>(465);
         });
 
         it("target_self", async () => {
@@ -689,7 +698,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "memory" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_copy({ owner, db, new_owner: owner, new_db: db }))).status;
-            expect(status).toEqual<number>(465);
+            expect(status).toEqual<number | undefined>(465);
         });
 
         it("invalid", async () => {
@@ -700,7 +709,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "file" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_copy({ owner, db, new_owner: owner, new_db: `${owner}/a\u{0}a` }))).status;
-            expect(status).toEqual<number>(467);
+            expect(status).toEqual<number | undefined>(467);
         });
 
         it("db_not_found", async () => {
@@ -709,7 +718,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_copy({ owner, db: "db", new_owner: owner, new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -721,13 +730,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_copy({ owner, db, new_owner: owner, new_db: db2 }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_copy({ owner: "owner", db: "db", new_owner: "owner", new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -738,7 +747,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_delete({ owner, db: "db" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("user_not_found", async () => {
@@ -747,7 +756,7 @@ describe("routes", () => {
             const db = next_db_name();
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_delete({ owner, db }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -758,13 +767,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_delete({ owner, db }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_delete({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -794,7 +803,7 @@ describe("routes", () => {
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             const queries = [QueryBuilder.insert().nodes().values([[into_DbKeyValue(["key", 1.1])]]).query(), QueryBuilder.select().ids("root").query()];
             const error = (await unwrap_err<AgdbApiError>(server.api.admin_db_exec_mut({ owner, db, queries })));
-            expect(error.status).toEqual<number>(470);
+            expect(error.status).toEqual<number | undefined>(470);
             expect(error.description).toEqual<string>("Alias 'root' not found");
         });
 
@@ -802,7 +811,7 @@ describe("routes", () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_exec({ owner: "owner", db: "db", queries: [] }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -812,13 +821,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_exec({ owner, db: "db", queries: [] }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_exec({ owner: "owner", db: "db", queries: [] }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -873,13 +882,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_admin_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -905,7 +914,7 @@ describe("routes", () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_optimize({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -915,13 +924,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_optimize({ owner, db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_optimize({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -933,7 +942,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_remove({ owner, db }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("user_not_found", async () => {
@@ -942,7 +951,7 @@ describe("routes", () => {
             const db = next_db_name();
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_remove({ owner, db }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -953,13 +962,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_remove({ owner, db }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_remove({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -972,7 +981,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_rename({ owner, db, new_owner: "not_found", new_db: db }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("invalid", async () => {
@@ -983,7 +992,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_rename({ owner, db, new_owner: owner, new_db: "a\u{0}a" }))).status;
-            expect(status).toEqual<number>(467);
+            expect(status).toEqual<number | undefined>(467);
         });
 
         it("db_not_found", async () => {
@@ -991,7 +1000,7 @@ describe("routes", () => {
             const owner = next_user_name();
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_rename({ owner, db: "db", new_owner: owner, new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("target_self", async () => {
@@ -1015,7 +1024,7 @@ describe("routes", () => {
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             (await server.api.admin_db_add({ owner, db: db2, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_rename({ owner, db, new_owner: owner, new_db: db2 }))).status;
-            expect(status).toEqual<number>(465);
+            expect(status).toEqual<number | undefined>(465);
         });
 
         it("non_admin", async () => {
@@ -1025,13 +1034,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_rename({ owner, db: "db", new_owner: owner, new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_rename({ owner: "owner", db: "db", new_owner: "owner", new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1086,7 +1095,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_add({ owner, db, username: owner, db_role: "write" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("db_not_found", async () => {
@@ -1097,7 +1106,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_user_add({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_add({ owner, db: "db", username: user, db_role: "write" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("user_not_found", async () => {
@@ -1108,7 +1117,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_add({ owner, db, username: "user", db_role: "write" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -1118,13 +1127,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_add({ owner, db: "db", username: "user", db_role: "write" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_add({ owner: "owner", db: "db", username: "user", db_role: "write" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1153,7 +1162,7 @@ describe("routes", () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_list({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -1163,13 +1172,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_list({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_list({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1200,7 +1209,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.admin_db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_remove({ owner, db, username: owner }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("db_not_found", async () => {
@@ -1209,14 +1218,14 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_remove({ owner, db: "db", username: "user" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("user_not_found", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_remove({ owner: "owner", db: "db", username: "user" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -1226,13 +1235,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_remove({ owner, db: "db", username: "user" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_db_user_remove({ owner: "owner", db: "db", username: "user" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1244,13 +1253,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_optimize())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_optimize())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1262,23 +1271,23 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_set_log_level({ level: "debug" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_set_log_level({ level: "off" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_set_log_level({ level: "error" }))).status;
-            expect(status_2).toEqual<number>(401);
+            expect(status_2).toEqual<number | undefined>(401);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.admin_set_log_level({ level: "warn" }))).status;
-            expect(status_3).toEqual<number>(401);
+            expect(status_3).toEqual<number | undefined>(401);
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.admin_set_log_level({ level: "info" }))).status;
-            expect(status_4).toEqual<number>(401);
+            expect(status_4).toEqual<number | undefined>(401);
             const status_5 = (await unwrap_err<AgdbApiError>(server.api.admin_set_log_level({ level: "debug" }))).status;
-            expect(status_5).toEqual<number>(401);
+            expect(status_5).toEqual<number | undefined>(401);
             const status_6 = (await unwrap_err<AgdbApiError>(server.api.admin_set_log_level({ level: "trace" }))).status;
-            expect(status_6).toEqual<number>(401);
+            expect(status_6).toEqual<number | undefined>(401);
         });
     });
 
@@ -1297,6 +1306,31 @@ describe("routes", () => {
             expect(admin_status.size).not.toEqual<number>(0);
             expect(admin_status.memory).not.toEqual<number>(0);
             expect(admin_status.log_level).toEqual<LogLevelFilter>("info");
+            expect(admin_status.cluster_role).toEqual<string>("leader");
+            expect(admin_status.cluster_term).not.toEqual<number>(0);
+            expect(admin_status.cluster_leader).toEqual<string>(server.api.address());
+        });
+
+        it("cluster_node_state", async () => {
+            const cluster = (await TestCluster.new());
+            const leader = cluster.leader();
+            const first_follower = cluster.follower();
+            const second_follower = api_for_test(cluster.addresses[2]);
+            (await leader.user_login({ username: "admin", password: "admin" }));
+            (await first_follower.user_login({ username: "admin", password: "admin" }));
+            (await second_follower.user_login({ username: "admin", password: "admin" }));
+            const leader_status = (await leader.admin_status())[1];
+            const first_status = (await first_follower.admin_status())[1];
+            const second_status = (await second_follower.admin_status())[1];
+            expect(leader_status.cluster_role).toEqual<string>("leader");
+            expect(leader_status.cluster_leader).toEqual<string>(leader.address());
+            expect(leader_status.cluster_term).not.toEqual<number>(0);
+            expect(first_status.cluster_role).toEqual<string>("follower");
+            expect(first_status.cluster_leader).toEqual<string>(leader.address());
+            expect(first_status.cluster_term === leader_status.cluster_term).toBe(true);
+            expect(second_status.cluster_role).toEqual<string>("follower");
+            expect(second_status.cluster_leader).toEqual<string>(leader.address());
+            expect(second_status.cluster_term === leader_status.cluster_term).toBe(true);
         });
 
         it("non_admin", async () => {
@@ -1306,13 +1340,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_status())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_status())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1331,32 +1365,32 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: user, password: user }))).status;
-            expect(status).toEqual<number>(463);
+            expect(status).toEqual<number | undefined>(463);
         });
 
         it("name_too_short", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: "a", password: "password123" }))).status;
-            expect(status).toEqual<number>(462);
+            expect(status).toEqual<number | undefined>(462);
         });
 
         it("name_outside_its_own_dir", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: "../x", password: "password123" }))).status;
-            expect(status).toEqual<number>(400);
+            expect(status).toEqual<number | undefined>(400);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: ".agcluster", password: "password123" }))).status;
-            expect(status_2).toEqual<number>(400);
+            expect(status_2).toEqual<number | undefined>(400);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: "agdb_server.agdb", password: "password123" }))).status;
-            expect(status_3).toEqual<number>(400);
+            expect(status_3).toEqual<number | undefined>(400);
         });
 
         it("password_too_short", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: "user123", password: "pswd" }))).status;
-            expect(status).toEqual<number>(461);
+            expect(status).toEqual<number | undefined>(461);
         });
 
         it("non_admin", async () => {
@@ -1366,13 +1400,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: user, password: user }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_add({ username: "user", password: "password123" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1401,7 +1435,7 @@ describe("routes", () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_change_password({ username: "owner", password: "password123" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -1411,13 +1445,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_change_password({ username: owner, password: "password123" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_change_password({ username: "owner", password: "password123" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1436,7 +1470,7 @@ describe("routes", () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_delete({ username: "not_found" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -1446,13 +1480,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_delete({ username: user }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_delete({ username: "user" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1481,13 +1515,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1499,13 +1533,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_logout_all())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_logout_all())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1521,14 +1555,14 @@ describe("routes", () => {
             (await server.api.admin_user_logout({ username: user }));
             server.api.token = token;
             const status = (await unwrap_err<AgdbApiError>(server.api.db_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("unknown_user", async () => {
             const server = (await TestServer.new());
             (await server.api.user_login({ username: "admin", password: "admin" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_logout({ username: "unknown_user" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -1538,13 +1572,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_logout({ username: user }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_user_logout({ username: "user" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("logout_selected_session", async () => {
@@ -1563,7 +1597,7 @@ describe("routes", () => {
             const status = (await client1.user_status())[1];
             expect(status.username).toEqual<string>(user);
             expect(status.login).toBe(true);
-            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number | undefined>(401);
         });
     });
 
@@ -1765,13 +1799,13 @@ describe("routes", () => {
             follower.token = admin_token;
             (await follower.cluster_admin_user_logout({ username: user }));
             follower.token = user_token;
-            expect((await unwrap_err<AgdbApiError>(follower.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(follower.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("admin_cluster_logout_all_no_token", async () => {
             const cluster = (await TestCluster.new());
             const status = (await unwrap_err<AgdbApiError>(cluster.follower().cluster_admin_user_logout_all())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("admin_user_delete", async () => {
@@ -1974,8 +2008,8 @@ describe("routes", () => {
             const client = cluster.follower();
             client.token = token;
             (await client.cluster_user_logout());
-            expect((await unwrap_err<AgdbApiError>(leader.user_status())).status).toEqual<number>(401);
-            expect((await unwrap_err<AgdbApiError>(client.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(leader.user_status())).status).toEqual<number | undefined>(401);
+            expect((await unwrap_err<AgdbApiError>(client.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("cluster_logout_all", async () => {
@@ -1993,9 +2027,9 @@ describe("routes", () => {
             (await client.cluster_user_logout_all());
             const client_2 = cluster.leader();
             client_2.token = token1;
-            expect((await unwrap_err<AgdbApiError>(client_2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client_2.user_status())).status).toEqual<number | undefined>(401);
             client_2.token = token2;
-            expect((await unwrap_err<AgdbApiError>(client_2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client_2.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("cluster_logout_all_keep_self", async () => {
@@ -2011,7 +2045,7 @@ describe("routes", () => {
             (await client2.cluster_user_login({ username: user, password: user }));
             (await client1.cluster_user_logout_others());
             expect((await client1.user_status())[1].login).toBe(true);
-            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("cluster_logout_selected_session", async () => {
@@ -2028,7 +2062,7 @@ describe("routes", () => {
             const session_id = (((value) => value === undefined ? undefined : ((s) => s.session)(value))((await client1.user_status())[1].sessions.find((s) => s.agent === "cluster-session-revoked")) ?? panic("expected session for revoked client"));
             (await client1.cluster_user_logout_session({ session: session_id }));
             expect((await client1.user_status())[1].login).toBe(true);
-            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("cluster_logout_session_of_another_user", async () => {
@@ -2046,7 +2080,7 @@ describe("routes", () => {
             (await victim.cluster_user_login({ username: other, password: other }));
             const session_id = (await victim.user_status())[1].sessions[0].session;
             const status = (await unwrap_err<AgdbApiError>(client.cluster_user_logout_session({ session: session_id }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
             expect((await victim.user_status())[1].login).toBe(true);
         });
 
@@ -2064,7 +2098,7 @@ describe("routes", () => {
             const session_id = (((value) => value === undefined ? undefined : ((s) => s.session)(value))((await client2.user_status())[1].sessions.find((s) => s.agent === "cluster-admin-target-2")) ?? panic("expected session for revoked client"));
             (await admin.cluster_admin_user_logout_session({ username: user, session: session_id }));
             expect((await client1.user_status())[1].login).toBe(true);
-            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("dashboard", async () => {
@@ -2138,7 +2172,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: user, password: user }));
             (await server.api.dashboard_add({ owner: user, name: "ops", config: "{}" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.dashboard_add({ owner: user, name: "ops", config: "{}" }))).status;
-            expect(status).toEqual<number>(409);
+            expect(status).toEqual<number | undefined>(409);
         });
 
         it("add_invalid_name", async () => {
@@ -2148,15 +2182,15 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.dashboard_add({ owner: user, name: "bad!", config: "{}" }))).status;
-            expect(status).toEqual<number>(400);
+            expect(status).toEqual<number | undefined>(400);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_add({ owner: user, name: ".ops", config: "{}" }))).status;
-            expect(status_2).toEqual<number>(400);
+            expect(status_2).toEqual<number | undefined>(400);
             const too_large = "x".repeat(256 * 1024 + 1);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_add({ owner: user, name: "big", config: too_large }))).status;
-            expect(status_3).toEqual<number>(413);
+            expect(status_3).toEqual<number | undefined>(413);
             (await server.api.dashboard_add({ owner: user, name: "small", config: "{}" }));
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.dashboard_save({ owner: user, name: "small", config: too_large }))).status;
-            expect(status_4).toEqual<number>(413);
+            expect(status_4).toEqual<number | undefined>(413);
         });
 
         it("save_existing_only", async () => {
@@ -2166,7 +2200,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.dashboard_save({ owner: user, name: "ops", config: "{\"v\":1}" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
             (await server.api.dashboard_add({ owner: user, name: "ops", config: "{}" }));
             const status_2 = (await server.api.dashboard_save({ owner: user, name: "ops", config: "{\"v\":1}" }));
             expect(status_2).toEqual<number>(201);
@@ -2194,13 +2228,13 @@ describe("routes", () => {
             const dashboard = tuple1[1];
             expect(dashboard.config).toEqual<string>("{}");
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_get({ owner: user, name: "ops" }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_rename({ owner: user, name: "sales", new_name: "other" }))).status;
-            expect(status_3).toEqual<number>(409);
+            expect(status_3).toEqual<number | undefined>(409);
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.dashboard_rename({ owner: user, name: "missing", new_name: "x" }))).status;
-            expect(status_4).toEqual<number>(404);
+            expect(status_4).toEqual<number | undefined>(404);
             const status_5 = (await unwrap_err<AgdbApiError>(server.api.dashboard_rename({ owner: user, name: "sales", new_name: ".hidden" }))).status;
-            expect(status_5).toEqual<number>(400);
+            expect(status_5).toEqual<number | undefined>(400);
         });
 
         it("remove", async () => {
@@ -2216,7 +2250,7 @@ describe("routes", () => {
             const list = tuple1[1];
             expect(!list.some((d) => d.owner === user)).toBe(true);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_remove({ owner: user, name: "ops" }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
         });
 
         it("other_user", async () => {
@@ -2233,30 +2267,30 @@ describe("routes", () => {
             const list = tuple1[1];
             expect(!list.some((d) => d.owner === owner)).toBe(true);
             const status = (await unwrap_err<AgdbApiError>(server.api.dashboard_get({ owner, name: "ops" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_save({ owner, name: "ops", config: "{}" }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_rename({ owner, name: "ops", new_name: "x" }))).status;
-            expect(status_3).toEqual<number>(404);
+            expect(status_3).toEqual<number | undefined>(404);
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.dashboard_remove({ owner, name: "ops" }))).status;
-            expect(status_4).toEqual<number>(404);
+            expect(status_4).toEqual<number | undefined>(404);
             const status_5 = (await unwrap_err<AgdbApiError>(server.api.dashboard_public({ owner, name: "ops", is_public: true }))).status;
-            expect(status_5).toEqual<number>(404);
+            expect(status_5).toEqual<number | undefined>(404);
             const status_6 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_add({ owner, name: "ops", username: user, db_role: "admin" }))).status;
-            expect(status_6).toEqual<number>(404);
+            expect(status_6).toEqual<number | undefined>(404);
             const status_7 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_add({ owner, name: "ops", username: owner, db_role: "read" }))).status;
-            expect(status_7).toEqual<number>(404);
+            expect(status_7).toEqual<number | undefined>(404);
             const status_8 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_remove({ owner, name: "ops", username: owner }))).status;
-            expect(status_8).toEqual<number>(404);
+            expect(status_8).toEqual<number | undefined>(404);
             const status_9 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_remove({ owner, name: "ops", username: user }))).status;
-            expect(status_9).toEqual<number>(404);
+            expect(status_9).toEqual<number | undefined>(404);
             const status_10 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_list({ owner, name: "ops" }))).status;
-            expect(status_10).toEqual<number>(404);
+            expect(status_10).toEqual<number | undefined>(404);
             const too_large = "x".repeat(256 * 1024 + 1);
             const status_11 = (await unwrap_err<AgdbApiError>(server.api.dashboard_save({ owner, name: "ops", config: too_large }))).status;
-            expect(status_11).toEqual<number>(404);
+            expect(status_11).toEqual<number | undefined>(404);
             const status_12 = (await unwrap_err<AgdbApiError>(server.api.dashboard_add({ owner, name: "mine", config: "{}" }))).status;
-            expect(status_12).toEqual<number>(403);
+            expect(status_12).toEqual<number | undefined>(403);
         });
 
         it("removed_with_user", async () => {
@@ -2278,7 +2312,7 @@ describe("routes", () => {
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.dashboard_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("share_read", async () => {
@@ -2302,9 +2336,9 @@ describe("routes", () => {
             const dashboard = tuple2[1];
             expect(dashboard.role).toEqual<DbUserRole>("read");
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_save({ owner, name: "ops", config: "{}" }))).status;
-            expect(status_2).toEqual<number>(403);
+            expect(status_2).toEqual<number | undefined>(403);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_add({ owner, name: "ops", username: user, db_role: "admin" }))).status;
-            expect(status_3).toEqual<number>(403);
+            expect(status_3).toEqual<number | undefined>(403);
             const tuple3 = (await server.api.dashboard_user_list({ owner, name: "ops" }));
             const users = tuple3[1];
             expect(users.length).toEqual<number>(2);
@@ -2330,7 +2364,7 @@ describe("routes", () => {
             const dashboard = tuple1[1];
             expect(dashboard.config).toEqual<string>("{\"v\":1}");
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_add({ owner, name: "ops", username: other, db_role: "read" }))).status;
-            expect(status_3).toEqual<number>(403);
+            expect(status_3).toEqual<number | undefined>(403);
         });
 
         it("share_admin", async () => {
@@ -2354,13 +2388,13 @@ describe("routes", () => {
             const status_3 = (await server.api.dashboard_user_remove({ owner, name: "ops", username: other }));
             expect(status_3).toEqual<number>(204);
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.dashboard_rename({ owner, name: "ops", new_name: "sales" }))).status;
-            expect(status_4).toEqual<number>(403);
+            expect(status_4).toEqual<number | undefined>(403);
             const status_5 = (await unwrap_err<AgdbApiError>(server.api.dashboard_remove({ owner, name: "ops" }))).status;
-            expect(status_5).toEqual<number>(403);
+            expect(status_5).toEqual<number | undefined>(403);
             const status_6 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_add({ owner, name: "ops", username: owner, db_role: "read" }))).status;
-            expect(status_6).toEqual<number>(403);
+            expect(status_6).toEqual<number | undefined>(403);
             const status_7 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_remove({ owner, name: "ops", username: owner }))).status;
-            expect(status_7).toEqual<number>(403);
+            expect(status_7).toEqual<number | undefined>(403);
         });
 
         it("share_leave", async () => {
@@ -2381,7 +2415,7 @@ describe("routes", () => {
             const list = tuple1[1];
             expect(!list.some((d) => d.owner === owner)).toBe(true);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_get({ owner, name: "ops" }))).status;
-            expect(status_3).toEqual<number>(404);
+            expect(status_3).toEqual<number | undefined>(404);
         });
 
         it("share_unknown_user", async () => {
@@ -2392,7 +2426,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: user, password: user }));
             (await server.api.dashboard_add({ owner: user, name: "ops", config: "{}" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_add({ owner: user, name: "ops", username: "missing_user", db_role: "read" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("home", async () => {
@@ -2411,7 +2445,7 @@ describe("routes", () => {
             const home = tuple1[1];
             expect((home === undefined)).toBe(true);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.user_home_dashboard_set({ owner, name: "missing" }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
             const status_3 = (await server.api.user_home_dashboard_set({ owner, name: "ops" }));
             expect(status_3).toEqual<number>(201);
             const tuple2 = (await server.api.user_home_dashboard());
@@ -2466,7 +2500,7 @@ describe("routes", () => {
             (await server.api.dashboard_user_add({ owner, name: "ops", username: other, db_role: "read" }));
             (await server.api.user_login({ username: user, password: user }));
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_remove({ owner, name: "ops", username: other }))).status;
-            expect(status_2).toEqual<number>(403);
+            expect(status_2).toEqual<number | undefined>(403);
             const tuple1 = (await server.api.dashboard_user_list({ owner, name: "ops" }));
             const users = tuple1[1];
             expect(users.length).toEqual<number>(3);
@@ -2491,7 +2525,7 @@ describe("routes", () => {
             (await server.api.dashboard_user_add({ owner, name: "ops", username: other, db_role: "read" }));
             (await server.api.user_login({ username: user, password: user }));
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_remove({ owner, name: "ops", username: other }))).status;
-            expect(status_2).toEqual<number>(403);
+            expect(status_2).toEqual<number | undefined>(403);
             const tuple1 = (await server.api.dashboard_user_list({ owner, name: "ops" }));
             const users = tuple1[1];
             expect(users.length).toEqual<number>(3);
@@ -2531,14 +2565,14 @@ describe("routes", () => {
             (await server.api.dashboard_user_add({ owner, name: "ops", username: member, db_role: "admin" }));
             (await server.api.user_login({ username: member, password: member }));
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_public({ owner, name: "ops", is_public: false }))).status;
-            expect(status_2).toEqual<number>(403);
+            expect(status_2).toEqual<number | undefined>(403);
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.dashboard_add({ owner, name: "private", config: "{}" }));
             (await server.api.user_login({ username: viewer, password: viewer }));
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_public({ owner, name: "private", is_public: true }))).status;
-            expect(status_3).toEqual<number>(404);
+            expect(status_3).toEqual<number | undefined>(404);
             const status_4 = (await unwrap_err<AgdbApiError>(server.api.dashboard_public({ owner, name: "ops", is_public: false }))).status;
-            expect(status_4).toEqual<number>(403);
+            expect(status_4).toEqual<number | undefined>(403);
         });
 
         it("public_view", async () => {
@@ -2568,9 +2602,9 @@ describe("routes", () => {
             expect(dashboard.role).toEqual<DbUserRole>("read");
             expect(dashboard.public).toBe(true);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_save({ owner, name: "ops", config: "{}" }))).status;
-            expect(status_2).toEqual<number>(403);
+            expect(status_2).toEqual<number | undefined>(403);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_list({ owner, name: "ops" }))).status;
-            expect(status_3).toEqual<number>(403);
+            expect(status_3).toEqual<number | undefined>(403);
             (await server.api.user_login({ username: member, password: member }));
             const tuple3 = (await server.api.dashboard_list());
             const list_2 = tuple3[1];
@@ -2622,7 +2656,7 @@ describe("routes", () => {
             const list = tuple2[1];
             expect(!list.some((d) => d.owner === owner)).toBe(true);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.dashboard_get({ owner, name: "ops" }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
             (await server.api.user_login({ username: member, password: member }));
             const tuple3 = (await server.api.user_home_dashboard());
             const home_2 = tuple3[1];
@@ -2668,7 +2702,7 @@ describe("routes", () => {
             const home_2 = tuple4[1];
             expect((home_2 !== undefined)).toBe(true);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.dashboard_user_remove({ owner, name: "ops", username: owner }))).status;
-            expect(status_3).toEqual<number>(403);
+            expect(status_3).toEqual<number | undefined>(403);
         });
     });
 
@@ -2762,7 +2796,7 @@ describe("routes", () => {
             const status = (await server.api.db_add({ owner, db, db_type: "file" }));
             expect(status).toEqual<number>(201);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db, db_type: "file" }))).status;
-            expect(status_2).toEqual<number>(465);
+            expect(status_2).toEqual<number | undefined>(465);
         });
 
         it("db_user_mismatch", async () => {
@@ -2772,7 +2806,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner: "some_user", db: "db", db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("add_db_other_user", async () => {
@@ -2784,7 +2818,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner2, password: owner2 }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner: owner2, db: "db", db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("db_type_invalid", async () => {
@@ -2794,7 +2828,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "a\u{0}a", db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(467);
+            expect(status).toEqual<number | undefined>(467);
         });
 
         it("name_outside_its_own_file", async () => {
@@ -2804,18 +2838,18 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "../../agdb_server.agdb", db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(467);
+            expect(status).toEqual<number | undefined>(467);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "/tmp/x", db_type: "mapped" }))).status;
-            expect(status_2).toEqual<number>(467);
+            expect(status_2).toEqual<number | undefined>(467);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner, db: "backups", db_type: "mapped" }))).status;
-            expect(status_3).toEqual<number>(467);
+            expect(status_3).toEqual<number | undefined>(467);
             expect((await server.api.db_list())[1].length === 0).toBe(true);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_add({ owner: "owner", db: "db", db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -2856,7 +2890,7 @@ describe("routes", () => {
         it("audit_no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_audit({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("repeated_query_with_db_audit", async () => {
@@ -2896,7 +2930,7 @@ describe("routes", () => {
             (await server.api.db_user_add({ owner, db, username: user, db_role: "write" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_audit_trim({ owner, db, keep_days: 1 }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("audit_trim_db_not_found", async () => {
@@ -2906,13 +2940,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_audit_trim({ owner, db: "missing_db", keep_days: 1 }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("audit_trim_no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_audit_trim({ owner: "owner", db: "db", keep_days: 1 }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -2975,9 +3009,9 @@ describe("routes", () => {
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_restore({ owner, db }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.db_rollback({ owner, db }))).status;
-            expect(status_2).toEqual<number>(404);
+            expect(status_2).toEqual<number | undefined>(404);
         });
 
         it("in_memory", async () => {
@@ -3012,21 +3046,21 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "write" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_backup({ owner, db }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.db_restore({ owner, db }))).status;
-            expect(status_2).toEqual<number>(403);
+            expect(status_2).toEqual<number | undefined>(403);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.db_rollback({ owner, db }))).status;
-            expect(status_3).toEqual<number>(403);
+            expect(status_3).toEqual<number | undefined>(403);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_backup({ owner: "user", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
             const status_2 = (await unwrap_err<AgdbApiError>(server.api.db_restore({ owner: "owner", db: "db" }))).status;
-            expect(status_2).toEqual<number>(401);
+            expect(status_2).toEqual<number | undefined>(401);
             const status_3 = (await unwrap_err<AgdbApiError>(server.api.db_rollback({ owner: "owner", db: "db" }))).status;
-            expect(status_3).toEqual<number>(401);
+            expect(status_3).toEqual<number | undefined>(401);
         });
     });
 
@@ -3140,13 +3174,13 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "write" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_clear({ owner, db, resource: "all" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_clear({ owner: "owner", db: "db", resource: "all" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3204,7 +3238,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_convert({ owner, db, db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_admin", async () => {
@@ -3219,13 +3253,13 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "write" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_convert({ owner, db, db_type: "mapped" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_convert({ owner: "owner", db: "db", db_type: "memory" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3290,7 +3324,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db: db2, db_type: "mapped" }));
             (await server.api.db_remove({ owner, db: db2 }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_copy({ owner, db, new_db: db2 }))).status;
-            expect(status).toEqual<number>(465);
+            expect(status).toEqual<number | undefined>(465);
         });
 
         it("target_exists", async () => {
@@ -3304,7 +3338,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db, db_type: "memory" }));
             (await server.api.db_add({ owner, db: db2, db_type: "memory" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_copy({ owner, db, new_db: db2 }))).status;
-            expect(status).toEqual<number>(465);
+            expect(status).toEqual<number | undefined>(465);
         });
 
         it("target_self", async () => {
@@ -3316,7 +3350,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.db_add({ owner, db, db_type: "memory" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_copy({ owner, db, new_db: db }))).status;
-            expect(status).toEqual<number>(465);
+            expect(status).toEqual<number | undefined>(465);
         });
 
         it("invalid", async () => {
@@ -3328,7 +3362,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.db_add({ owner, db, db_type: "file" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_copy({ owner, db, new_db: `${owner}/a\u{0}a` }))).status;
-            expect(status).toEqual<number>(467);
+            expect(status).toEqual<number | undefined>(467);
         });
 
         it("db_not_found", async () => {
@@ -3338,13 +3372,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_copy({ owner, db: "db", new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_copy({ owner: "owner", db: "db", new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3368,7 +3402,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_delete({ owner, db: "db" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_owner", async () => {
@@ -3383,13 +3417,13 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "admin" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_delete({ owner, db }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_delete({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3556,7 +3590,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const queries = [QueryBuilder.search().from(":bad").query()];
             const error = (await unwrap_err<AgdbApiError>(server.api.db_exec({ owner, db, queries })));
-            expect(error.status).toEqual<number>(470);
+            expect(error.status).toEqual<number | undefined>(470);
             expect(error.description).toEqual<string>("Alias ':bad' not found");
         });
 
@@ -3570,7 +3604,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const queries = [QueryBuilder.remove().ids(0).query(), QueryBuilder.search().from(":0").query()];
             const error = (await unwrap_err<AgdbApiError>(server.api.db_exec_mut({ owner, db, queries })));
-            expect(error.status).toEqual<number>(470);
+            expect(error.status).toEqual<number | undefined>(470);
             expect(error.description).toEqual<string>("No element found in the result");
         });
 
@@ -3584,7 +3618,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const queries = [QueryBuilder.insert().aliases("alias").ids(":bad").query()];
             const error = (await unwrap_err<AgdbApiError>(server.api.db_exec_mut({ owner, db, queries })));
-            expect(error.status).toEqual<number>(470);
+            expect(error.status).toEqual<number | undefined>(470);
             expect(error.description).toEqual<string>("Alias ':bad' not found");
         });
 
@@ -3598,7 +3632,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const queries = [QueryBuilder.insert().aliases("alias").ids(":1").query()];
             const error = (await unwrap_err<AgdbApiError>(server.api.db_exec_mut({ owner, db, queries })));
-            expect(error.status).toEqual<number>(470);
+            expect(error.status).toEqual<number | undefined>(470);
             expect(error.description).toEqual<string>("Results index out of bounds '1' (> 0)");
         });
 
@@ -3612,7 +3646,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const queries = [QueryBuilder.insert().nodes().values([[into_DbKeyValue(["key", 1.1])]]).query(), QueryBuilder.select().ids("root").query()];
             const error = (await unwrap_err<AgdbApiError>(server.api.db_exec_mut({ owner, db, queries })));
-            expect(error.status).toEqual<number>(470);
+            expect(error.status).toEqual<number | undefined>(470);
             expect(error.description).toEqual<string>("Alias 'root' not found");
         });
 
@@ -3629,7 +3663,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: user, password: user }));
             const queries = [QueryBuilder.insert().nodes().aliases("root").values([[into_DbKeyValue(["key", 1.1])]]).query(), QueryBuilder.select().ids("root").query()];
             const error = (await unwrap_err<AgdbApiError>(server.api.db_exec_mut({ owner, db, queries })));
-            expect(error.status).toEqual<number>(403);
+            expect(error.status).toEqual<number | undefined>(403);
         });
 
         it("db_not_found", async () => {
@@ -3639,7 +3673,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_exec({ owner, db: "db", queries: [] }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("someone_elses_db", async () => {
@@ -3653,13 +3687,13 @@ describe("routes", () => {
             (await server.api.admin_db_add({ owner, db, db_type: "memory" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_exec({ owner, db, queries: [] }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_exec({ owner: "owner", db: "db", queries: [] }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3725,7 +3759,7 @@ describe("routes", () => {
         it("list_no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_list())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3760,7 +3794,7 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "read" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_optimize({ owner, db }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("db_not_found", async () => {
@@ -3770,13 +3804,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_optimize({ owner, db: "db" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_optimize({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3788,7 +3822,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_remove({ owner, db: "db" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("non_owner", async () => {
@@ -3803,13 +3837,13 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "admin" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_remove({ owner, db }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_remove({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3826,7 +3860,7 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "admin" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_rename({ owner, db, new_db: "db" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("invalid", async () => {
@@ -3838,7 +3872,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_rename({ owner, db, new_db: "a\u{0}a" }))).status;
-            expect(status).toEqual<number>(467);
+            expect(status).toEqual<number | undefined>(467);
         });
 
         it("name_outside_its_own_file", async () => {
@@ -3850,7 +3884,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_rename({ owner, db, new_db: "../../x" }))).status;
-            expect(status).toEqual<number>(467);
+            expect(status).toEqual<number | undefined>(467);
             expect((await server.api.db_list())[1][0].db).toEqual<string>(db);
         });
 
@@ -3861,7 +3895,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_rename({ owner, db: "db", new_db: "not_found" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("target_self", async () => {
@@ -3887,13 +3921,13 @@ describe("routes", () => {
             (await server.api.admin_db_add({ owner, db: db2, db_type: "mapped" }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_rename({ owner, db, new_db: db2 }))).status;
-            expect(status).toEqual<number>(465);
+            expect(status).toEqual<number | undefined>(465);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_rename({ owner: "owner", db: "db", new_db: "dbx" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -3975,7 +4009,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_add({ owner, db: "db", username: user, db_role: "write" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("user_not_found", async () => {
@@ -3987,7 +4021,7 @@ describe("routes", () => {
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_add({ owner, db, username: "user", db_role: "write" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("change_owner_role", async () => {
@@ -4002,7 +4036,7 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "admin" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_add({ owner, db, username: owner, db_role: "read" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("non_admin", async () => {
@@ -4019,13 +4053,13 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "write" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_add({ owner, db, username: other, db_role: "read" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_add({ owner: "owner", db: "db", username: "other", db_role: "read" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -4062,13 +4096,13 @@ describe("routes", () => {
             (await server.api.admin_db_add({ owner, db, db_type: "memory" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_list({ owner, db }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_list({ owner: "owner", db: "db" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -4104,7 +4138,7 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: user, db_role: "admin" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_remove({ owner, db, username: owner }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("non_admin", async () => {
@@ -4122,7 +4156,7 @@ describe("routes", () => {
             (await server.api.admin_db_user_add({ owner, db, username: other, db_role: "write" }));
             (await server.api.user_login({ username: user, password: user }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_remove({ owner, db, username: other }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("remove_self", async () => {
@@ -4152,7 +4186,7 @@ describe("routes", () => {
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_remove({ owner, db, username: owner }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("db_not_found", async () => {
@@ -4164,7 +4198,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: user, password: user }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_remove({ owner, db: "db", username: user }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("user_not_found", async () => {
@@ -4176,13 +4210,13 @@ describe("routes", () => {
             (await server.api.user_login({ username: owner, password: owner }));
             (await server.api.db_add({ owner, db, db_type: "mapped" }));
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_remove({ owner, db, username: "user" }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.db_user_remove({ owner: "owner", db: "db", username: "user" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -4201,7 +4235,7 @@ describe("routes", () => {
         it("shutdown_no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.admin_shutdown())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -4225,7 +4259,7 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.user_change_password({ old_password: "bad_password", new_password: "password123" }))).status;
-            expect(status).toEqual<number>(403);
+            expect(status).toEqual<number | undefined>(403);
         });
 
         it("password_too_short", async () => {
@@ -4235,13 +4269,13 @@ describe("routes", () => {
             (await server.api.admin_user_add({ username: owner, password: owner }));
             (await server.api.user_login({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.user_change_password({ old_password: owner, new_password: "pswd" }))).status;
-            expect(status).toEqual<number>(461);
+            expect(status).toEqual<number | undefined>(461);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.user_change_password({ old_password: "pswd", new_password: "pswd" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -4272,13 +4306,13 @@ describe("routes", () => {
             (await server.api.user_login({ username: "admin", password: "admin" }));
             (await server.api.admin_user_add({ username: owner, password: owner }));
             const status = (await unwrap_err<AgdbApiError>(server.api.user_login({ username: owner, password: "bad_password" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("user_not_found", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.user_login({ username: "owner", password: "bad_password" }))).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 
@@ -4297,14 +4331,14 @@ describe("routes", () => {
             const status = (await client1.user_logout_all());
             expect(status).toEqual<number>(201);
             expect(client1.token).toEqual<string | undefined>(undefined);
-            expect((await unwrap_err<AgdbApiError>(client1.user_status())).status).toEqual<number>(401);
-            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client1.user_status())).status).toEqual<number | undefined>(401);
+            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.user_logout_all())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("logout_all_keep_self", async () => {
@@ -4322,7 +4356,7 @@ describe("routes", () => {
             const status_2 = (await client1.user_status())[1];
             expect(status_2.username).toEqual<string>(user);
             expect(status_2.login).toBe(true);
-            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number | undefined>(401);
         });
     });
 
@@ -4341,7 +4375,7 @@ describe("routes", () => {
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.user_logout())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
 
         it("logout_only_current_user_token", async () => {
@@ -4358,7 +4392,7 @@ describe("routes", () => {
             const status = (await client1.user_logout());
             expect(status).toEqual<number>(201);
             expect(client1.token).toEqual<string | undefined>(undefined);
-            expect((await unwrap_err<AgdbApiError>(client1.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client1.user_status())).status).toEqual<number | undefined>(401);
             const status_2 = (await client2.user_status())[1];
             expect(status_2.username).toEqual<string>(user);
             expect(status_2.login).toBe(true);
@@ -4382,7 +4416,7 @@ describe("routes", () => {
             expect(status_2.username).toEqual<string>(user);
             expect(status_2.login).toBe(true);
             expect(!status_2.admin).toBe(true);
-            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number>(401);
+            expect((await unwrap_err<AgdbApiError>(client2.user_status())).status).toEqual<number | undefined>(401);
         });
 
         it("logout_session_of_another_user", async () => {
@@ -4398,7 +4432,7 @@ describe("routes", () => {
             (await victim.user_login({ username: other, password: other }));
             const session_id = (await victim.user_status())[1].sessions[0].session;
             const status = (await unwrap_err<AgdbApiError>(client.user_logout_session({ session: session_id }))).status;
-            expect(status).toEqual<number>(404);
+            expect(status).toEqual<number | undefined>(404);
             expect((await victim.user_status())[1].login).toBe(true);
         });
     });
@@ -4444,7 +4478,7 @@ describe("routes", () => {
         it("no_token", async () => {
             const server = (await TestServer.new());
             const status = (await unwrap_err<AgdbApiError>(server.api.user_status())).status;
-            expect(status).toEqual<number>(401);
+            expect(status).toEqual<number | undefined>(401);
         });
     });
 });

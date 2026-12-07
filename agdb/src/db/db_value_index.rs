@@ -75,11 +75,11 @@ impl DbValueIndex {
 }
 
 impl Serialize for DbValueIndex {
-    fn serialize(&self) -> Vec<u8> {
-        self.value.to_vec()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(&self.value);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
         if bytes.len() < 16 {
             return Err(DbError::db(
                 DbErrorType::NotEnoughData,
@@ -92,7 +92,7 @@ impl Serialize for DbValueIndex {
 
         let mut index = Self::default();
         index.value.copy_from_slice(&bytes[0..16]);
-        Ok(index)
+        Ok((index, 16))
     }
 
     fn serialized_size(&self) -> u64 {

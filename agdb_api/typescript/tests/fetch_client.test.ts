@@ -1,9 +1,26 @@
 import { AgdbApi, AgdbApiError } from "../src/api.ts";
 import { FetchClient } from "../src/fetch_client.ts";
 import { QueryBuilder } from "../src/index.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 
 const ADDRESS = "localhost:3000";
+
+async function answering(
+    status: number,
+    headers: Record<string, string>,
+    body: string,
+): Promise<[string, () => void]> {
+    const server = createServer((_, response) => {
+        response.writeHead(status, headers).end(body);
+    });
+    await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    return [`127.0.0.1:${port}`, () => server.close()];
+}
 
 async function admin(): Promise<AgdbApi<FetchClient>> {
     const api = AgdbApi.new(new FetchClient(), ADDRESS);
@@ -42,9 +59,41 @@ describe("FetchClient", () => {
         expect((error as AgdbApiError).to_string()).toMatch(/^401: /);
     });
 
-    it("throws status 500 when the request fails", async () => {
+    it("throws a retryable connect error without a status when the connection is refused", async () => {
+        const api = AgdbApi.new(new FetchClient(), "localhost:65535");
+        const error = await api.status().catch((e: unknown) => e);
+        expect(error).toMatchObject({ kind: "connect", status: undefined });
+        expect((error as AgdbApiError).is_retryable()).toBe(true);
+    });
+
+    it("throws a transport error without a status when the request fails", async () => {
         const api = AgdbApi.new(new FetchClient(), "localhost:1");
-        await expect(api.status()).rejects.toMatchObject({ status: 500 });
+        const error = await api.status().catch((e: unknown) => e);
+        expect(error).toMatchObject({ kind: "transport", status: undefined });
+        expect((error as AgdbApiError).outcome_unknown()).toBe(true);
+    });
+
+    it("throws the status of a redirect without following it", async () => {
+        const [address, close] = await answering(
+            307,
+            { Location: `http://${ADDRESS}/api/v1/status` },
+            "",
+        );
+        const error = await AgdbApi.new(new FetchClient(), address)
+            .status()
+            .catch((e: unknown) => e)
+            .finally(close);
+        expect(error).toMatchObject({ kind: "status", status: 307 });
+    });
+
+    it("throws a decode error of a body that is not JSON", async () => {
+        const [address, close] = await answering(200, {}, "not json");
+        const error = await AgdbApi.new(new FetchClient(), address)
+            .status()
+            .catch((e: unknown) => e)
+            .finally(close);
+        expect(error).toBeInstanceOf(AgdbApiError);
+        expect(error).toMatchObject({ kind: "decode", status: undefined });
     });
 
     it("executes queries, puts and deletes", async () => {

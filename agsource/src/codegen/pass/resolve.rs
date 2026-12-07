@@ -97,6 +97,7 @@ const IDENTITY: &[&str] = &[
     "to_owned",
     "to_string",
     "as_str",
+    "as_deref",
     "to_vec",
     "as_slice",
 ];
@@ -1007,6 +1008,10 @@ impl<'a> Ctx<'a> {
             (Ty::List(t), "map") => Some((Intrinsic::Map, Ty::Unknown, Some((**t).clone()))),
             (Ty::Result(t, _), "map") => Some((Intrinsic::MapOk, Ty::Unknown, Some((**t).clone()))),
             (Ty::Str, "starts_with") => Some((Intrinsic::StartsWith, Ty::Bool, Some(Ty::Str))),
+            (Ty::Str, "to_ascii_lowercase") => Some((Intrinsic::ToAsciiLowercase, Ty::Str, None)),
+            (Ty::Str, "trim_end_matches") => {
+                Some((Intrinsic::TrimEndMatches, Ty::Str, Some(Ty::Str)))
+            }
             (Ty::Option(t), "unwrap_or_default") => {
                 Some((Intrinsic::UnwrapOrDefault, (**t).clone(), None))
             }

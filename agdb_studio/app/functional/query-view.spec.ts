@@ -497,7 +497,7 @@ test.describe("Query results", () => {
     expect((await request).postDataJSON()).toEqual([
       {
         InsertValues: {
-          ids: { Ids: [{ Id: 1 }] },
+          ids: { One: { Id: 1 } },
           values: { Multi: [[kv("name", "carol")]] },
         },
       },
@@ -565,7 +565,7 @@ test.describe("Query results", () => {
     expect((await request).postDataJSON()).toEqual([
       {
         InsertValues: {
-          ids: { Ids: [{ Id: 1 }] },
+          ids: { One: { Id: 1 } },
           values: { Multi: [[kv("name", "dave")]] },
         },
       },
@@ -586,7 +586,7 @@ test.describe("Query results", () => {
     const request = page.waitForRequest(DB_EXEC_MUT_API);
     await page.getByTestId(dynamicIds.modalButton("confirm")).click();
     expect((await request).postDataJSON()).toEqual([
-      { Remove: { Ids: [{ Id: 1 }] } },
+      { Remove: { One: { Id: 1 } } },
     ]);
     await expect(page.getByText("Element deleted")).toBeVisible();
   });

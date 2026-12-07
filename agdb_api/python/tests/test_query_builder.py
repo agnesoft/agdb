@@ -31,13 +31,13 @@ T_DbType = _T_DbType()
 
 def test_insert_aliases_ids_ids_alias_id_should_build_query() -> None:
     assert QueryBuilder.insert().aliases("a").ids(1).query() == QueryType.InsertAlias(
-        InsertAliasesQuery(ids=QueryIds.Ids([QueryId.Id(1)]), aliases=["a"])
+        InsertAliasesQuery(ids=QueryIds.One(QueryId.Id(1)), aliases=["a"])
     )
 
 
 def test_insert_aliases_ids_ids_alias_alias_should_build_query() -> None:
     assert QueryBuilder.insert().aliases("a").ids("b").query() == QueryType.InsertAlias(
-        InsertAliasesQuery(ids=QueryIds.Ids([QueryId.Alias("b")]), aliases=["a"])
+        InsertAliasesQuery(ids=QueryIds.One(QueryId.Alias("b")), aliases=["a"])
     )
 
 
@@ -1433,8 +1433,8 @@ def test_insert_edges_from_to_to_id_id_should_build_query() -> None:
         2
     ).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Id(1)]),
-            to=QueryIds.Ids([QueryId.Id(2)]),
+            from_=QueryIds.One(QueryId.Id(1)),
+            to=QueryIds.One(QueryId.Id(2)),
             ids=QueryIds.Ids([]),
             values=QueryValues.Single([]),
             each=False,
@@ -1447,8 +1447,8 @@ def test_insert_edges_from_to_to_alias_alias_should_build_query() -> None:
         "b"
     ).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Alias("a")]),
-            to=QueryIds.Ids([QueryId.Alias("b")]),
+            from_=QueryIds.One(QueryId.Alias("a")),
+            to=QueryIds.One(QueryId.Alias("b")),
             ids=QueryIds.Ids([]),
             values=QueryValues.Single([]),
             each=False,
@@ -1461,7 +1461,7 @@ def test_insert_edges_from_to_to_alias_ids_should_build_query() -> None:
         [1, 2]
     ).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Alias("a")]),
+            from_=QueryIds.One(QueryId.Alias("a")),
             to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
             ids=QueryIds.Ids([]),
             values=QueryValues.Single([]),
@@ -1539,9 +1539,9 @@ def test_insert_edges_from_to_to_edge_should_build_query() -> None:
         2
     ).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Id(1)]),
-            to=QueryIds.Ids([QueryId.Id(2)]),
-            ids=QueryIds.Ids([QueryId.Id(0 - 3)]),
+            from_=QueryIds.One(QueryId.Id(1)),
+            to=QueryIds.One(QueryId.Id(2)),
+            ids=QueryIds.One(QueryId.Id(0 - 3)),
             values=QueryValues.Single([]),
             each=False,
         )
@@ -1553,8 +1553,8 @@ def test_insert_edges_from_to_to_ids_should_build_query() -> None:
         2
     ).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Id(1)]),
-            to=QueryIds.Ids([QueryId.Id(2)]),
+            from_=QueryIds.One(QueryId.Id(1)),
+            to=QueryIds.One(QueryId.Id(2)),
             ids=QueryIds.Ids([QueryId.Id(0 - 3), QueryId.Id(0 - 4)]),
             values=QueryValues.Single([]),
             each=False,
@@ -1567,8 +1567,8 @@ def test_insert_edges_from_to_to_search_should_build_query() -> None:
         QueryBuilder.search().from_(1).where().edge().query()
     ).from_(1).to(2).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Id(1)]),
-            to=QueryIds.Ids([QueryId.Id(2)]),
+            from_=QueryIds.One(QueryId.Id(1)),
+            to=QueryIds.One(QueryId.Id(2)),
             ids=QueryIds.Search(
                 SearchQuery(
                     algorithm=SearchQueryAlgorithm.BreadthFirst,
@@ -1614,7 +1614,7 @@ def test_insert_edges_from_to_values_values_alias_ids_should_build_query() -> No
         [[into_DbKeyValue(("k", 1))], [into_DbKeyValue(("k", 2))]]
     ).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Alias("a")]),
+            from_=QueryIds.One(QueryId.Alias("a")),
             to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
             ids=QueryIds.Ids([]),
             values=QueryValues.Multi(
@@ -1690,7 +1690,7 @@ def test_insert_edges_from_to_values_uniform_values_uniform_alias_ids_should_bui
         [into_DbKeyValue(("k", "v")), into_DbKeyValue((1, 10))]
     ).query() == QueryType.InsertEdges(
         InsertEdgesQuery(
-            from_=QueryIds.Ids([QueryId.Alias("a")]),
+            from_=QueryIds.One(QueryId.Alias("a")),
             to=QueryIds.Ids([QueryId.Id(1), QueryId.Id(2)]),
             ids=QueryIds.Ids([]),
             values=QueryValues.Single(
@@ -1814,7 +1814,7 @@ def test_insert_element_element_insert_element_should_build_query() -> None:
         SimpleNamespace(db_id=None, value1="", value2=0)
     ).query() == QueryType.InsertValues(
         InsertValuesQuery(
-            ids=QueryIds.Ids([QueryId.Id(0)]),
+            ids=QueryIds.One(QueryId.Id(0)),
             values=QueryValues.Multi(
                 [
                     [
@@ -2047,7 +2047,7 @@ def test_insert_nodes_ids_count_count_id_should_build_query() -> None:
             count=1,
             values=QueryValues.Single([]),
             aliases=[],
-            ids=QueryIds.Ids([QueryId.Id(1)]),
+            ids=QueryIds.One(QueryId.Id(1)),
         )
     )
 
@@ -2073,7 +2073,7 @@ def test_insert_nodes_ids_count_count_alias_should_build_query() -> None:
             count=1,
             values=QueryValues.Single([]),
             aliases=[],
-            ids=QueryIds.Ids([QueryId.Alias("a")]),
+            ids=QueryIds.One(QueryId.Alias("a")),
         )
     )
 
@@ -2125,7 +2125,7 @@ def test_insert_nodes_ids_aliases_aliases_insert_nodes_ids_aliases_should_build_
             count=0,
             values=QueryValues.Single([]),
             aliases=["a"],
-            ids=QueryIds.Ids([QueryId.Alias("a")]),
+            ids=QueryIds.One(QueryId.Alias("a")),
         )
     )
 
@@ -2279,7 +2279,7 @@ def test_insert_values_ids_ids_insert_values_uniform_element_ids_should_build_qu
         SimpleNamespace(db_id=None, value1="", value2=0)
     ).ids(1).query() == QueryType.InsertValues(
         InsertValuesQuery(
-            ids=QueryIds.Ids([QueryId.Id(1)]),
+            ids=QueryIds.One(QueryId.Id(1)),
             values=QueryValues.Single(
                 [
                     DbKeyValue(key=DbValue.String("value1"), value=DbValue.String("")),
@@ -2307,7 +2307,7 @@ def test_insert_values_ids_ids_insert_values_uniform_converted_values_ids_should
         ]
     ).ids(1).query() == QueryType.InsertValues(
         InsertValuesQuery(
-            ids=QueryIds.Ids([QueryId.Id(1)]),
+            ids=QueryIds.One(QueryId.Id(1)),
             values=QueryValues.Single(
                 [
                     DbKeyValue(key=DbValue.String("bool"), value=DbValue.U64(1)),
@@ -2347,7 +2347,7 @@ def test_insert_values_ids_ids_insert_values_uniform_db_values_ids_should_build_
         ]
     ).ids(1).query() == QueryType.InsertValues(
         InsertValuesQuery(
-            ids=QueryIds.Ids([QueryId.Id(1)]),
+            ids=QueryIds.One(QueryId.Id(1)),
             values=QueryValues.Single(
                 [
                     DbKeyValue(key=DbValue.String("bytes"), value=DbValue.Bytes([1])),
@@ -2981,13 +2981,13 @@ def test_remove_aliases_aliases_aliases_should_build_query() -> None:
 
 def test_remove_ids_ids_id_should_build_query() -> None:
     assert QueryBuilder.remove().ids(1).query() == QueryType.Remove(
-        QueryIds.Ids([QueryId.Id(1)])
+        QueryIds.One(QueryId.Id(1))
     )
 
 
 def test_remove_ids_ids_alias_should_build_query() -> None:
     assert QueryBuilder.remove().ids("a").query() == QueryType.Remove(
-        QueryIds.Ids([QueryId.Alias("a")])
+        QueryIds.One(QueryId.Alias("a"))
     )
 
 
@@ -3100,7 +3100,7 @@ def test_select_edge_count_edge_count_select_edge_count_should_build_query() -> 
 
 def test_select_ids_ids_alias_should_build_query() -> None:
     assert QueryBuilder.select().ids("a").query() == QueryType.SelectValues(
-        SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Alias("a")]))
+        SelectValuesQuery(keys=[], ids=QueryIds.One(QueryId.Alias("a")))
     )
 
 
@@ -3136,7 +3136,7 @@ def test_select_ids_ids_query_id_should_build_query() -> None:
     assert QueryBuilder.select().ids(
         QueryId.Alias("a")
     ).query() == QueryType.SelectValues(
-        SelectValuesQuery(keys=[], ids=QueryIds.Ids([QueryId.Alias("a")]))
+        SelectValuesQuery(keys=[], ids=QueryIds.One(QueryId.Alias("a")))
     )
 
 
@@ -3479,7 +3479,7 @@ def test_search_from_to_to_search_from_to_should_build_query() -> None:
 
 def test_select_keys_ids_ids_alias_should_build_query() -> None:
     assert QueryBuilder.select().keys().ids("a").query() == QueryType.SelectKeys(
-        QueryIds.Ids([QueryId.Alias("a")])
+        QueryIds.One(QueryId.Alias("a"))
     )
 
 
@@ -3511,7 +3511,7 @@ def test_select_keys_ids_ids_search_should_build_query() -> None:
 def test_select_key_count_ids_ids_alias_should_build_query() -> None:
     assert QueryBuilder.select().key_count().ids(
         "a"
-    ).query() == QueryType.SelectKeyCount(QueryIds.Ids([QueryId.Alias("a")]))
+    ).query() == QueryType.SelectKeyCount(QueryIds.One(QueryId.Alias("a")))
 
 
 def test_select_key_count_ids_ids_ids_should_build_query() -> None:
@@ -3545,7 +3545,7 @@ def test_select_values_ids_ids_alias_should_build_query() -> None:
     ).query() == QueryType.SelectValues(
         SelectValuesQuery(
             keys=[DbValue.String("k"), DbValue.String("k2")],
-            ids=QueryIds.Ids([QueryId.Alias("a")]),
+            ids=QueryIds.One(QueryId.Alias("a")),
         )
     )
 
@@ -3585,13 +3585,13 @@ def test_select_values_ids_ids_search_should_build_query() -> None:
 
 def test_select_values_ids_ids_select_values_int_ids_should_build_query() -> None:
     assert QueryBuilder.select().values(1).ids(1).query() == QueryType.SelectValues(
-        SelectValuesQuery(keys=[DbValue.I64(1)], ids=QueryIds.Ids([QueryId.Id(1)]))
+        SelectValuesQuery(keys=[DbValue.I64(1)], ids=QueryIds.One(QueryId.Id(1)))
     )
 
 
 def test_select_values_ids_ids_select_values_float_ids_should_build_query() -> None:
     assert QueryBuilder.select().values(1.5).ids(1).query() == QueryType.SelectValues(
-        SelectValuesQuery(keys=[DbValue.F64(1.5)], ids=QueryIds.Ids([QueryId.Id(1)]))
+        SelectValuesQuery(keys=[DbValue.F64(1.5)], ids=QueryIds.One(QueryId.Id(1)))
     )
 
 
@@ -3600,8 +3600,7 @@ def test_select_values_ids_ids_select_values_db_values_ids_should_build_query() 
         1
     ).query() == QueryType.SelectValues(
         SelectValuesQuery(
-            keys=[DbValue.String("k"), DbValue.I64(1)],
-            ids=QueryIds.Ids([QueryId.Id(1)]),
+            keys=[DbValue.String("k"), DbValue.I64(1)], ids=QueryIds.One(QueryId.Id(1))
         )
     )
 
@@ -3612,7 +3611,7 @@ def test_select_values_ids_ids_select_element_ids_should_build_query() -> None:
     ).query() == QueryType.SelectValues(
         SelectValuesQuery(
             keys=[DbValue.String("value1"), DbValue.String("value2")],
-            ids=QueryIds.Ids([QueryId.Id(1)]),
+            ids=QueryIds.One(QueryId.Id(1)),
         )
     )
 

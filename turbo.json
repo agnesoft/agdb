@@ -37,9 +37,6 @@
         "openapi": {
             "cache": false
         },
-        "test_queries": {
-            "cache": false
-        },
         "regenerate": {
             "cache": false
         },

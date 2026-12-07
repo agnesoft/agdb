@@ -194,6 +194,25 @@ pub struct AdminStatus {
     pub size: u64,
     pub memory: u64,
     pub log_level: LogLevelFilter,
+    /// Audit entries the server failed to write since it started.
+    #[serde(default)]
+    pub lost_audit_entries: u64,
+    /// Snapshot installs that failed on the node in a row, reset by a successful install.
+    #[serde(default)]
+    pub failed_snapshot_installs: u64,
+    /// The Raft term of the node.
+    #[serde(default)]
+    pub cluster_term: u64,
+    /// The Raft role of the node: `follower`, `pre-candidate`, `candidate` or `leader`.
+    #[serde(default)]
+    pub cluster_role: String,
+    /// The address of the leader the node follows, empty without one.
+    #[serde(default)]
+    pub cluster_leader: String,
+    /// The last pre-vote or vote request the node answered, e.g. `refused the pre-vote of node 0
+    /// for term 5: its log is behind`, empty if none.
+    #[serde(default)]
+    pub cluster_vote: String,
 }
 
 /// Batch of queries to execute against a database.

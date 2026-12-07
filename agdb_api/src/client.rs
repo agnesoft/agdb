@@ -24,8 +24,6 @@ use agdb::QueryType;
 use percent_encoding::NON_ALPHANUMERIC;
 use percent_encoding::utf8_percent_encode;
 
-pub trait AgdbApiClient: HttpClient {}
-
 /// Typed API client for agdb server endpoints.
 ///
 /// The methods on this type map to `/api/v1` routes from the server OpenAPI
@@ -40,23 +38,25 @@ pub trait AgdbApiClient: HttpClient {}
 /// let api = AgdbApi::new(ReqwestClient::new(), "http://localhost:3000");
 /// assert_eq!(api.base_url(), "http://localhost:3000/api/v1");
 /// ```
-pub struct AgdbApi<T: AgdbApiClient> {
+pub struct AgdbApi<T: HttpClient> {
     client: T,
     address: String,
     base_url: String,
     pub token: Option<String>,
 }
 
-impl<T: AgdbApiClient> AgdbApi<T> {
+impl<T: HttpClient> AgdbApi<T> {
     /// Creates a new API client.
     ///
-    /// If `address` does not start with `http://` or `https://`, `http://`
-    /// is prepended.
+    /// If `address` does not start with `http://` or `https://` in any case,
+    /// `http://` is prepended.
     pub fn new(client: T, address: &str) -> Self {
-        let base = if address.starts_with("http") || address.starts_with("https") {
-            address.to_string()
+        let trimmed = address.trim_end_matches('/');
+        let scheme = trimmed.to_ascii_lowercase();
+        let base = if scheme.starts_with("http://") || scheme.starts_with("https://") {
+            trimmed.to_string()
         } else {
-            format!("http://{address}")
+            format!("http://{trimmed}")
         };
 
         Self {
@@ -103,7 +103,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -129,7 +129,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(name)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -144,7 +144,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized (not the server admin).
     pub async fn admin_dashboard_list(&self) -> AgdbApiResult<(u16, Vec<DashboardSummary>)> {
         self.client
-            .get(&self.url("/admin/dashboard/list"), &self.token)
+            .get(&self.url("/admin/dashboard/list"), self.token.as_deref())
             .await
     }
 
@@ -170,7 +170,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(name)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -191,7 +191,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(name)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -221,7 +221,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(new_name)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -251,7 +251,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -281,7 +281,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(username)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -306,7 +306,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(name)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -333,7 +333,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(name),
                     Self::encoded(username)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -356,7 +356,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -377,7 +377,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -405,7 +405,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -428,7 +428,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -456,7 +456,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -483,7 +483,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -515,7 +515,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(new_db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -536,7 +536,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -573,7 +573,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 queries,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -610,7 +610,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 queries,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -624,7 +624,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn admin_db_list(&self) -> AgdbApiResult<(u16, Vec<ServerDatabase>)> {
         self.client
-            .get(&self.url("/admin/db/list"), &self.token)
+            .get(&self.url("/admin/db/list"), self.token.as_deref())
             .await
     }
 
@@ -648,7 +648,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -674,7 +674,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -705,7 +705,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(new_db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -728,7 +728,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -751,7 +751,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -782,7 +782,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(username)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -806,7 +806,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -834,7 +834,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db),
                     Self::encoded(username)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -849,7 +849,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_shutdown(&self) -> AgdbApiResult<u16> {
         Ok(self
             .client
-            .post::<(), ()>(&self.url("/admin/shutdown"), None, &self.token)
+            .post::<(), ()>(&self.url("/admin/shutdown"), None, self.token.as_deref())
             .await?
             .0)
     }
@@ -867,7 +867,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .post::<(), ()>(
                 &self.url(&format!("/admin/set_log_level?new_level={level}")),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -884,7 +884,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn admin_optimize(&self) -> AgdbApiResult<(u16, AdminOptimize)> {
         self.client
-            .post::<(), AdminOptimize>(&self.url("/admin/optimize"), None, &self.token)
+            .post::<(), AdminOptimize>(&self.url("/admin/optimize"), None, self.token.as_deref())
             .await
     }
 
@@ -901,7 +901,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// running on the node.
     pub async fn admin_backup(&self) -> AgdbApiResult<(u16, AdminBackup)> {
         self.client
-            .post::<(), AdminBackup>(&self.url("/admin/backup"), None, &self.token)
+            .post::<(), AdminBackup>(&self.url("/admin/backup"), None, self.token.as_deref())
             .await
     }
 
@@ -916,7 +916,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn admin_status(&self) -> AgdbApiResult<(u16, AdminStatus)> {
         self.client
-            .get(&self.url("/admin/status"), &self.token)
+            .get(&self.url("/admin/status"), self.token.as_deref())
             .await
     }
 
@@ -936,7 +936,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                 Some(UserCredentials {
                     password: password.to_string(),
                 }),
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -963,7 +963,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                 Some(UserCredentials {
                     password: password.to_string(),
                 }),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -977,7 +977,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn admin_user_list(&self) -> AgdbApiResult<(u16, Vec<UserStatus>)> {
         self.client
-            .get(&self.url("/admin/user/list"), &self.token)
+            .get(&self.url("/admin/user/list"), self.token.as_deref())
             .await
     }
 
@@ -994,7 +994,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .post::<(), ()>(
                 &self.url(&format!("/admin/user/{}/logout", Self::encoded(username))),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1021,7 +1021,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(session)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1037,7 +1037,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn admin_user_logout_all(&self) -> AgdbApiResult<u16> {
         Ok(self
             .client
-            .post::<(), ()>(&self.url("/admin/user/logout_all"), None, &self.token)
+            .post::<(), ()>(
+                &self.url("/admin/user/logout_all"),
+                None,
+                self.token.as_deref(),
+            )
             .await?
             .0)
     }
@@ -1054,7 +1058,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
         self.client
             .delete(
                 &self.url(&format!("/admin/user/{}/delete", Self::encoded(username))),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1075,7 +1079,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(username)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1102,7 +1106,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(session)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1121,7 +1125,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .post::<(), ()>(
                 &self.url("/cluster/admin/user/logout_all"),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1156,7 +1160,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     username: username.to_string(),
                     password: password.to_string(),
                 }),
-                &None,
+                None,
             )
             .await?;
         self.token = Some(token);
@@ -1175,7 +1179,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn cluster_user_logout(&mut self) -> AgdbApiResult<u16> {
         let status = self
             .client
-            .post::<(), ()>(&self.url("/cluster/user/logout"), None, &self.token)
+            .post::<(), ()>(
+                &self.url("/cluster/user/logout"),
+                None,
+                self.token.as_deref(),
+            )
             .await?
             .0;
         self.token = None;
@@ -1195,7 +1203,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .post::<(), ()>(
                 &self.url("/cluster/user/logout?session=others"),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1214,7 +1222,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .post::<(), ()>(
                 &self.url("/cluster/user/logout?session=all"),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0;
@@ -1238,7 +1246,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(session)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1251,7 +1259,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ///
     /// Returns `(200, Vec<ClusterStatus>)` on success.
     pub async fn cluster_status(&self) -> AgdbApiResult<(u16, Vec<ClusterStatus>)> {
-        self.client.get(&self.url("/cluster/status"), &None).await
+        self.client.get(&self.url("/cluster/status"), None).await
     }
 
     /// `POST /dashboard/{owner}/{name}/add`
@@ -1277,7 +1285,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1299,7 +1307,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(name)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1314,7 +1322,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn dashboard_list(&self) -> AgdbApiResult<(u16, Vec<DashboardSummary>)> {
         self.client
-            .get(&self.url("/dashboard/list"), &self.token)
+            .get(&self.url("/dashboard/list"), self.token.as_deref())
             .await
     }
 
@@ -1341,7 +1349,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(name)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1362,7 +1370,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(name)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1391,7 +1399,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(new_name)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1421,7 +1429,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                 Some(DashboardConfig {
                     config: config.to_string(),
                 }),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1451,7 +1459,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(username)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1476,7 +1484,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(name)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1504,7 +1512,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(name),
                     Self::encoded(username)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1528,7 +1536,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1550,7 +1558,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1574,7 +1582,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1599,7 +1607,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1627,7 +1635,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1650,7 +1658,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1676,7 +1684,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(new_db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1698,7 +1706,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1736,7 +1744,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 queries,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1774,7 +1782,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 queries,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1799,7 +1807,9 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// # Ok::<(), agdb_api::AgdbApiError>(())
     /// ```
     pub async fn db_list(&self) -> AgdbApiResult<(u16, Vec<ServerDatabase>)> {
-        self.client.get(&self.url("/db/list"), &self.token).await
+        self.client
+            .get(&self.url("/db/list"), self.token.as_deref())
+            .await
     }
 
     /// `POST /db/{owner}/{db}/optimize`
@@ -1820,7 +1830,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1842,7 +1852,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1866,7 +1876,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(new_db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1890,7 +1900,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1914,7 +1924,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await?
             .0)
@@ -1944,7 +1954,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(username)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1964,7 +1974,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(owner),
                     Self::encoded(db)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -1991,7 +2001,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(db),
                     Self::encoded(username)
                 )),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -2002,7 +2012,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     ///
     /// Returns `200` when server is up.
     pub async fn status(&self) -> AgdbApiResult<u16> {
-        Ok(self.client.get::<()>(&self.url("/status"), &None).await?.0)
+        Ok(self.client.get::<()>(&self.url("/status"), None).await?.0)
     }
 
     /// `POST /user/login`
@@ -2031,7 +2041,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     username: username.to_string(),
                     password: password.to_string(),
                 }),
-                &None,
+                None,
             )
             .await?;
         self.token = Some(token);
@@ -2048,7 +2058,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn user_logout(&mut self) -> AgdbApiResult<u16> {
         let status = self
             .client
-            .post::<(), ()>(&self.url("/user/logout"), None, &self.token)
+            .post::<(), ()>(&self.url("/user/logout"), None, self.token.as_deref())
             .await?
             .0;
         self.token = None;
@@ -2065,7 +2075,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn user_logout_others(&mut self) -> AgdbApiResult<u16> {
         Ok(self
             .client
-            .post::<(), ()>(&self.url("/user/logout?session=others"), None, &self.token)
+            .post::<(), ()>(
+                &self.url("/user/logout?session=others"),
+                None,
+                self.token.as_deref(),
+            )
             .await?
             .0)
     }
@@ -2080,7 +2094,11 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     pub async fn user_logout_all(&mut self) -> AgdbApiResult<u16> {
         let status = self
             .client
-            .post::<(), ()>(&self.url("/user/logout?session=all"), None, &self.token)
+            .post::<(), ()>(
+                &self.url("/user/logout?session=all"),
+                None,
+                self.token.as_deref(),
+            )
             .await?
             .0;
         self.token = None;
@@ -2099,7 +2117,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
             .post::<(), ()>(
                 &self.url(&format!("/user/logout?session={}", Self::encoded(session))),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
             .map(|(status, _)| status)
@@ -2124,7 +2142,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     password: old_password.to_string(),
                     new_password: new_password.to_string(),
                 }),
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -2138,7 +2156,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn user_home_dashboard(&self) -> AgdbApiResult<(u16, Option<DashboardName>)> {
         self.client
-            .get(&self.url("/user/home_dashboard"), &self.token)
+            .get(&self.url("/user/home_dashboard"), self.token.as_deref())
             .await
     }
 
@@ -2151,7 +2169,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn user_home_dashboard_clear(&self) -> AgdbApiResult<u16> {
         self.client
-            .delete(&self.url("/user/home_dashboard"), &self.token)
+            .delete(&self.url("/user/home_dashboard"), self.token.as_deref())
             .await
     }
 
@@ -2172,7 +2190,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
                     Self::encoded(name)
                 )),
                 None,
-                &self.token,
+                self.token.as_deref(),
             )
             .await
     }
@@ -2186,7 +2204,7 @@ impl<T: AgdbApiClient> AgdbApi<T> {
     /// Common error responses: `401` unauthorized.
     pub async fn user_status(&self) -> AgdbApiResult<(u16, UserStatus)> {
         self.client
-            .get(&self.url("/user/status"), &self.token)
+            .get(&self.url("/user/status"), self.token.as_deref())
             .await
     }
 
@@ -2271,6 +2289,39 @@ mod tests {
                 let client = AgdbApi::new(ReqwestClient::new(), "localhost:3000");
 
                 assert_eq!(client.base_url(), "http://localhost:3000/api/v1");
+            }
+
+            #[test]
+            fn new_with_a_host_starting_with_http_should_prepend_http() {
+                let client = AgdbApi::new(ReqwestClient::new(), "httpbin:80");
+
+                assert_eq!(client.base_url(), "http://httpbin:80/api/v1");
+            }
+
+            #[test]
+            fn new_with_trailing_slashes_should_drop_them() {
+                let client = AgdbApi::new(ReqwestClient::new(), "localhost:3000//");
+
+                assert_eq!(client.address(), "localhost:3000//");
+                assert_eq!(client.base_url(), "http://localhost:3000/api/v1");
+            }
+
+            #[test]
+            fn new_with_an_uppercase_scheme_should_keep_it() {
+                for address in ["HTTP://host:80", "Https://host:80"] {
+                    let client = AgdbApi::new(ReqwestClient::new(), address);
+
+                    assert_eq!(client.base_url(), format!("{address}/api/v1"));
+                }
+            }
+
+            #[test]
+            fn new_with_a_scheme_should_keep_it() {
+                for address in ["http://host:80", "https://host:80"] {
+                    let client = AgdbApi::new(ReqwestClient::new(), address);
+
+                    assert_eq!(client.base_url(), format!("{address}/api/v1"));
+                }
             }
         }
 

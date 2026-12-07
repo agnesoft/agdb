@@ -70,7 +70,7 @@ $queries = [
 print_r($results[3]);
 ```
 
-The methods match the Rust client and take its parameters in the same order. Each method returns the status code (`int`), or `[status, body]` when the response has a body. The logins are the exception: they keep the token in the client and return only the status. A response outside the 2xx range throws an `AgdbApiError` carrying the status and the response body, and a transport failure (e.g. the server is unreachable) throws it with status 500.
+The methods match the Rust client and take its parameters in the same order. Each method returns the status code (`int`), or `[status, body]` when the response has a body. The logins are the exception: they keep the token in the client and return only the status. A response outside the 2xx range throws an `AgdbApiError` carrying the status and the response body, and a transport failure (e.g. the server is unreachable) throws it without a status and with its `kind` (`connect`, `transport`).
 
 ## Development
 

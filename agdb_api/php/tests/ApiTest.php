@@ -361,6 +361,23 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals(465, $status_2);
     }
 
+    public function testAdminDbAddTestDbNameInvalid(): void
+    {
+        $server = TestServer::new();
+        $owner = next_user_name();
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($owner, $owner);
+        $status = unwrap_err(
+            fn() => $server->api->admin_db_add(
+                $owner,
+                "a\u{0}a",
+                DbKind::Mapped
+            ),
+            AgdbApiError::class
+        )->status;
+        $this->assertEquals(467, $status);
+    }
+
     public function testAdminDbAddTestUserNotFound(): void
     {
         $server = TestServer::new();
@@ -1919,6 +1936,39 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertNotEquals(0, $admin_status->size);
         $this->assertNotEquals(0, $admin_status->memory);
         $this->assertEquals(LogLevelFilter::Info, $admin_status->log_level);
+        $this->assertEquals("leader", $admin_status->cluster_role);
+        $this->assertNotEquals(0, $admin_status->cluster_term);
+        $this->assertEquals(
+            $server->api->address(),
+            $admin_status->cluster_leader
+        );
+    }
+
+    public function testAdminStatusTestClusterNodeState(): void
+    {
+        $cluster = TestCluster::new();
+        $leader = $cluster->leader();
+        $first_follower = $cluster->follower();
+        $second_follower = api_for_test($cluster->addresses[2]);
+        $leader->user_login("admin", "admin");
+        $first_follower->user_login("admin", "admin");
+        $second_follower->user_login("admin", "admin");
+        $leader_status = $leader->admin_status()[1];
+        $first_status = $first_follower->admin_status()[1];
+        $second_status = $second_follower->admin_status()[1];
+        $this->assertEquals("leader", $leader_status->cluster_role);
+        $this->assertEquals($leader->address(), $leader_status->cluster_leader);
+        $this->assertNotEquals(0, $leader_status->cluster_term);
+        $this->assertEquals("follower", $first_status->cluster_role);
+        $this->assertEquals($leader->address(), $first_status->cluster_leader);
+        $this->assertTrue(
+            $first_status->cluster_term === $leader_status->cluster_term
+        );
+        $this->assertEquals("follower", $second_status->cluster_role);
+        $this->assertEquals($leader->address(), $second_status->cluster_leader);
+        $this->assertTrue(
+            $second_status->cluster_term === $leader_status->cluster_term
+        );
     }
 
     public function testAdminStatusTestNonAdmin(): void

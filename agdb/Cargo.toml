@@ -28,14 +28,12 @@ name = "concurrent"
 harness = false
 
 [features]
-default = ["derive"]
-derive = ["dep:agdb_derive"]
 openapi = ["dep:utoipa"]
 regex = ["dep:regex"]
 serde = ["dep:serde"]
 
 [dependencies]
-agdb_derive = { workspace = true, optional = true }
+agdb_derive.workspace = true
 agplatform = { workspace = true, features = ["fs"] }
 regex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }

@@ -59,7 +59,7 @@ async fn add_existing() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 409);
+    assert_eq!(status, Some(409));
     Ok(())
 }
 
@@ -75,14 +75,14 @@ async fn add_invalid_name() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 400);
+    assert_eq!(status, Some(400));
     let status = server
         .api
         .dashboard_add(user, ".ops", "{}")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 400);
+    assert_eq!(status, Some(400));
     // Over the 256 KB config limit.
     let too_large = "x".repeat(256 * 1024 + 1);
     let status = server
@@ -91,7 +91,7 @@ async fn add_invalid_name() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 413);
+    assert_eq!(status, Some(413));
     server.api.dashboard_add(user, "small", "{}").await?;
     let status = server
         .api
@@ -99,7 +99,7 @@ async fn add_invalid_name() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 413);
+    assert_eq!(status, Some(413));
     Ok(())
 }
 
@@ -115,7 +115,7 @@ async fn save_existing_only() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     server.api.dashboard_add(user, "ops", "{}").await?;
     let status = server.api.dashboard_save(user, "ops", "{\"v\":1}").await?;
     assert_eq!(status, 201);
@@ -147,28 +147,28 @@ async fn rename() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_rename(user, "sales", "other")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 409);
+    assert_eq!(status, Some(409));
     let status = server
         .api
         .dashboard_rename(user, "missing", "x")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_rename(user, "sales", ".hidden")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 400);
+    assert_eq!(status, Some(400));
     Ok(())
 }
 
@@ -190,7 +190,7 @@ async fn remove() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -213,7 +213,7 @@ async fn other_user() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     // Not even its existence is revealed by the other routes.
     let status = server
         .api
@@ -221,63 +221,63 @@ async fn other_user() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_rename(owner, "ops", "x")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_remove(owner, "ops")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_public(owner, "ops", true)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_user_add(owner, "ops", user, DbUserRole::Admin)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_user_add(owner, "ops", owner, DbUserRole::Read)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_user_remove(owner, "ops", owner)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_user_remove(owner, "ops", user)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_user_list(owner, "ops")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     // Also before the config is checked.
     let too_large = "x".repeat(256 * 1024 + 1);
     let status = server
@@ -286,14 +286,14 @@ async fn other_user() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_add(owner, "mine", "{}")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -317,7 +317,7 @@ async fn removed_with_user() -> Result<(), TestError> {
 async fn no_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server.api.dashboard_list().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -352,14 +352,14 @@ async fn share_read() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let status = server
         .api
         .dashboard_user_add(owner, "ops", user, DbUserRole::Admin)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let (_, users) = server.api.dashboard_user_list(owner, "ops").await?;
     assert_eq!(users.len(), 2);
     assert!(
@@ -396,7 +396,7 @@ async fn share_write() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -436,14 +436,14 @@ async fn share_admin() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let status = server
         .api
         .dashboard_remove(owner, "ops")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     // The owner keeps the admin role.
     let status = server
         .api
@@ -451,14 +451,14 @@ async fn share_admin() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let status = server
         .api
         .dashboard_user_remove(owner, "ops", owner)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -488,7 +488,7 @@ async fn share_leave() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -505,7 +505,7 @@ async fn share_unknown_user() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -532,7 +532,7 @@ async fn home() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server.api.user_home_dashboard_set(owner, "ops").await?;
     assert_eq!(status, 201);
     let (_, home) = server.api.user_home_dashboard().await?;
@@ -604,7 +604,7 @@ async fn share_remove_other_as_read() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let (_, users) = server.api.dashboard_user_list(owner, "ops").await?;
     assert_eq!(users.len(), 3);
     Ok(())
@@ -641,7 +641,7 @@ async fn share_remove_other_as_write() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let (_, users) = server.api.dashboard_user_list(owner, "ops").await?;
     assert_eq!(users.len(), 3);
     Ok(())
@@ -697,7 +697,7 @@ async fn public_owner_only() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     server.api.user_login(owner, owner).await?;
     server.api.dashboard_add(owner, "private", "{}").await?;
     server.api.user_login(viewer, viewer).await?;
@@ -707,14 +707,14 @@ async fn public_owner_only() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .dashboard_public(owner, "ops", false)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -755,7 +755,7 @@ async fn public_view() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     // Who it is shared with is for its users only.
     let status = server
         .api
@@ -763,7 +763,7 @@ async fn public_view() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
 
     server.api.user_login(member, member).await?;
     let (_, list) = server.api.dashboard_list().await?;
@@ -832,7 +832,7 @@ async fn public_private_again() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     server.api.user_login(member, member).await?;
     let (_, home) = server.api.user_home_dashboard().await?;
     assert!(home.is_some());
@@ -898,7 +898,7 @@ async fn public_leave_keeps_home() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 

@@ -771,6 +771,87 @@ async fn server_db_resync_after_corruption() -> Result<(), TestError> {
     Ok(())
 }
 
+fn converged(statuses: &[agdb_api::ClusterStatus]) -> bool {
+    statuses.iter().all(|node| {
+        node.status && !node.resync && node.executed_index == statuses[0].executed_index
+    })
+}
+
+fn corrupt_file() -> Vec<u8> {
+    [0_u64, 8, 2, 0, u64::MAX]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+async fn broken_follower_state_is_moved_aside_and_resynced() -> Result<(), TestError> {
+    // GIVEN
+    let mut servers = create_cluster(3, false).await?;
+    let mut leader = AgdbApi::new(
+        ReqwestClient::with_client(reqwest_client()),
+        &servers[0].address,
+    );
+    leader.cluster_user_login(ADMIN, ADMIN).await?;
+    leader.admin_user_add("test_user", "password123").await?;
+    for (db, kind) in [("file", DbKind::File), ("memory", DbKind::Memory)] {
+        leader.admin_db_add(ADMIN, db, kind).await?;
+        leader
+            .admin_db_exec_mut(
+                ADMIN,
+                db,
+                &[QueryBuilder::insert().nodes().count(3).query().into()],
+            )
+            .await?;
+    }
+
+    for (node, file) in [(1, "agdb_server.agdb"), (2, "agdb_server.log")] {
+        let mut follower = AgdbApi::new(
+            ReqwestClient::with_client(reqwest_client()),
+            &servers[node].address,
+        );
+        wait_for_statuses(&[&leader, &follower], converged).await?;
+        follower.user_login(ADMIN, ADMIN).await?;
+        follower.admin_shutdown().await?;
+        servers[node].wait().await?;
+        let data_dir = std::path::PathBuf::from(&servers[node].data_dir);
+        platform().fs().write(data_dir.join(file), corrupt_file())?;
+        let _ = platform()
+            .fs()
+            .remove_file(data_dir.join(format!(".{file}")));
+
+        // WHEN
+        servers[node].restart()?;
+        wait_for_ready(&follower).await?;
+
+        // THEN
+        let mut moved = Vec::new();
+        for entry in platform()
+            .fs()
+            .read_dir(data_dir.join(".agdb_server.broken"))?
+        {
+            moved.push(platform().fs().read(entry?.path().join(file))?);
+        }
+        assert_eq!(moved, vec![corrupt_file()]);
+        wait_for_statuses(&[&leader, &follower], converged).await?;
+        follower.user_login("test_user", "password123").await?;
+        follower.user_login(ADMIN, ADMIN).await?;
+        for db in ["file", "memory"] {
+            let count = follower
+                .admin_db_exec(
+                    ADMIN,
+                    db,
+                    &[QueryBuilder::select().node_count().query().into()],
+                )
+                .await?
+                .1[0]
+                .result;
+            assert_eq!(count, 3, "{file}: {db}");
+        }
+    }
+
+    Ok(())
+}
+
 async fn wait_for_converged_executed_index(
     api: &AgdbApi<ReqwestClient>,
 ) -> Result<Vec<agdb_api::ClusterStatus>, TestError> {
@@ -1131,6 +1212,7 @@ pub(super) const TESTS: &[Test] = tests![
     too_far_behind_triggers_resync,
     per_db_resync_after_file_corruption,
     server_db_resync_after_corruption,
+    broken_follower_state_is_moved_aside_and_resynced,
     cluster_status_reports_replication_state,
     executed_index_advances_after_snapshot_resync,
     cluster_status_reports_stopped_follower_as_down,

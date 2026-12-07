@@ -12,14 +12,14 @@ async fn non_admin() -> Result<(), TestError> {
     server.api.admin_user_add(user, user).await?;
     server.api.user_login(user, user).await?;
     let status = server.api.admin_optimize().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
 async fn no_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server.api.admin_optimize().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

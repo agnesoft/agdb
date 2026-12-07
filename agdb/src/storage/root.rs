@@ -10,6 +10,7 @@ use super::pages::Reader;
 use super::pages::View;
 use super::pages::ViewMut;
 use super::pages::Writer;
+use super::pages::poisoned;
 use crate::DbError;
 use crate::DbErrorType;
 use crate::collections::graph::GRAPH_SIZE;
@@ -366,14 +367,21 @@ impl<S: StorageData> Root<S> {
         &mut self.storage
     }
 
+    #[cfg(test)]
+    pub(crate) fn forget_meta(&mut self) {
+        self.meta = None;
+    }
+
+    /// The storage failed to restore after a transaction, see [`Overlay::poisoned`].
+    pub(crate) fn poisoned(&self) -> bool {
+        self.overlay.poisoned()
+    }
+
     /// The committed view and meta. It is refused while the storage may
     /// hold the writes of a transaction it failed to restore.
     pub(crate) fn read(&self) -> Result<(Reader<'_, S>, Cow<'_, Meta>), DbError> {
-        if self.overlay.poisoned() {
-            return Err(DbError::storage(
-                DbErrorType::Poisoned,
-                "Storage was not restored after a failed transaction",
-            ));
+        if self.poisoned() {
+            return Err(poisoned());
         }
 
         let reader = Reader::new(&self.storage);
@@ -436,6 +444,11 @@ impl<S: StorageData> RootMut<'_, S> {
 
         *self.committed.current = result.is_ok();
         result
+    }
+
+    /// Discards the transaction, see [`Writer::rollback`].
+    pub(crate) fn rollback(self) -> Result<(), DbError> {
+        self.view.rollback()
     }
 }
 
@@ -786,8 +799,12 @@ mod tests {
                 let mut reserved = encoded;
                 reserved[39] = 1;
 
-                let errors = [shift, ids, reserved]
-                    .map(|bytes| Meta::decode(&reader, &bytes).unwrap_err().description);
+                let errors = [shift, ids, reserved].map(|bytes| {
+                    Meta::decode(&reader, &bytes)
+                        .unwrap_err()
+                        .into_details()
+                        .description
+                });
 
                 assert_eq!(
                     errors,
@@ -932,6 +949,7 @@ mod tests {
                     Root::open(storage(&platform), layout)
                         .err()
                         .unwrap()
+                        .into_details()
                         .description
                 });
 

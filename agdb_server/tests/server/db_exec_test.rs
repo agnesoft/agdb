@@ -121,7 +121,7 @@ async fn exec_falls_back_to_json_for_older_servers() -> Result<(), TestError> {
     state.down.store(true, Ordering::Relaxed);
     assert_eq!(
         api.db_exec("o", "d", &queries).await.unwrap_err().status,
-        503
+        Some(503)
     );
     assert_eq!(api.db_exec("o", "d", &queries).await?.1.len(), 1);
     assert_eq!(state.binary_attempts.load(Ordering::Relaxed), 2);
@@ -203,7 +203,7 @@ async fn exec_rejects_missing_result_references_and_rolls_back_mutations() -> Re
             .unwrap_err();
 
         // THEN
-        assert_eq!(error.status, 470);
+        assert_eq!(error.status, Some(470));
         assert!(
             error
                 .description
@@ -220,7 +220,7 @@ async fn exec_rejects_missing_result_references_and_rolls_back_mutations() -> Re
             .unwrap_err();
 
         // THEN
-        assert_eq!(error.status, 470);
+        assert_eq!(error.status, Some(470));
         assert!(
             error
                 .description
@@ -299,7 +299,7 @@ async fn read_only() -> Result<(), TestError> {
 
     let write = [QueryBuilder::insert().nodes().count(1).query().into()];
     let error = server.api.db_exec(owner, db, &write).await.unwrap_err();
-    assert_eq!(error.status, 403);
+    assert_eq!(error.status, Some(403));
     let expected = vec![QueryResult {
         result: 1,
         elements: vec![DbElement {
@@ -375,7 +375,7 @@ async fn admin_read_only() -> Result<(), TestError> {
         .admin_db_exec(owner, db, &write)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 403);
+    assert_eq!(error.status, Some(403));
     let expected = vec![QueryResult {
         result: 1,
         elements: vec![DbElement {

@@ -27,11 +27,11 @@ const T_DbType = {
 describe("query_builder_test", () => {
     describe("insert_aliases::ids", () => {
         it("ids_alias_id_should_build_query", () => {
-            expect(QueryBuilder.insert().aliases("a").ids(1).query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Id: 1 }] }, aliases: ["a"] } });
+            expect(QueryBuilder.insert().aliases("a").ids(1).query()).toEqual<QueryType>({ InsertAlias: { ids: { One: { Id: 1 } }, aliases: ["a"] } });
         });
 
         it("ids_alias_alias_should_build_query", () => {
-            expect(QueryBuilder.insert().aliases("a").ids("b").query()).toEqual<QueryType>({ InsertAlias: { ids: { Ids: [{ Alias: "b" }] }, aliases: ["a"] } });
+            expect(QueryBuilder.insert().aliases("a").ids("b").query()).toEqual<QueryType>({ InsertAlias: { ids: { One: { Alias: "b" } }, aliases: ["a"] } });
         });
 
         it("ids_aliases_ids_should_build_query", () => {
@@ -309,15 +309,15 @@ describe("query_builder_test", () => {
 
     describe("insert_edges_from::to", () => {
         it("to_id_id_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+            expect(QueryBuilder.insert().edges().from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Id: 1 } }, to: { One: { Id: 2 } }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
         });
 
         it("to_alias_alias_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().from("a").to("b").query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Alias: "b" }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+            expect(QueryBuilder.insert().edges().from("a").to("b").query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Alias: "a" } }, to: { One: { Alias: "b" } }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
         });
 
         it("to_alias_ids_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
+            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Alias: "a" } }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [] }, each: false } });
         });
 
         it("to_ids_ids_should_build_query", () => {
@@ -329,15 +329,15 @@ describe("query_builder_test", () => {
         });
 
         it("to_edge_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().ids(0 - 3).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [{ Id: 0 - 3 }] }, values: { Single: [] }, each: false } });
+            expect(QueryBuilder.insert().edges().ids(0 - 3).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Id: 1 } }, to: { One: { Id: 2 } }, ids: { One: { Id: 0 - 3 } }, values: { Single: [] }, each: false } });
         });
 
         it("to_ids_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().ids([0 - 3, 0 - 4]).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Ids: [{ Id: 0 - 3 }, { Id: 0 - 4 }] }, values: { Single: [] }, each: false } });
+            expect(QueryBuilder.insert().edges().ids([0 - 3, 0 - 4]).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Id: 1 } }, to: { One: { Id: 2 } }, ids: { Ids: [{ Id: 0 - 3 }, { Id: 0 - 4 }] }, values: { Single: [] }, each: false } });
         });
 
         it("to_search_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().ids(QueryBuilder.search().from(1).where().edge().query()).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Id: 1 }] }, to: { Ids: [{ Id: 2 }] }, ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Edge" }], reverse: false } }, values: { Single: [] }, each: false } });
+            expect(QueryBuilder.insert().edges().ids(QueryBuilder.search().from(1).where().edge().query()).from(1).to(2).query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Id: 1 } }, to: { One: { Id: 2 } }, ids: { Search: { algorithm: "BreadthFirst", origin: { Id: 1 }, destination: { Id: 0 }, limit: 0, offset: 0, order_by: [], conditions: [{ logic: "And", modifier: "None", data: "Edge" }], reverse: false } }, values: { Single: [] }, each: false } });
         });
     });
 
@@ -349,7 +349,7 @@ describe("query_builder_test", () => {
 
     describe("insert_edges_from_to::values", () => {
         it("values_alias_ids_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: false } });
+            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values([[into_DbKeyValue(["k", 1])], [into_DbKeyValue(["k", 2])]]).query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Alias: "a" } }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Multi: [[{ key: { String: "k" }, value: { I64: 1 } }], [{ key: { String: "k" }, value: { I64: 2 } }]] }, each: false } });
         });
 
         it("values_search_search_should_build_query", () => {
@@ -359,7 +359,7 @@ describe("query_builder_test", () => {
 
     describe("insert_edges_from_to::values_uniform", () => {
         it("values_uniform_alias_ids_should_build_query", () => {
-            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { Ids: [{ Alias: "a" }] }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: false } });
+            expect(QueryBuilder.insert().edges().from("a").to([1, 2]).values_uniform([into_DbKeyValue(["k", "v"]), into_DbKeyValue([1, 10])]).query()).toEqual<QueryType>({ InsertEdges: { from: { One: { Alias: "a" } }, to: { Ids: [{ Id: 1 }, { Id: 2 }] }, ids: { Ids: [] }, values: { Single: [{ key: { String: "k" }, value: { String: "v" } }, { key: { I64: 1 }, value: { I64: 10 } }] }, each: false } });
         });
 
         it("values_uniform_search_search_should_build_query", () => {
@@ -387,7 +387,7 @@ describe("query_builder_test", () => {
 
     describe("insert::element", () => {
         it("element_insert_element_should_build_query", () => {
-            expect(QueryBuilder.insert().element({ db_id: undefined, value1: "", value2: 0 }).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 0 }] }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] } } });
+            expect(QueryBuilder.insert().element({ db_id: undefined, value1: "", value2: 0 }).query()).toEqual<QueryType>({ InsertValues: { ids: { One: { Id: 0 } }, values: { Multi: [[{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }]] } } });
         });
     });
 
@@ -447,7 +447,7 @@ describe("query_builder_test", () => {
 
     describe("insert_nodes_ids::count", () => {
         it("count_id_should_build_query", () => {
-            expect(QueryBuilder.insert().nodes().ids(1).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Id: 1 }] } } });
+            expect(QueryBuilder.insert().nodes().ids(1).count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { One: { Id: 1 } } } });
         });
 
         it("count_ids_should_build_query", () => {
@@ -455,7 +455,7 @@ describe("query_builder_test", () => {
         });
 
         it("count_alias_should_build_query", () => {
-            expect(QueryBuilder.insert().nodes().ids("a").count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { Ids: [{ Alias: "a" }] } } });
+            expect(QueryBuilder.insert().nodes().ids("a").count(1).query()).toEqual<QueryType>({ InsertNodes: { count: 1, values: { Single: [] }, aliases: [], ids: { One: { Alias: "a" } } } });
         });
 
         it("count_aliases_should_build_query", () => {
@@ -469,7 +469,7 @@ describe("query_builder_test", () => {
 
     describe("insert_nodes_ids::aliases", () => {
         it("aliases_insert_nodes_ids_aliases_should_build_query", () => {
-            expect(QueryBuilder.insert().nodes().ids("a").aliases("a").query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [] }, aliases: ["a"], ids: { Ids: [{ Alias: "a" }] } } });
+            expect(QueryBuilder.insert().nodes().ids("a").aliases("a").query()).toEqual<QueryType>({ InsertNodes: { count: 0, values: { Single: [] }, aliases: ["a"], ids: { One: { Alias: "a" } } } });
         });
     });
 
@@ -503,15 +503,15 @@ describe("query_builder_test", () => {
         });
 
         it("ids_insert_values_uniform_element_ids_should_build_query", () => {
-            expect(QueryBuilder.insert().values_uniform({ db_id: undefined, value1: "", value2: 0 }).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }] } } });
+            expect(QueryBuilder.insert().values_uniform({ db_id: undefined, value1: "", value2: 0 }).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { One: { Id: 1 } }, values: { Single: [{ key: { String: "value1" }, value: { String: "" } }, { key: { String: "value2" }, value: { I64: 0 } }] } } });
         });
 
         it("ids_insert_values_uniform_converted_values_ids_should_build_query", () => {
-            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bool", true]), into_DbKeyValue(["false", false]), into_DbKeyValue(["strs", ["a", "b"]]), into_DbKeyValue(["bools", [true, false]]), into_DbKeyValue(["ints", [1, 2]]), into_DbKeyValue(["floats", [1.5, 2.5]]), into_DbKeyValue(["value", DbValue.U64(1)]), into_DbKeyValue(["id", QueryId.Id(1)]), into_DbKeyValue(["alias", QueryId.Alias("a")])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "bool" }, value: { U64: 1 } }, { key: { String: "false" }, value: { U64: 0 } }, { key: { String: "strs" }, value: { VecString: ["a", "b"] } }, { key: { String: "bools" }, value: { VecU64: [1, 0] } }, { key: { String: "ints" }, value: { VecI64: [1, 2] } }, { key: { String: "floats" }, value: { VecF64: [1.5, 2.5] } }, { key: { String: "value" }, value: { U64: 1 } }, { key: { String: "id" }, value: { I64: 1 } }, { key: { String: "alias" }, value: { String: "a" } }] } } });
+            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bool", true]), into_DbKeyValue(["false", false]), into_DbKeyValue(["strs", ["a", "b"]]), into_DbKeyValue(["bools", [true, false]]), into_DbKeyValue(["ints", [1, 2]]), into_DbKeyValue(["floats", [1.5, 2.5]]), into_DbKeyValue(["value", DbValue.U64(1)]), into_DbKeyValue(["id", QueryId.Id(1)]), into_DbKeyValue(["alias", QueryId.Alias("a")])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { One: { Id: 1 } }, values: { Single: [{ key: { String: "bool" }, value: { U64: 1 } }, { key: { String: "false" }, value: { U64: 0 } }, { key: { String: "strs" }, value: { VecString: ["a", "b"] } }, { key: { String: "bools" }, value: { VecU64: [1, 0] } }, { key: { String: "ints" }, value: { VecI64: [1, 2] } }, { key: { String: "floats" }, value: { VecF64: [1.5, 2.5] } }, { key: { String: "value" }, value: { U64: 1 } }, { key: { String: "id" }, value: { I64: 1 } }, { key: { String: "alias" }, value: { String: "a" } }] } } });
         });
 
         it("ids_insert_values_uniform_db_values_ids_should_build_query", () => {
-            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bytes", DbValue.Bytes([1])]), into_DbKeyValue(["float", DbValue.F64(1.5)]), into_DbKeyValue(["u64s", DbValue.VecU64([1])]), into_DbKeyValue(["f64s", DbValue.VecF64([1.5])]), into_DbKeyValue(["strings", DbValue.VecString(["a"])]), into_DbKeyValue(["values", DbValue.VecDbValue([DbValue.I64(1)])])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { Ids: [{ Id: 1 }] }, values: { Single: [{ key: { String: "bytes" }, value: { Bytes: [1] } }, { key: { String: "float" }, value: { F64: 1.5 } }, { key: { String: "u64s" }, value: { VecU64: [1] } }, { key: { String: "f64s" }, value: { VecF64: [1.5] } }, { key: { String: "strings" }, value: { VecString: ["a"] } }, { key: { String: "values" }, value: { VecDbValue: [{ I64: 1 }] } }] } } });
+            expect(QueryBuilder.insert().values_uniform([into_DbKeyValue(["bytes", DbValue.Bytes([1])]), into_DbKeyValue(["float", DbValue.F64(1.5)]), into_DbKeyValue(["u64s", DbValue.VecU64([1])]), into_DbKeyValue(["f64s", DbValue.VecF64([1.5])]), into_DbKeyValue(["strings", DbValue.VecString(["a"])]), into_DbKeyValue(["values", DbValue.VecDbValue([DbValue.I64(1)])])]).ids(1).query()).toEqual<QueryType>({ InsertValues: { ids: { One: { Id: 1 } }, values: { Single: [{ key: { String: "bytes" }, value: { Bytes: [1] } }, { key: { String: "float" }, value: { F64: 1.5 } }, { key: { String: "u64s" }, value: { VecU64: [1] } }, { key: { String: "f64s" }, value: { VecF64: [1.5] } }, { key: { String: "strings" }, value: { VecString: ["a"] } }, { key: { String: "values" }, value: { VecDbValue: [{ I64: 1 }] } }] } } });
         });
 
         it("ids_insert_amend_ids_should_build_query", () => {
@@ -661,11 +661,11 @@ describe("query_builder_test", () => {
 
     describe("remove::ids", () => {
         it("ids_id_should_build_query", () => {
-            expect(QueryBuilder.remove().ids(1).query()).toEqual<QueryType>({ Remove: { Ids: [{ Id: 1 }] } });
+            expect(QueryBuilder.remove().ids(1).query()).toEqual<QueryType>({ Remove: { One: { Id: 1 } } });
         });
 
         it("ids_alias_should_build_query", () => {
-            expect(QueryBuilder.remove().ids("a").query()).toEqual<QueryType>({ Remove: { Ids: [{ Alias: "a" }] } });
+            expect(QueryBuilder.remove().ids("a").query()).toEqual<QueryType>({ Remove: { One: { Alias: "a" } } });
         });
 
         it("ids_ids_should_build_query", () => {
@@ -721,7 +721,7 @@ describe("query_builder_test", () => {
 
     describe("select::ids", () => {
         it("ids_alias_should_build_query", () => {
-            expect(QueryBuilder.select().ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Alias: "a" }] } } });
+            expect(QueryBuilder.select().ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { One: { Alias: "a" } } } });
         });
 
         it("ids_ids_should_build_query", () => {
@@ -733,7 +733,7 @@ describe("query_builder_test", () => {
         });
 
         it("ids_query_id_should_build_query", () => {
-            expect(QueryBuilder.select().ids(QueryId.Alias("a")).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { Ids: [{ Alias: "a" }] } } });
+            expect(QueryBuilder.select().ids(QueryId.Alias("a")).query()).toEqual<QueryType>({ SelectValues: { keys: [], ids: { One: { Alias: "a" } } } });
         });
 
         it("ids_query_ids_should_build_query", () => {
@@ -831,7 +831,7 @@ describe("query_builder_test", () => {
 
     describe("select_keys::ids", () => {
         it("ids_alias_should_build_query", () => {
-            expect(QueryBuilder.select().keys().ids("a").query()).toEqual<QueryType>({ SelectKeys: { Ids: [{ Alias: "a" }] } });
+            expect(QueryBuilder.select().keys().ids("a").query()).toEqual<QueryType>({ SelectKeys: { One: { Alias: "a" } } });
         });
 
         it("ids_ids_should_build_query", () => {
@@ -845,7 +845,7 @@ describe("query_builder_test", () => {
 
     describe("select_key_count::ids", () => {
         it("ids_alias_should_build_query", () => {
-            expect(QueryBuilder.select().key_count().ids("a").query()).toEqual<QueryType>({ SelectKeyCount: { Ids: [{ Alias: "a" }] } });
+            expect(QueryBuilder.select().key_count().ids("a").query()).toEqual<QueryType>({ SelectKeyCount: { One: { Alias: "a" } } });
         });
 
         it("ids_ids_should_build_query", () => {
@@ -859,7 +859,7 @@ describe("query_builder_test", () => {
 
     describe("select_values::ids", () => {
         it("ids_alias_should_build_query", () => {
-            expect(QueryBuilder.select().values(["k", "k2"]).ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { Ids: [{ Alias: "a" }] } } });
+            expect(QueryBuilder.select().values(["k", "k2"]).ids("a").query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { String: "k2" }], ids: { One: { Alias: "a" } } } });
         });
 
         it("ids_ids_should_build_query", () => {
@@ -871,19 +871,19 @@ describe("query_builder_test", () => {
         });
 
         it("ids_select_values_int_ids_should_build_query", () => {
-            expect(QueryBuilder.select().values(1).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ I64: 1 }], ids: { Ids: [{ Id: 1 }] } } });
+            expect(QueryBuilder.select().values(1).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ I64: 1 }], ids: { One: { Id: 1 } } } });
         });
 
         it("ids_select_values_float_ids_should_build_query", () => {
-            expect(QueryBuilder.select().values(1.5).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ F64: 1.5 }], ids: { Ids: [{ Id: 1 }] } } });
+            expect(QueryBuilder.select().values(1.5).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ F64: 1.5 }], ids: { One: { Id: 1 } } } });
         });
 
         it("ids_select_values_db_values_ids_should_build_query", () => {
-            expect(QueryBuilder.select().values([DbValue.String("k"), DbValue.I64(1)]).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { I64: 1 }], ids: { Ids: [{ Id: 1 }] } } });
+            expect(QueryBuilder.select().values([DbValue.String("k"), DbValue.I64(1)]).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "k" }, { I64: 1 }], ids: { One: { Id: 1 } } } });
         });
 
         it("ids_select_element_ids_should_build_query", () => {
-            expect(QueryBuilder.select().element(T_DbType).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value1" }, { String: "value2" }], ids: { Ids: [{ Id: 1 }] } } });
+            expect(QueryBuilder.select().element(T_DbType).ids(1).query()).toEqual<QueryType>({ SelectValues: { keys: [{ String: "value1" }, { String: "value2" }], ids: { One: { Id: 1 } } } });
         });
     });
 

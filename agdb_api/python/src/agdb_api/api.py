@@ -40,14 +40,10 @@ class HttpClient(abc.ABC):
     @abc.abstractmethod
     def put(self, uri: str, json: Any, token: str | None) -> int: ...
 
+    @abc.abstractmethod
     def exec(
         self, uri: str, queries: list[QueryType], token: str | None
-    ) -> tuple[int, list[QueryResult]]:
-        return json_pair(
-            self.post(uri, queries, token),
-            json_int,
-            lambda x: json_list(x, QueryResult.from_json),
-        )
+    ) -> tuple[int, list[QueryResult]]: ...
 
 
 def DbKind_to_string(self: DbKind) -> str:
@@ -105,7 +101,13 @@ class AgdbApi:
 
     @staticmethod
     def new(client: HttpClient, address: str) -> AgdbApi:
-        base = address if address.startswith(("http", "https")) else "http://" + address
+        trimmed = address.rstrip("/")
+        scheme = trimmed.lower()
+        base = (
+            trimmed
+            if scheme.startswith(("http://", "https://"))
+            else "http://" + trimmed
+        )
         return AgdbApi(client, address, str(base) + "/api/v1", None)
 
     def address(self) -> str:
@@ -1286,13 +1288,38 @@ class AgdbApi:
 
 
 class AgdbApiError(Exception):
-    def __init__(self, status: int, description: str) -> None:
+    def __init__(
+        self, kind: AgdbApiErrorKind, status: int | None, description: str
+    ) -> None:
+        self.kind = kind
         self.status = status
         self.description = description
         super().__init__(self.to_string())
 
+    @staticmethod
+    def new(kind: AgdbApiErrorKind, description: str) -> AgdbApiError:
+        return AgdbApiError(kind, None, description)
+
+    @staticmethod
+    def with_status(status: int, description: str) -> AgdbApiError:
+        return AgdbApiError(AgdbApiErrorKind.Status, status, description)
+
+    def is_retryable(self) -> bool:
+        return (self.kind == AgdbApiErrorKind.Connect) or (self.status == 503)
+
+    def outcome_unknown(self) -> bool:
+        if self.status is not None:
+            status = self.status
+            return ((status == 502) or (status == 504)) or (status == 520)
+        else:
+            return self.kind == AgdbApiErrorKind.Transport
+
     def to_string(self) -> str:
-        return str(self.status) + ": " + self.description
+        if self.status is not None:
+            status = self.status
+            return str(status) + ": " + self.description
+        else:
+            return self.description
 
 
 __all__ = [

@@ -116,7 +116,10 @@ pub const DB_VERSION: u64 = 2;
 ///
 /// Reads (`exec()` and read-only [`transaction()`](Self::transaction)) run concurrently
 /// on a consistent snapshot of the last commit. They never block the writer and wait
-/// for it only briefly while it publishes a small commit.
+/// for it only briefly while it publishes a small commit. A custom [`StorageData`]
+/// without a [`snapshot()`](StorageData::snapshot) has no snapshot to read: its reads
+/// still run concurrently with each other but wait for the running write transaction
+/// and hold off the next one.
 ///
 /// Writes are serial: [`transaction_mut()`](Self::transaction_mut) (and `exec_mut()`)
 /// holds the exclusive writer lock for the whole closure, so there is one writer at a
@@ -343,8 +346,9 @@ impl<Store: StorageData> DbImpl<Store> {
     /// Read transactions cannot be committed or rolled back but their main function is to ensure
     /// that the database data does not change during their duration: they read a consistent
     /// snapshot of the last commit, never block the writer and wait for it only briefly while it
-    /// publishes a small commit. Through its generic parameters it also allows transforming the
-    /// query results into a type `T`.
+    /// publishes a small commit (without a [`snapshot()`](StorageData::snapshot) of the storage
+    /// they exclude the writer instead). Through its generic parameters it also allows
+    /// transforming the query results into a type `T`.
     ///
     /// To write after reading run a short [`transaction_mut`](Self::transaction_mut) that only
     /// writes. It must resolve its targets again (by alias, index or search condition) or check
@@ -364,9 +368,10 @@ impl<Store: StorageData> DbImpl<Store> {
     /// (`E` can be `DbError`).
     ///
     /// Write transactions are committed if the closure returns `Ok` and rolled back if
-    /// the closure returns `Err` or if any of its mutable queries failed. If the code
-    /// panics and the program exits the write ahead log (WAL) makes sure the data in the
-    /// main database file is restored to a consistent state prior to the transaction.
+    /// the closure returns `Err`, if any of its mutable queries failed or if the closure
+    /// panics (the database stays usable after the panic). If the program exits the write
+    /// ahead log (WAL) makes sure the data in the main database file is restored to a
+    /// consistent state prior to the transaction.
     ///
     /// Typical use case for a write transaction is to insert nodes and edges together.
     /// When not using a transaction you could end up only with nodes being inserted.
@@ -610,9 +615,10 @@ mod tests {
                 .clone()
         }
 
+        /// The storage was left unrestored after a failed transaction until the
+        /// next read or write restores it.
         fn poisoned<D: StorageData>(db: &DbImpl<D>) -> bool {
-            db.exec(QueryBuilder::select().ids("n").query())
-                .is_err_and(|error| error.ty == DbErrorType::Poisoned)
+            db.root.poisoned()
         }
 
         /// Fails each read of the database file the `action` does, one at
@@ -689,8 +695,8 @@ mod tests {
             db
         }
 
-        /// Fails the `fs_op` once at each of its calls, one at a time,
-        /// in each random query of `seed` on a file database and checks
+        /// Fails the `fs_op` as on a full disk once at each of its calls,
+        /// one at a time, in each random query of `seed` on a file database and checks
         /// after each failure that the database still holds the model.
         fn model_faults(fs_op: FsOp, config: StorageConfig, seed: u64) {
             let platform = Arc::new(test_platform());
@@ -702,7 +708,7 @@ mod tests {
 
                 for nth in 0.. {
                     let mut results = vec![None; nth];
-                    results.extend([Some(ErrorKind::Other), None]);
+                    results.extend([Some(ErrorKind::StorageFull), None]);
                     platform.fs().set_io_errors(fs_op, "", results);
 
                     let result = op.run(&db);
@@ -771,7 +777,7 @@ mod tests {
                     let platform = restored(&pre);
                     let db = open(file(&platform), config);
                     let mut results = vec![None; nth];
-                    results.push(Some(ErrorKind::Other));
+                    results.push(Some(ErrorKind::StorageFull));
                     platform.fs().set_io_errors(FsOp::Write, "", results);
 
                     let result = op.run(&db);
@@ -817,7 +823,7 @@ mod tests {
         }
 
         fn poisoned_by<D: StorageData>(db: &DbImpl<D>) -> bool {
-            modify(db).is_err() && poisoned(db)
+            modify(db).is_err_and(|error| error.ty == DbErrorType::Poisoned) && poisoned(db)
         }
 
         fn failed_commit<D: StorageData>(
@@ -880,44 +886,32 @@ mod tests {
             }
 
             #[test]
-            fn transaction_mut_closure_error_with_failing_writes_should_poison_until_a_write() {
-                let platform = Arc::new(test_platform());
-                let db = inserted(file(&platform), config(SyncMode::None, 0));
+            fn transaction_mut_closure_error_with_a_failed_rollback_should_report_it_and_restore_on_read()
+             {
+                for faults in [&[FsOp::Write][..], &[FsOp::Write, FsOp::Read]] {
+                    // GIVEN
+                    let platform = Arc::new(test_platform());
+                    let db = inserted(file(&platform), config(SyncMode::None, 0));
 
-                let err = db
-                    .transaction_mut(|t| -> Result<(), DbError> {
-                        modify_in(t).unwrap();
-                        fail_always(&platform, FsOp::Write, "");
-                        Err(DbError::db(DbErrorType::NotAllowed, "user error"))
-                    })
-                    .unwrap_err();
+                    // WHEN
+                    let err = db
+                        .transaction_mut(|t| -> Result<(), DbError> {
+                            modify_in(t).unwrap();
+                            for op in faults {
+                                fail_always(&platform, *op, "");
+                            }
+                            Err(DbError::db(DbErrorType::NotAllowed, "user error"))
+                        })
+                        .unwrap_err();
 
-                platform.fs().clear_faults();
-                assert_eq!(err.description, "user error");
-                assert!(poisoned(&db));
-                modify(&db).unwrap();
-                assert_eq!(value(&db), "modified".into());
-            }
-
-            #[test]
-            fn transaction_mut_closure_error_with_failing_storage_should_poison_until_a_write() {
-                let platform = Arc::new(test_platform());
-                let db = inserted(file(&platform), config(SyncMode::None, 0));
-
-                let err = db
-                    .transaction_mut(|t| -> Result<(), DbError> {
-                        modify_in(t).unwrap();
-                        fail_always(&platform, FsOp::Write, "");
-                        fail_always(&platform, FsOp::Read, "");
-                        Err(DbError::db(DbErrorType::NotAllowed, "user error"))
-                    })
-                    .unwrap_err();
-
-                platform.fs().clear_faults();
-                assert_eq!(err.description, "user error");
-                assert!(poisoned(&db));
-                modify(&db).unwrap();
-                assert_eq!(value(&db), "modified".into());
+                    // THEN
+                    platform.fs().clear_faults();
+                    assert_eq!(err.ty, DbErrorType::Poisoned, "{faults:?}: {err}");
+                    assert!(err.to_string().contains("simulated"), "{faults:?}: {err}");
+                    assert!(poisoned(&db), "{faults:?}");
+                    assert_eq!(value(&db), "original".into(), "{faults:?}");
+                    assert!(!poisoned(&db), "{faults:?}");
+                }
             }
 
             #[test]
@@ -1103,6 +1097,8 @@ mod tests {
 
                 assert_eq!(err.ty, DbErrorType::Poisoned);
                 assert!(poisoned(&db));
+                assert!(db.exec(QueryBuilder::select().ids("n").query()).is_err());
+                assert!(poisoned(&db));
                 platform.fs().clear_faults();
                 drop(db);
                 assert_eq!(
@@ -1230,18 +1226,21 @@ mod tests {
             use crate::DbKeyOrder;
 
             #[test]
-            fn exec_poisoned_should_refuse_reads_until_a_write_restores_it() {
+            fn exec_poisoned_should_restore_the_storage_first() {
+                // GIVEN
                 let platform = Arc::new(test_platform());
                 let db = inserted(file(&platform), StorageConfig::default());
                 fail_always(&platform, FsOp::Write, NAME);
                 assert!(poisoned_by(&db));
                 platform.fs().clear_faults();
 
-                let err = db
-                    .exec(QueryBuilder::select().ids("n").query())
-                    .unwrap_err();
+                // WHEN
+                let read = db.exec(QueryBuilder::select().ids("n").query());
 
-                assert_eq!(err.ty, DbErrorType::Poisoned);
+                // THEN
+                assert!(read.is_ok(), "{read:?}");
+                assert!(!poisoned(&db));
+                assert_eq!(value(&db), "original".into());
                 modify(&db).unwrap();
                 assert!(!poisoned(&db));
                 assert_eq!(value(&db), "modified".into());
@@ -1292,6 +1291,11 @@ mod tests {
                     QueryBuilder::search().depth_first().to("d").query(),
                     QueryBuilder::search().from("a").to("d").query(),
                     QueryBuilder::search().to("d").from("a").query(),
+                    QueryBuilder::search()
+                        .from("a")
+                        .to("d")
+                        .order_by(DbKeyOrder::Asc("k".into()))
+                        .query(),
                     QueryBuilder::search().elements().query(),
                     QueryBuilder::search()
                         .from("a")
@@ -1758,9 +1762,18 @@ mod tests {
                         model_faults(FsOp::Write, config, seed);
                     }
 
+                    for config in model_configs() {
+                        model_faults(FsOp::SetLen, config, seed);
+                    }
+
                     model_faults(
                         FsOp::SyncData,
                         config(SyncMode::Commit, DEFAULT_OVERLAY_LIMIT),
+                        seed,
+                    );
+                    model_faults(
+                        FsOp::SyncAll,
+                        config(SyncMode::Strict, DEFAULT_OVERLAY_LIMIT),
                         seed,
                     );
                 }

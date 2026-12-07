@@ -71,12 +71,13 @@ pub(crate) struct LockTable(Mutex<HashMap<DbName, PartLocks>>);
 
 impl LockTable {
     fn parts(&self, name: &DbName) -> PartLocks {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(name.clone())
-            .or_default()
-            .clone()
+        let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if let Some(parts) = table.get(name) {
+            return parts.clone();
+        }
+
+        table.entry(name.clone()).or_default().clone()
     }
 
     pub(crate) async fn acquire(&self, set: LockSet) -> Guards {

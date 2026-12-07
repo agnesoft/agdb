@@ -51,6 +51,12 @@ impl<T: Data, R: Data> TestLog<T, R> {
         self.lock().failing = failing;
     }
 
+    pub(crate) fn clear(&self) {
+        let mut inner = self.lock();
+        inner.state = LogState::default();
+        inner.entries.clear();
+    }
+
     pub(crate) fn duplicate(&self) -> Self {
         let inner = self.lock();
         Self {

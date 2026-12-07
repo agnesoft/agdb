@@ -7,4 +7,3 @@ agdb_api/typescript/src/types.ts linguist-generated
 agdb_api/typescript/tests/query_builder.test.ts linguist-generated
 agdb_api/typescript/tests/routes.test.ts linguist-generated
 agdb_server/openapi.json linguist-generated
-agdb_server/test_queries.json linguist-generated

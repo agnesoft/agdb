@@ -13,7 +13,7 @@ use crate::TransactionMut;
 use crate::transaction::ReadView;
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 // WHY: lock order (deadlock avoidance): `root`, `snapshots.current`.
 pub(crate) struct ConcurrentRoot<S: StorageData> {
@@ -240,7 +240,19 @@ impl<S: StorageData> ConcurrentRoot<S> {
         E: From<DbError>,
     {
         if let Some(snapshots) = &self.snapshots {
-            let snapshot = Arc::clone(&snapshots.current());
+            let mut snapshot = Arc::clone(&snapshots.current());
+
+            if matches!(&snapshot.meta, Err(error) if error.ty == DbErrorType::Poisoned) {
+                if let Err(error) = self.heal() {
+                    return f(&Transaction::failed(
+                        ReadView::Concurrent(SnapshotView(&snapshot.bytes)),
+                        error,
+                    ));
+                }
+
+                snapshot = Arc::clone(&snapshots.current());
+            }
+
             let view = SnapshotView(&snapshot.bytes);
 
             return match &snapshot.meta {
@@ -255,7 +267,21 @@ impl<S: StorageData> ConcurrentRoot<S> {
             };
         }
 
-        let root = self.root.read().expect("ConcurrentRoot root lock poisoned");
+        let mut root = self.read_root();
+
+        if root.poisoned() {
+            drop(root);
+            let healed = self.heal();
+            root = self.read_root();
+
+            if let Err(error) = healed {
+                return f(&Transaction::failed(
+                    ReadView::Committed(Reader::new(root.storage())),
+                    error,
+                ));
+            }
+        }
+
         let base = Reader::new(root.storage());
 
         match root.read() {
@@ -275,7 +301,10 @@ impl<S: StorageData> ConcurrentRoot<S> {
         let mut guard = self.lock_write();
         let root_mut = guard.root.begin().map_err(E::from)?;
         let mut transaction = TransactionMut::new(root_mut);
-        let result = f(&mut transaction)?;
+        let result = match f(&mut transaction) {
+            Ok(result) => result,
+            Err(error) => return Err(transaction.rollback().map_or_else(E::from, |()| error)),
+        };
         let in_place = self.write_in_place(&transaction);
         let committed = transaction.commit();
         self.publish_in_place(in_place, &mut guard);
@@ -344,7 +373,7 @@ impl<S: StorageData> ConcurrentRoot<S> {
     }
 
     pub(crate) fn with_storage<T>(&self, f: impl FnOnce(&S) -> T) -> T {
-        let root = self.root.read().expect("ConcurrentRoot root lock poisoned");
+        let root = self.read_root();
         f(root.storage())
     }
 
@@ -432,15 +461,29 @@ impl<S: StorageData> ConcurrentRoot<S> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn poisoned(&self) -> bool {
+        self.read_root().poisoned()
+    }
+
+    /// Restores the storage that failed to restore after a transaction.
+    fn heal(&self) -> Result<(), DbError> {
+        self.lock_write().root.begin().map(drop)
+    }
+
     fn lock_write(&self) -> WriteGuard<'_, S> {
         WriteGuard {
             parent: self,
-            root: self
-                .root
-                .write()
-                .expect("ConcurrentRoot root lock poisoned"),
+            root: self.root.write().unwrap_or_else(|poisoned| {
+                self.root.clear_poison();
+                poisoned.into_inner()
+            }),
             published: false,
         }
+    }
+
+    fn read_root(&self) -> RwLockReadGuard<'_, Root<S>> {
+        self.root.read().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -483,6 +526,7 @@ impl View for SnapshotView<'_> {
 mod tests {
     use super::super::pages::ViewMut;
     use super::*;
+    use crate::DbErrorCategory;
     use crate::QueryBuilder;
     use crate::QueryResult;
     use crate::storage::any_storage::AnyStorageImpl;
@@ -1296,14 +1340,27 @@ mod tests {
 
             #[test]
             fn drop_after_panic_in_transaction_should_unlock_root_for_next_writer() {
-                let (root, _) = open(Kind::Memory, true);
+                for kind in KINDS {
+                    for with_snapshots in [true, false] {
+                        let (root, _) = open(kind, with_snapshots);
+                        insert(&root, 2).unwrap();
 
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = root.transaction_mut(|_| -> Result<(), DbError> { panic!("boom") });
-                }));
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            root.transaction_mut(|t| -> Result<(), DbError> {
+                                t.exec_mut(QueryBuilder::insert().nodes().count(3).query())
+                                    .unwrap();
+                                panic!("boom")
+                            })
+                        }));
 
-                assert!(result.is_err());
-                assert!(root.root.write().is_err());
+                        assert!(result.is_err());
+                        assert_eq!(nodes(&root), 2, "{kind:?}");
+                        assert_eq!(root.with_storage(|s| s.len()), root.info().len);
+                        insert(&root, 1).unwrap();
+                        assert_eq!(nodes(&root), 3, "{kind:?}");
+                        assert!(!root.root.is_poisoned(), "{kind:?}");
+                    }
+                }
             }
         }
     }
@@ -1558,21 +1615,6 @@ mod tests {
             assert_eq!(nodes(&root), 2);
         }
 
-        #[test]
-        fn concurrent_root_poisoned_root_should_fail_reads_and_writes_then_recover() {
-            for with_snapshots in [true, false] {
-                let (root, platform) = open(Kind::File, with_snapshots);
-                insert(&root, 1).unwrap();
-                poison(&root, &platform);
-
-                let read = try_nodes(&root);
-
-                assert!(read.is_err(), "snapshots: {with_snapshots}");
-                insert(&root, 1).unwrap();
-                assert_eq!(nodes(&root), 2, "snapshots: {with_snapshots}");
-            }
-        }
-
         mod new {
             use super::*;
 
@@ -1628,6 +1670,71 @@ mod tests {
                     assert_eq!(failed, Err(err("failed")));
                 }
             }
+
+            #[test]
+            fn transaction_of_an_unreadable_meta_should_fail() {
+                for with_snapshots in [true, false] {
+                    // GIVEN
+                    let (root, platform) = open(Kind::File, with_snapshots);
+                    insert(&root, 1).unwrap();
+                    platform
+                        .fs()
+                        .set_io_error(FsOp::Read, NAME, ErrorKind::Other);
+                    root.with_root_mut(|root| {
+                        root.forget_meta();
+                        Ok::<_, DbError>(())
+                    })
+                    .unwrap();
+
+                    // WHEN
+                    let read = try_nodes(&root);
+
+                    // THEN
+                    platform.fs().clear_faults();
+                    let error = read.unwrap_err();
+                    assert_ne!(error.ty, DbErrorType::Poisoned, "{error}");
+                    assert!(!root.poisoned(), "snapshots: {with_snapshots}");
+                }
+            }
+
+            #[test]
+            fn transaction_of_a_poisoned_root_should_restore_it() {
+                for with_snapshots in [true, false] {
+                    // GIVEN
+                    let (root, platform) = open(Kind::File, with_snapshots);
+                    insert(&root, 1).unwrap();
+                    poison(&root, &platform);
+
+                    // WHEN
+                    let read = try_nodes(&root);
+
+                    // THEN
+                    assert_eq!(read, Ok(1), "snapshots: {with_snapshots}");
+                }
+            }
+
+            #[test]
+            fn transaction_of_a_poisoned_root_failing_to_restore_should_fail_with_the_cause() {
+                for with_snapshots in [true, false] {
+                    // GIVEN
+                    let (root, platform) = open(Kind::File, with_snapshots);
+                    insert(&root, 1).unwrap();
+                    poison(&root, &platform);
+                    platform
+                        .fs()
+                        .set_io_error(FsOp::Read, WAL, ErrorKind::Other);
+
+                    // WHEN
+                    let read = try_nodes(&root);
+
+                    // THEN
+                    platform.fs().clear_faults();
+                    let error = read.unwrap_err();
+                    assert_eq!(error.category, DbErrorCategory::Storage, "{error}");
+                    assert_ne!(error.ty, DbErrorType::Poisoned, "{error}");
+                    assert_eq!(try_nodes(&root), Ok(1), "snapshots: {with_snapshots}");
+                }
+            }
         }
 
         mod transaction_mut {
@@ -1656,6 +1763,42 @@ mod tests {
 
                 platform.fs().clear_faults();
                 assert!(result.is_err());
+            }
+
+            #[test]
+            fn transaction_mut_failure_should_roll_back_and_return_it() {
+                // GIVEN
+                let (root, _) = open(Kind::File, false);
+                insert(&root, 1).unwrap();
+                root.with_storage_mut(|storage| storage.set_overlay_limit(0));
+
+                // WHEN
+                let result = run(&root, 1, true);
+
+                // THEN
+                assert_eq!(result, Err(err("closure failed")));
+                assert_eq!(nodes(&root), 1);
+            }
+
+            #[test]
+            fn transaction_mut_failure_with_a_failed_rollback_should_report_it() {
+                // GIVEN
+                let (root, platform) = open(Kind::File, false);
+                insert(&root, 1).unwrap();
+                root.with_storage_mut(|storage| storage.set_overlay_limit(0));
+                platform
+                    .fs()
+                    .set_io_error(FsOp::Read, WAL, ErrorKind::Other);
+
+                // WHEN
+                let result = run(&root, 1, true);
+
+                // THEN
+                platform.fs().clear_faults();
+                let error = result.unwrap_err();
+                assert_eq!(error.ty, DbErrorType::Poisoned, "{error}");
+                assert!(error.cause.is_some(), "{error}");
+                assert_eq!(nodes(&root), 1);
             }
         }
 

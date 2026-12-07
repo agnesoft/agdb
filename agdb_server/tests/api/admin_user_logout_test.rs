@@ -17,7 +17,7 @@ async fn logout() -> Result<(), TestError> {
     server.api.admin_user_logout(user).await?;
     server.api.token = token;
     let status = server.api.db_list().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
 
     Ok(())
 }
@@ -31,7 +31,7 @@ async fn unknown_user() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
 
     Ok(())
 }
@@ -43,7 +43,7 @@ async fn non_admin() -> Result<(), TestError> {
     server.api.admin_user_add(user, user).await?;
     server.api.user_login(user, user).await?;
     let status = server.api.admin_user_logout(user).await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
 
     Ok(())
 }
@@ -56,7 +56,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
 
     Ok(())
 }
@@ -95,7 +95,7 @@ async fn logout_selected_session() -> Result<(), TestError> {
     assert_eq!(status.username, *user);
     assert!(status.login);
 
-    assert_eq!(client2.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client2.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }

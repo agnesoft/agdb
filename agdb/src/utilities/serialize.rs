@@ -8,10 +8,39 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 const NANOS_PER_SEC: u32 = 1_000_000_000;
+const SYSTEM_TIME_SIZE: usize = 13;
 
+/// Platform agnostic binary serialization. Implement `serialized_size` and
+/// either `serialize_into` and `deserialize_from` or `serialize` and
+/// `deserialize`, the other pair is provided by the defaults that call it.
+/// Implementing none of the pair recurses without end.
 pub trait Serialize: Sized {
-    fn serialize(&self) -> Vec<u8>;
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError>;
+    /// Serialized bytes of the value.
+    fn serialize(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.serialized_size() as usize);
+        self.serialize_into(&mut bytes);
+        bytes
+    }
+
+    /// Appends the serialized bytes of the value to `bytes`.
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        bytes.extend(self.serialize());
+    }
+
+    /// Value deserialized from the beginning of `bytes`, trailing bytes are ignored.
+    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
+        Ok(Self::deserialize_from(bytes)?.0)
+    }
+
+    /// Value deserialized from the beginning of `bytes` and the number of
+    /// bytes it occupied.
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let value = Self::deserialize(bytes)?;
+        let size = value.serialized_size() as usize;
+        Ok((value, size))
+    }
+
+    /// Number of bytes `serialize` produces.
     fn serialized_size(&self) -> u64;
 }
 
@@ -28,23 +57,43 @@ pub(crate) fn u64_at(bytes: &[u8], word: usize) -> u64 {
     u64::from_le_bytes(le)
 }
 
+fn word(bytes: &[u8], ty: &str) -> Result<[u8; 8], DbError> {
+    bytes
+        .get(0..8)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| {
+            DbError::serialization(
+                DbErrorType::OutOfBounds,
+                format!("{ty} deserialization error"),
+            )
+        })
+}
+
+fn length_prefixed<'a>(bytes: &'a [u8], ty: &str) -> Result<(&'a [u8], usize), DbError> {
+    let (len, begin) = usize::deserialize_from(bytes)?;
+
+    begin
+        .checked_add(len)
+        .and_then(|end| Some((bytes.get(begin..end)?, end)))
+        .ok_or_else(|| {
+            DbError::serialization(
+                DbErrorType::OutOfBounds,
+                format!("{ty} deserialization error"),
+            )
+        })
+}
+
 impl SerializeStatic for i64 {}
 impl SerializeStatic for u64 {}
 impl SerializeStatic for f64 {}
 
 impl Serialize for i64 {
-    fn serialize(&self) -> Vec<u8> {
-        self.to_le_bytes().to_vec()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(&self.to_le_bytes());
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        bytes
-            .get(0..std::mem::size_of::<Self>())
-            .and_then(|b| b.try_into().ok())
-            .map(Self::from_le_bytes)
-            .ok_or_else(|| {
-                DbError::serialization(DbErrorType::OutOfBounds, "i64 deserialization error")
-            })
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        Ok((Self::from_le_bytes(word(bytes, "i64")?), 8))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -53,18 +102,12 @@ impl Serialize for i64 {
 }
 
 impl Serialize for u64 {
-    fn serialize(&self) -> Vec<u8> {
-        self.to_le_bytes().to_vec()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(&self.to_le_bytes());
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        bytes
-            .get(0..std::mem::size_of::<Self>())
-            .and_then(|b| b.try_into().ok())
-            .map(Self::from_le_bytes)
-            .ok_or_else(|| {
-                DbError::serialization(DbErrorType::OutOfBounds, "u64 deserialization error")
-            })
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        Ok((Self::from_le_bytes(word(bytes, "u64")?), 8))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -73,18 +116,12 @@ impl Serialize for u64 {
 }
 
 impl Serialize for f64 {
-    fn serialize(&self) -> Vec<u8> {
-        self.to_le_bytes().to_vec()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(&self.to_le_bytes());
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        bytes
-            .get(0..std::mem::size_of::<Self>())
-            .and_then(|b| b.try_into().ok())
-            .map(Self::from_le_bytes)
-            .ok_or_else(|| {
-                DbError::serialization(DbErrorType::OutOfBounds, "f64 deserialization error")
-            })
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        Ok((Self::from_le_bytes(word(bytes, "f64")?), 8))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -93,13 +130,15 @@ impl Serialize for f64 {
 }
 
 impl Serialize for usize {
-    fn serialize(&self) -> Vec<u8> {
-        (*self as u64).serialize()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        (*self as u64).serialize_into(bytes);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let value = u64::deserialize(bytes)?;
-        usize::try_from(value).map_err(DbError::from)
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (value, size) = u64::deserialize_from(bytes)?;
+        usize::try_from(value)
+            .map(|value| (value, size))
+            .map_err(DbError::from)
     }
 
     fn serialized_size(&self) -> u64 {
@@ -108,27 +147,14 @@ impl Serialize for usize {
 }
 
 impl Serialize for String {
-    fn serialize(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.serialized_size() as usize);
-        bytes.extend(self.len().serialize());
-        bytes.extend(self.as_bytes());
-
-        bytes
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.len().serialize_into(bytes);
+        bytes.extend_from_slice(self.as_bytes());
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let len = usize::deserialize(bytes)?;
-        let begin = len.serialized_size() as usize;
-
-        Ok(String::from_utf8(
-            begin
-                .checked_add(len)
-                .and_then(|end| bytes.get(begin..end))
-                .ok_or_else(|| {
-                    DbError::serialization(DbErrorType::OutOfBounds, "String deserialization error")
-                })?
-                .to_vec(),
-        )?)
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (content, size) = length_prefixed(bytes, "String")?;
+        Ok((String::from_utf8(content.to_vec())?, size))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -137,18 +163,17 @@ impl Serialize for String {
 }
 
 impl Serialize for bool {
-    fn serialize(&self) -> Vec<u8> {
-        vec![*self as u8]
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        bytes.push(*self as u8);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
         bytes
             .first()
-            .ok_or(DbError::serialization(
-                DbErrorType::OutOfBounds,
-                "bool deserialization error",
-            ))
-            .map(|&b| b != 0)
+            .ok_or_else(|| {
+                DbError::serialization(DbErrorType::OutOfBounds, "bool deserialization error")
+            })
+            .map(|&b| (b != 0, 1))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -157,36 +182,32 @@ impl Serialize for bool {
 }
 
 impl<T: Serialize> Serialize for Vec<T> {
-    fn serialize(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.serialized_size() as usize);
-        bytes.extend(self.len().serialize());
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.len().serialize_into(bytes);
 
         for value in self {
-            bytes.extend(value.serialize());
+            value.serialize_into(bytes);
         }
-
-        bytes
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let len = usize::deserialize(bytes)?;
-        let mut begin = len.serialized_size() as usize;
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (len, mut begin) = usize::deserialize_from(bytes)?;
         // A corrupted length must not reserve more memory than the input
         // itself occupies. Valid vectors still grow past this as they decode.
         let mut vec = Self::with_capacity(len.min(bytes.len() / size_of::<T>().max(1)));
 
         for _ in 0..len {
-            let value = T::deserialize(&bytes[begin..]).map_err(|_| {
+            let (value, size) = T::deserialize_from(&bytes[begin..]).map_err(|_| {
                 DbError::serialization(
                     DbErrorType::OutOfBounds,
                     format!("Vec<{}> deserialization error", std::any::type_name::<T>()),
                 )
             })?;
-            begin += value.serialized_size() as usize;
+            begin += size;
             vec.push(value);
         }
 
-        Ok(vec)
+        Ok((vec, begin))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -201,25 +222,14 @@ impl<T: Serialize> Serialize for Vec<T> {
 }
 
 impl Serialize for Vec<u8> {
-    fn serialize(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.serialized_size() as usize);
-        bytes.extend(self.len().serialize());
-        bytes.extend(self);
-
-        bytes
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.len().serialize_into(bytes);
+        bytes.extend_from_slice(self);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let len = usize::deserialize(bytes)?;
-        let begin = len.serialized_size() as usize;
-
-        Ok(begin
-            .checked_add(len)
-            .and_then(|end| bytes.get(begin..end))
-            .ok_or_else(|| {
-                DbError::serialization(DbErrorType::OutOfBounds, "Vec<u8> deserialization error")
-            })?
-            .to_vec())
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (content, size) = length_prefixed(bytes, "Vec<u8>")?;
+        Ok((content.to_vec(), size))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -228,24 +238,23 @@ impl Serialize for Vec<u8> {
 }
 
 impl<T: Serialize> Serialize for Option<T> {
-    fn serialize(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.serialized_size() as usize);
-
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
         match self {
             Some(value) => {
                 bytes.push(1);
-                bytes.extend(value.serialize());
+                value.serialize_into(bytes);
             }
             None => bytes.push(0),
         }
-
-        bytes
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
         match bytes.first() {
-            Some(0) => Ok(None),
-            Some(1) => Ok(Some(T::deserialize(&bytes[1..])?)),
+            Some(0) => Ok((None, 1)),
+            Some(1) => {
+                let (value, size) = T::deserialize_from(&bytes[1..])?;
+                Ok((Some(value), 1 + size))
+            }
             _ => Err(DbError::serialization(
                 DbErrorType::OutOfBounds,
                 "Option deserialization error",
@@ -259,19 +268,16 @@ impl<T: Serialize> Serialize for Option<T> {
 }
 
 impl<A: Serialize, B: Serialize> Serialize for (A, B) {
-    fn serialize(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.serialized_size() as usize);
-        bytes.extend(self.0.serialize());
-        bytes.extend(self.1.serialize());
-
-        bytes
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.0.serialize_into(bytes);
+        self.1.serialize_into(bytes);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let a = A::deserialize(bytes)?;
-        let b = B::deserialize(&bytes[a.serialized_size() as usize..])?;
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (a, a_size) = A::deserialize_from(bytes)?;
+        let (b, b_size) = B::deserialize_from(&bytes[a_size..])?;
 
-        Ok((a, b))
+        Ok(((a, b), a_size + b_size))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -280,13 +286,13 @@ impl<A: Serialize, B: Serialize> Serialize for (A, B) {
 }
 
 impl Serialize for PathBuf {
-    fn serialize(&self) -> Vec<u8> {
-        self.to_string_lossy().to_string().serialize()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.to_string_lossy().to_string().serialize_into(bytes);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let s = String::deserialize(bytes)?;
-        Ok(PathBuf::from(s))
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (s, size) = String::deserialize_from(bytes)?;
+        Ok((PathBuf::from(s), size))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -295,22 +301,20 @@ impl Serialize for PathBuf {
 }
 
 impl Serialize for SystemTime {
-    fn serialize(&self) -> Vec<u8> {
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
         let (duration, before_epoch) = match self.duration_since(UNIX_EPOCH) {
             Ok(duration) => (duration, false),
             Err(duration) => (duration.duration(), true),
         };
         let secs = duration.as_secs();
         let nanos = duration.subsec_nanos();
-        let mut bytes = [0_u8; 13];
-        bytes[0..8].copy_from_slice(&secs.to_le_bytes());
-        bytes[8..12].copy_from_slice(&nanos.to_le_bytes());
-        bytes[12] = if before_epoch { 0_u8 } else { 1_u8 };
-        bytes.to_vec()
+        bytes.extend_from_slice(&secs.to_le_bytes());
+        bytes.extend_from_slice(&nanos.to_le_bytes());
+        bytes.push(if before_epoch { 0_u8 } else { 1_u8 });
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        if bytes.len() < 13 {
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        if bytes.len() < SYSTEM_TIME_SIZE {
             return Err(DbError::serialization(
                 DbErrorType::NotEnoughData,
                 format!(
@@ -336,41 +340,44 @@ impl Serialize for SystemTime {
             })?;
         let duration = Duration::new(secs, nanos % NANOS_PER_SEC);
 
-        if before_epoch {
-            Ok(UNIX_EPOCH.checked_sub(duration).ok_or_else(|| {
+        let time = if before_epoch {
+            UNIX_EPOCH.checked_sub(duration).ok_or_else(|| {
                 DbError::serialization(
                     DbErrorType::OutOfBounds,
                     "SystemTime before UNIX_EPOCH is too far in the past",
                 )
-            })?)
+            })?
         } else {
-            Ok(UNIX_EPOCH.checked_add(duration).ok_or_else(|| {
+            UNIX_EPOCH.checked_add(duration).ok_or_else(|| {
                 DbError::serialization(
                     DbErrorType::OutOfBounds,
                     "SystemTime after UNIX_EPOCH is too far in the future",
                 )
-            })?)
-        }
+            })?
+        };
+
+        Ok((time, SYSTEM_TIME_SIZE))
     }
 
     fn serialized_size(&self) -> u64 {
-        13
+        SYSTEM_TIME_SIZE as u64
     }
 }
 
 impl Serialize for SocketAddr {
-    fn serialize(&self) -> Vec<u8> {
-        self.to_string().serialize()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.to_string().serialize_into(bytes);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let s = String::deserialize(bytes)?;
-        s.parse().map_err(|e| {
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (s, size) = String::deserialize_from(bytes)?;
+        let value = s.parse().map_err(|e| {
             DbError::serialization(
                 DbErrorType::TypeError,
                 format!("Cannot convert string to SocketAddr: {e}"),
             )
-        })
+        })?;
+        Ok((value, size))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -379,18 +386,19 @@ impl Serialize for SocketAddr {
 }
 
 impl Serialize for IpAddr {
-    fn serialize(&self) -> Vec<u8> {
-        self.to_string().serialize()
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        self.to_string().serialize_into(bytes);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let s = String::deserialize(bytes)?;
-        s.parse().map_err(|e| {
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (s, size) = String::deserialize_from(bytes)?;
+        let value = s.parse().map_err(|e| {
             DbError::serialization(
                 DbErrorType::TypeError,
                 format!("Cannot convert string to IpAddr: {e}"),
             )
-        })
+        })?;
+        Ok((value, size))
     }
 
     fn serialized_size(&self) -> u64 {
@@ -407,9 +415,14 @@ mod tests {
 
     fn round_trip<T: Serialize + PartialEq + Debug>(value: T) {
         let mut bytes = value.serialize();
+        let len = bytes.len();
 
-        assert_eq!(bytes.len() as u64, value.serialized_size(), "{value:?}");
+        assert_eq!(len as u64, value.serialized_size(), "{value:?}");
         assert_eq!(T::deserialize(&bytes).unwrap(), value);
+
+        let mut appended = vec![0xEF];
+        value.serialize_into(&mut appended);
+        assert_eq!(appended[1..], bytes[..], "serialize_into");
 
         bytes.extend([0xAB, 0xCD]);
         assert_eq!(
@@ -417,6 +430,46 @@ mod tests {
             value,
             "with trailing bytes"
         );
+        assert_eq!(
+            T::deserialize_from(&bytes).unwrap(),
+            (value, len),
+            "deserialize_from"
+        );
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Legacy(u64);
+
+    impl Serialize for Legacy {
+        fn serialize(&self) -> Vec<u8> {
+            self.0.serialize()
+        }
+
+        fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
+            Ok(Self(u64::deserialize(bytes)?))
+        }
+
+        fn serialized_size(&self) -> u64 {
+            self.0.serialized_size()
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Appending(u64);
+
+    impl Serialize for Appending {
+        fn serialize_into(&self, bytes: &mut Vec<u8>) {
+            self.0.serialize_into(bytes);
+        }
+
+        fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+            let (value, size) = u64::deserialize_from(bytes)?;
+            Ok((Self(value), size))
+        }
+
+        fn serialized_size(&self) -> u64 {
+            self.0.serialized_size()
+        }
     }
 
     fn assert_prefixes_fail<T: Serialize + Debug>(value: &T) {
@@ -502,6 +555,11 @@ mod tests {
         #[allow(clippy::module_inception)]
         mod serialize {
             use super::*;
+
+            #[test]
+            fn serialize_appending_implementation_should_use_serialize_into() {
+                assert_eq!(Appending(5).serialize(), 5_u64.serialize());
+            }
 
             #[test]
             fn serialize_i64_should_be_little_endian() {
@@ -836,6 +894,14 @@ mod tests {
 
         mod deserialize {
             use super::*;
+
+            #[test]
+            fn deserialize_appending_implementation_should_drop_the_consumed_size() {
+                assert_eq!(
+                    Appending::deserialize(&5_u64.serialize()).unwrap(),
+                    Appending(5)
+                );
+            }
 
             #[test]
             fn deserialize_i64_empty_and_short_should_fail() {
@@ -1279,6 +1345,67 @@ mod tests {
                 for len in 0..=sample.len() {
                     survive_all(&sample[..len]);
                 }
+            }
+        }
+
+        mod serialize_into {
+            use super::*;
+
+            #[test]
+            fn serialize_into_should_append_to_the_bytes() {
+                let mut bytes = vec![7_u8];
+
+                "ab".to_string().serialize_into(&mut bytes);
+                vec![1_u64].serialize_into(&mut bytes);
+
+                assert_eq!(
+                    bytes,
+                    [
+                        vec![7],
+                        string_bytes(2, "ab".as_bytes()),
+                        1_u64.serialize(),
+                        1_u64.serialize()
+                    ]
+                    .concat()
+                );
+            }
+
+            #[test]
+            fn serialize_into_legacy_implementation_should_append_its_bytes() {
+                let mut bytes = vec![7_u8];
+
+                Legacy(5).serialize_into(&mut bytes);
+
+                assert_eq!(bytes, [vec![7], 5_u64.serialize()].concat());
+            }
+        }
+
+        mod deserialize_from {
+            use super::*;
+
+            #[test]
+            fn deserialize_from_should_return_the_consumed_size() {
+                let mut bytes = vec!["ab".to_string(), String::new()].serialize();
+                bytes.extend([1, 2, 3]);
+
+                assert_eq!(
+                    Vec::<String>::deserialize_from(&bytes).unwrap(),
+                    (vec!["ab".to_string(), String::new()], 8 + 10 + 8)
+                );
+            }
+
+            #[test]
+            fn deserialize_from_legacy_implementation_should_consume_its_serialized_size() {
+                let mut bytes = 5_u64.serialize();
+                bytes.push(9);
+
+                assert_eq!(Legacy::deserialize_from(&bytes).unwrap(), (Legacy(5), 8));
+            }
+
+            #[test]
+            fn deserialize_from_invalid_bytes_should_fail() {
+                assert!(Legacy::deserialize_from(&[1]).is_err());
+                assert!(Appending::deserialize_from(&[1]).is_err());
             }
         }
 

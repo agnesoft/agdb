@@ -44,6 +44,19 @@
 //! - A failed write discards every queued write of its epoch, fails their held replies and
 //!   steps down to the recovered durable state. A leader that cannot read its committed log
 //!   steps down too: it cannot apply, so its state is no authority, it needs a snapshot.
+//! - A node needing a snapshot stands for an election only after one more election delay than
+//!   it and counts only the votes of nodes needing one too, so it leads only when no healthy
+//!   node can. After that delay it votes for any candidate, also one with a shorter log.
+//! - A leader whose oldest write has not finished within twice the term timeout is stalled: it
+//!   refuses proposals as `Stalled` and hands its leadership over to the current node heard within
+//!   the term timeout that matched the most of its log. A node is current while it matched the
+//!   whole log or fell behind or advanced its match within the term timeout. It hands over also to
+//!   a node of a lower index, the preferred leader, that replicated healthily and stayed current
+//!   for a minute, and on `HandOver`. Handing over, it refuses proposals as `HandingOver`, tells
+//!   the target to `TakeOver` once it matched the whole log and gives up after a term timeout or
+//!   when the target refuses, and then hands over to a preferred leader no sooner than a minute
+//!   later. The target stands at once and the other nodes grant its handover vote even while they
+//!   hear the leader.
 //! - The log is pruned only below the applied, committed and durable entries, to the configured
 //!   entries and bytes, one prune of at most a batch of entries at a time, the next one after it
 //!   is written. It keeps the entries of faulted resources for their replay and, on a leader,
@@ -51,10 +64,13 @@
 //!   since the election) lack, from the staged snapshot for a follower receiving or installing
 //!   it. A follower accepting entries past the byte budget of its unapplied or faulted ones needs
 //!   a snapshot.
-//! - A snapshot is staged only for a follower heard within the term timeout. A partial transfer
-//!   not being fetched expires after the hold timeout, a staged copy after the term timeout once no follower heard
-//!   within the hold timeout streams it, and its file is removed. Failed stages back off, and so
-//!   does a follower needing a snapshot again right after one.
+//! - A snapshot is staged only for a follower heard within the term timeout. A partial transfer not
+//!   being fetched expires after the hold timeout, a staged copy after the term timeout once no
+//!   follower heard within the hold timeout streams it, and its file is removed. Failed stages back
+//!   off, and so does a follower needing a snapshot again right after one.
+//! - An append that times out halves the bytes of the next appends to that follower, down to a
+//!   single entry. Every delivered append doubles them again, back to the full size at once when
+//!   it reaches the end of the log.
 //!
 //! Proposals are refused unless this node leads and has heard a majority within the term
 //! timeout. An entry larger than an append is refused as it could never be sent,
@@ -94,6 +110,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 const MAX_PRUNE: u64 = 4096;
+pub(crate) const PREFERRED_AFTER: Duration = Duration::from_secs(60);
+const SNAPSHOT_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -113,6 +131,8 @@ pub enum ClusterError {
     TooLarge,
     Busy,
     Shutdown,
+    Stalled,
+    HandingOver { to: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +146,7 @@ pub enum StreamError {
 pub enum ControlKind {
     PreVote,
     Vote,
+    TakeOver,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +216,7 @@ pub enum Input<T, R> {
         fault: Fault<R>,
     },
     NeedsSnapshot,
+    LogUnreadable,
     SnapshotStaged {
         staged: Option<StagedSnapshot>,
     },
@@ -212,6 +234,7 @@ pub enum Input<T, R> {
     HoldLog {
         hold: bool,
     },
+    HandOver,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +245,7 @@ pub enum Outbound<R> {
         from: u64,
         to: u64,
         commit: u64,
+        max: u64,
     },
     Offer {
         term: u64,
@@ -355,11 +379,30 @@ pub struct Status<R> {
     pub last: LogId,
     pub durable: u64,
     pub installing: bool,
+    pub install_failures: u64,
     pub faults: Vec<Fault<R>>,
     pub needs_snapshot: bool,
     pub peers: Vec<PeerStatus<R>>,
     pub view: Vec<NodeView>,
+    pub vote: Option<Vote>,
 }
+
+/// The last pre-vote or vote request this node answered and why it refused it, if it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vote {
+    pub from: u64,
+    pub term: u64,
+    pub pre: bool,
+    pub refused: Option<&'static str>,
+}
+
+const STALE_TERM: &str = "its term is not newer";
+const LEADER: &str = "this node is the leader";
+const HEARS_LEADER: &str = "this node hears the leader";
+const BEHIND: &str = "its log is behind";
+const UNINFORMED: &str = "this node restarted within the term timeout";
+const CAMPAIGNING: &str = "this node is a candidate or the leader of the term";
+const VOTED: &str = "this node voted for another in the term";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StreamMode {
@@ -369,7 +412,7 @@ enum StreamMode {
 
 #[derive(Clone, Debug)]
 enum Rpc<R> {
-    Append { commit: u64 },
+    Append { commit: u64, to: Option<u64> },
     Snapshot { last: LogId },
     Resource { resource: R, size: u64 },
 }
@@ -458,10 +501,18 @@ struct Backoff {
 
 impl Backoff {
     fn next(&mut self, config: &Config) -> Duration {
+        self.next_up_to(config, config.backoff_max)
+    }
+
+    fn next_snapshot(&mut self, config: &Config) -> Duration {
+        self.next_up_to(config, config.backoff_max.max(SNAPSHOT_BACKOFF_MAX))
+    }
+
+    fn next_up_to(&mut self, config: &Config, max: Duration) -> Duration {
         self.delay = if self.delay.is_zero() {
             config.backoff_min
         } else {
-            (self.delay * 2).min(config.backoff_max)
+            (self.delay * 2).min(max)
         };
         self.delay
     }
@@ -484,6 +535,10 @@ struct Peer<R> {
     failing: bool,
     transferred: bool,
     snapshot_backoff: Backoff,
+    healthy_since: Option<Instant>,
+    matched_at: Option<Instant>,
+    behind_since: Option<Instant>,
+    shrink: u32,
 }
 
 impl<R: Key> Peer<R> {
@@ -504,7 +559,19 @@ impl<R: Key> Peer<R> {
             failing: false,
             transferred: false,
             snapshot_backoff: Backoff::default(),
+            healthy_since: None,
+            matched_at: None,
+            behind_since: None,
+            shrink: 0,
         }
+    }
+
+    fn current(&self, now: Instant, config: &Config) -> bool {
+        [self.matched_at, self.behind_since]
+            .into_iter()
+            .flatten()
+            .any(|at| now < at + config.term_timeout)
+            || self.behind_since.is_none()
     }
 
     fn replicating(&self) -> bool {
@@ -540,7 +607,7 @@ impl<R: Key> Peer<R> {
         self.offered = None;
 
         if std::mem::take(&mut self.transferred) {
-            self.retry_at = Some(now + self.snapshot_backoff.next(config));
+            self.retry_at = Some(now + self.snapshot_backoff.next_snapshot(config));
         }
     }
 }
@@ -554,6 +621,7 @@ enum RoleState<R> {
     Candidate {
         votes: BTreeSet<u64>,
         campaign_job: Option<u64>,
+        handover: bool,
     },
     Leader {
         abandoning: Option<(u64, Vec<Abandon<R>>)>,
@@ -726,6 +794,13 @@ impl Durability {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Handover {
+    peer: u64,
+    until: Instant,
+    sent: bool,
+}
+
 #[derive(Debug)]
 struct LeaderView {
     nodes: Vec<NodeView>,
@@ -735,6 +810,7 @@ struct LeaderView {
 #[derive(Debug)]
 struct Timers {
     election_at: Instant,
+    sit_out: Instant,
     heard: Option<Instant>,
     elected: Option<Instant>,
     uninformed_until: Option<Instant>,
@@ -867,6 +943,7 @@ impl<M> PartialReceive<M> {
 struct Installs<R> {
     fetches: u64,
     installing: bool,
+    failures: u64,
     snapshot: Option<PartialReceive<SnapshotMeta>>,
     resources: BTreeMap<R, PartialReceive<ResourceMeta<R>>>,
     resources_installing: BTreeSet<R>,
@@ -888,8 +965,13 @@ pub struct Raft<T, R> {
     installs: Installs<R>,
     faults: Vec<Fault<R>>,
     needs_snapshot: bool,
+    log_unreadable: bool,
     view: Option<LeaderView>,
     hold: Option<u64>,
+    stall: Option<(u64, Instant)>,
+    handover: Option<Handover>,
+    take_back_after: Option<Instant>,
+    vote: Option<Vote>,
     _data: std::marker::PhantomData<T>,
 }
 
@@ -904,6 +986,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         Self {
             timers: Timers {
                 election_at: now + config.election_factor * config.index as u32,
+                sit_out: now,
                 heard: None,
                 elected: None,
                 uninformed_until: restarted.then(|| now + config.term_timeout),
@@ -926,14 +1009,20 @@ impl<T: Data, R: Key> Raft<T, R> {
             installs: Installs {
                 fetches: 0,
                 installing: false,
+                failures: 0,
                 snapshot: None,
                 resources: BTreeMap::new(),
                 resources_installing: BTreeSet::new(),
             },
             faults: vec![],
             needs_snapshot: false,
+            log_unreadable: false,
             view: None,
             hold: None,
+            stall: None,
+            handover: None,
+            take_back_after: None,
+            vote: None,
             config,
             _data: std::marker::PhantomData,
         }
@@ -964,7 +1053,11 @@ impl<T: Data, R: Key> Raft<T, R> {
                 self.prune(now, out);
             }
             Input::Faulted { fault } => self.faulted(now, fault, out),
-            Input::NeedsSnapshot => self.snapshot_needed(out),
+            Input::NeedsSnapshot => self.snapshot_needed(now, out),
+            Input::LogUnreadable => {
+                self.log_unreadable = true;
+                self.snapshot_needed(now, out);
+            }
             Input::SnapshotStaged { staged } => self.snapshot_staged(now, staged, out),
             Input::ResourceStaged { resource, staged } => {
                 self.resource_staged(now, resource, staged, out)
@@ -978,8 +1071,10 @@ impl<T: Data, R: Key> Raft<T, R> {
                 }
             }
             Input::HoldLog { hold } => self.hold = hold.then(|| self.prunable()),
+            Input::HandOver => self.hand_over(now, self.handover_target(now), out),
         }
 
+        self.track_stall(now);
         self.expire(now, out);
         self.timers.last_step = now;
     }
@@ -1052,7 +1147,7 @@ impl<T: Data, R: Key> Raft<T, R> {
 
     fn timer_deadline(&self) -> Option<Instant> {
         match &self.role {
-            RoleState::Follower => (!self.installs.installing).then_some(self.timers.election_at),
+            RoleState::Follower => (!self.installs.installing).then_some(self.stand_at()),
             RoleState::PreCandidate { .. } | RoleState::Candidate { .. } => {
                 Some(self.timers.election_at)
             }
@@ -1103,10 +1198,12 @@ impl<T: Data, R: Key> Raft<T, R> {
             last: self.log.last,
             durable: self.log.durable,
             installing: self.installs.installing,
+            install_failures: self.installs.failures,
             faults: self.faults.clone(),
             needs_snapshot: self.needs_snapshot,
             peers,
             view,
+            vote: self.vote,
         }
     }
 
@@ -1156,7 +1253,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.log.durable
     }
 
-    fn is_leader(&self) -> bool {
+    pub fn is_leader(&self) -> bool {
         matches!(self.role, RoleState::Leader { .. })
     }
 
@@ -1183,7 +1280,7 @@ impl<T: Data, R: Key> Raft<T, R> {
 
         match &mut self.role {
             RoleState::Follower => {
-                if !self.installs.installing && now >= self.timers.election_at {
+                if !self.installs.installing && now >= self.stand_at() {
                     self.start_pre_vote(now, out);
                 }
             }
@@ -1192,7 +1289,128 @@ impl<T: Data, R: Key> Raft<T, R> {
                     self.start_pre_vote(now, out);
                 }
             }
-            RoleState::Leader { .. } => self.pump_all(now, out),
+            RoleState::Leader { .. } => {
+                self.lead(now, out);
+                self.pump_all(now, out);
+            }
+        }
+    }
+
+    fn track_stall(&mut self, now: Instant) {
+        let front = self.durability.jobs.front().map(|job| job.job);
+
+        if self.stall.map(|(job, _)| job) != front {
+            self.stall = front.map(|job| (job, now));
+        }
+    }
+
+    fn stalled(&self, now: Instant) -> bool {
+        self.stall
+            .is_some_and(|(_, since)| now >= since + self.config.term_timeout * 2)
+    }
+
+    pub fn is_handing_over(&self, now: Instant) -> bool {
+        self.handing_over(now).is_some()
+    }
+
+    fn handing_over(&self, now: Instant) -> Option<u64> {
+        self.handover
+            .filter(|handover| now < handover.until)
+            .map(|handover| handover.peer)
+    }
+
+    fn lead(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
+        for p in self.others() {
+            let last = self.log.last.index;
+            let peer = &mut self.peers[p as usize];
+
+            if peer.matched == last {
+                peer.behind_since = None;
+            } else {
+                peer.behind_since.get_or_insert(now);
+            }
+
+            let peer = &self.peers[p as usize];
+            let healthy = peer.heard(now, &self.config)
+                && peer.current(now, &self.config)
+                && peer.replicating()
+                && !peer.needs_snapshot
+                && peer.resync.faults.is_empty();
+            let peer = &mut self.peers[p as usize];
+
+            if healthy {
+                peer.healthy_since.get_or_insert(now);
+            } else {
+                peer.healthy_since = None;
+            }
+        }
+
+        if self.handover.is_some_and(|handover| now >= handover.until) {
+            self.take_back_after = Some(now + PREFERRED_AFTER);
+        }
+
+        if self.handing_over(now).is_none() {
+            let target = if self.stalled(now) {
+                self.handover_target(now)
+            } else {
+                self.preferred(now)
+            };
+            self.handover = None;
+            self.hand_over(now, target, out);
+        }
+    }
+
+    fn handover_target(&self, now: Instant) -> Option<u64> {
+        self.others()
+            .filter(|p| {
+                let peer = &self.peers[*p as usize];
+                peer.heard(now, &self.config)
+                    && peer.current(now, &self.config)
+                    && !peer.needs_snapshot
+            })
+            .max_by_key(|p| (self.peers[*p as usize].matched, std::cmp::Reverse(*p)))
+    }
+
+    fn preferred(&self, now: Instant) -> Option<u64> {
+        if self.take_back_after.is_some_and(|after| now < after) {
+            return None;
+        }
+
+        (0..self.config.index).find(|p| {
+            self.peers[*p as usize]
+                .healthy_since
+                .is_some_and(|since| now >= since + PREFERRED_AFTER)
+        })
+    }
+
+    fn hand_over(&mut self, now: Instant, target: Option<u64>, out: &mut Vec<Effect<T, R>>) {
+        if let Some(peer) = target
+            && self.is_leader()
+        {
+            self.handover = Some(Handover {
+                peer,
+                until: now + self.config.term_timeout,
+                sent: false,
+            });
+            self.take_over(out);
+        }
+    }
+
+    fn take_over(&mut self, out: &mut Vec<Effect<T, R>>) {
+        let last = self.log.last.index;
+
+        if let Some(handover) = &mut self.handover
+            && !handover.sent
+            && self.peers[handover.peer as usize].matched == last
+        {
+            handover.sent = true;
+            let peer = handover.peer;
+            let message = self.message(peer, self.hard.term, Body::TakeOver);
+            out.push(Effect::Control {
+                peer,
+                kind: ControlKind::TakeOver,
+                message,
+            });
         }
     }
 
@@ -1203,16 +1421,21 @@ impl<T: Data, R: Key> Raft<T, R> {
             payload: Payload::Data(data),
             abandons: vec![],
         };
+        let size = entry.serialized_size();
 
         let error = if !self.is_leader() {
             Some(ClusterError::NotLeader {
                 leader: self.leader,
             })
+        } else if self.stalled(now) {
+            Some(ClusterError::Stalled)
+        } else if let Some(to) = self.handing_over(now) {
+            Some(ClusterError::HandingOver { to })
         } else if !self.hears_majority(now) {
             Some(ClusterError::NoMajority)
-        } else if entry.serialized_size() > self.config.max_append_size {
+        } else if size > self.config.max_append_size {
             Some(ClusterError::TooLarge)
-        } else if self.log.bytes(self.applied, self.log.last.index) + entry.serialized_size()
+        } else if self.log.bytes(self.applied, self.log.last.index) + size
             > self.config.max_pending_bytes
         {
             Some(ClusterError::Busy)
@@ -1225,7 +1448,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             return;
         }
 
-        let index = self.append(entry.payload, vec![], out);
+        let index = self.append_entry(entry, size, out);
         out.push(Effect::Proposed { id, index });
         self.pump_all(now, out);
     }
@@ -1242,7 +1465,12 @@ impl<T: Data, R: Key> Raft<T, R> {
             payload,
             abandons,
         };
-        self.log.push(entry.id(), entry.serialized_size());
+        let size = entry.serialized_size();
+        self.append_entry(entry, size, out)
+    }
+
+    fn append_entry(&mut self, entry: Entry<T, R>, size: u64, out: &mut Vec<Effect<T, R>>) -> u64 {
+        self.log.push(entry.id(), size);
         self.write(vec![LogOp::Append(vec![entry])], None, out);
         self.log.last.index
     }
@@ -1278,6 +1506,27 @@ impl<T: Data, R: Key> Raft<T, R> {
     fn hear_leader(&mut self, now: Instant) {
         self.timers.heard = Some(now);
         self.timers.election_at = now + self.config.election_delay();
+        self.timers.sit_out = now + self.config.election_delay() * 2;
+    }
+
+    fn stand_at(&self) -> Instant {
+        if self.needs_snapshot {
+            self.timers.election_at.max(self.timers.sit_out)
+        } else {
+            self.timers.election_at
+        }
+    }
+
+    fn sat_out(&self, now: Instant) -> bool {
+        self.log_unreadable && now >= self.timers.sit_out
+    }
+
+    fn votable(&self, now: Instant, last: LogId) -> bool {
+        self.up_to_date(last) || self.sat_out(now)
+    }
+
+    fn counts(&self, reply: &Reply<R>) -> bool {
+        reply.body == ReplyBody::Granted && (!self.needs_snapshot || reply.needs_snapshot)
     }
 
     fn hears_majority(&self, now: Instant) -> bool {
@@ -1366,6 +1615,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.role = RoleState::Follower;
         self.leader = leader;
         self.view = None;
+        self.handover = None;
     }
 
     fn start_pre_vote(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
@@ -1391,11 +1641,11 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
 
         if won {
-            self.campaign(now, out);
+            self.campaign(now, false, out);
         }
     }
 
-    fn campaign(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
+    fn campaign(&mut self, now: Instant, handover: bool, out: &mut Vec<Effect<T, R>>) {
         self.hard.term += 1;
         self.hard.voted_for = Some(self.config.index);
         self.leader = None;
@@ -1404,16 +1654,20 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.role = RoleState::Candidate {
             votes: BTreeSet::from([self.config.index]),
             campaign_job: Some(self.durability.next_job),
+            handover,
         };
     }
 
     fn request_votes(&mut self, out: &mut Vec<Effect<T, R>>) {
+        let handover = matches!(self.role, RoleState::Candidate { handover: true, .. });
+
         for peer in self.others() {
             let message = self.message(
                 peer,
                 self.hard.term,
                 Body::Vote {
                     last: self.log.last,
+                    handover,
                 },
             );
             out.push(Effect::Control {
@@ -1429,9 +1683,14 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.leader = Some(self.config.index);
         self.timers.uninformed_until = None;
         self.timers.elected = Some(now);
+        self.handover = None;
         let next = self.log.last.index + 1;
 
         for peer in &mut self.peers {
+            peer.healthy_since = None;
+            peer.matched_at = None;
+            peer.behind_since = None;
+            peer.shrink = 0;
             peer.matched = 0;
             peer.next = next;
             peer.mode = StreamMode::Log;
@@ -1476,10 +1735,14 @@ impl<T: Data, R: Key> Raft<T, R> {
                 let append = (prev, entries, commit, view);
                 self.append_request(now, id, m.from, m.term, append, out);
             }
-            Body::PreVote { last } => self.pre_vote_request(now, id, m.term, last, out),
-            Body::Vote { last } => self.vote_request(now, id, m.from, m.term, last, out),
+            Body::PreVote { last } => self.pre_vote_request(now, id, m.from, m.term, last, out),
+            Body::Vote { last, handover } => {
+                let vote = (last, handover);
+                self.vote_request(now, id, m.from, m.term, vote, out);
+            }
             Body::Snapshot { meta } => self.snapshot_request(now, id, m.from, m.term, meta, out),
             Body::Resource { meta } => self.resource_request(now, id, m.from, m.term, meta, out),
+            Body::TakeOver => self.take_over_request(now, id, m.from, m.term, out),
         }
     }
 
@@ -1632,22 +1895,31 @@ impl<T: Data, R: Key> Raft<T, R> {
         &mut self,
         now: Instant,
         id: u64,
+        from: u64,
         term: u64,
         last: LogId,
         out: &mut Vec<Effect<T, R>>,
     ) {
-        let body = if term <= self.hard.term
-            || self.is_leader()
-            || self.hears_leader(now)
-            || !self.up_to_date(last)
-        {
-            ReplyBody::Refused
+        let (body, refused) = if term <= self.hard.term {
+            (ReplyBody::Refused, Some(STALE_TERM))
+        } else if self.is_leader() {
+            (ReplyBody::Refused, Some(LEADER))
+        } else if self.hears_leader(now) {
+            (ReplyBody::Refused, Some(HEARS_LEADER))
+        } else if !self.votable(now, last) {
+            (ReplyBody::Refused, Some(BEHIND))
         } else if !self.informed(now) {
-            ReplyBody::Uninformed
+            (ReplyBody::Uninformed, Some(UNINFORMED))
         } else {
-            ReplyBody::Granted
+            (ReplyBody::Granted, None)
         };
 
+        self.vote = Some(Vote {
+            from,
+            term,
+            pre: true,
+            refused,
+        });
         out.push(Effect::Reply {
             id,
             reply: self.reply(body),
@@ -1660,31 +1932,76 @@ impl<T: Data, R: Key> Raft<T, R> {
         id: u64,
         from: u64,
         term: u64,
-        last: LogId,
+        (last, handover): (LogId, bool),
         out: &mut Vec<Effect<T, R>>,
     ) {
-        if term < self.hard.term || self.is_leader() || self.hears_leader(now) {
-            self.respond(id, ReplyBody::Refused, out);
-            return;
-        }
-
-        if term > self.hard.term {
-            self.follow(term, None, out);
-        }
-
-        if self.is_follower()
-            && self.hard.voted_for.is_none_or(|v| v == from)
-            && self.up_to_date(last)
-        {
-            if self.hard.voted_for.is_none() {
-                self.hard.voted_for = Some(from);
-                self.write_hard(out);
+        let refused = if term < self.hard.term {
+            Some(STALE_TERM)
+        } else if !handover && self.is_leader() {
+            Some(LEADER)
+        } else if !handover && self.hears_leader(now) {
+            Some(HEARS_LEADER)
+        } else {
+            if term > self.hard.term {
+                self.follow(term, None, out);
             }
 
-            self.timers.election_at = now + self.config.election_delay();
-            self.respond(id, ReplyBody::Granted, out);
+            if !self.is_follower() {
+                Some(CAMPAIGNING)
+            } else if self.hard.voted_for.is_some_and(|v| v != from) {
+                Some(VOTED)
+            } else if !self.votable(now, last) {
+                Some(BEHIND)
+            } else {
+                if self.hard.voted_for.is_none() {
+                    self.hard.voted_for = Some(from);
+                    self.write_hard(out);
+                }
+
+                self.timers.election_at = now + self.config.election_delay();
+                None
+            }
+        };
+
+        self.vote = Some(Vote {
+            from,
+            term,
+            pre: false,
+            refused,
+        });
+        let body = if refused.is_some() {
+            ReplyBody::Refused
         } else {
-            self.respond(id, ReplyBody::Refused, out);
+            ReplyBody::Granted
+        };
+        self.respond(id, body, out);
+    }
+
+    fn take_over_request(
+        &mut self,
+        now: Instant,
+        id: u64,
+        from: u64,
+        term: u64,
+        out: &mut Vec<Effect<T, R>>,
+    ) {
+        let accepted = term == self.hard.term
+            && self.is_follower()
+            && self.leader == Some(from)
+            && !self.installs.installing
+            && !self.needs_snapshot;
+        let body = if accepted {
+            ReplyBody::Granted
+        } else {
+            ReplyBody::Refused
+        };
+        out.push(Effect::Reply {
+            id,
+            reply: self.reply(body),
+        });
+
+        if accepted {
+            self.campaign(now, true, out);
         }
     }
 
@@ -1951,15 +2268,18 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.installs.snapshot = None;
 
         let Some(last) = last else {
+            self.installs.failures += 1;
             return;
         };
 
+        self.installs.failures = 0;
         self.log.reset(last);
         self.durability.reset(last.index);
         self.commit = self.commit.max(last.index);
         self.applied = last.index;
         self.faults.clear();
         self.needs_snapshot = false;
+        self.log_unreadable = false;
 
         for (_, recv) in std::mem::take(&mut self.installs.resources) {
             recv.discard(recv.meta.id, out);
@@ -1986,6 +2306,10 @@ impl<T: Data, R: Key> Raft<T, R> {
 
         match result {
             Err(StreamError::Compacted) if current => target.start_snapshot(now, &self.config),
+            Err(StreamError::Timeout) if matches!(flight.rpc, Rpc::Append { to: Some(_), .. }) => {
+                target.shrink = (target.shrink + 1).min(self.config.max_append_size.ilog2());
+                target.failing = true;
+            }
             Err(StreamError::Compacted | StreamError::Timeout) => target.failing = true,
             Err(StreamError::Unreachable(_)) => {
                 target.retry_at = Some(now + heartbeat);
@@ -2024,6 +2348,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             let snapshot = matches!(peer.mode, StreamMode::Snapshot { .. });
             peer.resync
                 .pick(&self.faults, now, self.config.term_timeout * 2, snapshot);
+            self.take_over(out);
             self.pump(p, now, out);
             self.settle_faults(now, out);
         }
@@ -2046,9 +2371,21 @@ impl<T: Data, R: Key> Raft<T, R> {
                 ReplyBody::Appended { matched },
             ) => {
                 let commit = match rpc {
-                    Rpc::Append { commit } => commit,
+                    Rpc::Append { commit, to } => {
+                        peer.shrink = match to {
+                            Some(to) if matched >= to => 0,
+                            Some(_) => peer.shrink.saturating_sub(1),
+                            None => peer.shrink,
+                        };
+
+                        commit
+                    }
                     _ => 0,
                 };
+                if matched > peer.matched {
+                    peer.matched_at = Some(now);
+                }
+
                 peer.matched = matched;
                 peer.next = matched + 1;
                 peer.mode = StreamMode::Log;
@@ -2280,6 +2617,7 @@ impl<T: Data, R: Key> Raft<T, R> {
             term: self.log.term_at(from - 1).unwrap_or_default(),
         };
         let commit = self.commit;
+        let max = (self.config.max_append_size >> self.peers[p].shrink).max(1);
         self.send(
             p,
             now,
@@ -2289,8 +2627,12 @@ impl<T: Data, R: Key> Raft<T, R> {
                 from,
                 to,
                 commit,
+                max,
             },
-            Rpc::Append { commit },
+            Rpc::Append {
+                commit,
+                to: (from <= to).then_some(to),
+            },
             out,
         );
     }
@@ -2366,7 +2708,7 @@ impl<T: Data, R: Key> Raft<T, R> {
 
         match kind {
             ControlKind::PreVote => {
-                let granted = reply.body == ReplyBody::Granted
+                let granted = self.counts(&reply)
                     || reply.body == ReplyBody::Uninformed && self.informed(now);
 
                 if let RoleState::PreCandidate { votes } = &mut self.role
@@ -2377,24 +2719,34 @@ impl<T: Data, R: Key> Raft<T, R> {
                     }
 
                     if votes.len() >= self.config.quorum() {
-                        self.campaign(now, out);
+                        self.campaign(now, false, out);
                     }
                 }
             }
             ControlKind::Vote => {
+                let granted = self.counts(&reply);
+
                 if let RoleState::Candidate {
                     votes,
                     campaign_job: None,
                     ..
                 } = &mut self.role
                     && term == self.hard.term
-                    && reply.body == ReplyBody::Granted
+                    && granted
                 {
                     votes.insert(peer);
 
                     if votes.len() >= self.config.quorum() {
                         self.become_leader(now, out);
                     }
+                }
+            }
+            ControlKind::TakeOver => {
+                if reply.body == ReplyBody::Refused
+                    && self.handover.is_some_and(|handover| handover.peer == peer)
+                {
+                    self.handover = None;
+                    self.take_back_after = Some(now + PREFERRED_AFTER);
                 }
             }
         }
@@ -2424,6 +2776,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         if let RoleState::Candidate {
             votes,
             campaign_job,
+            ..
         } = &mut self.role
             && campaign_job.is_some_and(|c| c <= job)
         {
@@ -2482,8 +2835,9 @@ impl<T: Data, R: Key> Raft<T, R> {
         self.prune(now, out);
     }
 
-    fn snapshot_needed(&mut self, out: &mut Vec<Effect<T, R>>) {
+    fn snapshot_needed(&mut self, now: Instant, out: &mut Vec<Effect<T, R>>) {
         self.needs_snapshot = true;
+        self.timers.sit_out = now + self.config.election_delay() * 2;
 
         if self.is_leader() {
             self.follow(self.hard.term, None, out);
@@ -2582,6 +2936,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         if snapshot {
             self.faults.clear();
             self.needs_snapshot = false;
+            self.log_unreadable = false;
         } else {
             self.faults.retain(|f| !resources.contains(&f.resource));
         }
@@ -2630,7 +2985,7 @@ impl<T: Data, R: Key> Raft<T, R> {
         }
 
         if let SnapshotStage::None = self.stages.snapshot {
-            let retry = now + self.stages.snapshot_backoff.next(&self.config);
+            let retry = now + self.stages.snapshot_backoff.next_snapshot(&self.config);
 
             for peer in &mut self.peers {
                 if matches!(peer.mode, StreamMode::Snapshot { .. }) {
@@ -2763,6 +3118,7 @@ mod tests {
     type TestEffect = Effect<u64, u64>;
 
     const HASH: u64 = 7;
+    const MAX_APPEND: u64 = 4 * 1024 * 1024;
 
     mod partial_receive {
         use super::*;
@@ -2925,17 +3281,21 @@ mod tests {
         }
 
         fn leader(size: u64) -> (Self, Vec<TestEffect>) {
-            let mut h = Self::new(0, size);
+            Self::leader_at(0, size)
+        }
+
+        fn leader_at(index: u64, size: u64) -> (Self, Vec<TestEffect>) {
+            let mut h = Self::new(index, size);
             let mut all = h.tick_at_deadline();
 
-            for peer in 1..size {
+            for peer in h.raft.others() {
                 all.extend(h.answer(peer, ControlKind::PreVote, 1, ReplyBody::Granted));
             }
 
             let persisted = h.persist(&all);
             all.extend(persisted);
 
-            for peer in 1..size {
+            for peer in h.raft.others() {
                 all.extend(h.answer(peer, ControlKind::Vote, 1, ReplyBody::Granted));
             }
 
@@ -3126,6 +3486,7 @@ mod tests {
             from: prev.index + 1,
             to: prev.index,
             commit,
+            max: MAX_APPEND,
         }
     }
 
@@ -3177,6 +3538,79 @@ mod tests {
             resources,
             snapshot,
         }
+    }
+
+    fn append_sizes(effects: &[TestEffect]) -> Vec<u64> {
+        sends(effects)
+            .into_iter()
+            .filter_map(|(_, send)| {
+                let Outbound::Append { max, .. } = send else {
+                    return None;
+                };
+                Some(max)
+            })
+            .collect()
+    }
+
+    fn answer_streams(h: &mut Harness) -> Vec<TestEffect> {
+        let mut all = vec![];
+
+        while let Some(peer) = h
+            .raft
+            .others()
+            .find(|p| h.raft.peers[*p as usize].in_flight.is_some())
+        {
+            let matched = h.raft.log.last.index;
+            all.extend(h.stream(peer, ReplyBody::Appended { matched }));
+        }
+
+        all
+    }
+
+    fn heartbeats(h: &mut Harness, duration: Duration) -> Vec<TestEffect> {
+        let until = h.now + duration;
+        let mut all = vec![];
+
+        while h.now < until {
+            h.advance(h.config().heartbeat_interval);
+            all.extend(h.step(Input::Tick));
+            all.extend(answer_streams(h));
+        }
+
+        all
+    }
+
+    fn take_overs(effects: &[TestEffect]) -> Vec<u64> {
+        controls(effects)
+            .into_iter()
+            .filter(|(_, kind, _, body)| *kind == ControlKind::TakeOver && *body == Body::TakeOver)
+            .map(|(peer, ..)| peer)
+            .collect()
+    }
+
+    fn proposed(effects: &[TestEffect]) -> bool {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Proposed { .. }))
+    }
+
+    fn refused(effects: &[TestEffect]) -> Vec<ClusterError> {
+        effects
+            .iter()
+            .filter_map(|effect| {
+                let Effect::Refused { error, .. } = effect else {
+                    return None;
+                };
+                Some(error.clone())
+            })
+            .collect()
+    }
+
+    fn stalled() -> Harness {
+        let mut h = Harness::replicating(3);
+        h.step(Input::Propose { id: 1, data: 5 });
+        answer_streams(&mut h);
+        h
     }
 
     mod raft {
@@ -3245,6 +3679,7 @@ mod tests {
                         from: 11,
                         to: 10,
                         commit: 11,
+                        max: MAX_APPEND,
                     },
                 )]
             }
@@ -3449,6 +3884,39 @@ mod tests {
             }
 
             #[test]
+            fn tick_follower_with_a_stagger_beyond_the_term_timeout_should_stand_after_it() {
+                // GIVEN
+                let mut h = Harness::new(2, 3);
+                h.raft.config.election_factor = h.config().term_timeout * 2;
+                let (_, effects) = h.message(
+                    0,
+                    1,
+                    Body::Append {
+                        prev: LogId::default(),
+                        entries: entries(1, 1, 1),
+                        commit: 0,
+                        outcomes: Outcomes::default(),
+                        view: vec![],
+                    },
+                );
+                h.persist(&effects);
+                let deadline = h.now + h.config().election_delay();
+                assert!(deadline > h.now + h.config().term_timeout * 4);
+
+                // WHEN
+                while h.now + h.config().heartbeat_interval < deadline {
+                    h.advance(h.config().heartbeat_interval);
+                    assert!(controls(&h.step(Input::Tick)).is_empty());
+                }
+                let effects = h.tick_at_deadline();
+
+                // THEN
+                assert_eq!(h.now, deadline);
+                assert_eq!(h.raft.status().role, Role::PreCandidate);
+                assert_eq!(controls(&effects).len(), 2);
+            }
+
+            #[test]
             fn tick_faulted_follower_unheard_for_the_election_delay_should_stand() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
@@ -3516,6 +3984,39 @@ mod tests {
             }
 
             #[test]
+            fn tick_of_a_leader_stepped_down_for_an_unreadable_log_should_sit_out_an_extra_election_delay()
+             {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.step(Input::LogUnreadable);
+                let deadline = h.now + h.config().election_delay() * 2;
+
+                // WHEN
+                let effects = h.tick_at_deadline();
+
+                // THEN
+                assert_eq!(h.now, deadline);
+                assert_eq!(h.raft.status().role, Role::PreCandidate);
+                assert_eq!(controls(&effects).len(), 2);
+            }
+
+            #[test]
+            fn tick_single_node_needing_a_snapshot_should_elect_itself_after_sitting_out() {
+                // GIVEN
+                let mut h = Harness::new(0, 1);
+                h.step(Input::NeedsSnapshot);
+                let deadline = h.now + h.config().election_delay() * 2;
+
+                // WHEN
+                let effects = h.tick_at_deadline();
+                h.persist(&effects);
+
+                // THEN
+                assert_eq!(h.now, deadline);
+                assert_eq!(h.raft.status().role, Role::Leader);
+            }
+
+            #[test]
             fn tick_installing_follower_should_not_campaign() {
                 // GIVEN
                 let mut h = Harness::follower(1, 3, 1, 1);
@@ -3556,10 +4057,142 @@ mod tests {
                 assert!(controls(&effects).is_empty());
                 assert_eq!(h.raft.status().leader, Some(0));
             }
+
+            #[test]
+            fn tick_of_a_leader_with_a_write_pending_for_twice_the_term_timeout_should_refuse_proposals_and_hand_over()
+             {
+                // GIVEN
+                let mut h = stalled();
+                let (term, heartbeat) = (h.config().term_timeout, h.config().heartbeat_interval);
+
+                // WHEN
+                let early = heartbeats(&mut h, term * 2 - heartbeat);
+                let accepted = h.step(Input::Propose { id: 2, data: 6 });
+                answer_streams(&mut h);
+                let late = heartbeats(&mut h, heartbeat);
+                let stalled = h.step(Input::Propose { id: 3, data: 7 });
+
+                // THEN
+                assert!(take_overs(&early).is_empty());
+                assert!(proposed(&accepted));
+                assert!(refused(&accepted).is_empty());
+                assert_eq!(take_overs(&late), [1]);
+                assert_eq!(refused(&stalled), [ClusterError::Stalled]);
+            }
+
+            #[test]
+            fn tick_of_a_stalled_leader_should_tell_the_target_to_take_over_once_it_matched_the_log()
+             {
+                // GIVEN
+                let mut h = stalled();
+                let (term, heartbeat) = (h.config().term_timeout, h.config().heartbeat_interval);
+                heartbeats(&mut h, term * 2 - heartbeat);
+                h.step(Input::Propose { id: 2, data: 6 });
+                let last = h.raft.log.last.index;
+                h.stream(1, ReplyBody::Appended { matched: last - 1 });
+                h.stream(2, ReplyBody::Appended { matched: last - 1 });
+
+                // WHEN
+                h.advance(heartbeat);
+                let waiting = h.step(Input::Tick);
+                let behind = h.stream(2, ReplyBody::Appended { matched: last });
+                let caught_up = h.stream(1, ReplyBody::Appended { matched: last });
+
+                // THEN
+                assert!(take_overs(&waiting).is_empty());
+                assert!(take_overs(&behind).is_empty());
+                assert_eq!(take_overs(&caught_up), [1]);
+            }
+
+            #[test]
+            fn tick_of_a_leader_should_not_hand_over_to_a_lower_peer_whose_log_stopped_advancing() {
+                // GIVEN
+                let (mut h, _) = Harness::leader_at(1, 3);
+                answer_streams(&mut h);
+                let stuck = h.raft.peers[0].matched;
+                let until = h.now + PREFERRED_AFTER + Duration::from_secs(2);
+                let mut effects = vec![];
+
+                // WHEN
+                for id in 10.. {
+                    if h.now >= until {
+                        break;
+                    }
+
+                    h.advance(h.config().heartbeat_interval);
+                    let proposed = h.step(Input::Propose { id, data: 1 });
+                    h.persist(&proposed);
+                    effects.extend(h.step(Input::Tick));
+                    let last = h.raft.log.last.index;
+                    effects.extend(h.stream(2, ReplyBody::Appended { matched: last }));
+                    effects.extend(h.stream(0, ReplyBody::Appended { matched: stuck }));
+                }
+
+                // THEN
+                assert!(h.raft.peers[0].heard(h.now, h.config()));
+                assert!(h.raft.peers[0].matched < h.raft.log.last.index);
+                assert!(take_overs(&effects).is_empty());
+            }
+
+            #[test]
+            fn tick_of_a_leader_after_an_expired_take_back_should_wait_a_minute_for_the_next() {
+                // GIVEN
+                let (mut h, _) = Harness::leader_at(1, 3);
+                answer_streams(&mut h);
+                let first = heartbeats(&mut h, PREFERRED_AFTER + Duration::from_secs(1));
+
+                // WHEN
+                let term_timeout = h.config().term_timeout;
+                let window = heartbeats(&mut h, term_timeout + Duration::from_secs(1));
+                let backed_off = heartbeats(&mut h, PREFERRED_AFTER - Duration::from_secs(5));
+                let again = heartbeats(&mut h, Duration::from_secs(10));
+
+                // THEN
+                assert_eq!(take_overs(&first), [0]);
+                assert!(take_overs(&window).is_empty());
+                assert!(take_overs(&backed_off).is_empty());
+                assert_eq!(take_overs(&again), [0]);
+            }
+
+            #[test]
+            fn tick_of_a_leader_should_hand_over_to_a_lower_peer_replicating_healthily_for_a_minute()
+             {
+                // GIVEN
+                let (mut h, _) = Harness::leader_at(1, 3);
+                answer_streams(&mut h);
+
+                // WHEN
+                let early = heartbeats(&mut h, PREFERRED_AFTER - Duration::from_secs(1));
+                let late = heartbeats(&mut h, Duration::from_secs(2));
+
+                // THEN
+                assert!(take_overs(&early).is_empty());
+                assert_eq!(take_overs(&late), [0]);
+            }
         }
 
         mod answered {
             use super::*;
+
+            #[test]
+            fn answered_refused_take_over_should_end_the_handover() {
+                // GIVEN
+                let (mut h, _) = Harness::leader_at(1, 3);
+                answer_streams(&mut h);
+                let handing_over = heartbeats(&mut h, PREFERRED_AFTER + Duration::from_secs(1));
+                let term = h.raft.hard.term;
+
+                // WHEN
+                h.answer(0, ControlKind::TakeOver, term, ReplyBody::Refused);
+                let accepted = h.step(Input::Propose { id: 9, data: 1 });
+                h.persist(&accepted);
+                let later = heartbeats(&mut h, Duration::from_secs(10));
+
+                // THEN
+                assert_eq!(take_overs(&handing_over), [0]);
+                assert!(proposed(&accepted));
+                assert!(take_overs(&later).is_empty());
+            }
 
             #[test]
             fn answered_pre_vote_majority_should_persist_the_vote_before_requesting_votes() {
@@ -3584,10 +4217,79 @@ mod tests {
                 assert_eq!(
                     controls(&persisted),
                     vec![
-                        (1, ControlKind::Vote, 1, Body::Vote { last: id(0, 0) }),
-                        (2, ControlKind::Vote, 1, Body::Vote { last: id(0, 0) })
+                        (
+                            1,
+                            ControlKind::Vote,
+                            1,
+                            Body::Vote {
+                                last: id(0, 0),
+                                handover: false
+                            }
+                        ),
+                        (
+                            2,
+                            ControlKind::Vote,
+                            1,
+                            Body::Vote {
+                                last: id(0, 0),
+                                handover: false
+                            }
+                        )
                     ]
                 );
+            }
+
+            fn answer_needing_a_snapshot(
+                h: &mut Harness,
+                peer: u64,
+                kind: ControlKind,
+                term: u64,
+            ) -> Vec<TestEffect> {
+                let mut reply = reply(peer, term, ReplyBody::Granted);
+                reply.needs_snapshot = true;
+                h.step(Input::Answered {
+                    peer,
+                    kind,
+                    term,
+                    result: Ok(reply),
+                })
+            }
+
+            #[test]
+            fn answered_pre_vote_of_a_node_needing_a_snapshot_should_count_only_peers_needing_one()
+            {
+                // GIVEN
+                let mut h = Harness::new(0, 3);
+                h.step(Input::NeedsSnapshot);
+                h.tick_at_deadline();
+
+                // WHEN
+                h.answer(1, ControlKind::PreVote, 1, ReplyBody::Granted);
+                let healthy = h.raft.status().role;
+                answer_needing_a_snapshot(&mut h, 2, ControlKind::PreVote, 1);
+
+                // THEN
+                assert_eq!(healthy, Role::PreCandidate);
+                assert_eq!(h.raft.status().role, Role::Candidate);
+            }
+
+            #[test]
+            fn answered_vote_of_a_node_needing_a_snapshot_should_count_only_peers_needing_one() {
+                // GIVEN
+                let mut h = Harness::new(0, 3);
+                h.step(Input::NeedsSnapshot);
+                h.tick_at_deadline();
+                let campaign = answer_needing_a_snapshot(&mut h, 2, ControlKind::PreVote, 1);
+                h.persist(&campaign);
+
+                // WHEN
+                h.answer(1, ControlKind::Vote, 1, ReplyBody::Granted);
+                let healthy = h.raft.status().role;
+                answer_needing_a_snapshot(&mut h, 2, ControlKind::Vote, 1);
+
+                // THEN
+                assert_eq!(healthy, Role::Candidate);
+                assert_eq!(h.raft.status().role, Role::Leader);
             }
 
             #[test]
@@ -3637,6 +4339,7 @@ mod tests {
                     from: 1,
                     to: 1,
                     commit: 0,
+                    max: MAX_APPEND,
                 };
                 assert_eq!(sends(&effects), vec![(1, noop.clone()), (2, noop)]);
             }
@@ -3708,6 +4411,20 @@ mod tests {
                 // THEN
                 assert!(stale.is_empty() && failed.is_empty() && foreign.is_empty());
                 assert_eq!(h.raft.status().role, Role::PreCandidate);
+            }
+
+            #[test]
+            fn answered_take_over_should_only_hear_the_peer() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                let term = h.raft.hard.term;
+
+                // WHEN
+                let effects = h.answer(1, ControlKind::TakeOver, term, ReplyBody::Granted);
+
+                // THEN
+                assert!(effects.is_empty());
+                assert_eq!(h.raft.peers[1].heard, Some(h.now));
             }
         }
 
@@ -3845,13 +4562,29 @@ mod tests {
                 assert_eq!(reply_bodies(&effects), vec![ReplyBody::Granted]);
                 assert!(writes(&effects).is_empty());
                 assert_eq!(h.raft.status().term, 0);
+                assert_eq!(
+                    h.raft.status().vote,
+                    Some(Vote {
+                        from: 0,
+                        term: 1,
+                        pre: true,
+                        refused: None
+                    })
+                );
             }
 
             #[test]
             fn pre_vote_request_should_be_answered_before_a_pending_vote_is_durable() {
                 // GIVEN
                 let mut h = Harness::new(1, 3);
-                let (_, voted) = h.message(2, 1, Body::Vote { last: id(0, 0) });
+                let (_, voted) = h.message(
+                    2,
+                    1,
+                    Body::Vote {
+                        last: id(0, 0),
+                        handover: false,
+                    },
+                );
 
                 // WHEN
                 let (_, effects) = h.message(0, 2, Body::PreVote { last: id(0, 0) });
@@ -3868,12 +4601,14 @@ mod tests {
 
                 // WHEN
                 let (_, heard) = h.message(2, 2, Body::PreVote { last: id(1, 1) });
+                let heard_vote = h.raft.status().vote.and_then(|vote| vote.refused);
                 h.advance(h.config().term_timeout);
                 let (_, silent) = h.message(2, 2, Body::PreVote { last: id(1, 1) });
 
                 // THEN
                 assert_eq!(reply_bodies(&heard), vec![ReplyBody::Refused]);
                 assert_eq!(reply_bodies(&silent), vec![ReplyBody::Granted]);
+                assert_eq!(heard_vote, Some(HEARS_LEADER));
             }
 
             #[test]
@@ -3884,6 +4619,7 @@ mod tests {
 
                 // WHEN
                 let (_, shorter) = h.message(0, 3, Body::PreVote { last: id(2, 2) });
+                let shorter_vote = h.raft.status().vote.and_then(|vote| vote.refused);
                 let (_, older) = h.message(0, 3, Body::PreVote { last: id(9, 1) });
                 let (_, same_term) = h.message(0, 2, Body::PreVote { last: id(9, 9) });
 
@@ -3891,6 +4627,54 @@ mod tests {
                 assert_eq!(reply_bodies(&shorter), vec![ReplyBody::Refused]);
                 assert_eq!(reply_bodies(&older), vec![ReplyBody::Refused]);
                 assert_eq!(reply_bodies(&same_term), vec![ReplyBody::Refused]);
+                assert_eq!(shorter_vote, Some(BEHIND));
+                assert_eq!(
+                    h.raft.status().vote.and_then(|vote| vote.refused),
+                    Some(STALE_TERM)
+                );
+            }
+
+            #[test]
+            fn pre_vote_request_to_a_node_with_an_unreadable_log_should_grant_a_shorter_log_only_after_sitting_out()
+             {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 3);
+                h.step(Input::LogUnreadable);
+                h.advance(h.config().election_delay());
+
+                // WHEN
+                let (_, early) = h.message(2, 2, Body::PreVote { last: id(1, 1) });
+                h.advance(h.config().election_delay());
+                let (_, late) = h.message(2, 2, Body::PreVote { last: id(1, 1) });
+
+                // THEN
+                assert_eq!(reply_bodies(&early), vec![ReplyBody::Refused]);
+                assert_eq!(reply_bodies(&late), vec![ReplyBody::Granted]);
+            }
+
+            #[test]
+            fn pre_vote_request_to_a_node_needing_a_snapshot_with_a_readable_log_should_refuse_a_shorter_log()
+             {
+                for faults in [false, true] {
+                    // GIVEN
+                    let mut h = Harness::follower(1, 3, 1, 3);
+
+                    if faults {
+                        h.raft.config.max_faults = 0;
+                        h.step(Input::Faulted { fault: fault(1, 1) });
+                    } else {
+                        h.step(Input::NeedsSnapshot);
+                    }
+
+                    assert!(h.raft.status().needs_snapshot);
+                    h.advance(h.config().election_delay() * 3);
+
+                    // WHEN
+                    let (_, effects) = h.message(2, 2, Body::PreVote { last: id(1, 1) });
+
+                    // THEN
+                    assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                }
             }
 
             #[test]
@@ -3900,11 +4684,13 @@ mod tests {
 
                 // WHEN
                 let (_, early) = h.message(0, 3, Body::PreVote { last: id(1, 2) });
+                let early_vote = h.raft.status().vote.and_then(|vote| vote.refused);
                 h.advance(h.config().term_timeout);
                 let (_, late) = h.message(0, 3, Body::PreVote { last: id(1, 2) });
 
                 // THEN
                 assert_eq!(reply_bodies(&early), vec![ReplyBody::Uninformed]);
+                assert_eq!(early_vote, Some(UNINFORMED));
                 assert_eq!(reply_bodies(&late), vec![ReplyBody::Granted]);
             }
 
@@ -3918,6 +4704,10 @@ mod tests {
 
                 // THEN
                 assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert_eq!(
+                    h.raft.status().vote.and_then(|vote| vote.refused),
+                    Some(LEADER)
+                );
             }
 
             #[test]
@@ -3943,7 +4733,14 @@ mod tests {
                 let mut h = Harness::new(1, 3);
 
                 // WHEN
-                let (id, effects) = h.message(0, 1, Body::Vote { last: id(0, 0) });
+                let (id, effects) = h.message(
+                    0,
+                    1,
+                    Body::Vote {
+                        last: id(0, 0),
+                        handover: false,
+                    },
+                );
                 let persisted = h.persist(&effects);
 
                 // THEN
@@ -3965,14 +4762,62 @@ mod tests {
             }
 
             #[test]
+            fn vote_request_to_a_node_with_an_unreadable_log_should_grant_a_shorter_log_only_after_sitting_out()
+             {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 3);
+                h.step(Input::LogUnreadable);
+                h.advance(h.config().election_delay());
+
+                // WHEN
+                let (_, early) = h.message(
+                    2,
+                    2,
+                    Body::Vote {
+                        last: id(1, 1),
+                        handover: false,
+                    },
+                );
+                h.persist(&early);
+                h.advance(h.config().election_delay());
+                let (_, late) = h.message(
+                    2,
+                    3,
+                    Body::Vote {
+                        last: id(1, 1),
+                        handover: false,
+                    },
+                );
+                let granted = h.persist(&late);
+
+                // THEN
+                assert_eq!(h.raft.hard.voted_for, Some(2));
+                assert_eq!(reply_bodies(&granted), vec![ReplyBody::Granted]);
+            }
+
+            #[test]
             fn vote_request_should_wait_for_the_earlier_writes_too() {
                 // GIVEN
                 let mut h = Harness::new(1, 3);
-                let (_, first) = h.message(0, 1, Body::Vote { last: id(0, 0) });
+                let (_, first) = h.message(
+                    0,
+                    1,
+                    Body::Vote {
+                        last: id(0, 0),
+                        handover: false,
+                    },
+                );
                 h.advance(h.config().term_timeout);
 
                 // WHEN
-                let (_, voted) = h.message(2, 2, Body::Vote { last: id(0, 0) });
+                let (_, voted) = h.message(
+                    2,
+                    2,
+                    Body::Vote {
+                        last: id(0, 0),
+                        handover: false,
+                    },
+                );
                 let early = h.step(Input::Persisted {
                     job: last_job(&first).unwrap(),
                 });
@@ -3992,7 +4837,14 @@ mod tests {
                 h.advance(h.config().term_timeout);
 
                 // WHEN
-                let (_, voted) = h.message(2, 2, Body::Vote { last: id(2, 1) });
+                let (_, voted) = h.message(
+                    2,
+                    2,
+                    Body::Vote {
+                        last: id(2, 1),
+                        handover: false,
+                    },
+                );
                 let released = h.persist(&appended);
 
                 // THEN
@@ -4007,17 +4859,31 @@ mod tests {
             fn vote_request_should_be_refused_after_voting_for_another() {
                 // GIVEN
                 let mut h = Harness::new(1, 3);
-                let vote = Body::Vote { last: id(0, 0) };
+                let vote = Body::Vote {
+                    last: id(0, 0),
+                    handover: false,
+                };
                 let (_, effects) = h.message(0, 1, vote.clone());
                 h.persist(&effects);
 
                 // WHEN
                 let (_, other) = h.message(2, 1, vote.clone());
+                let other_vote = h.raft.status().vote;
                 let (_, again) = h.message(0, 1, vote);
 
                 // THEN
                 assert_eq!(reply_bodies(&other), vec![ReplyBody::Refused]);
                 assert_eq!(reply_bodies(&again), vec![ReplyBody::Granted]);
+                assert_eq!(other_vote.and_then(|vote| vote.refused), Some(VOTED));
+                assert_eq!(
+                    h.raft.status().vote,
+                    Some(Vote {
+                        from: 0,
+                        term: 1,
+                        pre: false,
+                        refused: None
+                    })
+                );
             }
 
             #[test]
@@ -4026,12 +4892,23 @@ mod tests {
                 let mut h = Harness::follower(1, 3, 1, 1);
 
                 // WHEN
-                let (_, effects) = h.message(2, 2, Body::Vote { last: id(1, 1) });
+                let (_, effects) = h.message(
+                    2,
+                    2,
+                    Body::Vote {
+                        last: id(1, 1),
+                        handover: false,
+                    },
+                );
 
                 // THEN
                 assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
                 assert_eq!(h.raft.status().leader, Some(0));
                 assert_eq!(h.raft.status().term, 1);
+                assert_eq!(
+                    h.raft.status().vote.and_then(|vote| vote.refused),
+                    Some(HEARS_LEADER)
+                );
             }
 
             #[test]
@@ -4041,13 +4918,33 @@ mod tests {
                 h.advance(h.config().term_timeout);
 
                 // WHEN
-                let (_, stale) = h.message(0, 2, Body::Vote { last: id(9, 9) });
-                let (_, behind) = h.message(0, 4, Body::Vote { last: id(1, 3) });
+                let (_, stale) = h.message(
+                    0,
+                    2,
+                    Body::Vote {
+                        last: id(9, 9),
+                        handover: false,
+                    },
+                );
+                let stale_vote = h.raft.status().vote.and_then(|vote| vote.refused);
+                let (_, behind) = h.message(
+                    0,
+                    4,
+                    Body::Vote {
+                        last: id(1, 3),
+                        handover: false,
+                    },
+                );
 
                 // THEN
                 assert_eq!(reply_bodies(&stale), vec![ReplyBody::Refused]);
                 assert_eq!(reply_bodies(&behind), vec![ReplyBody::Refused]);
                 assert_eq!(h.raft.status().term, 4);
+                assert_eq!(stale_vote, Some(STALE_TERM));
+                assert_eq!(
+                    h.raft.status().vote.and_then(|vote| vote.refused),
+                    Some(BEHIND)
+                );
             }
 
             #[test]
@@ -4056,11 +4953,131 @@ mod tests {
                 let (mut h, _) = Harness::leader(3);
 
                 // WHEN
-                let (_, effects) = h.message(1, 2, Body::Vote { last: id(1, 1) });
+                let (_, effects) = h.message(
+                    1,
+                    2,
+                    Body::Vote {
+                        last: id(1, 1),
+                        handover: false,
+                    },
+                );
 
                 // THEN
                 assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
                 assert_eq!(h.raft.status().role, Role::Leader);
+            }
+
+            #[test]
+            fn vote_request_for_a_handover_of_the_term_of_the_leader_should_be_refused() {
+                // GIVEN
+                let (mut h, _) = Harness::leader(3);
+                let (last, term) = (h.raft.log.last, h.raft.hard.term);
+
+                // WHEN
+                let (_, effects) = h.message(
+                    1,
+                    term,
+                    Body::Vote {
+                        last,
+                        handover: true,
+                    },
+                );
+
+                // THEN
+                assert_eq!(reply_bodies(&effects), vec![ReplyBody::Refused]);
+                assert_eq!(
+                    h.raft.status().vote.and_then(|vote| vote.refused),
+                    Some(CAMPAIGNING)
+                );
+                assert_eq!(h.raft.status().role, Role::Leader);
+            }
+
+            #[test]
+            fn vote_request_for_a_handover_should_be_granted_while_hearing_the_leader() {
+                // GIVEN
+                let mut h = Harness::follower(2, 3, 1, 1);
+                let vote = |handover| Body::Vote {
+                    last: id(1, 1),
+                    handover,
+                };
+
+                // WHEN
+                let (plain, refused) = h.message(1, 2, vote(false));
+                let (request, effects) = h.message(1, 2, vote(true));
+                let persisted = h.persist(&effects);
+
+                // THEN
+                assert_eq!(replies(&refused), [(plain, ReplyBody::Refused)]);
+                assert_eq!(replies(&persisted), [(request, ReplyBody::Granted)]);
+            }
+
+            #[test]
+            fn vote_request_for_a_handover_should_step_the_leader_down() {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                let (last, term) = (h.raft.log.last, h.raft.hard.term);
+
+                // WHEN
+                let (request, effects) = h.message(
+                    1,
+                    term + 1,
+                    Body::Vote {
+                        last,
+                        handover: true,
+                    },
+                );
+                let persisted = h.persist(&effects);
+
+                // THEN
+                assert!(effects.contains(&Effect::Abandon {
+                    after: h.raft.commit
+                }));
+                assert_eq!(h.raft.role.kind(), Role::Follower);
+                assert_eq!(replies(&persisted), [(request, ReplyBody::Granted)]);
+            }
+        }
+
+        mod take_over_request {
+            use super::*;
+
+            #[test]
+            fn take_over_request_of_the_leader_should_be_granted_and_stand_with_a_handover_vote() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+
+                // WHEN
+                let (request, effects) = h.message(0, 1, Body::TakeOver);
+                let persisted = h.persist(&effects);
+
+                // THEN
+                assert_eq!(replies(&effects), [(request, ReplyBody::Granted)]);
+                assert_eq!(h.raft.role.kind(), Role::Candidate);
+                let vote = Body::Vote {
+                    last: id(1, 1),
+                    handover: true,
+                };
+                assert_eq!(
+                    controls(&persisted),
+                    [
+                        (0, ControlKind::Vote, 2, vote.clone()),
+                        (2, ControlKind::Vote, 2, vote)
+                    ]
+                );
+            }
+
+            #[test]
+            fn take_over_request_of_another_node_or_term_should_be_refused() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+
+                // WHEN
+                let (other, from_other) = h.message(2, 1, Body::TakeOver);
+                let (later, from_later) = h.message(0, 2, Body::TakeOver);
+
+                // THEN
+                assert_eq!(replies(&from_other), [(other, ReplyBody::Refused)]);
+                assert_eq!(replies(&from_later), [(later, ReplyBody::Refused)]);
+                assert_eq!(h.raft.role.kind(), Role::Follower);
             }
         }
 
@@ -5044,6 +6061,31 @@ mod tests {
             }
 
             #[test]
+            fn fetched_install_failed_should_be_counted_until_an_install_succeeds() {
+                // GIVEN
+                let mut h = Harness::follower(1, 3, 1, 1);
+                let install = |h: &mut Harness, last| {
+                    let fetch = snapshot(h, 1);
+                    let (first, _) = h.fetched(fetch, chunk(0, 1));
+                    h.step(Input::ChunkStored {
+                        id: first,
+                        target: Target::Snapshot(meta(1)),
+                        ok: true,
+                    });
+                    h.step(Input::Installed { last });
+                    h.raft.status().install_failures
+                };
+
+                // WHEN
+                let failed = [install(&mut h, None), install(&mut h, None)];
+                let succeeded = install(&mut h, Some(id(1, 1)));
+
+                // THEN
+                assert_eq!(failed, [1, 2]);
+                assert_eq!(succeeded, 0);
+            }
+
+            #[test]
             fn fetched_resource_should_be_stored_and_installed() {
                 // GIVEN
                 let (mut h, fetch) = faulted();
@@ -5273,6 +6315,39 @@ mod tests {
                     replies(&stored),
                     vec![(new, ReplyBody::Received { offset: 2 })]
                 );
+            }
+        }
+
+        mod hand_over {
+            use super::*;
+
+            #[test]
+            fn hand_over_should_tell_the_most_caught_up_peer_to_take_over_and_refuse_proposals_until_the_term_timeout()
+             {
+                // GIVEN
+                let mut h = Harness::replicating(3);
+                h.step(Input::Propose { id: 1, data: 5 });
+                let last = h.raft.log.last.index;
+                h.stream(1, ReplyBody::Appended { matched: last - 1 });
+                h.stream(2, ReplyBody::Appended { matched: last });
+                let term = h.config().term_timeout;
+
+                // WHEN
+                let handed = h.step(Input::HandOver);
+                let handing = h.step(Input::Propose { id: 2, data: 6 });
+                heartbeats(&mut h, term);
+                let after = h.step(Input::Propose { id: 3, data: 7 });
+
+                // THEN
+                assert_eq!(take_overs(&handed), [2]);
+                assert_eq!(refused(&handing), [ClusterError::HandingOver { to: 2 }]);
+                assert!(proposed(&after));
+            }
+
+            #[test]
+            fn hand_over_on_a_follower_should_do_nothing() {
+                let mut h = Harness::follower(1, 3, 1, 1);
+                assert!(h.step(Input::HandOver).is_empty());
             }
         }
 
@@ -5660,7 +6735,10 @@ mod tests {
                     h.raft.peers[1].retry_at = None;
                     h.raft.peers[1].in_flight = Some(InFlight {
                         term: 1,
-                        rpc: Rpc::Append { commit: 1 },
+                        rpc: Rpc::Append {
+                            commit: 1,
+                            to: None,
+                        },
                     });
                     h.step(Input::Replied {
                         peer: 1,
@@ -5689,7 +6767,10 @@ mod tests {
                 h.raft.peers[1].snapshot_backoff.next(&h.raft.config);
                 h.raft.peers[1].in_flight = Some(InFlight {
                     term: 1,
-                    rpc: Rpc::Append { commit: 1 },
+                    rpc: Rpc::Append {
+                        commit: 1,
+                        to: None,
+                    },
                 });
 
                 // WHEN
@@ -5764,6 +6845,7 @@ mod tests {
                     from: prev.index + 1,
                     to: 6,
                     commit: 0,
+                    max: MAX_APPEND,
                 };
                 assert_eq!(sends(&behind), vec![(1, from(id(2, 1)))]);
                 assert_eq!(sends(&other_term), vec![(1, from(id(1, 1)))]);
@@ -5802,6 +6884,7 @@ mod tests {
                             from: 3,
                             to: 3,
                             commit: 2,
+                            max: MAX_APPEND,
                         }
                     )]
                 );
@@ -5844,7 +6927,8 @@ mod tests {
                             prev: id(2, 1),
                             from: 3,
                             to: 3,
-                            commit: 1
+                            commit: 1,
+                            max: MAX_APPEND,
                         }
                     )]
                 );
@@ -5868,7 +6952,8 @@ mod tests {
                             prev: id(0, 0),
                             from: 1,
                             to: 1,
-                            commit: 0
+                            commit: 0,
+                            max: MAX_APPEND,
                         }
                     )]
                 );
@@ -5907,12 +6992,25 @@ mod tests {
                 });
 
                 // THEN
-                assert_eq!(sends(&effects), vec![(1, heartbeat(1, id(1, 1), 1))]);
+                assert_eq!(
+                    sends(&effects),
+                    vec![(
+                        1,
+                        Outbound::Append {
+                            term: 1,
+                            prev: id(1, 1),
+                            from: 2,
+                            to: 1,
+                            commit: 1,
+                            max: MAX_APPEND / 2,
+                        }
+                    )]
+                );
                 assert_eq!(h.raft.status().peers[1].mode, PeerMode::Probe);
             }
 
             #[test]
-            fn replied_after_a_timeout_should_send_the_entries_again() {
+            fn replied_after_a_timeout_should_send_the_entries_again_in_half_the_bytes() {
                 // GIVEN
                 let mut h = Harness::replicating(2);
                 h.step(Input::Propose { id: 1, data: 5 });
@@ -5934,11 +7032,77 @@ mod tests {
                             prev: id(1, 1),
                             from: 2,
                             to: 2,
-                            commit: 1
+                            commit: 1,
+                            max: MAX_APPEND / 2,
                         }
                     )]
                 );
                 assert_eq!(h.raft.status().peers[1].mode, PeerMode::Replicate);
+            }
+
+            #[test]
+            fn replied_timeouts_should_shrink_the_appends_down_to_a_single_entry() {
+                // GIVEN
+                let mut h = Harness::replicating(2);
+                h.step(Input::Propose { id: 1, data: 5 });
+                let mut max = vec![];
+
+                // WHEN
+                for _ in 0..u64::BITS + 1 {
+                    h.step(Input::Replied {
+                        peer: 1,
+                        result: Err(StreamError::Timeout),
+                    });
+                    max.extend(append_sizes(
+                        &h.stream(1, ReplyBody::Appended { matched: 1 }),
+                    ));
+                }
+
+                // THEN
+                assert_eq!(max[..2], [MAX_APPEND / 2, MAX_APPEND / 4]);
+                assert_eq!(max[max.len() - 2..], [1, 1]);
+            }
+
+            #[test]
+            fn replied_appended_entries_should_double_the_append_size_again() {
+                // GIVEN
+                let mut h = Harness::replicating(2);
+                h.step(Input::Propose { id: 1, data: 5 });
+                h.step(Input::Propose { id: 2, data: 6 });
+
+                for _ in 0..2 {
+                    h.step(Input::Replied {
+                        peer: 1,
+                        result: Err(StreamError::Timeout),
+                    });
+                    h.stream(1, ReplyBody::Appended { matched: 1 });
+                }
+
+                h.step(Input::Propose { id: 3, data: 7 });
+
+                // WHEN
+                let first = h.stream(1, ReplyBody::Appended { matched: 2 });
+                let second = h.stream(1, ReplyBody::Appended { matched: 3 });
+
+                // THEN
+                assert_eq!(append_sizes(&first), [MAX_APPEND / 2]);
+                assert_eq!(append_sizes(&second), [MAX_APPEND]);
+            }
+
+            #[test]
+            fn replied_appended_up_to_the_end_of_the_log_should_restore_the_append_size() {
+                // GIVEN
+                let mut h = Harness::replicating(2);
+                h.step(Input::Propose { id: 1, data: 5 });
+                h.raft.peers[1].shrink = 5;
+
+                // WHEN
+                h.stream(1, ReplyBody::Appended { matched: 2 });
+                let effects = h.step(Input::Propose { id: 2, data: 6 });
+
+                // THEN
+                assert_eq!(h.raft.peers[1].shrink, 0);
+                assert_eq!(append_sizes(&effects), [MAX_APPEND]);
             }
 
             #[test]
@@ -5965,7 +7129,10 @@ mod tests {
                 let mut h = Harness::replicating(2);
                 h.raft.peers[1].in_flight = Some(InFlight {
                     term: 0,
-                    rpc: Rpc::Append { commit: 0 },
+                    rpc: Rpc::Append {
+                        commit: 0,
+                        to: None,
+                    },
                 });
 
                 // WHEN
@@ -6022,6 +7189,7 @@ mod tests {
                         }
                     )]
                 );
+                assert!(append_sizes(&staged).is_empty());
                 assert!(sends(&received).is_empty());
                 assert_eq!(h.raft.peers[1].mode, StreamMode::Snapshot { offset: 4 });
                 assert_eq!(
@@ -6332,7 +7500,10 @@ mod tests {
                 };
                 let append = InFlight {
                     term: 1,
-                    rpc: Rpc::Append { commit: 2 },
+                    rpc: Rpc::Append {
+                        commit: 2,
+                        to: None,
+                    },
                 };
 
                 // WHEN
@@ -7689,6 +8860,26 @@ mod tests {
 
                 // THEN
                 assert_eq!(delays, vec![100, 200, 300, 300]);
+            }
+        }
+
+        mod next_snapshot {
+            use super::*;
+
+            #[test]
+            fn next_snapshot_should_double_up_to_five_minutes() {
+                // GIVEN
+                let config = Config::new(0, 1, HASH);
+                let mut backoff = Backoff::default();
+
+                // WHEN
+                let delays: Vec<Duration> =
+                    (0..14).map(|_| backoff.next_snapshot(&config)).collect();
+
+                // THEN
+                assert_eq!(delays[0], config.backoff_min);
+                assert!(delays[9] > config.backoff_max);
+                assert_eq!(delays[12..], [SNAPSHOT_BACKOFF_MAX; 2]);
             }
         }
     }

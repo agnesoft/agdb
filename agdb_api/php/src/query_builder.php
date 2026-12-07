@@ -438,7 +438,7 @@ function into_QueryIds(
     }
     /** @var QueryId|string|int $value */
     $value = $v;
-    return QueryIds::Ids([into_QueryId($value)]);
+    return QueryIds::One(into_QueryId($value));
 }
 
 /**
@@ -486,8 +486,11 @@ function QueryIds_get_ids(QueryIds $self): array
     if ($self instanceof QueryIds_Ids) {
         $ids = $self->value;
         return $ids;
-    } else {
+    } elseif ($self instanceof QueryIds_Search) {
         return [];
+    } else {
+        $id = $self->value;
+        return [$id];
     }
 }
 
@@ -2582,7 +2585,7 @@ class Insert
     {
         return new InsertValuesIds(
             new InsertValuesQuery(
-                ids: QueryIds::Ids([
+                ids: QueryIds::One(
                     DbFields_DbType::db_id(
                         array_map(
                             fn($e) => [
@@ -2591,8 +2594,8 @@ class Insert
                             ],
                             entries($elem)
                         )
-                    ) ?? QueryId::Id(0),
-                ]),
+                    ) ?? QueryId::Id(0)
+                ),
                 values: QueryValues::Multi([
                     DbFields_DbType::to_db_values(
                         array_map(

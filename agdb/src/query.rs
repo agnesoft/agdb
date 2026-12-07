@@ -60,8 +60,7 @@ use crate::{
 #[cfg(any(feature = "serde", feature = "openapi"))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[cfg_attr(feature = "derive", derive(agdb::DbSerialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(agdb::DbSerialize, Clone, Debug, PartialEq)]
 #[expect(clippy::large_enum_variant)]
 pub enum QueryType {
     InsertAlias(InsertAliasesQuery),
@@ -379,7 +378,6 @@ pub(crate) mod test_helpers {
         assert!(!format!("{value:?}").is_empty());
     }
 
-    #[cfg(feature = "derive")]
     pub(crate) fn agdb_round_trip<T: crate::AgdbSerialize + Debug + PartialEq>(value: &T) {
         let bytes = value.serialize();
 
@@ -408,7 +406,6 @@ pub(crate) mod test_helpers {
 mod tests {
     use super::test_helpers::*;
     use super::*;
-    #[cfg(feature = "derive")]
     use crate::AgdbSerialize;
     use crate::Db;
     use crate::DbError;
@@ -535,7 +532,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_type_should_round_trip_through_agdb_serialize() {
             for (index, query) in every_query().iter().enumerate() {
@@ -549,7 +545,6 @@ mod tests {
             agdb_round_trip(&every_query());
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_type_select_all_edge_count_should_be_the_last_serialized_variant() {
             let query: QueryType = QueryBuilder::select().edge_count().query().into();
@@ -559,7 +554,6 @@ mod tests {
             assert_eq!(last.serialize()[0], 18);
         }
 
-        #[cfg(feature = "derive")]
         #[test]
         fn query_type_deserialize_truncated_should_not_panic() {
             for query in every_query() {
@@ -670,7 +664,7 @@ mod tests {
             type Outcome = Result<QueryResult, (DbErrorCategory, DbErrorType, String)>;
 
             fn outcome(result: Result<QueryResult, DbError>) -> Outcome {
-                result.map_err(|e| (e.category, e.ty, e.description))
+                result.map_err(|e| (e.category, e.ty, e.into_details().description))
             }
 
             fn scenario<Store: StorageData>(db: &DbImpl<Store>) -> Vec<Outcome> {

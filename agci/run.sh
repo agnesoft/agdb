@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The versions, API clients and test queries are up to date (the check fails if this changes files).
+# Check that the versions and OpenAPI specification are up to date.
 set -euo pipefail
 cargo run -r -p agci
 # The query builders generated from the agdb source are up to date.

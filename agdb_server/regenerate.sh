@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
-# The OpenAPI spec and the test queries the API clients are generated from.
+# Regenerate the OpenAPI specification.
 set -euo pipefail
 cargo test -p agdb_server --bin agdb_server api::tests::api::

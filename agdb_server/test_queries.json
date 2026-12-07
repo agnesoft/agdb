@@ -4,11 +4,9 @@
     {
       "InsertAlias": {
         "ids": {
-          "Ids": [
-            {
-              "Id": 1
-            }
-          ]
+          "One": {
+            "Id": 1
+          }
         },
         "aliases": [
           "a"
@@ -21,11 +19,9 @@
     {
       "InsertAlias": {
         "ids": {
-          "Ids": [
-            {
-              "Alias": "b"
-            }
-          ]
+          "One": {
+            "Alias": "b"
+          }
         },
         "aliases": [
           "a"
@@ -125,18 +121,14 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Id": 1
-            }
-          ]
+          "One": {
+            "Id": 1
+          }
         },
         "to": {
-          "Ids": [
-            {
-              "Id": 2
-            }
-          ]
+          "One": {
+            "Id": 2
+          }
         },
         "ids": {
           "Ids": []
@@ -153,18 +145,14 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         },
         "to": {
-          "Ids": [
-            {
-              "Alias": "b"
-            }
-          ]
+          "One": {
+            "Alias": "b"
+          }
         },
         "ids": {
           "Ids": []
@@ -181,11 +169,9 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         },
         "to": {
           "Ids": [
@@ -386,11 +372,9 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         },
         "to": {
           "Ids": [
@@ -438,11 +422,9 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         },
         "to": {
           "Ids": [
@@ -698,25 +680,19 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Id": 1
-            }
-          ]
+          "One": {
+            "Id": 1
+          }
         },
         "to": {
-          "Ids": [
-            {
-              "Id": 2
-            }
-          ]
+          "One": {
+            "Id": 2
+          }
         },
         "ids": {
-          "Ids": [
-            {
-              "Id": -3
-            }
-          ]
+          "One": {
+            "Id": -3
+          }
         },
         "values": {
           "Single": []
@@ -730,18 +706,14 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Id": 1
-            }
-          ]
+          "One": {
+            "Id": 1
+          }
         },
         "to": {
-          "Ids": [
-            {
-              "Id": 2
-            }
-          ]
+          "One": {
+            "Id": 2
+          }
         },
         "ids": {
           "Ids": [
@@ -765,18 +737,14 @@
     {
       "InsertEdges": {
         "from": {
-          "Ids": [
-            {
-              "Id": 1
-            }
-          ]
+          "One": {
+            "Id": 1
+          }
         },
         "to": {
-          "Ids": [
-            {
-              "Id": 2
-            }
-          ]
+          "One": {
+            "Id": 2
+          }
         },
         "ids": {
           "Search": {
@@ -1000,11 +968,9 @@
         },
         "aliases": [],
         "ids": {
-          "Ids": [
-            {
-              "Id": 1
-            }
-          ]
+          "One": {
+            "Id": 1
+          }
         }
       }
     }
@@ -1041,11 +1007,9 @@
         },
         "aliases": [],
         "ids": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         }
       }
     }
@@ -1062,11 +1026,9 @@
           "a"
         ],
         "ids": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         }
       }
     }
@@ -1208,11 +1170,9 @@
     {
       "InsertValues": {
         "ids": {
-          "Ids": [
-            {
-              "Id": 0
-            }
-          ]
+          "One": {
+            "Id": 0
+          }
         },
         "values": {
           "Multi": [
@@ -1899,11 +1859,9 @@
     "QueryBuilder::remove().ids(1).query()",
     {
       "Remove": {
-        "Ids": [
-          {
-            "Id": 1
-          }
-        ]
+        "One": {
+          "Id": 1
+        }
       }
     }
   ],
@@ -1911,11 +1869,9 @@
     "QueryBuilder::remove().ids(\"a\").query()",
     {
       "Remove": {
-        "Ids": [
-          {
-            "Alias": "a"
-          }
-        ]
+        "One": {
+          "Alias": "a"
+        }
       }
     }
   ],
@@ -2579,11 +2535,9 @@
       "SelectValues": {
         "keys": [],
         "ids": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         }
       }
     }
@@ -2837,11 +2791,9 @@
     "QueryBuilder::select().keys().ids(\"a\").query()",
     {
       "SelectKeys": {
-        "Ids": [
-          {
-            "Alias": "a"
-          }
-        ]
+        "One": {
+          "Alias": "a"
+        }
       }
     }
   ],
@@ -2906,11 +2858,9 @@
     "QueryBuilder::select().key_count().ids(\"a\").query()",
     {
       "SelectKeyCount": {
-        "Ids": [
-          {
-            "Alias": "a"
-          }
-        ]
+        "One": {
+          "Alias": "a"
+        }
       }
     }
   ],
@@ -2990,11 +2940,9 @@
           }
         ],
         "ids": {
-          "Ids": [
-            {
-              "Alias": "a"
-            }
-          ]
+          "One": {
+            "Alias": "a"
+          }
         }
       }
     }

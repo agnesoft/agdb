@@ -216,8 +216,8 @@ async fn admin_cluster_logout_all() -> Result<(), TestError> {
 
     follower.cluster_admin_user_logout_all().await?;
 
-    assert_eq!(client.user_status().await.unwrap_err().status, 401);
-    assert_eq!(leader.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client.user_status().await.unwrap_err().status, Some(401));
+    assert_eq!(leader.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }

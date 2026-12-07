@@ -61,6 +61,7 @@ use crate::action::remove_user_tokens_except::RemoveUserTokensExcept;
 use crate::action::save_user_token::SaveUserToken;
 use crate::action::user_add::UserAdd;
 use crate::action::user_delete::UserDelete;
+use crate::db_files::AuditCopy;
 use crate::db_files::DbFiles;
 use crate::db_files::DbName;
 use crate::db_files::Held;
@@ -153,11 +154,11 @@ impl ClusterActionResult {
 
 /// Decodes a string appended to an action after its logs were already stored:
 /// empty when the stored log ends before it.
-pub(crate) fn optional_trailing_string(bytes: &[u8]) -> Result<String, agdb::DbError> {
+pub(crate) fn optional_trailing_string(bytes: &[u8]) -> Result<(String, usize), agdb::DbError> {
     if bytes.is_empty() {
-        Ok(String::new())
+        Ok((String::new(), 0))
     } else {
-        <String as agdb::AgdbSerialize>::deserialize(bytes)
+        <String as agdb::AgdbSerialize>::deserialize_from(bytes)
     }
 }
 
@@ -176,6 +177,52 @@ impl std::fmt::Debug for ClusterAction {
 }
 
 impl ClusterAction {
+    pub(crate) async fn space_needed<P: ServerPlatform>(
+        &self,
+        db_files: &DbFiles<P>,
+    ) -> Option<u64> {
+        let (owner, db, audit) = match self {
+            Self::Noop
+            | Self::SaveUserToken(_)
+            | Self::RemoveUserToken(_)
+            | Self::RemoveUserTokens(_)
+            | Self::RemoveUserTokensExcept(_)
+            | Self::RemoveUserSession(_)
+            | Self::RemoveAllTokens(_)
+            | Self::UserDelete(_)
+            | Self::DbDelete(_)
+            | Self::DbRemove(_)
+            | Self::DbClear(_)
+            | Self::DbAuditTrim(_)
+            | Self::DbUserRemove(_)
+            | Self::DashboardRemove(_)
+            | Self::DashboardUserRemove(_) => return None,
+            Self::DbBackup(DbBackup { owner, db }) => (owner, db, Some(AuditCopy::Backup)),
+            Self::DbCopy(DbCopy {
+                owner,
+                db,
+                new_owner,
+                new_db,
+                ..
+            }) => (
+                owner,
+                db,
+                Some(AuditCopy::To(DbName::new(new_owner, new_db))),
+            ),
+            Self::DbRestore(DbRestore { owner, db })
+            | Self::DbRollback(DbRollback { owner, db }) => (owner, db, Some(AuditCopy::Restore)),
+            Self::DbConvert(DbConvert { owner, db, .. })
+            | Self::DbOptimize(DbOptimize { owner, db }) => (owner, db, None),
+            _ => return Some(0),
+        };
+        let audit = match audit {
+            Some(copy) => db_files.audit_copy_size(owner, db, copy).await,
+            None => Ok(0),
+        };
+
+        Some(db_files.db_size(owner, db).await.unwrap_or(0) + audit.unwrap_or(0))
+    }
+
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::UserAdd(_) => "UserAdd",
@@ -659,6 +706,64 @@ pub(crate) mod tests {
             assert_eq!(decoded.access(), resources(&[], &[]));
         }
 
+        mod space_needed {
+            use super::*;
+            use crate::db_files::testing::seeded;
+            use agdb_api::DbKind;
+            use agplatform::Fs;
+            use agplatform::test_platform::test_fs::FsOp;
+
+            #[tokio::test]
+            async fn space_needed_should_count_the_db_and_the_audit_it_copies() {
+                // GIVEN
+                let state = seeded(DbKind::Mapped).await;
+                let fs = &state.platform.fs;
+                fs.create_dir_all("/data/alice/backups/db.audit").unwrap();
+                fs.write("/data/alice/backups/db.audit/2026-11-30.log", [b'b'; 10])
+                    .unwrap();
+                let size = state.db_files.db_size("alice", "db").await.unwrap();
+                let (owner, db) = ("alice".to_string(), "db".to_string());
+                let actions = [
+                    ClusterAction::DbRestore(DbRestore {
+                        owner: owner.clone(),
+                        db: db.clone(),
+                    }),
+                    ClusterAction::DbRollback(DbRollback {
+                        owner: owner.clone(),
+                        db: db.clone(),
+                    }),
+                    ClusterAction::DbConvert(DbConvert {
+                        owner: owner.clone(),
+                        db: db.clone(),
+                        db_type: DbKind::File,
+                    }),
+                    ClusterAction::DbOptimize(DbOptimize {
+                        owner: owner.clone(),
+                        db: db.clone(),
+                    }),
+                ];
+
+                // WHEN
+                let mut needed = vec![];
+                for action in &actions {
+                    needed.push(action.space_needed(&state.db_files).await);
+                }
+                fs.set_io_error(
+                    FsOp::ReadDir,
+                    "/data/alice/backups/db.audit",
+                    std::io::ErrorKind::PermissionDenied,
+                );
+                let unreadable = actions[0].space_needed(&state.db_files).await;
+
+                // THEN
+                assert_eq!(
+                    needed,
+                    [Some(size + 10), Some(size + 10), Some(size), Some(size)]
+                );
+                assert_eq!(unreadable, Some(size));
+            }
+        }
+
         mod std_fmt_debug {
             use super::*;
 
@@ -781,6 +886,7 @@ pub(crate) mod tests {
                         owner: o.clone(),
                         db: n.clone(),
                         db_type: agdb_api::DbKind::Memory,
+                        files: None,
                     }
                     .into(),
                     DbExec {
@@ -886,6 +992,7 @@ pub(crate) mod tests {
                         owner: o.clone(),
                         db: "other".into(),
                         db_type: agdb_api::DbKind::Memory,
+                        files: None,
                     }
                     .into(),
                     DbAuditTrim {
@@ -1393,6 +1500,7 @@ pub(crate) mod tests {
                     owner: "alice".into(),
                     db: "mydb".into(),
                     db_type: agdb_api::DbKind::Mapped,
+                    files: None,
                 }
                 .into();
 
@@ -1423,6 +1531,7 @@ pub(crate) mod tests {
                         owner: "alice".into(),
                         db: "other".into(),
                         db_type: agdb_api::DbKind::Mapped,
+                        files: None,
                     }
                     .into();
 
@@ -1455,6 +1564,38 @@ pub(crate) mod tests {
             }
 
             #[tokio::test]
+            async fn exec_db_add_over_files_unlike_the_leaders_should_fault() {
+                // GIVEN
+                let state = prepared().await;
+                let fs = &state.platform.fs;
+                fs.create_dir_all("/data/alice").unwrap();
+                fs.write("/data/alice/db", "local").unwrap();
+                let action: ClusterAction = DbAdd {
+                    owner: "alice".into(),
+                    db: "db".into(),
+                    db_type: agdb_api::DbKind::Mapped,
+                    files: None,
+                }
+                .into();
+
+                // WHEN
+                let error = action
+                    .exec_locked(INDEX, state.server_db.clone(), state.db_files.clone())
+                    .await
+                    .err()
+                    .unwrap();
+
+                // THEN
+                assert!(!error.is_deterministic());
+                assert_eq!(
+                    error.description,
+                    "storage error: the files of alice/db differ from the leader's"
+                );
+                assert!(state.db_files.db_size("alice", "db").await.is_err());
+                assert_eq!(fs.read("/data/alice/db").unwrap(), b"local");
+            }
+
+            #[tokio::test]
             async fn exec_db_add_with_an_invalid_name_should_fail_as_invalid() {
                 // GIVEN
                 let state = prepared().await;
@@ -1462,6 +1603,7 @@ pub(crate) mod tests {
                     owner: "alice".into(),
                     db: "../other".into(),
                     db_type: agdb_api::DbKind::Mapped,
+                    files: None,
                 }
                 .into();
 
@@ -1487,6 +1629,7 @@ pub(crate) mod tests {
                         owner: "alice".into(),
                         db: "other".into(),
                         db_type: agdb_api::DbKind::Mapped,
+                        files: None,
                     }
                     .into();
                     add.exec_locked(index, state.server_db.clone(), state.db_files.clone())
@@ -1507,11 +1650,14 @@ pub(crate) mod tests {
                 loop {
                     // GIVEN
                     let state = add(INDEX - 2).await;
-                    let action: ClusterAction = DbAdd {
-                        owner: "alice".into(),
-                        db: "other".into(),
-                        db_type: agdb_api::DbKind::Mapped,
-                    }
+                    let action: ClusterAction = DbAdd::new(
+                        "alice".into(),
+                        "other".into(),
+                        agdb_api::DbKind::Mapped,
+                        &state.db_files,
+                    )
+                    .await
+                    .unwrap()
                     .into();
 
                     // WHEN
@@ -1876,6 +2022,7 @@ pub(crate) mod tests {
                             owner: o.clone(),
                             db: n.clone(),
                             db_type: agdb_api::DbKind::Memory,
+                            files: None,
                         }
                         .into(),
                         resources(

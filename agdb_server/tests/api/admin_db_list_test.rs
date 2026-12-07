@@ -65,14 +65,14 @@ async fn non_admin() -> Result<(), TestError> {
     server.api.admin_user_add(owner, owner).await?;
     server.api.user_login(owner, owner).await?;
     let status = server.api.admin_db_list().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
 async fn no_admin_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server.api.admin_db_list().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

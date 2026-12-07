@@ -3,15 +3,16 @@
 //! any node. A node repairing its state, i.e. installing a snapshot or with faulted resources,
 //! passes on the reads too. A request is sent again only if it could not connect. It fails with 503
 //! if it never reached the leader and 520 if it may have. The hop-by-hop headers of the reply of
-//! the leader are not passed on. The admin optimize of
-//! the storage of the node itself is served by every node.
+//! the leader are not passed on. A request with a body other than a login is passed on only with a
+//! token valid on the node. The admin optimize of the storage of the node itself is served by every
+//! node.
 
 use crate::cluster::base_url;
-use crate::cluster::repairing;
 use crate::config::Config;
 use crate::error_code::ErrorCode;
 use crate::server_state::ServerPlatform;
 use crate::server_state::ServerState;
+use crate::user_id::UserId;
 use agplatform::Clock;
 use agplatform::Platform;
 use agplatform::Request as _;
@@ -20,12 +21,16 @@ use agplatform::TransportError;
 use agplatform::TransportErrorKind;
 use agplatform::interceptor::Sink;
 use axum::body::Body;
+use axum::body::HttpBody as _;
+use axum::extract::FromRequestParts as _;
 use axum::extract::Request;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::Method;
 use axum::http::StatusCode;
+use axum::http::header;
 use axum::middleware::Next;
+use axum::response::IntoResponse as _;
 use axum::response::Response;
 use std::sync::Arc;
 use std::time::Duration;
@@ -282,18 +287,23 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
 ) -> Response {
     let body_limit = state.config.request_body_limit as usize;
     let cluster = &state.cluster;
-    let status = cluster.status();
-    let leader = status.leader.map(|leader| leader as usize);
+    let route = cluster.route();
+    let leader = route.leader.map(|leader| leader as usize);
     let path = request.uri().path();
     let served_locally = path.ends_with("/cluster")
         || path.ends_with("/cluster/status")
+        || path.ends_with("/api/v1/admin/status")
         || path.contains("/api/v1/cluster/snapshot/");
 
     if !served_locally
-        && repairing(&status)
+        && route.repairing
         && let Some(leader) = leader
         && leader != cluster.index
     {
+        let request = match authorized(&state, request, route.behind).await {
+            Ok(request) => request,
+            Err(response) => return response,
+        };
         return cluster
             .forward
             .forward(leader, request, cluster.index, body_limit)
@@ -304,6 +314,10 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     if is_redirect_path(&request) {
         match leader {
             Some(leader) if leader != cluster.index => {
+                let request = match authorized(&state, request, route.behind).await {
+                    Ok(request) => request,
+                    Err(response) => return response,
+                };
                 let mut response = cluster
                     .forward
                     .forward(leader, request, cluster.index, body_limit)
@@ -333,6 +347,27 @@ pub(crate) async fn forward_to_leader<P: ServerPlatform>(
     }
 
     next.run(request).await
+}
+
+#[allow(clippy::result_large_err)]
+async fn authorized<P: ServerPlatform>(
+    state: &ServerState<P>,
+    request: Request,
+    behind: bool,
+) -> Result<Request, Response> {
+    if request.body().size_hint().upper() == Some(0)
+        || request.uri().path().ends_with("/login")
+        || (behind && request.headers().contains_key(header::AUTHORIZATION))
+    {
+        return Ok(request);
+    }
+
+    let (mut parts, body) = request.into_parts();
+
+    match UserId::from_request_parts(&mut parts, state).await {
+        Err(e) if e.status == StatusCode::UNAUTHORIZED => Err(e.into_response()),
+        _ => Ok(Request::from_parts(parts, body)),
+    }
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response {
@@ -370,6 +405,7 @@ fn error_chain(error: &impl std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cluster::repairing;
     use crate::utilities::until;
     use agdb_api::config_impl::ConfigImpl;
     use agplatform::test_platform::TestPlatform;
@@ -536,6 +572,105 @@ mod tests {
             assert_eq!(text(response).await, "committed");
         }
 
+        fn exec_mut_router(follower: &ServerState<TestPlatform>) -> axum::Router {
+            axum::Router::new()
+                .route(
+                    "/api/v1/db/{owner}/{db}/exec_mut",
+                    axum::routing::post(local),
+                )
+                .route("/api/v1/cluster/user/login", axum::routing::post(local))
+                .layer(axum::middleware::from_fn_with_state(
+                    follower.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(follower.clone())
+        }
+
+        fn exec_mut(token: Option<&str>) -> Request {
+            let request = Request::post("/api/v1/db/alice/db/exec_mut");
+            let request = match token {
+                Some(token) => request.header("authorization", format!("Bearer {token}")),
+                None => request,
+            };
+            request.body(Body::from("[]")).unwrap()
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_body_without_a_valid_token_should_be_unauthorized() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let follower = &nodes[1];
+            until(async || {
+                let status = follower.cluster.status();
+                status.applied == status.last.index
+            })
+            .await;
+            let router = exec_mut_router(follower);
+
+            for token in [None, Some("unknown")] {
+                // WHEN
+                let response = router.clone().oneshot(exec_mut(token)).await.unwrap();
+
+                // THEN
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{token:?}");
+            }
+            assert!(follower.platform.request.call_details().is_empty());
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_body_with_a_valid_token_should_forward_it() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let follower = &nodes[1];
+            let admin = follower.server_db.user_id("admin").await.unwrap();
+            follower
+                .server_db
+                .save_token(admin, "token", "agent".into(), "session".into())
+                .await
+                .unwrap();
+            follower
+                .platform
+                .request
+                .set_response("", output(200, "leader"));
+
+            // WHEN
+            let response = exec_mut_router(follower)
+                .oneshot(exec_mut(Some("token")))
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(text(response).await, "leader");
+            assert_eq!(follower.platform.request.call_details().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_a_login_without_a_token_should_forward_it() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let follower = &nodes[1];
+            follower
+                .platform
+                .request
+                .set_response("", output(200, "leader"));
+
+            // WHEN
+            let response = exec_mut_router(follower)
+                .oneshot(
+                    Request::post("/api/v1/cluster/user/login")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(text(response).await, "leader");
+            assert_eq!(follower.platform.request.call_details().len(), 1);
+        }
+
         #[tokio::test]
         async fn forward_to_leader_of_a_write_without_a_leader_should_be_unavailable() {
             // GIVEN
@@ -623,6 +758,7 @@ mod tests {
                     owner: "admin".into(),
                     db: "db".into(),
                     db_type: DbKind::Mapped,
+                    files: None,
                 })
                 .await
                 .unwrap();
@@ -677,14 +813,43 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn forward_to_leader_of_the_cluster_routes_while_repairing_should_serve_them_locally()
-        {
+        async fn forward_to_leader_of_a_body_without_a_token_while_repairing_should_be_unauthorized()
+         {
+            // GIVEN
+            let follower = &repairing_follower().await;
+            let router = axum::Router::new()
+                .route("/api/v1/db/{owner}/{db}/exec", axum::routing::post(local))
+                .layer(axum::middleware::from_fn_with_state(
+                    follower.clone(),
+                    forward_to_leader::<TestPlatform>,
+                ))
+                .with_state(follower.clone());
+
+            // WHEN
+            let response = router
+                .oneshot(
+                    Request::post("/api/v1/db/admin/db/exec")
+                        .body(Body::from("[]"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(follower.platform.request.call_details().is_empty());
+        }
+
+        #[tokio::test]
+        async fn forward_to_leader_of_the_cluster_and_node_status_routes_while_repairing_should_serve_them_locally()
+         {
             // GIVEN
             let follower = repairing_follower().await;
             let paths = [
                 "/api/v1/cluster",
                 "/api/v1/cluster/status",
                 "/api/v1/cluster/snapshot/9",
+                "/api/v1/admin/status",
             ];
             let router = paths
                 .iter()
@@ -710,8 +875,67 @@ mod tests {
             }
 
             // THEN
-            assert_eq!(texts, vec!["follower"; 3]);
+            assert_eq!(texts, vec!["follower"; 4]);
             assert!(follower.platform.request.call_details().is_empty());
+        }
+    }
+
+    mod authorized {
+        use super::*;
+        use crate::cluster::tests::local_cluster;
+
+        #[tokio::test]
+        async fn authorized_of_an_unknown_token_on_a_node_behind_should_pass_the_request() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let request = Request::post("/api/v1/db/alice/db/exec_mut")
+                .header("authorization", "Bearer unknown")
+                .body(Body::from("[]"))
+                .unwrap();
+
+            // WHEN
+            let passed = authorized(&nodes[1], request, true).await;
+
+            // THEN
+            assert!(passed.is_ok());
+        }
+
+        #[tokio::test]
+        async fn authorized_of_a_known_token_should_pass_the_request() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let follower = &nodes[1];
+            let admin = follower.server_db.user_id("admin").await.unwrap();
+            follower
+                .server_db
+                .save_token(admin, "token", "agent".into(), "session".into())
+                .await
+                .unwrap();
+            let request = Request::post("/api/v1/db/alice/db/exec_mut")
+                .header("authorization", "Bearer token")
+                .body(Body::from("[]"))
+                .unwrap();
+
+            // WHEN
+            let passed = authorized(follower, request, false).await;
+
+            // THEN
+            assert!(passed.is_ok());
+        }
+
+        #[tokio::test]
+        async fn authorized_without_a_token_on_a_node_behind_should_be_unauthorized() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let request = Request::post("/api/v1/db/alice/db/exec_mut")
+                .body(Body::from("[]"))
+                .unwrap();
+
+            // WHEN
+            let response = authorized(&nodes[1], request, true).await.unwrap_err();
+
+            // THEN
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
     }
 

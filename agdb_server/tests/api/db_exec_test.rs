@@ -551,7 +551,7 @@ async fn use_result_in_search_bad_query() -> Result<(), TestError> {
     server.api.db_add(owner, db, DbKind::Mapped).await?;
     let queries: &[QueryType] = &[QueryBuilder::search().from(":bad").query().into()];
     let error = server.api.db_exec(owner, db, queries).await.unwrap_err();
-    assert_eq!(error.status, 470);
+    assert_eq!(error.status, Some(470));
     assert_eq!(error.description, "Alias ':bad' not found");
     Ok(())
 }
@@ -573,7 +573,7 @@ async fn use_result_in_search_empty_result() -> Result<(), TestError> {
         .db_exec_mut(owner, db, queries)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 470);
+    assert_eq!(error.status, Some(470));
     assert_eq!(error.description, "No element found in the result");
     Ok(())
 }
@@ -596,7 +596,7 @@ async fn use_result_bad_query() -> Result<(), TestError> {
         .db_exec_mut(owner, db, queries)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 470);
+    assert_eq!(error.status, Some(470));
     assert_eq!(error.description, "Alias ':bad' not found");
     Ok(())
 }
@@ -619,7 +619,7 @@ async fn use_result_out_of_bounds() -> Result<(), TestError> {
         .db_exec_mut(owner, db, queries)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 470);
+    assert_eq!(error.status, Some(470));
     assert_eq!(error.description, "Results index out of bounds '1' (> 0)");
     Ok(())
 }
@@ -645,7 +645,7 @@ async fn query_error() -> Result<(), TestError> {
         .db_exec_mut(owner, db, queries)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 470);
+    assert_eq!(error.status, Some(470));
     assert_eq!(error.description, "Alias 'root' not found");
     Ok(())
 }
@@ -678,7 +678,7 @@ async fn permission_denied() -> Result<(), TestError> {
         .db_exec_mut(owner, db, queries)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 403);
+    assert_eq!(error.status, Some(403));
     Ok(())
 }
 
@@ -694,7 +694,7 @@ async fn db_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -709,7 +709,7 @@ async fn someone_elses_db() -> Result<(), TestError> {
     server.api.admin_db_add(owner, db, DbKind::Memory).await?;
     server.api.user_login(user, user).await?;
     let status = server.api.db_exec(owner, db, &[]).await.unwrap_err().status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -721,7 +721,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

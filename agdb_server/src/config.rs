@@ -662,7 +662,7 @@ mod tests {
             // THEN
             assert_eq!(
                 error,
-                "Invalid cluster config: term_timeout must be greater than heartbeat_interval"
+                "Invalid cluster config: term_timeout must not be less than heartbeat_interval + rpc_timeout"
             );
         }
 

@@ -37,17 +37,15 @@ impl Action for RemoveUserToken {
 
 // WHY: `user` is serialized last and read only when present so the logs stored before it decode.
 impl AgdbSerialize for RemoveUserToken {
-    fn serialize(&self) -> Vec<u8> {
-        let mut bytes = AgdbSerialize::serialize(&self.token);
-        bytes.extend(AgdbSerialize::serialize(&self.user));
-        bytes
+    fn serialize_into(&self, bytes: &mut Vec<u8>) {
+        AgdbSerialize::serialize_into(&self.token, bytes);
+        AgdbSerialize::serialize_into(&self.user, bytes);
     }
 
-    fn deserialize(bytes: &[u8]) -> Result<Self, DbError> {
-        let token = <String as AgdbSerialize>::deserialize(bytes)?;
-        let user =
-            optional_trailing_string(&bytes[AgdbSerialize::serialized_size(&token) as usize..])?;
-        Ok(Self { token, user })
+    fn deserialize_from(bytes: &[u8]) -> Result<(Self, usize), DbError> {
+        let (token, token_size) = <String as AgdbSerialize>::deserialize_from(bytes)?;
+        let (user, user_size) = optional_trailing_string(&bytes[token_size..])?;
+        Ok((Self { token, user }, token_size + user_size))
     }
 
     fn serialized_size(&self) -> u64 {

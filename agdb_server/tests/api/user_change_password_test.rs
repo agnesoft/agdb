@@ -33,7 +33,7 @@ async fn invalid_credentials() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -49,7 +49,7 @@ async fn password_too_short() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 461);
+    assert_eq!(status, Some(461));
     Ok(())
 }
 
@@ -61,7 +61,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

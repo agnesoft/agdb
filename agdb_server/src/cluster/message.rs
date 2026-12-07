@@ -16,10 +16,13 @@
 //!   it replicates and whether it resyncs. Without entries it is the heartbeat.
 //! - `PreVote`: asks whether the sender could win an election in the next term without starting it,
 //!   so a node that comes back from a partition does not disturb the cluster.
-//! - `Vote`: asks for the vote.
+//! - `Vote`: asks for the vote, with `handover` when the leader handed its leadership over to the
+//!   sender, so the other nodes grant it while they still hear that leader.
 //! - `Snapshot` and `Resource`: the offer of a staged full snapshot, or of the snapshot of one
 //!   resource with its stamp, that the receiver fetches from the sender as a stream of `Chunk`s,
 //!   resumed from the offset it stored. A chunk carries the checksum of its data.
+//! - `TakeOver`: the leader hands its leadership over to the receiver, which stands for election
+//!   at once.
 //!
 //! A reply carries the receiver's term, applied index, faulted resources, whether it needs a whole
 //! snapshot and up to where it reconciled the leader's outcomes, so the leader learns of faults on
@@ -29,10 +32,20 @@
 //! `StaleTerm`, `ClusterMismatch` or `Failed`.
 //!
 //! The nodes of a cluster run the same version of the format. `decode` requires the bytes to hold
-//! exactly one value.
+//! exactly one value. `pack` prefixes the serialized message with its encoding: raw, or zstd at
+//! level 1 from 128 bytes on when that is smaller, and `pack_blocking` does so on a blocking thread
+//! for a message of 64 KiB or more. `unpack` takes either and refuses a compressed message that
+//! would be larger than `max` before decompressing it.
 
 use agdb::AgdbSerialize;
 use agdb::DbSerialize;
+use std::io::Cursor;
+
+const RAW: u8 = 0;
+const ZSTD: u8 = 1;
+const COMPRESS_FROM: usize = 128;
+const BLOCKING_FROM: u64 = 64 * 1024;
+const LEVEL: i32 = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, DbSerialize)]
 pub struct LogId {
@@ -152,6 +165,7 @@ pub enum Body<T, R> {
     },
     Vote {
         last: LogId,
+        handover: bool,
     },
     Snapshot {
         meta: SnapshotMeta,
@@ -159,6 +173,7 @@ pub enum Body<T, R> {
     Resource {
         meta: ResourceMeta<R>,
     },
+    TakeOver,
 }
 
 #[derive(Clone, Debug, PartialEq, DbSerialize)]
@@ -210,10 +225,10 @@ pub fn encode<V: AgdbSerialize>(value: &V) -> Vec<u8> {
 }
 
 pub fn decode<V: AgdbSerialize>(bytes: &[u8]) -> Result<V, WireError> {
-    let value = V::deserialize(bytes).map_err(|e| WireError(e.description))?;
-    let size = value.serialized_size();
+    let (value, size) =
+        V::deserialize_from(bytes).map_err(|e| WireError(e.into_details().description))?;
 
-    if size != bytes.len() as u64 {
+    if size != bytes.len() {
         return Err(WireError(format!(
             "message has {} bytes, expected {size}",
             bytes.len()
@@ -221,6 +236,55 @@ pub fn decode<V: AgdbSerialize>(bytes: &[u8]) -> Result<V, WireError> {
     }
 
     Ok(value)
+}
+
+pub fn pack<V: AgdbSerialize>(value: &V) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(1 + value.serialized_size() as usize);
+    raw.push(RAW);
+    value.serialize_into(&mut raw);
+
+    if raw.len() <= COMPRESS_FROM {
+        return raw;
+    }
+
+    let mut packed = Cursor::new(Vec::with_capacity(1 + zstd_safe::compress_bound(raw.len())));
+    packed.get_mut().push(ZSTD);
+    packed.set_position(1);
+
+    match zstd_safe::compress(&mut packed, &raw[1..], LEVEL) {
+        Ok(size) if size + 1 < raw.len() => packed.into_inner(),
+        _ => raw,
+    }
+}
+
+pub async fn pack_blocking<V: AgdbSerialize + Send + 'static>(value: V) -> Vec<u8> {
+    if value.serialized_size() < BLOCKING_FROM {
+        return pack(&value);
+    }
+
+    tokio::task::spawn_blocking(move || pack(&value))
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
+pub fn unpack<V: AgdbSerialize>(bytes: &[u8], max: u64) -> Result<V, WireError> {
+    match bytes.split_first() {
+        Some((&RAW, raw)) => decode(raw),
+        Some((&ZSTD, compressed)) => {
+            let size = zstd_safe::get_frame_content_size(compressed)
+                .ok()
+                .flatten()
+                .filter(|size| *size <= max)
+                .ok_or_else(|| {
+                    WireError(format!("compressed message is not of at most {max} bytes"))
+                })?;
+            let mut raw = Vec::with_capacity(size as usize);
+            zstd_safe::decompress(&mut raw, compressed)
+                .map_err(|code| WireError(zstd_safe::get_error_name(code).to_string()))?;
+            decode(&raw)
+        }
+        _ => Err(WireError("message of an unknown encoding".to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -278,6 +342,7 @@ mod tests {
             },
             Body::Vote {
                 last: LogId { index: 3, term: 2 },
+                handover: true,
             },
             Body::Snapshot {
                 meta: SnapshotMeta {
@@ -286,6 +351,7 @@ mod tests {
                     size: 100,
                 },
             },
+            Body::TakeOver,
             Body::Resource {
                 meta: ResourceMeta {
                     id: 5,
@@ -480,6 +546,155 @@ mod tests {
                     bytes.len() - 1
                 )))
             );
+        }
+    }
+
+    fn chunk(data: Vec<u8>) -> Chunk {
+        Chunk {
+            offset: 0,
+            crc: 0,
+            data,
+        }
+    }
+
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect()
+    }
+
+    mod pack {
+        use super::*;
+
+        #[test]
+        fn pack_of_a_small_message_should_keep_it_raw() {
+            // GIVEN
+            let reply = replies()[0].clone();
+
+            // WHEN
+            let bytes = pack(&reply);
+
+            // THEN
+            assert_eq!(bytes[0], RAW);
+            assert_eq!(bytes[1..], encode(&reply));
+            assert_eq!(unpack::<Reply<String>>(&bytes, 0), Ok(reply));
+        }
+
+        #[test]
+        fn pack_of_a_large_compressible_message_should_compress_it() {
+            // GIVEN
+            let chunk = chunk(vec![7; 64 * 1024]);
+
+            // WHEN
+            let bytes = pack(&chunk);
+
+            // THEN
+            assert_eq!(bytes[0], ZSTD);
+            assert!(bytes.len() < 1024);
+            assert_eq!(unpack::<Chunk>(&bytes, 1 << 20), Ok(chunk));
+        }
+
+        #[tokio::test]
+        async fn pack_blocking_should_pack_small_and_large_messages_alike() {
+            // GIVEN
+            let small = chunk(vec![7; 1024]);
+            let large = chunk(vec![7; 1024 * 1024]);
+
+            // WHEN
+            let small_bytes = pack_blocking(small.clone()).await;
+            let large_bytes = pack_blocking(large.clone()).await;
+
+            // THEN
+            assert_eq!(small_bytes, pack(&small));
+            assert_eq!(large_bytes, pack(&large));
+        }
+
+        #[tokio::test]
+        #[should_panic(expected = "serialize")]
+        async fn pack_blocking_of_a_panicking_message_should_panic() {
+            // GIVEN
+            struct Panicking;
+
+            impl AgdbSerialize for Panicking {
+                fn serialize_into(&self, _bytes: &mut Vec<u8>) {
+                    panic!("serialize");
+                }
+
+                fn deserialize_from(_bytes: &[u8]) -> Result<(Self, usize), agdb::DbError> {
+                    Ok((Self, 0))
+                }
+
+                fn serialized_size(&self) -> u64 {
+                    BLOCKING_FROM
+                }
+            }
+
+            assert_eq!(Panicking::deserialize_from(&[]).unwrap().1, 0);
+
+            // WHEN
+            pack_blocking(Panicking).await;
+        }
+
+        #[test]
+        fn pack_of_a_large_incompressible_message_should_keep_it_raw() {
+            // GIVEN
+            let chunk = chunk(noise(COMPRESS_FROM * 4));
+
+            // WHEN
+            let bytes = pack(&chunk);
+
+            // THEN
+            assert_eq!(bytes[0], RAW);
+            assert_eq!(unpack::<Chunk>(&bytes, 0), Ok(chunk));
+        }
+    }
+
+    mod unpack {
+        use super::*;
+
+        #[test]
+        fn unpack_of_a_message_decompressing_past_the_bound_should_fail() {
+            // GIVEN
+            let bytes = pack(&chunk(vec![7; 64 * 1024]));
+
+            // WHEN
+            let result = unpack::<Chunk>(&bytes, 1024);
+
+            // THEN
+            assert_eq!(
+                result,
+                Err(WireError(
+                    "compressed message is not of at most 1024 bytes".to_string()
+                ))
+            );
+        }
+
+        #[test]
+        fn unpack_of_a_corrupt_compressed_message_should_fail() {
+            // GIVEN
+            let bytes = pack(&chunk(vec![7; 64 * 1024]));
+
+            // WHEN
+            let garbage = unpack::<Chunk>(&[ZSTD, 1, 2, 3], 1 << 20);
+            let truncated = unpack::<Chunk>(&bytes[..bytes.len() - 4], 1 << 20);
+
+            // THEN
+            assert!(garbage.is_err());
+            assert!(truncated.is_err());
+        }
+
+        #[test]
+        fn unpack_of_an_unknown_encoding_should_fail() {
+            let error = Err(WireError("message of an unknown encoding".to_string()));
+            assert_eq!(unpack::<Chunk>(&[], 0), error);
+            assert_eq!(unpack::<Chunk>(&[2, 0], 0), error);
         }
     }
 }

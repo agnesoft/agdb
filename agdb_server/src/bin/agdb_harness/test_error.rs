@@ -92,10 +92,7 @@ mod tests {
 
             assert_message(std::io::Error::other("I/O failure"));
             assert_message(agplatform::Error::other("platform failure"));
-            assert_message(agdb_api::AgdbApiError {
-                status: 404,
-                description: "not found".into(),
-            });
+            assert_message(agdb_api::AgdbApiError::with_status(404, "not found"));
             assert_message(serde_json::from_str::<String>("{").unwrap_err());
             assert_message(pending.await.unwrap_err());
             assert_message(agdb::DbError::db(agdb::DbErrorType::NotFound, "missing"));

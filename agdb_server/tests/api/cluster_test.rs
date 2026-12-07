@@ -279,7 +279,7 @@ async fn admin_cluster_logout() -> Result<(), TestError> {
     follower.token = admin_token;
     follower.cluster_admin_user_logout(user).await?;
     follower.token = user_token;
-    assert_eq!(follower.user_status().await.unwrap_err().status, 401);
+    assert_eq!(follower.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }
@@ -292,7 +292,7 @@ async fn admin_cluster_logout_all_no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
 
     Ok(())
 }
@@ -584,8 +584,8 @@ async fn cluster_logout() -> Result<(), TestError> {
     client.token = token.clone();
     client.cluster_user_logout().await?;
 
-    assert_eq!(leader.user_status().await.unwrap_err().status, 401);
-    assert_eq!(client.user_status().await.unwrap_err().status, 401);
+    assert_eq!(leader.user_status().await.unwrap_err().status, Some(401));
+    assert_eq!(client.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }
@@ -610,10 +610,10 @@ async fn cluster_logout_all() -> Result<(), TestError> {
 
     let mut client = cluster.leader();
     client.token = token1;
-    assert_eq!(client.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client.user_status().await.unwrap_err().status, Some(401));
 
     client.token = token2;
-    assert_eq!(client.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }
@@ -636,7 +636,7 @@ async fn cluster_logout_all_keep_self() -> Result<(), TestError> {
     client1.cluster_user_logout_others().await?;
 
     assert!(client1.user_status().await?.1.login);
-    assert_eq!(client2.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client2.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }
@@ -669,7 +669,7 @@ async fn cluster_logout_selected_session() -> Result<(), TestError> {
     client1.cluster_user_logout_session(&session_id).await?;
 
     assert!(client1.user_status().await?.1.login);
-    assert_eq!(client2.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client2.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }
@@ -697,7 +697,7 @@ async fn cluster_logout_session_of_another_user() -> Result<(), TestError> {
         .unwrap_err()
         .status;
 
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     assert!(victim.user_status().await?.1.login);
 
     Ok(())
@@ -733,7 +733,7 @@ async fn admin_cluster_logout_selected_session() -> Result<(), TestError> {
         .await?;
 
     assert!(client1.user_status().await?.1.login);
-    assert_eq!(client2.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client2.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }

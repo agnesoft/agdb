@@ -1024,6 +1024,7 @@ impl RaftSimulator {
                 from,
                 to,
                 commit,
+                max,
             } => {
                 if from <= node.accepted_first.index && from <= to {
                     self.fail(format!(
@@ -1032,11 +1033,17 @@ impl RaftSimulator {
                     ));
                 }
 
+                let mut size = 0;
                 let entries: Vec<Entry<u64, u64>> = node
                     .accepted
                     .range(from..(to + 1).max(from))
                     .take(64)
-                    .map(|(_, e)| e.clone())
+                    .enumerate()
+                    .take_while(|(i, (_, e))| {
+                        size += e.serialized_size();
+                        *i == 0 || size <= max
+                    })
+                    .map(|(_, (_, e))| e.clone())
                     .collect();
                 let view = self.raft(index).view();
                 let node = &mut self.nodes[index as usize];
@@ -1276,7 +1283,7 @@ impl RaftSimulator {
         );
         let range = match (self.profile.install, self.profile.slow_disk) {
             (Some(range), _) if install => range,
-            (_, Some((slow, range))) if slow == index => range,
+            (_, Some((slow, range))) if slow == index && self.chaotic() => range,
             _ => self.profile.disk,
         };
         self.schedule_in(
@@ -1391,7 +1398,7 @@ impl RaftSimulator {
                 node.machine.resources.insert(resource, (stamp, entries));
                 node.machine
                     .resources
-                    .retain(|_, (_, entries)| !entries.is_empty());
+                    .retain(|_, (stamp, entries)| *stamp != 0 || !entries.is_empty());
                 let tasks = node.applier.installed(&resource, admitted, stamp);
                 let ok = !node.applier.is_faulted(&resource);
                 self.log(format!(
@@ -2432,6 +2439,27 @@ mod raft {
         }
 
         #[test]
+        fn step_stalled_leader_should_hand_the_leadership_over() {
+            for seed in 0..SEEDS {
+                // GIVEN
+                let mut sim = RaftSimulator::new(Profile::QUIET, seed);
+                sim.run_until(Duration::from_secs(2));
+                let stalled = leader_of(&sim);
+                sim.profile.slow_disk = Some((stalled, (700, 1500)));
+
+                // WHEN
+                sim.run_until(sim.chaos_until);
+
+                // THEN
+                assert_ne!(leader_of(&sim), stalled, "{:?}", sim.metrics);
+                let end = sim.end();
+                sim.run_until(end);
+                sim.check_logs();
+                sim.check_converged();
+            }
+        }
+
+        #[test]
         fn step_flaky_links_should_keep_the_invariants() {
             // WHEN
             let metrics = run(Profile::FLAKY_LINKS);
@@ -3061,6 +3089,64 @@ mod raft {
             // WHEN
             sim.check_converged();
         }
+
+        #[test]
+        fn step_of_an_installed_copy_without_entries_should_keep_its_stamp() {
+            // GIVEN
+            let mut sim = quiet_at(3000);
+            let node = follower_of(&sim);
+            let resource = RESOURCES - 1;
+            let transfer = u64::MAX;
+            sim.staged_resources.insert(transfer, (5, vec![]));
+            sim.nodes[node as usize].files.insert(transfer);
+            sim.nodes[node as usize]
+                .disk
+                .push_front(DiskItem::InstallResource {
+                    transfer,
+                    resource,
+                    admitted: 7,
+                });
+
+            // WHEN
+            sim.disk(node);
+
+            // THEN
+            assert_eq!(sim.nodes[node as usize].machine.stamp(resource), 5);
+        }
+
+        #[test]
+        fn step_of_an_installed_empty_copy_should_remove_the_resource() {
+            // GIVEN
+            let mut sim = quiet_at(3000);
+            let node = follower_of(&sim);
+            let resource = RESOURCES - 1;
+            let transfer = u64::MAX;
+            sim.nodes[node as usize]
+                .machine
+                .resources
+                .insert(resource, (3, vec![(3, resource)]));
+            sim.staged_resources.insert(transfer, (0, vec![]));
+            sim.nodes[node as usize].files.insert(transfer);
+            sim.nodes[node as usize]
+                .disk
+                .push_front(DiskItem::InstallResource {
+                    transfer,
+                    resource,
+                    admitted: 7,
+                });
+
+            // WHEN
+            sim.disk(node);
+
+            // THEN
+            assert!(
+                !sim.nodes[node as usize]
+                    .machine
+                    .resources
+                    .contains_key(&resource)
+            );
+        }
+
         #[test]
         fn step_during_a_short_stall_should_reschedule_and_ignore_a_cancelled_fetch() {
             use crate::cluster::message::SnapshotMeta;
@@ -3112,6 +3198,26 @@ mod raft {
             assert!(!sim.nodes[node as usize].fetches.contains_key(&fetch));
             assert_eq!(sim.queue.len(), scheduled);
         }
+        #[test]
+        fn step_of_a_leader_needing_a_snapshot_should_leave_the_leadership_to_a_healthy_node() {
+            // GIVEN
+            let mut sim = quiet_at(3000);
+            let stepped_down = leader_of(&sim);
+            sim.step(stepped_down, Input::NeedsSnapshot);
+
+            // WHEN
+            let elected = (0..60_000)
+                .find_map(|_| {
+                    let next = sim.now + MS;
+                    sim.run_until(next);
+                    (0..3).find(|i| sim.raft(*i).status().role == Role::Leader)
+                })
+                .expect("a leader");
+
+            // THEN
+            assert_ne!(elected, stepped_down);
+        }
+
         #[test]
         fn step_of_a_committed_barrier_abandon_should_request_a_snapshot() {
             use crate::cluster::message::Abandon;

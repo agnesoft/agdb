@@ -163,6 +163,7 @@ fn database_response(
 pub(crate) async fn add<P: ServerPlatform>(
     user: UserId,
     State(cluster): State<Cluster<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<DbTypeParam>,
@@ -186,11 +187,7 @@ pub(crate) async fn add<P: ServerPlatform>(
 
     cluster
         .exec_status(
-            DbAdd {
-                owner,
-                db,
-                db_type: request.db_type,
-            },
+            DbAdd::new(owner, db, request.db_type, &db_files).await?,
             StatusCode::CREATED,
         )
         .await
@@ -1037,6 +1034,37 @@ mod tests {
         use super::*;
 
         #[tokio::test]
+        async fn add_with_an_invalid_name_should_fail_as_invalid() {
+            // GIVEN
+            let state = test_state().await;
+            let admin = state
+                .server_db
+                .find_user_id("admin")
+                .await
+                .unwrap()
+                .unwrap();
+
+            // WHEN
+            let added = add(
+                UserId(admin),
+                State(state.cluster.clone()),
+                State(state.db_files.clone()),
+                State(state.server_db.clone()),
+                Path(("admin".to_string(), "../db".to_string())),
+                Query(DbTypeParam {
+                    db_type: DbKind::Mapped,
+                }),
+            )
+            .await;
+
+            // THEN
+            assert_eq!(
+                added.err().unwrap().status,
+                StatusCode::from(ErrorCode::DbInvalid)
+            );
+        }
+
+        #[tokio::test]
         async fn add_with_failing_storage_should_fail_at_once() {
             // GIVEN
             let state = test_state().await;
@@ -1055,6 +1083,7 @@ mod tests {
             let added = add(
                 UserId(admin),
                 State(state.cluster.clone()),
+                State(state.db_files.clone()),
                 State(state.server_db.clone()),
                 Path(("admin".to_string(), "db".to_string())),
                 Query(DbTypeParam {

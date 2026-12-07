@@ -28,7 +28,7 @@ async fn non_owner() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     Ok(())
 }
 
@@ -46,7 +46,7 @@ async fn invalid() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     Ok(())
 }
 
@@ -64,7 +64,7 @@ async fn name_outside_its_own_file() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 467);
+    assert_eq!(status, Some(467));
     assert_eq!(server.api.db_list().await?.1[0].db, *db);
     Ok(())
 }
@@ -81,7 +81,7 @@ async fn db_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -114,7 +114,7 @@ async fn target_exists() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
     Ok(())
 }
 
@@ -126,7 +126,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

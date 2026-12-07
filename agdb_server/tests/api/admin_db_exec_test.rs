@@ -74,7 +74,7 @@ async fn query_error() -> Result<(), TestError> {
         .admin_db_exec_mut(owner, db, queries)
         .await
         .unwrap_err();
-    assert_eq!(error.status, 470);
+    assert_eq!(error.status, Some(470));
     assert_eq!(error.description, "Alias 'root' not found");
     Ok(())
 }
@@ -88,7 +88,7 @@ async fn db_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -104,7 +104,7 @@ async fn non_admin() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -116,7 +116,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.17.0"
+    "version": "0.18.0"
   },
   "servers": [
     {
@@ -1734,6 +1734,9 @@
           },
           "471": {
             "description": "storage error"
+          },
+          "507": {
+            "description": "insufficient storage"
           }
         },
         "security": [
@@ -4271,9 +4274,33 @@
           "log_level"
         ],
         "properties": {
+          "cluster_leader": {
+            "type": "string",
+            "description": "The address of the leader the node follows, empty without one."
+          },
+          "cluster_role": {
+            "type": "string",
+            "description": "The Raft role of the node: `follower`, `pre-candidate`, `candidate` or `leader`."
+          },
+          "cluster_term": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The Raft term of the node.",
+            "minimum": 0
+          },
+          "cluster_vote": {
+            "type": "string",
+            "description": "The last pre-vote or vote request the node answered, e.g. `refused the pre-vote of node 0\nfor term 5: its log is behind`, empty if none."
+          },
           "dbs": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          },
+          "failed_snapshot_installs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Snapshot installs that failed on the node in a row, reset by a successful install.",
             "minimum": 0
           },
           "log_level": {
@@ -4282,6 +4309,12 @@
           "logged_in_users": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          },
+          "lost_audit_entries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Audit entries the server failed to write since it started.",
             "minimum": 0
           },
           "memory": {
@@ -5557,6 +5590,19 @@
               "Search": {
                 "$ref": "#/components/schemas/SearchQuery",
                 "description": "Search query"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Single [`QueryId`]",
+            "required": [
+              "One"
+            ],
+            "properties": {
+              "One": {
+                "$ref": "#/components/schemas/QueryId",
+                "description": "Single [`QueryId`]"
               }
             }
           }

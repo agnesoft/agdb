@@ -65,7 +65,7 @@ pub enum StoreError {
 
 impl From<agdb::DbError> for StoreError {
     fn from(error: agdb::DbError) -> Self {
-        Self::Storage(error.description)
+        Self::Storage(error.into_details().description)
     }
 }
 

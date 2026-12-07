@@ -569,7 +569,7 @@ mod tests {
                 use super::super::super::*;
                 // GIVEN
                 let port = TestServerImpl::next_port().unwrap();
-                let directory = server_dir(&port.to_string());
+                let directory = server_dir(&format!("{port}.missing"));
                 assert!(!platform().fs().exists(&directory).unwrap());
 
                 // WHEN

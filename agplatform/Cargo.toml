@@ -87,7 +87,7 @@ required-features = ["fs", "process", "request"]
 [features]
 default = []
 env = []
-fs = ["env"]
+fs = ["env", "dep:libc"]
 interceptor = []
 native-tls = ["request", "reqwest/native-tls"]
 process = ["env", "interceptor", "tokio?/io-util", "tokio?/process"]
@@ -110,6 +110,9 @@ http = { workspace = true, default-features = false, optional = true }
 http-body-util = { workspace = true, optional = true }
 reqwest = { workspace = true, default-features = false, optional = true }
 tokio = { workspace = true, default-features = false, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 agbench.workspace = true

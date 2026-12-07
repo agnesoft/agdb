@@ -59,7 +59,22 @@ async fn db_already_exists() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 465);
+    assert_eq!(status, Some(465));
+    Ok(())
+}
+
+async fn db_name_invalid() -> Result<(), TestError> {
+    let mut server = TestServer::new().await?;
+    let owner = &next_user_name();
+    server.api.user_login(ADMIN, ADMIN).await?;
+    server.api.admin_user_add(owner, owner).await?;
+    let status = server
+        .api
+        .admin_db_add(owner, "a\0a", DbKind::Mapped)
+        .await
+        .unwrap_err()
+        .status;
+    assert_eq!(status, Some(467));
     Ok(())
 }
 
@@ -72,7 +87,7 @@ async fn user_not_found() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -89,7 +104,7 @@ async fn non_admin() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -101,7 +116,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -109,6 +124,7 @@ pub(super) const TESTS: &[Test] = tests![
     add,
     add_same_name_with_previous_backup,
     db_already_exists,
+    db_name_invalid,
     user_not_found,
     non_admin,
     no_token,

@@ -18,14 +18,14 @@ async fn non_admin() -> Result<(), TestError> {
     server.api.user_login(ADMIN, ADMIN).await?;
     server.api.user_login(owner, owner).await?;
     let status = server.api.admin_dashboard_list().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     let status = server
         .api
         .admin_dashboard_user_add(owner, "ops", user, DbUserRole::Read)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -63,14 +63,14 @@ async fn list_get_save() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .admin_dashboard_save(owner, "missing", "{}")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -92,14 +92,14 @@ async fn add() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 409);
+    assert_eq!(status, Some(409));
     let status = server
         .api
         .admin_dashboard_add("missing_user", "added", "{}")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     // The owner gets the admin role on it.
     server.api.user_login(owner, owner).await?;
     let (_, dashboard) = server.api.dashboard_get(owner, "added").await?;
@@ -128,7 +128,7 @@ async fn rename_remove() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server.api.admin_dashboard_remove(owner, "sales").await?;
     assert_eq!(status, 204);
     server.api.user_login(owner, owner).await?;
@@ -199,21 +199,21 @@ async fn users() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let status = server
         .api
         .admin_dashboard_user_remove(owner, "ops", owner)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 403);
+    assert_eq!(status, Some(403));
     let status = server
         .api
         .admin_dashboard_user_add(owner, "ops", "missing_user", DbUserRole::Read)
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     let status = server
         .api
         .admin_dashboard_user_remove(owner, "ops", user)

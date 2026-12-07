@@ -809,6 +809,29 @@ pub trait Fs: Send + Sync {
     /// ```
     fn sync_dir<P: AsRef<Path>>(&self, path: P) -> Result;
 
+    /// Returns the bytes available to an unprivileged writer on the file
+    /// system holding `path`, as `df` reports them. Space reserved for the
+    /// administrator and quotas of a directory tree are not included.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The path does not exist.
+    /// - Permission denied.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use agplatform::{Fs, Platform};
+    ///
+    /// let platform = agplatform::platform();
+    /// let fs = platform.fs();
+    /// # let fs = agplatform::test_platform::test_fs::TestFs::new();
+    /// fs.create_dir("/data").unwrap();
+    /// assert!(fs.available_space("/data").unwrap() > 0);
+    /// ```
+    fn available_space<P: AsRef<Path>>(&self, path: P) -> Result<u64>;
+
     /// Sets or clears the [`readonly`](Metadata::readonly) attribute of an
     /// entry. Symlinks are followed. On Unix clearing it gives write access
     /// back to the owner only, unlike
@@ -2362,6 +2385,11 @@ impl Fs for FsImpl {
         std::fs::rename(&source, &target).map_err(fs_error_between(&source, &target))
     }
 
+    fn available_space<P: AsRef<Path>>(&self, path: P) -> Result<u64> {
+        let path = self.path(path.as_ref())?;
+        native_available_space(&path).map_err(fs_error_at(&path))
+    }
+
     fn sync_dir<P: AsRef<Path>>(&self, path: P) -> Result {
         let path = self.path(path.as_ref())?;
         let metadata = std::fs::metadata(&path).map_err(fs_error_at(&path))?;
@@ -2472,6 +2500,64 @@ impl FsImpl {
             })
             .map_err(fs_error_at(&path))
     }
+}
+
+#[cfg(unix)]
+fn native_available_space(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+
+    // SAFETY: `path` is NUL terminated and `stat` is valid for writes.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    // SAFETY: `statvfs` succeeded, so it initialized `stat`.
+    let stat = unsafe { stat.assume_init() };
+
+    #[allow(clippy::useless_conversion)]
+    Ok(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
+}
+
+#[cfg(windows)]
+fn native_available_space(path: &Path) -> std::io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            available: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+
+    if name[..name.len() - 1].contains(&0) {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+
+    let mut available = 0;
+
+    // SAFETY: `name` is NUL terminated and `available` is valid for writes,
+    // the other outputs are optional.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    Ok(available)
 }
 
 /// Returns `target` with `/` replaced by `\`: Windows does not resolve the
@@ -4248,6 +4334,36 @@ pub(crate) mod tests {
             }
         }
 
+        pub(crate) mod available_space {
+            use super::*;
+
+            pub(crate) fn available_space_should_report_the_free_bytes(fs: &impl Fs) {
+                fs.create_dir("dir").unwrap();
+                fs.write("dir/a.txt", "a").unwrap();
+
+                let dir = fs.available_space("dir").unwrap();
+                let file = fs.available_space("dir/a.txt").unwrap();
+
+                assert!(dir > 0);
+                assert!(file > 0);
+            }
+
+            pub(crate) fn available_space_missing_path_should_fail(
+                fs: &impl Fs,
+                current_dir: &Path,
+            ) {
+                let missing = fs.available_space("missing").unwrap_err();
+
+                assert_eq!(io_kind(&missing), Some(std::io::ErrorKind::NotFound));
+                assert!(
+                    missing
+                        .description()
+                        .ends_with(&format!(": {}", current_dir.join("missing").display())),
+                    "{missing}"
+                );
+            }
+        }
+
         pub(crate) mod sync_dir {
             use super::*;
 
@@ -5643,6 +5759,7 @@ pub(crate) mod tests {
                 fs.rename("", "b"),
                 fs.rename("a", ""),
                 fs.sync_dir(""),
+                fs.available_space("").map(|_| ()),
                 fs.set_readonly("", true),
                 #[cfg(unix)]
                 fs.set_executable("", true),
@@ -6419,6 +6536,32 @@ pub(crate) mod tests {
                     crate::fs::tests::fs::remove_dir_all::remove_dir_all_invalid_path_should_fail(
                         &fs,
                     );
+                }
+            }
+
+            mod available_space {
+                use super::*;
+
+                #[test]
+                fn available_space_should_report_the_free_bytes() {
+                    let (_test_dir, fs) = test_fs();
+                    crate::fs::tests::fs::available_space::available_space_should_report_the_free_bytes(&fs);
+                }
+
+                #[test]
+                fn available_space_missing_path_should_fail() {
+                    let (test_dir, fs) = test_fs();
+                    crate::fs::tests::fs::available_space::available_space_missing_path_should_fail(
+                        &fs,
+                        test_dir.path(),
+                    );
+                }
+
+                #[test]
+                fn available_space_with_a_nul_should_fail() {
+                    let (_test_dir, fs) = test_fs();
+                    let error = fs.available_space("a\0b").unwrap_err();
+                    assert_eq!(io_kind(&error), Some(std::io::ErrorKind::InvalidInput));
                 }
             }
 

@@ -25,10 +25,9 @@
 //!
 //! `validate` rejects a config that cannot form a working cluster instead of correcting it: a size,
 //! heartbeat interval, rpc timeout, backoff or limit of zero, an index outside of the cluster, a
-//! term timeout not longer than the heartbeat interval, an rpc timeout not shorter than the term
-//! timeout, a hold timeout shorter than the term timeout, a backoff maximum below its minimum or a
-//! byte budget smaller than an append or a minimum throughput of zero. A node does not start with
-//! an invalid config.
+//! term timeout shorter than the heartbeat interval plus the rpc timeout, a hold timeout shorter
+//! than the term timeout, a backoff maximum below its minimum or a byte budget smaller than an
+//! append or a minimum throughput of zero. A node does not start with an invalid config.
 
 use std::time::Duration;
 
@@ -96,16 +95,12 @@ impl Config {
             return fail("heartbeat_interval must be greater than 0");
         }
 
-        if self.term_timeout <= self.heartbeat_interval {
-            return fail("term_timeout must be greater than heartbeat_interval");
-        }
-
         if self.rpc_timeout.is_zero() {
             return fail("rpc_timeout must be greater than 0");
         }
 
-        if self.rpc_timeout >= self.term_timeout {
-            return fail("rpc_timeout must be less than term_timeout");
+        if self.term_timeout < self.heartbeat_interval + self.rpc_timeout {
+            return fail("term_timeout must not be less than heartbeat_interval + rpc_timeout");
         }
 
         if self.min_throughput == 0 {
@@ -216,16 +211,12 @@ mod tests {
                         "heartbeat_interval must be greater than 0",
                     ),
                     (
-                        |c| c.term_timeout = c.heartbeat_interval,
-                        "term_timeout must be greater than heartbeat_interval",
-                    ),
-                    (
                         |c| c.rpc_timeout = Duration::ZERO,
                         "rpc_timeout must be greater than 0",
                     ),
                     (
-                        |c| c.rpc_timeout = c.term_timeout,
-                        "rpc_timeout must be less than term_timeout",
+                        |c| c.term_timeout = c.heartbeat_interval + c.rpc_timeout / 2,
+                        "term_timeout must not be less than heartbeat_interval + rpc_timeout",
                     ),
                     (
                         |c| c.min_throughput = 0,

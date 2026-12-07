@@ -25,7 +25,7 @@ async fn add_existing() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 463);
+    assert_eq!(status, Some(463));
     Ok(())
 }
 
@@ -38,7 +38,7 @@ async fn name_too_short() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 462);
+    assert_eq!(status, Some(462));
     Ok(())
 }
 
@@ -51,21 +51,21 @@ async fn name_outside_its_own_dir() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 400);
+    assert_eq!(status, Some(400));
     let status = server
         .api
         .admin_user_add(".agcluster", "password123")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 400);
+    assert_eq!(status, Some(400));
     let status = server
         .api
         .admin_user_add("agdb_server.agdb", "password123")
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 400);
+    assert_eq!(status, Some(400));
     Ok(())
 }
 
@@ -78,7 +78,7 @@ async fn password_too_short() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 461);
+    assert_eq!(status, Some(461));
     Ok(())
 }
 
@@ -94,7 +94,7 @@ async fn non_admin() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
@@ -106,7 +106,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

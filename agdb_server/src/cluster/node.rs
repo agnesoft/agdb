@@ -3,10 +3,12 @@
 //! `Node::start` validates the config, reads the ids of the log and returns a cheap handle with the
 //! future that runs the node. The host spawns the future, ideally on a runtime of its own so that a
 //! busy host does not delay the timers, and must call `shutdown` to stop it: dropping the handles
-//! does not end the node. The committed proposals not yet applied then fail with `ResultUnknown`,
-//! the others in the log with `Interrupted` as they may still commit, the rest with `Shutdown`, and
-//! the future resolves once the writer, the apply workers and every blocking task finished, so the
-//! host may reopen the log and the state machine.
+//! does not end the node. A leader of several nodes first hands its leadership over to a current
+//! follower and stops once another node took it or a term timeout passed, or at once without such a
+//! follower. The committed proposals not yet applied then fail with `ResultUnknown`, the others in
+//! the log with `Interrupted` as they may still commit, the rest with `Shutdown`, and the future
+//! resolves once the writer, the apply workers and every blocking task finished, so the host may
+//! reopen the log and the state machine.
 //!
 //! - `propose` resolves on the leader once the entry is committed and applied there, with its index
 //!   and output. It fails with `NotLeader` naming the leader if known, `NoMajority` when the leader
@@ -29,9 +31,10 @@
 //! within the rpc timeout or the raft takes no more. The log store,
 //! the state machine and the staging run on blocking threads; the writer and `parallelism` apply
 //! workers live as long as the node. The entries no longer in memory, for a lagging follower or for
-//! the replay after a restart, are read from the store in batches of an append; a replay that
-//! cannot read them needs a snapshot, a leader steps down for it, and reads them again a heartbeat
-//! later. A panicking apply is a local fault and a panicking task answers as failed. Every append
+//! the replay after a restart, are read from the store in batches of an append; a replay retries a
+//! failing read three times a heartbeat apart, one that still cannot read them or finds them
+//! missing needs a snapshot, a leader steps down for it, and reads them again a heartbeat later. A
+//! panicking apply is a local fault and a panicking task answers as failed. Every append
 //! carries the outcomes of the leader's applied entries, which a follower reconciles with its own,
 //! see `reconciler`. A leader abandoning its faults ends them in the applier once the abandon
 //! commits, the other nodes, and the leader itself after a restart, resync the resources it names
@@ -47,6 +50,7 @@ use crate::cluster::config::Config;
 use crate::cluster::log_store::Data;
 use crate::cluster::log_store::LogOp;
 use crate::cluster::log_store::LogStore;
+use crate::cluster::log_store::StoreError;
 use crate::cluster::log_store::sized_ids;
 use crate::cluster::message::Abandon;
 use crate::cluster::message::Body;
@@ -65,11 +69,13 @@ use crate::cluster::raft::Effect;
 use crate::cluster::raft::Input;
 use crate::cluster::raft::Outbound;
 use crate::cluster::raft::Raft;
+use crate::cluster::raft::Role;
 use crate::cluster::raft::StagedResource;
 use crate::cluster::raft::StagedSnapshot;
 use crate::cluster::raft::Status;
 use crate::cluster::raft::StreamError;
 use crate::cluster::raft::Target;
+use crate::cluster::raft::Vote;
 use crate::cluster::reconciler::Kind;
 use crate::cluster::reconciler::Reconciler;
 use crate::cluster::snapshot::Frames;
@@ -90,6 +96,9 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
@@ -97,6 +106,7 @@ use tokio::task::JoinSet;
 
 const MAX_BATCH: usize = 256;
 const FETCH_BUFFER: usize = 16;
+const READ_RETRIES: u32 = 3;
 
 pub type Proposal<O> = Result<(u64, O), ClusterError>;
 
@@ -172,7 +182,7 @@ enum Event<T, R, O> {
         meta: ResourceMeta<R>,
         ok: bool,
     },
-    Fetched(Option<Vec<Entry<T, R>>>),
+    Fetched(Result<Vec<Entry<T, R>>, StoreError>),
     HoldLog {
         hold: bool,
         done: oneshot::Sender<bool>,
@@ -223,7 +233,7 @@ impl<T: Data, R: crate::cluster::log_store::Key, O: Send + 'static> Node<T, R, O
             return Err(ClusterError::Shutdown);
         }
 
-        result.await.unwrap_or(Err(ClusterError::Shutdown))
+        result.await.unwrap_or(Err(ClusterError::Interrupted))
     }
 
     pub fn receiving(&self, from: u64, term: u64) {
@@ -279,6 +289,14 @@ impl<T, R, O> Drop for Report<T, R, O> {
 
 fn panicked() -> StreamError {
     StreamError::Unreachable("the request panicked".to_string())
+}
+
+struct Reading(Arc<AtomicBool>);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -407,10 +425,14 @@ struct Runner<T: Data, M: StateMachine<T>, L, S, X, C> {
     taken: BTreeSet<u64>,
     fetching: bool,
     refetching: bool,
+    read_failures: u32,
+    reading: Vec<Arc<AtomicBool>>,
+    leaving: Option<Instant>,
     committed: u64,
     fetches: BTreeMap<u64, oneshot::Sender<()>>,
     tasks: JoinSet<()>,
     network: JoinSet<()>,
+    leaderless: Leaderless,
 }
 
 impl<T, M, L, S, X, C> Runner<T, M, L, S, X, C>
@@ -436,6 +458,7 @@ where
             .map_err(|e| NodeError(format!("{e:?}")))?;
         let raft = Raft::new(parts.config.clone(), state, &ids, parts.clock.instant());
         let window = parts.config.max_append_size;
+        let size = parts.config.size;
 
         Ok(Self {
             accepted: AcceptedLog::new(
@@ -477,10 +500,14 @@ where
             taken: BTreeSet::new(),
             fetching: false,
             refetching: false,
+            read_failures: 0,
+            reading: (0..size).map(|_| Arc::default()).collect(),
+            leaving: None,
             committed: state.first.index,
             fetches: BTreeMap::new(),
             tasks: JoinSet::new(),
             network: JoinSet::new(),
+            leaderless: Leaderless::default(),
         })
     }
 
@@ -522,7 +549,12 @@ where
         }
 
         loop {
-            let deadline = self.raft.next_deadline();
+            let deadline = self
+                .raft
+                .next_deadline()
+                .into_iter()
+                .chain(self.leaving)
+                .min();
             let sleep = self.clock.clone();
             let timer = async move {
                 match deadline {
@@ -539,7 +571,7 @@ where
                 }
             };
 
-            if !self.batch(next, &mut events) {
+            if !self.batch(next, &mut events) || self.left() {
                 self.stop();
                 break;
             }
@@ -591,12 +623,14 @@ where
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
         let status = self.raft.status();
+        self.leaderless.track(self.clock.instant(), &status);
         self.status.send_if_modified(|current| {
             let changed = *current != status;
 
             if changed {
+                log_change(current, &status);
                 *current = status;
             }
 
@@ -760,7 +794,8 @@ where
                 self.fetching = false;
 
                 match entries {
-                    Some(entries) => {
+                    Ok(entries) => {
+                        self.read_failures = 0;
                         self.admit(entries.into_iter().map(|entry| {
                             let size = entry.serialized_size();
                             (
@@ -772,8 +807,13 @@ where
                         }));
                         self.commit();
                     }
-                    None => {
-                        self.step(Input::NeedsSnapshot);
+                    Err(StoreError::Storage(_)) if self.read_failures < READ_RETRIES => {
+                        self.read_failures += 1;
+                        self.refetch();
+                    }
+                    Err(_) => {
+                        self.read_failures = 0;
+                        self.step(Input::LogUnreadable);
                         self.refetch();
                     }
                 }
@@ -790,7 +830,19 @@ where
                 }
                 let _ = done.send(accepted);
             }
-            Event::Shutdown => return false,
+            Event::Shutdown => {
+                if self.leaving.is_some() || !self.raft.is_leader() || self.config.size == 1 {
+                    return false;
+                }
+
+                self.step(Input::HandOver);
+
+                if !self.raft.is_handing_over(self.clock.instant()) {
+                    return false;
+                }
+
+                self.leaving = Some(self.clock.instant() + self.config.term_timeout);
+            }
         }
 
         self.accepted
@@ -799,6 +851,12 @@ where
         self.report_applied();
         self.try_install();
         true
+    }
+
+    fn left(&self) -> bool {
+        self.leaving.is_some_and(|at| {
+            !self.raft.is_leader() && self.incoming.is_empty() || self.clock.instant() >= at
+        })
     }
 
     fn resolve(&mut self, index: u64, result: Proposal<M::Output>) {
@@ -1041,8 +1099,8 @@ where
                 from,
                 to,
                 commit,
+                max,
             } => {
-                let max = self.config.max_append_size;
                 let (hash, index) = (self.config.hash, self.config.index);
                 let outcomes = self.reconciler.report(peer, self.applier.watermark());
                 let view = self.raft.view();
@@ -1066,20 +1124,38 @@ where
                         self.spawn_stream(peer, async move { Ok(message) });
                     }
                     Read::Store { to } => {
-                        let log = self.log.clone();
-                        let entries = self.blocking(move || log.entries(from, to, max));
-                        self.spawn_stream(peer, async move {
-                            match entries.await {
-                                Ok(Ok(entries))
-                                    if entries.first().is_some_and(|entry| entry.index == from) =>
-                                {
-                                    Ok(message(entries))
+                        let reading = &self.reading[peer as usize];
+
+                        if reading.swap(true, Ordering::AcqRel) {
+                            let sleep = self.clock.sleep(self.config.heartbeat_interval);
+                            self.spawn_stream(peer, async move {
+                                sleep.await;
+                                Ok(message(vec![]))
+                            });
+                        } else {
+                            let reading = Reading(reading.clone());
+                            let log = self.log.clone();
+                            let entries = self.blocking(move || {
+                                let _reading = reading;
+                                log.entries(from, to, max)
+                            });
+                            let (clock, timeout) = (self.clock.clone(), self.config.rpc_timeout);
+                            self.spawn_stream(peer, async move {
+                                match clock.timeout(timeout, entries).await {
+                                    Some(Ok(Ok(entries)))
+                                        if entries
+                                            .first()
+                                            .is_some_and(|entry| entry.index == from) =>
+                                    {
+                                        Ok(message(entries))
+                                    }
+                                    None => Ok(message(vec![])),
+                                    _ => Err(StreamError::Unreachable(format!(
+                                        "the log at {from} is unreadable"
+                                    ))),
                                 }
-                                _ => Err(StreamError::Unreachable(format!(
-                                    "the log at {from} is unreadable"
-                                ))),
-                            }
-                        });
+                            });
+                        }
                     }
                     Read::Compacted => self.inputs.push_back(Input::Replied {
                         peer,
@@ -1211,13 +1287,18 @@ where
         let log = self.log.clone();
         let machine = self.machine.clone();
         let max = self.config.max_append_size.min(room);
-        let report = Report::new(self.inbox.clone(), Event::Fetched(None));
+        let report = Report::new(
+            self.inbox.clone(),
+            Event::Fetched(Err(StoreError::Storage("the fetch panicked".to_string()))),
+        );
         self.tasks.spawn_blocking(move || {
-            let entries = log
-                .entries(from, to, max)
-                .ok()
-                .filter(|entries| entries.first().is_some_and(|entry| entry.index == from))
-                .map(|entries| Self::unsynced(&*machine, entries));
+            let entries = log.entries(from, to, max).and_then(|entries| {
+                if entries.first().is_some_and(|entry| entry.index == from) {
+                    Ok(Self::unsynced(&*machine, entries))
+                } else {
+                    Err(StoreError::Invalid(format!("the log has no entry {from}")))
+                }
+            });
             report.send(Event::Fetched(entries));
         });
     }
@@ -1391,11 +1472,91 @@ where
     }
 }
 
+/// Reports a node without a leader every `LEADERLESS_REPORT` once it has none for that long.
+#[derive(Default)]
+struct Leaderless {
+    since: Option<Instant>,
+    reported: Option<Instant>,
+}
+
+const LEADERLESS_REPORT: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Leaderless {
+    fn track<R>(&mut self, now: Instant, status: &Status<R>) {
+        if status.leader.is_some() {
+            *self = Self::default();
+            return;
+        }
+
+        let since = *self.since.get_or_insert(now);
+        let due = |at: Instant| now.saturating_duration_since(at) >= LEADERLESS_REPORT;
+
+        if due(since) && self.reported.is_none_or(due) {
+            self.reported = Some(now);
+            crate::warn!(
+                "Cluster node {}: no leader for {} s, {} of term {}, {}",
+                status.index,
+                now.saturating_duration_since(since).as_secs(),
+                role_name(status.role),
+                status.term,
+                status
+                    .vote
+                    .map_or("no vote requests".to_string(), |vote| format!(
+                        "last {}",
+                        vote_text(vote)
+                    ))
+            );
+        }
+    }
+}
+
+/// Logs the changes of the role, term or leader of the node and each vote it answered.
+fn log_change<R>(old: &Status<R>, new: &Status<R>) {
+    if (old.role, old.term, old.leader) != (new.role, new.term, new.leader) {
+        crate::info!(
+            "Cluster node {}: {} of term {}{}",
+            new.index,
+            role_name(new.role),
+            new.term,
+            new.leader
+                .map_or(String::new(), |leader| format!(", leader {leader}"))
+        );
+    }
+
+    if let Some(vote) = new.vote.filter(|vote| old.vote != Some(*vote)) {
+        crate::info!("Cluster node {}: {}", new.index, vote_text(vote));
+    }
+}
+
+pub(crate) fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Follower => "follower",
+        Role::PreCandidate => "pre-candidate",
+        Role::Candidate => "candidate",
+        Role::Leader => "leader",
+    }
+}
+
+pub(crate) fn vote_text(vote: Vote) -> String {
+    format!(
+        "{} the {} of node {} for term {}{}",
+        if vote.refused.is_some() {
+            "refused"
+        } else {
+            "granted"
+        },
+        if vote.pre { "pre-vote" } else { "vote" },
+        vote.from,
+        vote.term,
+        vote.refused
+            .map_or(String::new(), |reason| format!(": {reason}"))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cluster::log_store::LogState;
-    use crate::cluster::log_store::StoreError;
     use crate::cluster::message::LogId;
     use crate::cluster::raft::Role;
     use crate::cluster::snapshot::FsStaging;
@@ -1421,13 +1582,21 @@ mod tests {
     struct GatedLog {
         log: TestLog<u64, u64>,
         gate: Arc<Gate>,
+        entries: Arc<Gate>,
         readable: Arc<Mutex<Option<usize>>>,
+        failures: Arc<Mutex<Option<usize>>>,
+        missing: Arc<Mutex<bool>>,
         reads: Arc<Mutex<usize>>,
     }
 
     impl GatedLog {
         fn readable(&self, reads: Option<usize>) {
             *self.readable.lock().unwrap() = reads;
+        }
+
+        fn flaky(&self, reads: usize, failures: usize) {
+            *self.failures.lock().unwrap() = Some(failures);
+            self.readable(Some(reads));
         }
 
         fn reads(&self) -> usize {
@@ -1437,8 +1606,23 @@ mod tests {
         fn read(&self) -> Result<(), StoreError> {
             *self.reads.lock().unwrap() += 1;
 
-            match self.readable.lock().unwrap().as_mut() {
-                Some(0) => Err(StoreError::Storage("unreadable".to_string())),
+            let mut readable = self.readable.lock().unwrap();
+
+            match readable.as_mut() {
+                Some(0) => {
+                    let mut failures = self.failures.lock().unwrap();
+
+                    if let Some(left) = failures.as_mut() {
+                        *left -= 1;
+
+                        if *left == 0 {
+                            *failures = None;
+                            *readable = None;
+                        }
+                    }
+
+                    Err(StoreError::Storage("unreadable".to_string()))
+                }
                 Some(reads) => {
                     *reads -= 1;
                     Ok(())
@@ -1460,7 +1644,13 @@ mod tests {
             to: u64,
             max_size: u64,
         ) -> Result<Vec<Entry<u64, u64>>, StoreError> {
+            self.entries.pass();
             self.read()?;
+
+            if *self.missing.lock().unwrap() {
+                return Ok(vec![]);
+            }
+
             self.log.entries(from, to, max_size)
         }
 
@@ -1687,8 +1877,24 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct Timings {
+        heartbeat: Duration,
+        term: Duration,
+        factor: Duration,
+        rpc: Duration,
+    }
+
+    const TEST_TIMINGS: Timings = Timings {
+        heartbeat: Duration::from_millis(50),
+        term: Duration::from_millis(300),
+        factor: Duration::from_millis(50),
+        rpc: Duration::from_millis(200),
+    };
+
     struct Cluster {
         size: u64,
+        timings: Timings,
         max_log_entries: u64,
         max_append_size: u64,
         max_log_bytes: u64,
@@ -1715,9 +1921,26 @@ mod tests {
             max_append_size: u64,
             max_log_bytes: u64,
         ) -> Self {
+            Self::with_timings(
+                size,
+                max_log_entries,
+                max_append_size,
+                max_log_bytes,
+                TEST_TIMINGS,
+            )
+        }
+
+        fn with_timings(
+            size: u64,
+            max_log_entries: u64,
+            max_append_size: u64,
+            max_log_bytes: u64,
+            timings: Timings,
+        ) -> Self {
             let (machines, stagings): (Vec<_>, Vec<_>) = (0..size).map(|_| storage()).unzip();
             let cluster = Self {
                 size,
+                timings,
                 max_log_entries,
                 max_append_size,
                 max_log_bytes,
@@ -1742,10 +1965,10 @@ mod tests {
 
         fn config(&self, index: u64) -> Config {
             let mut config = Config::new(index, self.size, 7);
-            config.heartbeat_interval = 50 * MS;
-            config.term_timeout = 300 * MS;
-            config.election_factor = 50 * MS;
-            config.rpc_timeout = 200 * MS;
+            config.heartbeat_interval = self.timings.heartbeat;
+            config.term_timeout = self.timings.term;
+            config.election_factor = self.timings.factor;
+            config.rpc_timeout = self.timings.rpc;
             config.min_throughput = 2000;
             config.hold_timeout = config.term_timeout;
             config.max_log_entries = self.max_log_entries;
@@ -1778,6 +2001,11 @@ mod tests {
                 .take()
                 .expect("node is up")
                 .shutdown();
+        }
+
+        fn wipe(&self, index: u64) {
+            self.logs[index as usize].log.clear();
+            self.machines[index as usize].clear();
         }
 
         fn node(&self, index: u64) -> TestNode {
@@ -2054,6 +2282,28 @@ mod tests {
                 // THEN
                 assert!(finished);
                 assert_eq!(proposal.await.unwrap(), Err(ClusterError::Interrupted));
+            }
+
+            #[tokio::test]
+            async fn shutdown_by_an_abort_should_interrupt_the_proposals() {
+                // GIVEN
+                let cluster = Cluster::new(1);
+                let leader = cluster.elect().await;
+                cluster.logs[leader as usize].gate.hold(true);
+                let node = cluster.node(leader);
+                let proposal = tokio::spawn(async move { node.propose(1).await });
+                cluster.advance(10 * MS).await;
+
+                // WHEN
+                cluster.runs.lock().unwrap()[leader as usize]
+                    .as_ref()
+                    .expect("node runs")
+                    .abort();
+                let result = proposal.await.unwrap();
+                cluster.logs[leader as usize].gate.hold(false);
+
+                // THEN
+                assert_eq!(result, Err(ClusterError::Interrupted));
             }
 
             #[tokio::test]
@@ -2676,6 +2926,117 @@ mod tests {
         }
     }
 
+    fn status_of(role: Role, term: u64, leader: Option<u64>, vote: Option<Vote>) -> Status<u64> {
+        let mut status = Raft::<u64, u64>::new(
+            Config::new(0, 3, 7),
+            Default::default(),
+            &[],
+            Instant::now(),
+        )
+        .status();
+        status.role = role;
+        status.term = term;
+        status.leader = leader;
+        status.vote = vote;
+        status
+    }
+
+    fn refused(from: u64, term: u64) -> Vote {
+        Vote {
+            from,
+            term,
+            pre: true,
+            refused: Some("its log is behind"),
+        }
+    }
+
+    mod leaderless {
+        use super::*;
+
+        mod track {
+            use super::*;
+
+            #[test]
+            fn track_should_warn_every_report_interval_without_a_leader() {
+                // GIVEN
+                let start = Instant::now();
+                let leaderless = status_of(Role::Follower, 3, None, Some(refused(0, 4)));
+                let led = status_of(Role::Follower, 4, Some(2), None);
+                let silent = status_of(Role::PreCandidate, 4, None, None);
+                let mut tracked = Leaderless::default();
+                crate::logger::capture_start();
+
+                // WHEN
+                for (at, status) in [
+                    (0, &leaderless),
+                    (9, &leaderless),
+                    (10, &leaderless),
+                    (15, &leaderless),
+                    (20, &leaderless),
+                    (21, &led),
+                    (22, &silent),
+                    (32, &silent),
+                ] {
+                    tracked.track(start + Duration::from_secs(at), status);
+                }
+
+                // THEN
+                let lines = crate::logger::capture_take();
+                assert_eq!(lines.len(), 3, "{lines:?}");
+                assert!(
+                    lines[0].contains(
+                        "Cluster node 0: no leader for 10 s, follower of term 3, last refused the pre-vote of node 0 for term 4: its log is behind"
+                    ),
+                    "{lines:?}"
+                );
+                assert!(lines[1].contains("no leader for 20 s"), "{lines:?}");
+                assert!(
+                    lines[2]
+                        .contains("no leader for 10 s, pre-candidate of term 4, no vote requests"),
+                    "{lines:?}"
+                );
+            }
+        }
+    }
+
+    mod log_change {
+        use super::*;
+
+        #[test]
+        fn log_change_should_log_the_role_term_and_leader_and_each_new_vote() {
+            // GIVEN
+            let follower = status_of(Role::Follower, 1, Some(0), None);
+            let candidate = status_of(Role::Candidate, 2, None, None);
+            let voted = status_of(Role::Candidate, 2, None, Some(refused(2, 2)));
+            let granted = Vote {
+                pre: false,
+                refused: None,
+                ..refused(2, 3)
+            };
+            let leader = status_of(Role::Leader, 3, Some(0), Some(granted));
+            crate::logger::capture_start();
+
+            // WHEN
+            log_change(&follower, &candidate);
+            log_change(&candidate, &voted);
+            log_change(&voted, &voted);
+            log_change(&voted, &leader);
+
+            // THEN
+            let lines = crate::logger::capture_take();
+            let expected = [
+                "Cluster node 0: candidate of term 2",
+                "Cluster node 0: refused the pre-vote of node 2 for term 2: its log is behind",
+                "Cluster node 0: leader of term 3, leader 0",
+                "Cluster node 0: granted the vote of node 2 for term 3",
+            ];
+            assert_eq!(lines.len(), expected.len(), "{lines:?}");
+            for (line, expected) in lines.iter().zip(expected) {
+                assert!(line.trim_end().ends_with(expected), "{line}");
+            }
+        }
+    }
+
     mod runner {
         use super::*;
         use crate::cluster::log_store::tests::entries;
@@ -3040,6 +3401,7 @@ mod tests {
                         from: 1,
                         to: 5,
                         commit: 0,
+                        max: u64::MAX,
                     },
                 );
 
@@ -3071,6 +3433,7 @@ mod tests {
                         from: 2,
                         to: 5,
                         commit: 0,
+                        max: u64::MAX,
                     },
                 );
 
@@ -3539,6 +3902,59 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn run_should_commit_with_the_quorum_while_a_follower_is_on_a_link_slower_than_the_rpc_timeout()
+             {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let leader = cluster.elect().await;
+                cluster.converge().await;
+                let slow = (leader + 1) % 3;
+                let term = cluster.term();
+                cluster.throttle(slow, 100);
+
+                // WHEN
+                let mut latencies = vec![];
+                for data in 0..50 {
+                    let start = cluster.clock.instant();
+                    cluster.propose(leader, data).await.unwrap();
+                    latencies.push(cluster.clock.instant() - start);
+                }
+                let behind = cluster.applied(slow);
+                cluster.net.slow.lock().unwrap().clear();
+
+                // THEN
+                let worst = latencies.iter().max().unwrap();
+                assert!(*worst <= TEST_TIMINGS.heartbeat, "{latencies:?}");
+                assert!(behind < 50, "{behind}");
+                assert_eq!((cluster.leader(), cluster.term()), (Some(leader), term));
+                cluster.converge().await;
+                assert_eq!(cluster.applied(slow), 50);
+            }
+
+            #[tokio::test]
+            async fn run_should_keep_a_lagging_follower_hearing_the_leader_while_its_store_hangs() {
+                // GIVEN
+                let cluster = Cluster::with_limits(3, 1000, 128, 1 << 30);
+                let leader = cluster.elect().await;
+                let lagging = (leader + 1) % 3;
+                cluster.stop(lagging);
+                cluster.propose_all(0..40).await;
+                let term = cluster.term();
+                cluster.logs[leader as usize].entries.hold(true);
+
+                // WHEN
+                cluster.start(lagging);
+                cluster.advance(Duration::from_secs(2)).await;
+                let status = cluster.status(lagging);
+                cluster.logs[leader as usize].entries.hold(false);
+
+                // THEN
+                assert_eq!((status.leader, status.term), (Some(leader), term));
+                cluster.converge().await;
+                assert_eq!(cluster.applied(lagging), 40);
+            }
+
+            #[tokio::test]
             async fn run_should_retry_a_lagging_follower_while_the_store_is_unreadable() {
                 // GIVEN
                 let cluster = Cluster::with_limits(3, 1000, 128, 1 << 30);
@@ -3586,6 +4002,64 @@ mod tests {
                         .first
                         .index
                         > 0
+                );
+            }
+
+            #[tokio::test]
+            async fn run_should_resync_a_follower_whose_log_misses_entries() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let leader = cluster.elect().await;
+                let follower = (leader + 1) % 3;
+                cluster.propose_all(0..10).await;
+                cluster.converge().await;
+                cluster.stop(follower);
+                *cluster.logs[follower as usize].missing.lock().unwrap() = true;
+
+                // WHEN
+                cluster.start(follower);
+                cluster.propose_all(10..12).await;
+
+                // THEN
+                cluster.converge().await;
+                assert_eq!(cluster.applied(follower), 12);
+                assert!(
+                    cluster.logs[follower as usize]
+                        .log
+                        .state()
+                        .unwrap()
+                        .first
+                        .index
+                        > 0
+                );
+            }
+
+            #[tokio::test]
+            async fn run_should_retry_a_failing_log_read_before_resyncing() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let leader = cluster.elect().await;
+                let follower = (leader + 1) % 3;
+                cluster.propose_all(0..10).await;
+                cluster.converge().await;
+                cluster.stop(follower);
+                cluster.logs[follower as usize].flaky(2, 3);
+
+                // WHEN
+                cluster.start(follower);
+                cluster.propose_all(10..12).await;
+
+                // THEN
+                cluster.converge().await;
+                assert_eq!(cluster.applied(follower), 12);
+                assert_eq!(
+                    cluster.logs[follower as usize]
+                        .log
+                        .state()
+                        .unwrap()
+                        .first
+                        .index,
+                    0
                 );
             }
 
@@ -4101,7 +4575,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn run_should_keep_its_leader_while_the_leader_log_is_held() {
+            async fn run_should_keep_its_leader_while_the_leader_log_is_held_briefly() {
                 // GIVEN
                 let cluster = Cluster::new(3);
                 let (leader, term) = settle(&cluster).await;
@@ -4109,7 +4583,7 @@ mod tests {
 
                 // WHEN
                 let proposals = cluster.load(0..20);
-                cluster.advance(Duration::from_secs(2)).await;
+                cluster.advance(500 * MS).await;
                 let follower_commit = cluster.status((leader + 1) % 3).commit;
                 cluster.logs[leader as usize].gate.hold(false);
                 finish(&cluster, proposals).await;
@@ -4119,6 +4593,130 @@ mod tests {
                 assert!(follower_commit > 1);
                 assert_eq!(cluster.leader(), Some(leader));
                 assert_eq!(cluster.term(), term);
+            }
+
+            #[tokio::test]
+            async fn run_should_hand_the_leadership_of_a_stalled_leader_over() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let (leader, term) = settle(&cluster).await;
+                cluster.logs[leader as usize].gate.hold(true);
+
+                // WHEN
+                let proposals = cluster.load(0..5);
+                let handed = cluster
+                    .until(Duration::from_secs(2), |c| {
+                        c.leader().is_some_and(|l| l != leader)
+                    })
+                    .await;
+                let next = cluster.leader().unwrap();
+                let proposal = cluster.propose(next, 5).await;
+                cluster.logs[leader as usize].gate.hold(false);
+
+                for proposal in proposals {
+                    assert!(
+                        cluster
+                            .until(Duration::from_secs(5), |_| proposal.is_finished())
+                            .await
+                    );
+                }
+
+                // THEN
+                assert!(handed);
+                assert!(proposal.is_ok());
+                cluster.converge().await;
+                assert!(cluster.term() > term);
+            }
+
+            #[tokio::test]
+            async fn run_should_hand_the_leadership_over_on_shutdown() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let (leader, _) = settle(&cluster).await;
+
+                // WHEN
+                cluster.stop(leader);
+                let handed = cluster
+                    .until(100 * MS, |c| c.leader().is_some_and(|l| l != leader))
+                    .await;
+
+                // THEN
+                assert!(handed);
+                assert!(cluster.until(100 * MS, |c| c.finished(leader)).await);
+            }
+
+            #[tokio::test]
+            async fn run_should_hand_the_leadership_over_on_shutdown_with_its_own_vote() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let (leader, _) = settle(&cluster).await;
+                let target = (leader + 1) % 3;
+                cluster.stop((leader + 2) % 3);
+
+                // WHEN
+                cluster.node(leader).shutdown();
+                let handed = cluster
+                    .until(100 * MS, |c| c.leader() == Some(target))
+                    .await;
+
+                // THEN
+                assert!(handed);
+                assert!(cluster.until(100 * MS, |c| c.finished(leader)).await);
+            }
+
+            #[tokio::test]
+            async fn run_should_stop_a_leader_that_cannot_hand_over_after_a_term_timeout() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let (leader, _) = settle(&cluster).await;
+                cluster.isolate(leader);
+
+                // WHEN
+                cluster.stop(leader);
+                cluster.advance(100 * MS).await;
+                let early = cluster.finished(leader);
+
+                // THEN
+                assert!(!early);
+                assert!(
+                    cluster
+                        .until(Duration::from_secs(1), |c| c.finished(leader))
+                        .await
+                );
+            }
+
+            #[tokio::test]
+            async fn run_should_stop_a_leader_without_a_handover_target_at_once() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let (leader, _) = settle(&cluster).await;
+                cluster.isolate(leader);
+                cluster
+                    .advance(cluster.config(leader).term_timeout * 2)
+                    .await;
+                assert_eq!(cluster.status(leader).role, Role::Leader);
+
+                // WHEN
+                cluster.stop(leader);
+
+                // THEN
+                assert!(cluster.until(100 * MS, |c| c.finished(leader)).await);
+            }
+
+            #[tokio::test]
+            async fn run_should_stop_a_leader_handing_over_when_shut_down_again() {
+                // GIVEN
+                let cluster = Cluster::new(3);
+                let (leader, _) = settle(&cluster).await;
+                cluster.isolate(leader);
+                let node = cluster.node(leader);
+
+                // WHEN
+                cluster.stop(leader);
+                node.shutdown();
+
+                // THEN
+                assert!(cluster.until(50 * MS, |c| c.finished(leader)).await);
             }
 
             #[tokio::test]
@@ -4466,6 +5064,47 @@ mod tests {
                     "{terms:?} after {term}"
                 );
                 assert_eq!(cluster.applied(0), 9);
+            }
+
+            #[tokio::test]
+            async fn run_with_the_production_timings_should_elect_without_the_first_node_and_resync_it_wiped()
+             {
+                // GIVEN
+                let timings = Timings {
+                    heartbeat: 1000 * MS,
+                    term: 3000 * MS,
+                    factor: 5000 * MS,
+                    rpc: 2000 * MS,
+                };
+                let cluster = Cluster::with_timings(3, 1000, 4 * 1024 * 1024, 1 << 30, timings);
+                assert_eq!(cluster.elect().await, 0);
+                cluster.propose_all(0..10).await;
+                cluster.converge().await;
+                let longest_election_delay = timings.term + timings.factor * 2;
+
+                // WHEN
+                cluster.stop(0);
+                let elected = cluster
+                    .until(longest_election_delay, |c| c.leader().is_some())
+                    .await;
+                cluster.propose_all(10..20).await;
+                let term = cluster.term();
+                cluster.wipe(0);
+                cluster.start(0);
+                cluster.converge().await;
+                let resynced_term = cluster.term();
+                let handed_back = cluster
+                    .until(crate::cluster::raft::PREFERRED_AFTER * 2, |c| {
+                        c.leader() == Some(0)
+                    })
+                    .await;
+
+                // THEN
+                assert!(elected, "no leader within {longest_election_delay:?}");
+                assert_eq!(resynced_term, term);
+                assert_eq!(cluster.applied(0), 20);
+                assert!(handed_back, "{:?}", cluster.status(0));
+                cluster.converge().await;
             }
 
             #[cfg(not(coverage))]

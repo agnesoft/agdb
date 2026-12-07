@@ -2,6 +2,7 @@ use crate::db_files::ErrorCode;
 use crate::db_files::ServerError;
 use crate::server_error::ServerResult;
 use crate::server_error::is_storage;
+use crate::server_error::storage_description;
 use crate::server_error::storage_error;
 use crate::server_state::ServerPlatform;
 use crate::utilities::log_migration;
@@ -299,7 +300,7 @@ fn t_exec_mut<P: ServerPlatform>(
 
 fn query_error(error: DbError) -> ServerError {
     if is_storage(&error) {
-        storage_error(&error.description)
+        storage_error(storage_description(&error))
     } else {
         ServerError::new(ErrorCode::DbError.into(), &error.description)
     }
@@ -334,9 +335,17 @@ fn id_or_result(id: QueryId, results: &[QueryResult]) -> ServerResult<QueryId> {
 }
 
 fn inject_results(ids: &mut QueryIds, results: &[QueryResult]) -> ServerResult<()> {
+    if let QueryIds::One(QueryId::Alias(alias)) = ids
+        && alias.starts_with(':')
+    {
+        let alias = std::mem::take(alias);
+        *ids = QueryIds::Ids(vec![QueryId::Alias(alias)]);
+    }
+
     match ids {
         QueryIds::Ids(ids) => inject_results_ids(ids, results),
         QueryIds::Search(search) => inject_results_search(search, results),
+        QueryIds::One(_) => Ok(()),
     }
     .map_err(|mut e| {
         e.status = ErrorCode::DbError.into();
@@ -457,7 +466,7 @@ mod tests {
                 let error = db.stamp().unwrap_err();
 
                 // THEN
-                assert_eq!(error.status, StatusCode::from(ErrorCode::StorageError));
+                assert_eq!(error.status, StatusCode::INSUFFICIENT_STORAGE);
                 assert!(!error.is_deterministic());
 
                 // AND

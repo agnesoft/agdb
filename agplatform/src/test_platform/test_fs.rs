@@ -97,8 +97,8 @@ pub enum FsOp {
     SyncData,
     /// The locking methods of [`ReadFile`] and [`WriteFile`].
     Lock,
-    /// [`Fs::metadata`], [`Fs::symlink_metadata`], [`Fs::exists`] and
-    /// [`ReadFile::metadata`].
+    /// [`Fs::metadata`], [`Fs::symlink_metadata`], [`Fs::exists`],
+    /// [`Fs::available_space`] and [`ReadFile::metadata`].
     Metadata,
     /// [`Fs::read_dir`].
     ReadDir,
@@ -3154,6 +3154,36 @@ impl Fs for TestFs {
         Ok(())
     }
 
+    fn available_space<P: AsRef<Path>>(&self, path: P) -> Result<u64> {
+        let (tree, normalized_path, resolved_path) = self.lock_resolve(path.as_ref(), true)?;
+        self.inject(FsOp::Metadata, &resolved_path, &normalized_path)?;
+
+        if !tree.contains_key(&resolved_path) {
+            return Err(missing_error(
+                &tree,
+                &resolved_path,
+                "Available space could not be read, path not found",
+                &normalized_path,
+            ));
+        }
+
+        let Some(capacity) = self.shared.capacity() else {
+            return Ok(u64::MAX);
+        };
+        let mut counted = HashSet::new();
+        let used = tree
+            .values()
+            .filter_map(|entry| match entry {
+                TestFsEntry::File(file) if counted.insert(Arc::as_ptr(file)) => {
+                    Some(lock_file_read(file).len)
+                }
+                _ => None,
+            })
+            .fold(0, u64::saturating_add);
+
+        Ok(capacity.saturating_sub(used))
+    }
+
     fn sync_dir<P: AsRef<Path>>(&self, path: P) -> Result {
         let (mut tree, normalized_path, resolved_path) = self.lock_resolve(path.as_ref(), true)?;
         self.inject(FsOp::SyncDir, &resolved_path, &normalized_path)?;
@@ -6001,6 +6031,60 @@ mod tests {
                             shown("/b.txt")
                         )
                     );
+                }
+            }
+
+            mod available_space {
+                use super::*;
+
+                #[test]
+                fn available_space_should_report_the_free_bytes() {
+                    crate::fs::tests::fs::available_space::available_space_should_report_the_free_bytes(&TestFs::new());
+                }
+
+                #[test]
+                fn available_space_missing_path_should_fail() {
+                    crate::fs::tests::fs::available_space::available_space_missing_path_should_fail(
+                        &TestFs::new(),
+                        Path::new(ROOT),
+                    );
+                }
+
+                #[test]
+                fn available_space_without_a_capacity_should_be_unlimited() {
+                    let fs = TestFs::new();
+
+                    assert_eq!(fs.available_space("/").unwrap(), u64::MAX);
+                }
+
+                #[test]
+                fn available_space_with_a_capacity_should_subtract_the_files() {
+                    let fs = TestFs::new();
+                    fs.create_dir("/dir").unwrap();
+                    fs.write("/dir/a", "abc").unwrap();
+                    fs.create_hard_link("/dir/b", "/dir/a").unwrap();
+                    fs.set_capacity(Some(10));
+
+                    assert_eq!(fs.available_space("/dir").unwrap(), 7);
+                    fs.set_capacity(Some(2));
+                    assert_eq!(fs.available_space("/").unwrap(), 0);
+                }
+
+                #[test]
+                fn available_space_unresolvable_path_should_fail() {
+                    let fs = looped();
+
+                    assert_eq!(kind(fs.available_space("")), ErrorKind::NotFound);
+                }
+
+                #[test]
+                fn available_space_fault_should_fail() {
+                    let fs = TestFs::new();
+                    fs.create_dir("/fault").unwrap();
+                    fs.set_io_error(FsOp::Metadata, "/fault", ErrorKind::Other);
+
+                    assert_eq!(kind(fs.available_space("/fault")), ErrorKind::Other);
+                    assert!(fs.available_space("/").is_ok());
                 }
             }
 

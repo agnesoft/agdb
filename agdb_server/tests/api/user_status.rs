@@ -59,7 +59,7 @@ async fn custom_agent() -> Result<(), TestError> {
 async fn no_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server.api.user_status().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

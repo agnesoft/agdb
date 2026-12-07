@@ -26,8 +26,8 @@ async fn logout_all() -> Result<(), TestError> {
     assert_eq!(status, 201);
     assert_eq!(client1.token, None);
 
-    assert_eq!(client1.user_status().await.unwrap_err().status, 401);
-    assert_eq!(client2.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client1.user_status().await.unwrap_err().status, Some(401));
+    assert_eq!(client2.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }
@@ -35,7 +35,7 @@ async fn logout_all() -> Result<(), TestError> {
 async fn no_token() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     let status = server.api.user_logout_all().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
 
     Ok(())
 }
@@ -61,7 +61,7 @@ async fn logout_all_keep_self() -> Result<(), TestError> {
     assert_eq!(status.username, *user);
     assert!(status.login);
 
-    assert_eq!(client2.user_status().await.unwrap_err().status, 401);
+    assert_eq!(client2.user_status().await.unwrap_err().status, Some(401));
 
     Ok(())
 }

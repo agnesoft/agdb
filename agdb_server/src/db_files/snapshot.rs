@@ -506,6 +506,7 @@ mod tests {
                     owner: "alice".to_string(),
                     db: "db".to_string(),
                     db_type: DbKind::File,
+                    files: None,
                 };
                 run(&source, 2, add).await.unwrap();
                 let target = test_state().await;

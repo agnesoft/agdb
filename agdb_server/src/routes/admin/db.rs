@@ -75,6 +75,7 @@ pub struct ServerDatabaseAdminRename {
 pub(crate) async fn add<P: ServerPlatform>(
     _admin: AdminId,
     State(cluster): State<Cluster<P>>,
+    State(db_files): State<DbFiles<P>>,
     State(server_db): State<ServerDb<P>>,
     Path((owner, db)): Path<(String, String)>,
     request: Query<DbTypeParam>,
@@ -91,11 +92,7 @@ pub(crate) async fn add<P: ServerPlatform>(
 
     cluster
         .exec_status(
-            DbAdd {
-                owner: owner.to_string(),
-                db,
-                db_type: request.db_type,
-            },
+            DbAdd::new(owner, db, request.db_type, &db_files).await?,
             StatusCode::CREATED,
         )
         .await
@@ -678,4 +675,73 @@ pub(crate) async fn rollback<P: ServerPlatform>(
     cluster
         .exec_status(DbRollback { owner, db }, StatusCode::CREATED)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_db::fail_query_after;
+    use crate::server_state::ServerState;
+    use crate::server_state::test_state;
+    use agdb_api::DbKind;
+    use agplatform::test_platform::TestPlatform;
+
+    mod add {
+        use super::*;
+
+        async fn admin_add(
+            state: &ServerState<TestPlatform>,
+            owner: &str,
+            db: &str,
+        ) -> ServerResponse<(StatusCode, CommitIndexHeader)> {
+            add(
+                AdminId(),
+                State(state.cluster.clone()),
+                State(state.db_files.clone()),
+                State(state.server_db.clone()),
+                Path((owner.to_string(), db.to_string())),
+                Query(DbTypeParam {
+                    db_type: DbKind::Mapped,
+                }),
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn add_should_create_the_db_once() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let added = admin_add(&state, "admin", "db").await;
+            let again = admin_add(&state, "admin", "db").await;
+
+            // THEN
+            assert_eq!(added.unwrap().0, StatusCode::CREATED);
+            assert_eq!(
+                again.err().unwrap().status,
+                StatusCode::from(ErrorCode::DbExists)
+            );
+        }
+
+        #[tokio::test]
+        async fn add_with_an_unknown_owner_an_invalid_name_or_a_failed_query_should_fail() {
+            // GIVEN
+            let state = test_state().await;
+
+            // WHEN
+            let unknown = admin_add(&state, "nobody", "db").await;
+            let invalid = admin_add(&state, "admin", "../db").await;
+            let (failed, injected) = fail_query_after(1, admin_add(&state, "admin", "db")).await;
+
+            // THEN
+            assert_eq!(unknown.err().unwrap().status, StatusCode::NOT_FOUND);
+            assert_eq!(
+                invalid.err().unwrap().status,
+                StatusCode::from(ErrorCode::DbInvalid)
+            );
+            assert!(injected);
+            assert!(failed.is_err());
+        }
+    }
 }

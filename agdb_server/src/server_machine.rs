@@ -575,6 +575,7 @@ mod tests {
             owner: owner.to_string(),
             db: "db".to_string(),
             db_type: DbKind::Memory,
+            files: None,
         }
         .into()
     }
@@ -667,6 +668,7 @@ mod tests {
                     owner: "alice".to_string(),
                     db: "file".to_string(),
                     db_type: DbKind::File,
+                    files: None,
                 }
                 .into(),
                 exec("alice", "file"),

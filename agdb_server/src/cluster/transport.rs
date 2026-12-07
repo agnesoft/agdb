@@ -7,10 +7,10 @@
 //! as they arrive, the sink holding the stream back while full. The node bounds a fetch by the rpc
 //! timeout without data and abandons it by dropping the future or the sink.
 //!
-//! `HttpTransport` posts the serialized message as `application/octet-stream` to the full URL of
+//! `HttpTransport` posts the packed message as `application/octet-stream` to the full URL of
 //! the cluster route of the peer, with a bearer token if one is set. A message of a leader names its
 //! sender and term in the `cluster-from` and `cluster-term` headers, known before its body arrives,
-//! a vote or a pre-vote names neither. The route of the host decodes the body, passes it to
+//! a vote or a pre-vote names neither. The route of the host unpacks the body, passes it to
 //! `Node::handle` and returns the serialized reply. A failed request, a non-success status or a
 //! reply that does not decode is unreachable. It fetches with a get of
 //! `<route>/snapshot/<id>?offset=<offset>`, the route of the host streaming `snapshot::serve`.
@@ -21,7 +21,7 @@ use crate::cluster::message::Body;
 use crate::cluster::message::Message;
 use crate::cluster::message::Reply;
 use crate::cluster::message::decode;
-use crate::cluster::message::encode;
+use crate::cluster::message::pack_blocking;
 use crate::cluster::raft::StreamError;
 use agplatform::BoxFuture;
 use agplatform::HttpRequest;
@@ -110,7 +110,7 @@ impl<T: Data, R: Key, P: Platform + 'static> Transport<T, R> for HttpTransport<P
                     .header(TERM_HEADER, message.term);
             }
 
-            builder = builder.body(encode(&message));
+            builder = builder.body(pack_blocking(message).await);
 
             if let Some(token) = token {
                 builder = builder.bearer_auth(token);
@@ -158,6 +158,8 @@ mod tests {
     use crate::cluster::message::LogId;
     use crate::cluster::message::Outcomes;
     use crate::cluster::message::ReplyBody;
+    use crate::cluster::message::encode;
+    use crate::cluster::message::pack;
     use agplatform::RequestOutput;
     use agplatform::test_platform::TestPlatform;
     use std::sync::Arc;
@@ -238,7 +240,7 @@ mod tests {
                     assert_eq!(calls.len(), 1);
                     assert_eq!(calls[0].method, "POST");
                     assert_eq!(calls[0].url, "http://n1/cluster");
-                    assert_eq!(calls[0].body, encode(&message()));
+                    assert_eq!(calls[0].body, pack(&message()));
                     assert_eq!(
                         calls[0].headers.get("authorization").unwrap(),
                         "Bearer secret"

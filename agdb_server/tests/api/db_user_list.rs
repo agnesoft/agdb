@@ -53,7 +53,7 @@ async fn non_db_user() -> Result<(), TestError> {
     server.api.admin_db_add(owner, db, DbKind::Memory).await?;
     server.api.user_login(user, user).await?;
     let status = server.api.db_user_list(owner, db).await.unwrap_err().status;
-    assert_eq!(status, 404);
+    assert_eq!(status, Some(404));
     Ok(())
 }
 
@@ -65,7 +65,7 @@ async fn no_token() -> Result<(), TestError> {
         .await
         .unwrap_err()
         .status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

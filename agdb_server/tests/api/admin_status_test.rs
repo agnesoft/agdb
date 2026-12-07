@@ -2,7 +2,9 @@ use crate::runner::Test;
 use crate::runner::tests;
 use crate::test_server::ADMIN;
 use crate::test_server::TestServer;
+use crate::test_server::api_for_test;
 use crate::test_server::next_user_name;
+use crate::test_server::test_cluster::TestCluster;
 use crate::test_server::test_error::TestError;
 use agdb_api::DbKind;
 
@@ -25,7 +27,41 @@ async fn status() -> Result<(), TestError> {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     assert_eq!(admin_status.memory, 0);
     assert_eq!(admin_status.log_level, agdb_api::LogLevelFilter::Info);
+    assert_eq!(admin_status.cluster_role, "leader");
+    assert_ne!(admin_status.cluster_term, 0);
+    assert_eq!(
+        admin_status.cluster_leader,
+        server.api.base_url().trim_end_matches("/api/v1")
+    );
 
+    Ok(())
+}
+
+async fn cluster_node_state() -> Result<(), TestError> {
+    // GIVEN
+    let cluster = TestCluster::new().await?;
+    let mut nodes = Vec::new();
+    for address in &cluster.addresses {
+        let mut api = api_for_test(address);
+        api.user_login(ADMIN, ADMIN).await?;
+        nodes.push(api);
+    }
+
+    // WHEN
+    let mut statuses = Vec::new();
+    for api in &nodes {
+        statuses.push(api.admin_status().await?.1);
+    }
+
+    // THEN
+    let leader = &statuses[0].cluster_leader;
+    assert_eq!(statuses[0].cluster_role, "leader");
+    assert_eq!(leader, &cluster.addresses[0]);
+    for status in &statuses[1..] {
+        assert_eq!(status.cluster_role, "follower");
+        assert_eq!(&status.cluster_leader, leader);
+        assert_eq!(status.cluster_term, statuses[0].cluster_term);
+    }
     Ok(())
 }
 
@@ -36,15 +72,15 @@ async fn non_admin() -> Result<(), TestError> {
     server.api.admin_user_add(user, user).await?;
     server.api.user_login(user, user).await?;
     let status = server.api.admin_status().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
 async fn no_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server.api.admin_status().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 
-pub(super) const TESTS: &[Test] = tests![status, non_admin, no_token,];
+pub(super) const TESTS: &[Test] = tests![status, cluster_node_state, non_admin, no_token,];

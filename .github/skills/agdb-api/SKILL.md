@@ -205,9 +205,11 @@ let (status, results) = client.db_exec("owner", "my_db", &[
 - `cluster_user_login`, `cluster_status`
 - `user_login`, `user_logout`, `user_status`
 
-**Custom HTTP client**: Implement the `HttpClient` trait to replace `ReqwestClient` with any HTTP library. The trait defines `delete`, `get`, `post`, `put` methods and `exec` for query batches, which defaults to JSON via `post`.
+**Custom HTTP client**: Implement the `HttpClient` trait to replace `ReqwestClient` with any HTTP library. The trait defines `delete`, `get`, `post`, `put` and `exec` (query batches, JSON or binary) returning `Send` futures (implement them with `async fn`) and takes the token as `Option<&str>`. Errors are `AgdbApiError { kind, status: Option<u16>, description }` with `is_retryable()` and `outcome_unknown()`.
 
 **Query encoding**: `ReqwestClient` sends `exec`/`exec_mut` batches and receives their results in agdb's binary serialization (`BINARY_CONTENT_TYPE`, `application/vnd.agdb.api.v1`) instead of JSON. Servers that predate it answer 415; the client then uses JSON until the server is unreachable or answers 502–504 (e.g. restarted with a newer version).
+
+**Connection**: `ReqwestClient::new()` connects within 10 s, uses TCP keepalive, has no total timeout and does not follow redirects (a redirected `exec_mut` would turn into a `GET`); `with_client` uses the given `reqwest::Client` as it is. `with_retries(retries, delay)` opts into sending a request again when it was not executed: the connection failed or the server answered 503. The first retry waits `delay`, every next one twice as long. The TS `FetchClient` and Python `UrllibClient` do not follow redirects either, and a body that is not JSON is a `decode` error in every client. An error status is kept when its body cannot be read.
 
 ### TypeScript client
 
@@ -282,7 +284,7 @@ The server reads a YAML-like config file (default: `agdb_server.yaml`). First ru
 | `cluster_token`                | `cluster`               | Shared secret for cluster inter-node auth                                                         |
 | `cluster`                      | `[]`                    | List of cluster node URLs                                                                         |
 | `cluster_heartbeat_timeout_ms` | `1000`                  | Raft heartbeat interval                                                                           |
-| `cluster_term_timeout_ms`      | `3000`                  | Raft term/election timeout                                                                        |
+| `cluster_term_timeout_ms`      | `3000`                  | Raft term/election timeout, at least heartbeat + rpc timeout                                      |
 | `cluster_election_factor_ms`   | `1000`                  | Per-node election delay (node_id × factor)                                                        |
 | `cluster_max_log_entries`      | `1000`                  | Applied Raft log entries kept before pruning (same on every node)                                 |
 | `cluster_max_chunk_size`       | `4194304`               | Max bytes per chunk of a streamed snapshot                                                        |
@@ -303,7 +305,7 @@ The server always runs Raft, a single server (`cluster: []` or one URL) being a 
 
 - **Leader election**: PreVote → Vote protocol. Election timeout staggered per node (`node_id × cluster_election_factor_ms`) to reduce split votes.
 - **Log replication**: Leader replicates `ClusterAction` entries (all mutating API operations) to followers. An entry commits once a majority (⌊N/2⌋ + 1) has it durable; a write is answered once committed and applied.
-- **Write forwarding**: All mutable API requests on non-leader nodes are forwarded to the leader. Reads are served locally, except on a node repairing its state, which forwards them too.
+- **Write forwarding**: All mutable API requests on non-leader nodes are forwarded to the leader. Reads are served locally, except on a node repairing its state, which forwards them too. A request with a body (other than a login) is forwarded only with a token valid on the node, otherwise it gets `401` without being forwarded.
 - **Catch-up and resync**: A lagging follower gets appends; one behind the pruned log fetches a full snapshot from the leader as one stream, resumed where it stopped. A storage fault on one node resyncs only the faulted databases or records from the leader. A faulted entry is never retried: a faulted leader stays the leader and abandons it at once with 471 (recorded in the log on the faulted entry's index) and the other nodes take its copy.
 - **Errors**: 503 when there is no leader or majority, when too much waits to be applied, the result was lost or the action did not finish within 50 s; 413 for an action larger than an append.
 - **Sizes**: every node's `request_body_limit` must be at least `cluster_max_append_size` plus 64 KiB.

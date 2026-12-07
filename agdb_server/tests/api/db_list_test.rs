@@ -78,7 +78,7 @@ async fn list_empty() -> Result<(), TestError> {
 async fn list_no_token() -> Result<(), TestError> {
     let server = TestServer::new().await?;
     let status = server.api.db_list().await.unwrap_err().status;
-    assert_eq!(status, 401);
+    assert_eq!(status, Some(401));
     Ok(())
 }
 

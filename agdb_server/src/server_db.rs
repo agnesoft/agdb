@@ -4,6 +4,7 @@ use crate::db_files::DbName;
 use crate::password::Password;
 use crate::server_error::ServerError;
 use crate::server_error::ServerResult;
+use crate::server_error::storage_description;
 use crate::server_error::storage_error;
 use crate::server_state::ServerPlatform;
 use crate::utilities::copy_durable;
@@ -177,7 +178,8 @@ pub(crate) async fn new<P: ServerPlatform>(
 ) -> ServerResult<ServerDb<P>> {
     platform.fs().create_dir_all(&config.data_dir)?;
     let db_name = format!("{}/{}", config.data_dir, SERVER_DB_FILE);
-    let db = ServerDb::new(platform, &db_name, config.token_expiry_seconds)?;
+    let db = ServerDb::new(platform, &db_name, config.token_expiry_seconds)
+        .map_err(|e| e.opening(&db_name))?;
 
     db.db
         .set_storage_config(crate::config::server_storage(config));
@@ -580,32 +582,34 @@ impl<P: ServerPlatform> ServerDb<P> {
         owner: &str,
         name: &str,
     ) -> ServerResult<DashboardAccess> {
-        self.db.transaction(|t| -> ServerResult<DashboardAccess> {
-            let (id, dashboard) =
-                read_dashboard(t.query(find_dashboard_query(owner, name))?, name)?;
-            let role = role_edges(&t.query(dashboard_edges_query(id))?)
-                .into_iter()
-                .find(|edge| edge.from == user)
-                .map(|edge| edge.role);
-            let public = !t.query(public_edge_query(id))?.ids().is_empty();
-            match (role, public) {
-                (Some(role), _) => Ok(DashboardAccess {
-                    id,
-                    dashboard,
-                    role,
-                    member: true,
-                    public,
-                }),
-                (None, true) => Ok(DashboardAccess {
-                    id,
-                    dashboard,
-                    role: DbUserRole::Read,
-                    member: false,
-                    public,
-                }),
-                (None, false) => Err(dashboard_not_found(name)),
-            }
-        })
+        self.db
+            .transaction(|t| -> ServerResult<DashboardAccess> {
+                let (id, dashboard) =
+                    read_dashboard(t.query(find_dashboard_query(owner, name))?, name)?;
+                let role = role_edges(&t.query(dashboard_edges_query(id))?)
+                    .into_iter()
+                    .find(|edge| edge.from == user)
+                    .map(|edge| edge.role);
+                let public = !t.query(public_edge_query(id))?.ids().is_empty();
+                match (role, public) {
+                    (Some(role), _) => Ok(DashboardAccess {
+                        id,
+                        dashboard,
+                        role,
+                        member: true,
+                        public,
+                    }),
+                    (None, true) => Ok(DashboardAccess {
+                        id,
+                        dashboard,
+                        role: DbUserRole::Read,
+                        member: false,
+                        public,
+                    }),
+                    (None, false) => Err(dashboard_not_found(name)),
+                }
+            })
+            .map_err(|e| self.user_error(user, e))
     }
 
     /// Whether the dashboard is public.
@@ -668,7 +672,8 @@ impl<P: ServerPlatform> ServerDb<P> {
                         )
                     })
                     .collect())
-            })?;
+            })
+            .map_err(|e| self.user_error(user, e))?;
         dashboards.sort_by(|a, b| (&a.owner, &a.name).cmp(&(&b.owner, &b.name)));
         Ok(dashboards)
     }
@@ -855,6 +860,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                     name: dashboard.values[1].value.to_string(),
                 }))
             })
+            .map_err(|e| self.user_error(user, e))
     }
 
     /// Replaces the home dashboard of `user`; `None` clears it.
@@ -1018,7 +1024,8 @@ impl<P: ServerPlatform> ServerDb<P> {
     ) -> ServerResult<Option<DbId>> {
         Ok(self
             .db
-            .query(find_user_db_query(user, owner, db))?
+            .query(find_user_db_query(user, owner, db))
+            .map_err(|e| self.user_error(user, e.into()))?
             .elements
             .first()
             .map(|e| e.id))
@@ -1128,8 +1135,7 @@ impl<P: ServerPlatform> ServerDb<P> {
     }
 
     pub(crate) async fn is_db_admin(&self, user: DbId, db: DbId) -> ServerResult<bool> {
-        Ok(self
-            .db
+        self.db
             .query(
                 QueryBuilder::search()
                     .from(user)
@@ -1141,9 +1147,9 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .key(ROLE)
                     .value(DbUserRole::Admin)
                     .query(),
-            )?
-            .result
-            == 1)
+            )
+            .map(|result| result.result == 1)
+            .map_err(|e| self.user_error(user, e.into()))
     }
 
     pub(crate) async fn remove_db(&self, user: DbId, owner: &str, db: &str) -> ServerResult<()> {
@@ -1268,10 +1274,12 @@ impl<P: ServerPlatform> ServerDb<P> {
     }
 
     pub(crate) async fn remove_tokens(&self, user: DbId) -> ServerResult<()> {
-        self.db.transaction_mut(|t| {
-            t.query_mut(remove_tokens_query(user))?;
-            self.stamp(t, user)
-        })
+        self.db
+            .transaction_mut(|t| {
+                t.query_mut(remove_tokens_query(user))?;
+                self.stamp(t, user)
+            })
+            .map_err(|e| self.user_error(user, e))
     }
 
     pub(crate) async fn save_db(&self, db: &Database) -> ServerResult<()> {
@@ -1350,7 +1358,7 @@ impl<P: ServerPlatform> ServerDb<P> {
         Ok(self
             .db
             .query(QueryBuilder::select().values(USERNAME).ids(id).query())
-            .map_err(corrupt)?
+            .map_err(|e| self.user_error(id, corrupt(e)))?
             .elements[0]
             .values[0]
             .value
@@ -1366,7 +1374,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .query(),
             )
             .and_then(QueryResult::try_into)
-            .map_err(corrupt)
+            .map_err(|e| self.user_error(id, corrupt(e)))
     }
 
     pub(crate) async fn user_db(
@@ -1383,7 +1391,7 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .ids(find_user_db_query(user, owner, db))
                     .query(),
             )
-            .map_err(corrupt)?;
+            .map_err(|e| self.user_error(user, corrupt(e)))?;
         let database = result.elements.first().ok_or_else(|| db_not_found(db))?;
         Database::try_from(database).map_err(corrupt)
     }
@@ -1400,7 +1408,7 @@ impl<P: ServerPlatform> ServerDb<P> {
         owner: &str,
         db: &str,
     ) -> ServerResult<DbUserRole> {
-        Ok((&self
+        let roles = self
             .db
             .transaction(|t| -> Result<QueryResult, ServerError> {
                 let db_id = t
@@ -1422,11 +1430,27 @@ impl<P: ServerPlatform> ServerDb<P> {
                         .keys("role")
                         .query(),
                 )?)
-            })?
-            .elements[0]
-            .values[0]
-            .value)
-            .into())
+            })
+            .map_err(|e| self.user_error(user, e))?;
+
+        roles
+            .elements
+            .first()
+            .and_then(|role| role.values.first())
+            .map(|role| DbUserRole::from(&role.value))
+            .ok_or_else(|| db_not_found(db))
+    }
+
+    fn user_error(&self, user: DbId, error: ServerError) -> ServerError {
+        match self
+            .db
+            .query(QueryBuilder::select().keys().ids(user).query())
+        {
+            Err(e) if e.ty == DbErrorType::NotFound => {
+                ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized")
+            }
+            _ => error,
+        }
     }
 
     pub(crate) async fn user_dbs(&self, user: DbId) -> ServerResult<Vec<(DbUserRole, Database)>> {
@@ -1444,7 +1468,8 @@ impl<P: ServerPlatform> ServerDb<P> {
                     .or()
                     .neighbor()
                     .query(),
-            )?
+            )
+            .map_err(|e| self.user_error(user, e.into()))?
             .elements;
 
         // Each edge precedes its node. Users also point at dashboards (role and
@@ -1460,7 +1485,7 @@ impl<P: ServerPlatform> ServerDb<P> {
             } else if let Some(role) = role.take()
                 && has_key(&e, DB)
             {
-                dbs.push((role, Database::from_db_element(&e).map_err(corrupt)?));
+                dbs.push((role, Database::from_db_element(e).map_err(corrupt)?));
             }
         }
 
@@ -1524,7 +1549,7 @@ impl<P: ServerPlatform> ServerDb<P> {
         self.db
             .query(user_sessions_query(user_id, self.now()))
             .and_then(QueryResult::try_into)
-            .map_err(corrupt)
+            .map_err(|e| self.user_error(user_id, corrupt(e)))
     }
 
     /// All users sorted by name.
@@ -1637,25 +1662,27 @@ impl<P: ServerPlatform> ServerDb<P> {
     }
 
     pub(crate) async fn remove_tokens_except(&self, user: DbId, token: &str) -> ServerResult<()> {
-        self.db.transaction_mut(|t| {
-            t.query_mut(
-                QueryBuilder::remove()
-                    .search()
-                    .to(user)
-                    .where_()
-                    .neighbor()
-                    .and()
-                    .not()
-                    .ids(USERS)
-                    .and()
-                    .not()
-                    .key(TOKEN)
-                    .value(token)
-                    .query(),
-            )?;
+        self.db
+            .transaction_mut(|t| {
+                t.query_mut(
+                    QueryBuilder::remove()
+                        .search()
+                        .to(user)
+                        .where_()
+                        .neighbor()
+                        .and()
+                        .not()
+                        .ids(USERS)
+                        .and()
+                        .not()
+                        .key(TOKEN)
+                        .value(token)
+                        .query(),
+                )?;
 
-            self.stamp(t, user)
-        })
+                self.stamp(t, user)
+            })
+            .map_err(|e| self.user_error(user, e))
     }
 
     /// Removes the session, only if it belongs to `user` when given.
@@ -1923,7 +1950,7 @@ fn read_dashboard(result: QueryResult, name: &str) -> ServerResult<(DbId, Server
 }
 
 fn corrupt(error: DbError) -> ServerError {
-    storage_error(&error.description)
+    storage_error(storage_description(&error))
 }
 
 fn find_dashboard_query(owner: &str, name: &str) -> SelectValuesQuery {
@@ -2501,6 +2528,80 @@ mod tests {
                 );
                 assert!(error.description.contains(key), "{key}: {error:?}");
             }
+        }
+
+        #[tokio::test]
+        async fn server_db_lookups_of_a_removed_user_should_be_unauthorized() {
+            // GIVEN
+            let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
+            let user = test_user(&db, "owner").await;
+            let other = test_user(&db, "other").await;
+            db.remove_user("owner").await.unwrap();
+
+            // WHEN
+            let errors = [
+                db.user_name(user).await.err().unwrap(),
+                db.user_by_id(user).await.err().unwrap(),
+                db.user_db(user, "owner", "data").await.err().unwrap(),
+                db.user_db_id(user, "owner", "data").await.err().unwrap(),
+                db.find_user_db_id(user, "owner", "data")
+                    .await
+                    .err()
+                    .unwrap(),
+                db.user_db_role(user, "owner", "data").await.err().unwrap(),
+                db.user_dbs(user).await.err().unwrap(),
+                db.user_dashboards(user).await.err().unwrap(),
+                db.user_dashboard(user, "owner", "ops").await.err().unwrap(),
+                db.home_dashboard(user).await.err().unwrap(),
+                db.is_db_admin(user, other).await.err().unwrap(),
+                db.remove_tokens(user).await.err().unwrap(),
+                db.remove_tokens_except(user, "token").await.err().unwrap(),
+                db.user_sessions(user).await.err().unwrap(),
+            ];
+
+            // THEN
+            for error in errors {
+                assert_eq!(error.status, StatusCode::UNAUTHORIZED, "{error:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn server_db_user_db_role_without_a_role_should_report_db_not_found() {
+            // GIVEN
+            let db = ServerDb::new(Arc::new(test_platform()), FILE, 3600).unwrap();
+            let owner = test_user(&db, "owner").await;
+            let id = db
+                .insert_db(
+                    owner,
+                    Database {
+                        owner: "owner".to_string(),
+                        db: "data".to_string(),
+                        ..Database::default()
+                    },
+                )
+                .await
+                .unwrap();
+            db.db
+                .exec_mut(
+                    QueryBuilder::remove()
+                        .values("role")
+                        .ids(
+                            QueryBuilder::search()
+                                .from(owner)
+                                .to(id)
+                                .where_()
+                                .edge()
+                                .query(),
+                        )
+                        .query(),
+                )
+                .unwrap();
+
+            // WHEN
+            let error = db.user_db_role(owner, "owner", "data").await.unwrap_err();
+
+            // THEN
+            assert_eq!(error.status, db_not_found("data").status);
         }
 
         #[tokio::test]

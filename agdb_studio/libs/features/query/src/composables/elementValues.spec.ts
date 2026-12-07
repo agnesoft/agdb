@@ -105,7 +105,7 @@ describe("useElementValues", () => {
           ? queries[0].SelectValues.ids
           : undefined;
       if (ids && "Ids" in ids) {
-        throw new AgdbApiError(470, "Id '3' not found");
+        throw AgdbApiError.with_status(470, "Id '3' not found");
       }
       // The search returns only the elements that exist.
       return [
@@ -122,7 +122,7 @@ describe("useElementValues", () => {
   });
 
   it("marks a rejected chunk failed when the fallback fails too", async () => {
-    exec.mockRejectedValue(new AgdbApiError(470, "Id not found"));
+    exec.mockRejectedValue(AgdbApiError.with_status(470, "Id not found"));
     const values = useElementValues(exec);
     await values.load([1, 2]);
     expect(exec).toHaveBeenCalledTimes(2);
@@ -132,7 +132,7 @@ describe("useElementValues", () => {
   it("drops a fallback answer that arrives after the cache was cleared", async () => {
     const late = deferred<unknown>();
     exec
-      .mockRejectedValueOnce(new AgdbApiError(470, "Id not found"))
+      .mockRejectedValueOnce(AgdbApiError.with_status(470, "Id not found"))
       .mockReturnValueOnce(late.promise);
     const values = useElementValues(exec);
     const loading = values.load([1]);
@@ -149,14 +149,14 @@ describe("useElementValues", () => {
     const values = useElementValues(exec);
     const loading = values.load([1]);
     values.clear();
-    late.reject(new AgdbApiError(470, "x"));
+    late.reject(AgdbApiError.with_status(470, "x"));
     await loading;
     expect(exec).toHaveBeenCalledTimes(1);
   });
 
   it.each([
     ["a network error", new Error("offline")],
-    ["a server error", new AgdbApiError(500, "boom")],
+    ["a server error", AgdbApiError.with_status(500, "boom")],
   ])("does not split on %s", async (_, error) => {
     exec.mockRejectedValue(error);
     const values = useElementValues(exec);

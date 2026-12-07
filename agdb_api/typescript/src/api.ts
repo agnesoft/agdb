@@ -5,6 +5,7 @@ import type * as types from "./types.ts";
 type AdminBackup = types.AdminBackup;
 type AdminOptimize = types.AdminOptimize;
 type AdminStatus = types.AdminStatus;
+type AgdbApiErrorKind = types.AgdbApiErrorKind;
 type ClusterStatus = types.ClusterStatus;
 type Dashboard = types.Dashboard;
 type DashboardConfig = types.DashboardConfig;
@@ -55,16 +56,12 @@ export const MIN_TOKEN_EXPIRY_SECONDS: number = 60;
 
 export const SALT_LEN: number = 16;
 
-export type AgdbApiClient = HttpClient;
-
-export abstract class HttpClient {
-    abstract delete(uri: string, token: string | undefined): Promise<number>;
-    abstract get<T>(uri: string, token: string | undefined): Promise<[number, T]>;
-    abstract post<T, R>(uri: string, json: T | undefined, token: string | undefined): Promise<[number, R]>;
-    abstract put<T>(uri: string, json: T | undefined, token: string | undefined): Promise<number>;
-    async exec(uri: string, queries: QueryType[], token: string | undefined): Promise<[number, QueryResult[]]> {
-        return (await this.post(uri, queries, token));
-    }
+export interface HttpClient {
+    delete(uri: string, token: string | undefined): Promise<number>;
+    get<T>(uri: string, token: string | undefined): Promise<[number, T]>;
+    post<T, R>(uri: string, json: T | undefined, token: string | undefined): Promise<[number, R]>;
+    put<T>(uri: string, json: T | undefined, token: string | undefined): Promise<number>;
+    exec(uri: string, queries: QueryType[], token: string | undefined): Promise<[number, QueryResult[]]>;
 }
 
 function DbKind_to_string(self: DbKind): string {
@@ -115,11 +112,13 @@ function LogLevelFilter_to_string(self: LogLevelFilter): string {
     }
 }
 
-export class AgdbApi<T extends AgdbApiClient> {
+export class AgdbApi<T extends HttpClient> {
     constructor(public client: T, public _address: string, public _base_url: string, public token: string | undefined) {}
 
-    static new<T extends AgdbApiClient>(client: T, address: string): AgdbApi<T> {
-        const base = (address.startsWith("http") || address.startsWith("https") ? address : `http://${address}`);
+    static new<T extends HttpClient>(client: T, address: string): AgdbApi<T> {
+        const trimmed = address.replace(/\/+$/, "");
+        const scheme = trimmed.toLowerCase();
+        const base = (scheme.startsWith("http://") || scheme.startsWith("https://") ? trimmed : `http://${trimmed}`);
         return new AgdbApi(client, address, `${base}/api/v1`, undefined);
     }
 
@@ -512,10 +511,36 @@ export class AgdbApi<T extends AgdbApiClient> {
 }
 
 export class AgdbApiError {
-    constructor(public status: number, public description: string) {}
+    constructor(public kind: AgdbApiErrorKind, public status: number | undefined, public description: string) {}
+
+    static new(kind: AgdbApiErrorKind, description: string): AgdbApiError {
+        return new AgdbApiError(kind, undefined, description);
+    }
+
+    static with_status(status: number, description: string): AgdbApiError {
+        return new AgdbApiError("status", status, description);
+    }
+
+    is_retryable(): boolean {
+        return this.kind === "connect" || this.status === 503;
+    }
+
+    outcome_unknown(): boolean {
+        if (this.status !== undefined) {
+            const status = this.status;
+            return status === 502 || status === 504 || status === 520;
+        } else {
+            return this.kind === "transport";
+        }
+    }
 
     to_string(): string {
-        return `${this.status}: ${this.description}`;
+        if (this.status !== undefined) {
+            const status = this.status;
+            return `${status}: ${this.description}`;
+        } else {
+            return `${this.description}`;
+        }
     }
 }
 

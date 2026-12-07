@@ -178,7 +178,11 @@ class AdminStatus implements \JsonSerializable
         public int $logged_in_users,
         public int $size,
         public int $memory,
-        public LogLevelFilter $log_level
+        public LogLevelFilter $log_level,
+        /** Audit entries the server failed to write since it started. */
+        public int $lost_audit_entries = 0,
+        /** Snapshot installs that failed on the node in a row, reset by a successful install. */
+        public int $failed_snapshot_installs = 0
     ) {}
 
     public function jsonSerialize(): mixed
@@ -191,6 +195,8 @@ class AdminStatus implements \JsonSerializable
             "size" => $this->size,
             "memory" => $this->memory,
             "log_level" => $this->log_level,
+            "lost_audit_entries" => $this->lost_audit_entries,
+            "failed_snapshot_installs" => $this->failed_snapshot_installs,
         ];
     }
 
@@ -204,8 +210,43 @@ class AdminStatus implements \JsonSerializable
             logged_in_users: json_int($a["logged_in_users"] ?? null),
             size: json_int($a["size"] ?? null),
             memory: json_int($a["memory"] ?? null),
-            log_level: LogLevelFilter::fromJson($a["log_level"] ?? null)
+            log_level: LogLevelFilter::fromJson($a["log_level"] ?? null),
+            lost_audit_entries: array_key_exists("lost_audit_entries", $a)
+                ? json_int($a["lost_audit_entries"])
+                : 0,
+            failed_snapshot_installs: array_key_exists(
+                "failed_snapshot_installs",
+                $a
+            )
+                ? json_int($a["failed_snapshot_installs"])
+                : 0
         );
+    }
+}
+
+/** What failed in an API operation. */
+enum AgdbApiErrorKind: string
+{
+    /** The request could not be built (e.g. an invalid URL) and was not sent. */
+    case Request = "request";
+    /**
+     * The connection to the server could not be established so the request
+     * was not sent.
+     */
+    case Connect = "connect";
+    /**
+     * The connection failed after the request may have been sent (e.g. a
+     * timeout or a reset) or the response body could not be read.
+     */
+    case Transport = "transport";
+    /** The server answered with an error status. */
+    case Status = "status";
+    /** The response could not be decoded. */
+    case Decode = "decode";
+
+    public static function fromJson(mixed $json): self
+    {
+        return self::from(json_string($json));
     }
 }
 
@@ -2055,7 +2096,7 @@ final class QueryId_Alias extends QueryId
  * another query most commonly with the
  * select queries.
  *
- * @phpstan-sealed QueryIds_Ids|QueryIds_Search
+ * @phpstan-sealed QueryIds_Ids|QueryIds_Search|QueryIds_One
  */
 abstract class QueryIds implements \JsonSerializable
 {
@@ -2074,6 +2115,12 @@ abstract class QueryIds implements \JsonSerializable
         return new QueryIds_Search($value);
     }
 
+    /** Single [`QueryId`] */
+    public static function One(QueryId $value): QueryIds_One
+    {
+        return new QueryIds_One($value);
+    }
+
     public static function fromJson(mixed $json): self
     {
         [$tag, $value] = json_variant($json);
@@ -2083,6 +2130,7 @@ abstract class QueryIds implements \JsonSerializable
                 json_list($value, QueryId::fromJson(...))
             ),
             "Search" => new QueryIds_Search(SearchQuery::fromJson($value)),
+            "One" => new QueryIds_One(QueryId::fromJson($value)),
             default => throw new \UnexpectedValueException(
                 "unknown variant of QueryIds: " . $tag
             ),
@@ -2110,6 +2158,16 @@ final class QueryIds_Search extends QueryIds
     public function jsonSerialize(): mixed
     {
         return ["Search" => $this->value];
+    }
+}
+
+final class QueryIds_One extends QueryIds
+{
+    public function __construct(public QueryId $value) {}
+
+    public function jsonSerialize(): mixed
+    {
+        return ["One" => $this->value];
     }
 }
 

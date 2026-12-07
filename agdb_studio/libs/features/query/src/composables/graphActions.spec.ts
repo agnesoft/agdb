@@ -604,7 +604,7 @@ describe("graphActions", () => {
       expect(JSON.stringify(modal.content)).toContain("edges");
 
       expect(await confirmModal()).toBe(true);
-      expect(execMut).toHaveBeenCalledWith([{ Remove: { Ids: [{ Id: 2 }] } }]);
+      expect(execMut).toHaveBeenCalledWith([{ Remove: { One: { Id: 2 } } }]);
       expect(exec).toHaveBeenCalledWith([EXECUTED_QUERY]);
       expect(actions.selectedId.value).toBeUndefined();
       expect(actions.pendingEdgeSourceId.value).toBeUndefined();
@@ -673,7 +673,7 @@ describe("graphActions", () => {
         expect.objectContaining({ InsertValues: expect.anything() }),
       ]);
       expect(exec).toHaveBeenCalledWith([
-        { SelectValues: { keys: [], ids: { Ids: [{ Id: 1 }] } } },
+        { SelectValues: { keys: [], ids: { One: { Id: 1 } } } },
       ]);
       expect(actions.panelMode.value).toBe("view");
       // The re-selected values become the element's stored values.
@@ -806,8 +806,8 @@ describe("graphActions", () => {
       expect(execMut).toHaveBeenCalledWith([
         expect.objectContaining({
           InsertEdges: expect.objectContaining({
-            from: { Ids: [{ Id: 1 }] },
-            to: { Ids: [{ Id: 2 }] },
+            from: { One: { Id: 1 } },
+            to: { One: { Id: 2 } },
           }),
         }),
       ]);

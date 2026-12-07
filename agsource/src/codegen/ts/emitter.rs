@@ -717,6 +717,16 @@ import {{ describe, expect, it }} from \"vitest\";
                 Intrinsic::Map => format!("{r}.map({a})"),
                 Intrinsic::MapOk => format!("({a})({r})"),
                 Intrinsic::StartsWith => format!("{r}.startsWith({a})"),
+                Intrinsic::ToAsciiLowercase => format!("{r}.toLowerCase()"),
+                Intrinsic::TrimEndMatches => match args.first().and_then(Expr::single_char) {
+                    Some(c) if "\\^$.*+?()[]{}|/".contains(c) => {
+                        format!("{r}.replace(/\\{c}+$/, \"\")")
+                    }
+                    Some(c) => format!("{r}.replace(/{c}+$/, \"\")"),
+                    None => self.unsupported(
+                        "trim_end_matches of other than a printable ASCII character literal",
+                    ),
+                },
                 Intrinsic::IterForEach => format!("{r}.forEach({a})"),
                 Intrinsic::AssertNe => self.assert_eq(args, ".not"),
                 Intrinsic::AssertEq => self.assert_eq(args, ""),
@@ -2102,6 +2112,64 @@ mod suite {
 
         mod module {
             use super::*;
+
+            #[test]
+            fn module_should_lowercase_the_ascii_letters() {
+                let out = emitted(
+                    r#"
+                    pub struct Root;
+                    impl Root {
+                        pub fn f(&self, s: &str) -> String {
+                            s.to_ascii_lowercase()
+                        }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert!(out.unsupported.is_empty());
+                assert_eq!(
+                    out.code,
+                    "// header\n\nimport type { S } from \"s\";\n\nexport class Root {\n    f(s: string): string {\n        return s.toLowerCase();\n    }\n}\n\n"
+                );
+            }
+
+            #[test]
+            fn module_should_trim_the_end_matches_of_a_single_character() {
+                let out = emitted(
+                    r#"
+                    pub struct Root;
+                    impl Root {
+                        pub fn f(&self, s: &str) -> String {
+                            let a = s.trim_end_matches('/');
+                            let b = s.trim_end_matches('x');
+                            let c = s.trim_end_matches("ab");
+                            let d = s.trim_end_matches(s);
+                            let e = s.trim_end_matches('\n');
+                            let f = s.trim_end_matches('é');
+                            format!("{a}{b}{c}{d}{e}{f}")
+                        }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert_eq!(
+                    out.unsupported,
+                    vec![
+                        String::from(
+                            "f: `trim_end_matches of other than a printable ASCII character literal`"
+                        );
+                        4
+                    ]
+                );
+                assert_eq!(
+                    out.code,
+                    "// header\n\nimport type { S } from \"s\";\n\nexport class Root {\n    f(s: string): string {\n        const a = s.replace(/\\/+$/, \"\");\n        const b = s.replace(/x+$/, \"\");\n        const c = unsupported();\n        const d = unsupported();\n        const e = unsupported();\n        const f = unsupported();\n        return `${a}${b}${c}${d}${e}${f}`;\n    }\n}\n\n"
+                );
+            }
 
             #[test]
             fn module_should_emit_the_expressions_and_statements_of_the_builder_methods() {

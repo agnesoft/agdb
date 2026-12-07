@@ -37,40 +37,27 @@ const MIN_TOKEN_EXPIRY_SECONDS = 60;
 
 const SALT_LEN = 16;
 
-abstract class HttpClient
+interface HttpClient
 {
-    abstract public function delete(string $uri, string|null $token): int;
-
+    public function delete(string $uri, string|null $token): int;
     /**
      * @return array{int, mixed}
      */
-    abstract public function get(string $uri, string|null $token): array;
-
+    public function get(string $uri, string|null $token): array;
     /**
      * @return array{int, mixed}
      */
-    abstract public function post(
-        string $uri,
-        mixed $json,
-        string|null $token
-    ): array;
-
-    abstract public function put(
-        string $uri,
-        mixed $json,
-        string|null $token
-    ): int;
-
+    public function post(string $uri, mixed $json, string|null $token): array;
+    public function put(string $uri, mixed $json, string|null $token): int;
     /**
      * @param array<QueryType> $queries
      * @return array{int, array<QueryResult>}
      */
-    public function exec(string $uri, array $queries, string|null $token): array
-    {
-        return (fn(
-            array $a
-        ) => [json_int($a[0] ?? null), json_list($a[1] ?? null, QueryResult::fromJson(...))])(json_array($this->post($uri, $queries, $token)));
-    }
+    public function exec(
+        string $uri,
+        array $queries,
+        string|null $token
+    ): array;
 }
 
 function DbKind_to_string(DbKind $self): string
@@ -136,11 +123,13 @@ class AgdbApi
 
     public static function new(HttpClient $client, string $address): AgdbApi
     {
+        $trimmed = rtrim($address, "/");
+        $scheme = strtolower($trimmed);
         $base =
-            str_starts_with($address, "http") ||
-            str_starts_with($address, "https")
-                ? $address
-                : "http://" . $address;
+            str_starts_with($scheme, "http://") ||
+            str_starts_with($scheme, "https://")
+                ? $trimmed
+                : "http://" . $trimmed;
         return new AgdbApi($client, $address, $base . "/api/v1", null);
     }
 
@@ -1742,13 +1731,55 @@ class AgdbApi
 
 class AgdbApiError extends \Exception
 {
-    public function __construct(public int $status, public string $description)
-    {
+    public function __construct(
+        public AgdbApiErrorKind $kind,
+        public int|null $status,
+        public string $description
+    ) {
         parent::__construct($this->to_string());
+    }
+
+    public static function new(
+        AgdbApiErrorKind $kind,
+        string $description
+    ): AgdbApiError {
+        return new AgdbApiError($kind, null, $description);
+    }
+
+    public static function with_status(
+        int $status,
+        string $description
+    ): AgdbApiError {
+        return new AgdbApiError(
+            AgdbApiErrorKind::Status,
+            $status,
+            $description
+        );
+    }
+
+    public function is_retryable(): bool
+    {
+        return $this->kind === AgdbApiErrorKind::Connect ||
+            $this->status === 503;
+    }
+
+    public function outcome_unknown(): bool
+    {
+        if ($this->status !== null) {
+            $status = $this->status;
+            return $status === 502 || $status === 504 || $status === 520;
+        } else {
+            return $this->kind === AgdbApiErrorKind::Transport;
+        }
     }
 
     public function to_string(): string
     {
-        return $this->status . ": " . $this->description;
+        if ($this->status !== null) {
+            $status = $this->status;
+            return $status . ": " . $this->description;
+        } else {
+            return $this->description;
+        }
     }
 }

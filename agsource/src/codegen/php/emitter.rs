@@ -947,6 +947,12 @@ impl<'a> Emitter<'a> {
             Intrinsic::Map | Intrinsic::IterForEach => format!("array_map({a}, {r})"),
             Intrinsic::MapOk => format!("({a})({r})"),
             Intrinsic::StartsWith => format!("str_starts_with({r}, {a})"),
+            Intrinsic::ToAsciiLowercase => format!("strtolower({r})"),
+            Intrinsic::TrimEndMatches if args.first().and_then(Expr::single_char).is_some() => {
+                format!("rtrim({r}, {a})")
+            }
+            Intrinsic::TrimEndMatches => self
+                .unsupported("trim_end_matches of other than a printable ASCII character literal"),
             Intrinsic::AssertEq => self.assert_eq(args, "assertEquals"),
             Intrinsic::AssertNe => self.assert_eq(args, "assertNotEquals"),
             Intrinsic::MemTake | Intrinsic::MemSwap | Intrinsic::UnwrapErr => {
@@ -2489,6 +2495,64 @@ fn checks() {
 
         mod module {
             use super::*;
+
+            #[test]
+            fn module_should_lowercase_the_ascii_letters() {
+                let out = emitted(
+                    r#"
+                    pub struct Root;
+                    impl Root {
+                        pub fn f(&self, s: &str) -> String {
+                            s.to_ascii_lowercase()
+                        }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert!(out.unsupported.is_empty());
+                assert_eq!(
+                    out.code,
+                    "<?php\n// header\n\nnamespace Test;\n\nclass Root {\n    public function f(string $s): string {\n        return strtolower($s);\n    }\n}\n\n"
+                );
+            }
+
+            #[test]
+            fn module_should_trim_the_end_matches_of_a_single_character() {
+                let out = emitted(
+                    r#"
+                    pub struct Root;
+                    impl Root {
+                        pub fn f(&self, s: &str) -> String {
+                            let a = s.trim_end_matches('/');
+                            let b = s.trim_end_matches('x');
+                            let c = s.trim_end_matches("ab");
+                            let d = s.trim_end_matches(s);
+                            let e = s.trim_end_matches('\n');
+                            let f = s.trim_end_matches('é');
+                            format!("{a}{b}{c}{d}{e}{f}")
+                        }
+                    }
+                    "#,
+                    &[],
+                    &[],
+                );
+
+                assert_eq!(
+                    out.unsupported,
+                    vec![
+                        String::from(
+                            "f: `trim_end_matches of other than a printable ASCII character literal`"
+                        );
+                        4
+                    ]
+                );
+                assert_eq!(
+                    out.code,
+                    "<?php\n// header\n\nnamespace Test;\n\nclass Root {\n    public function f(string $s): string {\n        $a = rtrim($s, '/');\n        $b = rtrim($s, 'x');\n        $c = unsupported();\n        $d = unsupported();\n        $e = unsupported();\n        $f = unsupported();\n        return $a . $b . $c . $d . $e . $f;\n    }\n}\n\n"
+                );
+            }
 
             #[test]
             fn module_should_emit_the_strings_struct_variants_dicts_loops_and_checked_values() {

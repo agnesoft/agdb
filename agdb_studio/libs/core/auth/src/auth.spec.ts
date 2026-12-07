@@ -128,7 +128,7 @@ describe("auth service", () => {
       expect(reconnectSpy).toHaveBeenCalled();
     });
     it("throws error on failure", async () => {
-      const error = new AgdbApiError(401, "unauthorized");
+      const error = AgdbApiError.with_status(401, "unauthorized");
       user_login.mockRejectedValueOnce(error);
       await expect(login({ username: "test", password: "test" })).rejects.toBe(
         error,
@@ -136,7 +136,9 @@ describe("auth service", () => {
     });
     it("returns undefined without a client", async () => {
       vi.useFakeTimers();
-      mockApi.status.mockRejectedValueOnce(new AgdbApiError(500, "down"));
+      mockApi.status.mockRejectedValueOnce(
+        AgdbApiError.with_status(500, "down"),
+      );
       await api.initClient();
       expect(await login({ username: "test", password: "test" })).toBe(
         undefined,

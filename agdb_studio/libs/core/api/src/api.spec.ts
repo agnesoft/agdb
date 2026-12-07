@@ -52,7 +52,7 @@ describe("client service", () => {
   describe("initClient", () => {
     it("retries a server that does not respond", async () => {
       vi.useFakeTimers();
-      api.status.mockRejectedValue(new AgdbApiError(500, "down"));
+      api.status.mockRejectedValue(AgdbApiError.with_status(500, "down"));
       await initClient();
       expect(newApi).toHaveBeenCalledTimes(1);
       // Reported at once, not after all the retries.
@@ -87,32 +87,37 @@ describe("client service", () => {
       const error = await new StudioClient()
         .get("http://x/a", "t")
         .catch((e: unknown) => e);
-      expect(error).toEqual(new AgdbApiError(404, "not found"));
-      expect(lastApiError.value).toEqual(new AgdbApiError(404, "not found"));
+      expect(error).toEqual(AgdbApiError.with_status(404, "not found"));
+      expect(lastApiError.value).toEqual(
+        AgdbApiError.with_status(404, "not found"),
+      );
     });
     it("leaves the errors of a quiet client to its callers", async () => {
       respond(409, "quiet error");
       await expect(
         new StudioClient(true).put("http://x/a", {}, "t"),
-      ).rejects.toEqual(new AgdbApiError(409, "quiet error"));
+      ).rejects.toEqual(AgdbApiError.with_status(409, "quiet error"));
       expect(lastApiError.value?.description).not.toBe("quiet error");
     });
   });
   describe("onApiError", () => {
     it("removes the token on 401 without setting lastApiError", () => {
-      onApiError(new AgdbApiError(401, "unauthorized"), false);
+      onApiError(AgdbApiError.with_status(401, "unauthorized"), false);
       expect(onUnauthorizedMock).toHaveBeenCalled();
       expect(lastApiError.value?.description).not.toBe("unauthorized");
     });
-    it("reports other errors as errors of status 500", () => {
+    it("reports other errors as transport errors without a status", () => {
       onApiError(new SyntaxError("bad json"), false);
       expect(lastApiError.value).toEqual(
-        new AgdbApiError(500, "SyntaxError: bad json"),
+        AgdbApiError.new("transport", "SyntaxError: bad json"),
       );
     });
     it("suppresses lastApiError when unauthorized", () => {
-      onApiError(new AgdbApiError(401, "unauthorized"), false);
-      onApiError(new AgdbApiError(404, "not found after logout"), false);
+      onApiError(AgdbApiError.with_status(401, "unauthorized"), false);
+      onApiError(
+        AgdbApiError.with_status(404, "not found after logout"),
+        false,
+      );
       expect(lastApiError.value?.description).not.toBe(
         "not found after logout",
       );
@@ -150,7 +155,7 @@ describe("client service", () => {
       expect(onUnauthorizedMock).toHaveBeenCalled();
     });
     it("handles undefined client", async () => {
-      api.status.mockRejectedValueOnce(new AgdbApiError(500, "down"));
+      api.status.mockRejectedValueOnce(AgdbApiError.with_status(500, "down"));
       vi.useFakeTimers();
       await initClient();
       expect(() => removeToken()).not.toThrow();

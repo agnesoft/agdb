@@ -136,7 +136,7 @@ describe("LoginForm", () => {
   });
 
   it("says invalid credentials on a 401 and clears the password", async () => {
-    loginMock.mockRejectedValue(new AgdbApiError(401, "Unauthorized"));
+    loginMock.mockRejectedValue(AgdbApiError.with_status(401, "Unauthorized"));
 
     const wrapper = mount(LoginForm);
     await fill(wrapper);
@@ -155,7 +155,9 @@ describe("LoginForm", () => {
   });
 
   it("shows other server errors with their status", async () => {
-    loginMock.mockRejectedValueOnce(new AgdbApiError(503, "Unavailable"));
+    loginMock.mockRejectedValueOnce(
+      AgdbApiError.with_status(503, "Unavailable"),
+    );
     const wrapper = mount(LoginForm);
     await fill(wrapper);
     await submit(wrapper);
@@ -163,7 +165,7 @@ describe("LoginForm", () => {
       "The server could not log you in (503): Unavailable",
     );
 
-    loginMock.mockRejectedValueOnce(new AgdbApiError(500, ""));
+    loginMock.mockRejectedValueOnce(AgdbApiError.with_status(500, ""));
     await submit(wrapper);
     expect(byId(wrapper, "errorMessage").text()).toBe(
       "The server could not log you in (500).",
@@ -174,6 +176,14 @@ describe("LoginForm", () => {
     loginMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const wrapper = mount(LoginForm);
     await fill(wrapper);
+    await submit(wrapper);
+    expect(byId(wrapper, "errorMessage").text()).toContain(
+      "Can't reach the server at https://localhost:3000",
+    );
+
+    loginMock.mockRejectedValueOnce(
+      AgdbApiError.new("connect", "fetch failed"),
+    );
     await submit(wrapper);
     expect(byId(wrapper, "errorMessage").text()).toContain(
       "Can't reach the server at https://localhost:3000",
@@ -203,7 +213,7 @@ describe("LoginForm", () => {
 
   it("explains an expired session once, until the next attempt", async () => {
     markSessionExpired();
-    loginMock.mockRejectedValue(new AgdbApiError(401, "Unauthorized"));
+    loginMock.mockRejectedValue(AgdbApiError.with_status(401, "Unauthorized"));
     const wrapper = mount(LoginForm);
     expect(byId(wrapper, "sessionExpired").attributes("role")).toBe("status");
 

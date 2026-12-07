@@ -614,6 +614,65 @@ async fn failed_start(config: &ConfigImpl, files: &[(&str, &[u8])]) -> Result<St
     Ok(output.stderr_str()?.to_owned())
 }
 
+#[cfg(unix)]
+async fn sigterm_shuts_the_server_down_gracefully() -> Result<(), TestError> {
+    signal_shuts_the_server_down_gracefully("-TERM").await
+}
+
+#[cfg(unix)]
+async fn sigint_shuts_the_server_down_gracefully() -> Result<(), TestError> {
+    signal_shuts_the_server_down_gracefully("-INT").await
+}
+
+#[cfg(unix)]
+async fn signal_shuts_the_server_down_gracefully(signal: &str) -> Result<(), TestError> {
+    // GIVEN
+    let fixture = TestDir::new()?;
+    let config = with_free_port(default_config())?;
+    let config = ConfigImpl {
+        address: format!("http://{}", config.bind),
+        ..config
+    };
+    platform().fs().write(
+        fixture.dir.join(CONFIG_FILE),
+        agdb_api::config_impl::config_to_str(&config),
+    )?;
+    let mut server = Command::new(env!("CARGO_BIN_EXE_agdb_server"))
+        .current_dir(&fixture.dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    let client = AgdbApi::new(
+        ReqwestClient::with_client(reqwest_client()),
+        &config.address,
+    );
+    wait_for_ready(&client).await?;
+
+    // WHEN
+    platform()
+        .process()
+        .run_async(Command::new("kill").args([signal, &server.id().to_string()]))
+        .await?;
+
+    // THEN
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = server.try_wait()? {
+            break Some(status);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = server.kill();
+            break None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(0),
+        "{status:?}"
+    );
+    Ok(())
+}
+
 fn with_free_port(config: ConfigImpl) -> Result<ConfigImpl, TestError> {
     Ok(ConfigImpl {
         bind: format!("localhost:{}", TestServerImpl::next_port()?),
@@ -846,6 +905,10 @@ pub(super) const TESTS: &[Test] = tests![
     missing,
     openapi,
     harness_usage,
+    #[cfg(unix)]
+    sigterm_shuts_the_server_down_gracefully,
+    #[cfg(unix)]
+    sigint_shuts_the_server_down_gracefully,
     startup_rejects_an_invalid_data_directory_cluster_log_or_static_root,
     startup_rejects_an_unreadable_database_catalog,
     startup_serves_an_unopenable_database_as_unavailable,

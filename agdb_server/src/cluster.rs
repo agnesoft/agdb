@@ -1368,7 +1368,6 @@ pub(crate) mod tests {
             assert!(
                 error
                     .description
-                    .replace('\\', "/")
                     .starts_with(&format!("/data/{LOG_FILE} cannot be opened: cluster log: ")),
                 "{error:?}"
             );

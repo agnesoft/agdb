@@ -87,6 +87,15 @@ dependencies = ["agdb_server"]
 
 [projects.agdb]
 coverage_with = ["agdb_derive"]
+feature_combinations = [
+    "",
+    "openapi",
+    "regex",
+    "serde",
+    "openapi,regex",
+    "openapi,serde",
+    "regex,serde",
+]
 
 [projects.agdb_api]
 coverage = false

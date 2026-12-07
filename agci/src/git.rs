@@ -8,11 +8,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The latest `v*` tag without the `v`. Shallow clones (CI) have no tags, then the remote ones are used.
 pub(crate) fn current_version(platform: &impl Platform) -> Result<String, CIError> {
     let local = run_command(
         platform,
-        Command::new("git").args(["tag", "--list", "--sort=taggerdate", "v*"]),
+        Command::new("git").args(["tag", "--list", "--sort=v:refname", "v*"]),
     )?;
     let tag = match local.trim().lines().last() {
         Some(tag) => tag.to_string(),

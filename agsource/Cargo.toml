@@ -8,7 +8,7 @@ readme = "README.md"
 description = "Source model of a Rust crate read with syn: modules, items, their resolution and macro calls"
 keywords = ["parser", "syn", "source", "module"]
 categories = ["development-tools"]
-publish = false
+publish = true
 
 [features]
 codegen = []

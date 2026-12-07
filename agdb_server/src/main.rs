@@ -96,9 +96,11 @@ async fn run(platform: Arc<PlatformImpl>) -> ServerResult {
         shutdown_sender.clone(),
         platform.clone(),
     )?;
+    let terminate_signal = terminate_signal();
     let cluster_handle = async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {},
+            _ = terminate_signal => {},
             _ = shutdown_receiver.recv() => {},
         }
         cluster.shutdown().await;
@@ -158,4 +160,18 @@ async fn run(platform: Arc<PlatformImpl>) -> ServerResult {
         .with_graceful_shutdown(cluster_handle)
         .await
         .map_err(Into::into)
+}
+
+/// Resolves on SIGTERM, the signal a service manager or Kubernetes stops the server with.
+#[cfg(unix)]
+fn terminate_signal() -> impl Future<Output = Option<()>> {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("SIGTERM handler failed to install");
+
+    async move { terminate.recv().await }
+}
+
+#[cfg(not(unix))]
+fn terminate_signal() -> std::future::Pending<()> {
+    std::future::pending()
 }

@@ -1,11 +1,12 @@
 //! Forwarding to the leader. The leader serves the writes, a follower passes them on and answers
 //! with the reply of the leader once it applied the write itself, so a client reads its writes on
-//! any node. A node repairing its state, i.e. installing a snapshot or with faulted resources,
-//! passes on the reads too. A request is sent again only if it could not connect. It fails with 503
-//! if it never reached the leader and 520 if it may have. The hop-by-hop headers of the reply of
-//! the leader are not passed on. A request with a body other than a login is passed on only with a
-//! token valid on the node. The admin optimize of the storage of the node itself is served by every
-//! node.
+//! any node. A node repairing its state, i.e. installing a snapshot, with faulted resources or
+//! resynced by the leader, passes on the reads too. A request is sent again only if it could not
+//! connect. It fails with 503 if it never reached the leader and 520 if it may have. The hop-by-hop
+//! headers of the reply of the leader are not passed on. A request with a body other than a login
+//! is passed on only with a token valid on the node, or with any token on a node that repairs its
+//! state or has not applied its log. The admin optimize of the storage of the node itself is served
+//! by every node.
 
 use crate::cluster::base_url;
 use crate::config::Config;

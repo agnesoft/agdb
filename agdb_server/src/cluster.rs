@@ -150,13 +150,7 @@ impl<P: ServerPlatform> ClusterImpl<P> {
     }
 
     pub(crate) fn route(&self) -> Route {
-        let status = self.node.status();
-        let status = status.borrow();
-        Route {
-            leader: status.leader,
-            repairing: repairing(&status),
-            behind: status.applied < status.last.index,
-        }
+        Route::from(&*self.node.status().borrow())
     }
 
     /// The frames of the staged snapshot `id` from `offset`, fetched by a follower.
@@ -334,15 +328,34 @@ pub(crate) async fn start<P: ServerPlatform, X: Transport<ClusterAction, Resourc
     Ok(cluster)
 }
 
-/// Whether the node repairs its state from the leader: installs a snapshot or has faults.
+/// Whether the node repairs its state from the leader: installs a snapshot, has faults or the
+/// leader resyncs it. Its users and tokens are behind when it repairs or has not applied its log.
 pub(crate) struct Route {
     pub(crate) leader: Option<u64>,
     pub(crate) repairing: bool,
     pub(crate) behind: bool,
 }
 
+impl From<&Status<Resource>> for Route {
+    fn from(status: &Status<Resource>) -> Self {
+        let repairing = repairing(status);
+
+        Route {
+            leader: status.leader,
+            repairing,
+            behind: repairing || status.applied < status.last.index,
+        }
+    }
+}
+
 pub(crate) fn repairing(status: &Status<Resource>) -> bool {
-    status.installing || status.needs_snapshot || !status.faults.is_empty()
+    status.installing
+        || status.needs_snapshot
+        || !status.faults.is_empty()
+        || status
+            .view
+            .get(status.index as usize)
+            .is_some_and(|node| node.resync)
 }
 
 pub(crate) fn base_url(address: &str) -> String {
@@ -1562,6 +1575,38 @@ pub(crate) mod tests {
                 // THEN
                 assert!(result.is_err(), "{operation:?}");
             }
+        }
+    }
+
+    mod route {
+        use super::*;
+        use crate::cluster::message::NodeView;
+
+        #[tokio::test]
+        async fn route_of_a_follower_the_leader_resyncs_should_be_repairing_and_behind() {
+            // GIVEN
+            let nodes = local_cluster(3).await;
+            let mut status = nodes[1].cluster.status();
+            status.applied = status.last.index;
+            let resyncing = NodeView {
+                resync: true,
+                ..NodeView::default()
+            };
+
+            // WHEN
+            let healthy = Route::from(&status);
+            status.view = vec![NodeView::default(), NodeView::default(), resyncing];
+            let peer_resyncs = Route::from(&status);
+            status.view = vec![NodeView::default(), resyncing, NodeView::default()];
+            let resyncs = Route::from(&status);
+
+            // THEN
+            assert_eq!((healthy.repairing, healthy.behind), (false, false));
+            assert_eq!(
+                (peer_resyncs.repairing, peer_resyncs.behind),
+                (false, false)
+            );
+            assert_eq!((resyncs.repairing, resyncs.behind), (true, true));
         }
     }
 

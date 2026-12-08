@@ -1,6 +1,5 @@
 {
   "name": "agdb_api_python",
-  "private": true,
   "type": "module",
   "scripts": {
     "format": "uv run ruff format src tests examples",

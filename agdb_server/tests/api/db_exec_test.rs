@@ -669,30 +669,45 @@ async fn compare_and_set_batch() -> Result<(), TestError> {
     server.api.db_exec_mut(owner, db, setup).await?;
     // WHY: the alias insert runs first so that the failing batch has a
     // change to roll back; each attempt has its own alias.
-    let swap = |attempt: i64, expected: i64| -> Vec<QueryType> {
-        vec![
-            QueryBuilder::insert()
-                .nodes()
-                .aliases(format!("attempt:{attempt}"))
-                .query()
-                .into(),
-            QueryBuilder::insert()
-                .values([[("version", expected + 1).into()]])
-                .search()
-                .index("id")
-                .value(1)
-                .where_()
-                .key("version")
-                .value(expected)
-                .query()
-                .into(),
-        ]
-    };
+    let first_swap: &[QueryType] = &[
+        QueryBuilder::insert()
+            .nodes()
+            .aliases("attempt:1")
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .values([[("version", 2).into()]])
+            .search()
+            .index("id")
+            .value(1)
+            .where_()
+            .key("version")
+            .value(1)
+            .query()
+            .into(),
+    ];
+    let stale_swap: &[QueryType] = &[
+        QueryBuilder::insert()
+            .nodes()
+            .aliases("attempt:2")
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .values([[("version", 2).into()]])
+            .search()
+            .index("id")
+            .value(1)
+            .where_()
+            .key("version")
+            .value(1)
+            .query()
+            .into(),
+    ];
 
-    let (status, _) = server.api.db_exec_mut(owner, db, &swap(1, 1)).await?;
+    let (status, _) = server.api.db_exec_mut(owner, db, first_swap).await?;
     let stale = server
         .api
-        .db_exec_mut(owner, db, &swap(2, 1))
+        .db_exec_mut(owner, db, stale_swap)
         .await
         .unwrap_err();
 

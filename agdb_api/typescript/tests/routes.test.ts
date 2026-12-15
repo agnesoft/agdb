@@ -7,6 +7,7 @@ import { Comparison, DbValue, QueryBuilder, into_DbKeyValue } from "../src/query
 import { TestCluster, TestServer, api_for_test, api_with_agent, next_db_name, next_user_name, test_agent_name } from "./test_server.ts";
 
 type DbElement = types.DbElement;
+type DbKeyValue = types.DbKeyValue;
 type DbKind = types.DbKind;
 type DbUser = types.DbUser;
 type DbUserRole = types.DbUserRole;
@@ -3648,6 +3649,32 @@ describe("routes", () => {
             const error = (await unwrap_err<AgdbApiError>(server.api.db_exec_mut({ owner, db, queries })));
             expect(error.status).toEqual<number | undefined>(470);
             expect(error.description).toEqual<string>("Alias 'root' not found");
+        });
+
+        it("compare_and_set_batch", async () => {
+            const server = (await TestServer.new());
+            const owner = next_user_name();
+            const db = next_db_name();
+            (await server.api.user_login({ username: "admin", password: "admin" }));
+            (await server.api.admin_user_add({ username: owner, password: owner }));
+            (await server.api.user_login({ username: owner, password: owner }));
+            (await server.api.db_add({ owner, db, db_type: "mapped" }));
+            const setup = [QueryBuilder.insert().index("id").query(), QueryBuilder.insert().nodes().values([[into_DbKeyValue(["id", 1]), into_DbKeyValue(["version", 1])]]).query()];
+            (await server.api.db_exec_mut({ owner, db, queries: setup }));
+            const first_swap = [QueryBuilder.insert().nodes().aliases("attempt:1").query(), QueryBuilder.insert().values([[into_DbKeyValue(["version", 2])]]).search().index("id").value(1).where().key("version").value(1).query()];
+            const stale_swap = [QueryBuilder.insert().nodes().aliases("attempt:2").query(), QueryBuilder.insert().values([[into_DbKeyValue(["version", 2])]]).search().index("id").value(1).where().key("version").value(1).query()];
+            const tuple1 = (await server.api.db_exec_mut({ owner, db, queries: first_swap }));
+            const status = tuple1[0];
+            const stale = (await unwrap_err<AgdbApiError>(server.api.db_exec_mut({ owner, db, queries: stale_swap })));
+            expect(status).toEqual<number>(200);
+            expect(stale.status).toEqual<number | undefined>(470);
+            expect(stale.description).toEqual<string>("Ids (0) must match values (1)");
+            const check = [QueryBuilder.select().values("version").search().index("id").value(1).query(), QueryBuilder.select().aliases().query()];
+            const tuple2 = (await server.api.db_exec({ owner, db, queries: check }));
+            const results = tuple2[1];
+            expect(results[0].elements[0].values).toEqual<DbKeyValue[]>([into_DbKeyValue(["version", 2])]);
+            expect(results[1].elements.length).toEqual<number>(1);
+            expect(results[1].elements[0].values).toEqual<DbKeyValue[]>([into_DbKeyValue(["alias", "attempt:1"])]);
         });
 
         it("permission_denied", async () => {

@@ -1,0 +1,1553 @@
+mod common;
+
+use agdb::QueryBuilder;
+use agdb_gate::Apply;
+use agdb_gate::Approver;
+use agdb_gate::BoxFuture;
+use agdb_gate::BundleDraft;
+use agdb_gate::DEFAULT_LEASE;
+use agdb_gate::DEFAULT_TTL;
+use agdb_gate::Gate;
+use agdb_gate::GateError;
+use agdb_gate::Next;
+use agdb_gate::Outcome;
+use agdb_gate::Proposal;
+use agdb_gate::ProposalStatus;
+use agdb_gate::Refusal;
+use agdb_gate::StepIssue;
+use agdb_gate::StepState;
+use common::Fault;
+use common::apply;
+use common::bundle;
+use common::fixture;
+use common::with_each_call_failing;
+use serde_json::Value;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+
+const PROPOSAL: &str = "gate_hash";
+const SESSION: &str = "gate_session";
+
+/// Writes the `values` to the session `id`, as another process would.
+fn change_session(id: u64, values: Vec<agdb::DbKeyValue>) -> Fault {
+    Fault::Before(vec![
+        QueryBuilder::insert()
+            .values_uniform(values)
+            .search()
+            .index(SESSION)
+            .value(id)
+            .query()
+            .into(),
+    ])
+}
+
+/// Approves everyone and records who asked about which proposal.
+#[derive(Default)]
+struct RecordingApprover {
+    asked: std::sync::Mutex<Vec<(String, String, String, String)>>,
+}
+
+impl Approver for RecordingApprover {
+    fn approve<'a>(
+        &'a self,
+        actor: &'a str,
+        proposal: &'a Proposal,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.asked.lock().unwrap().push((
+            actor.to_string(),
+            proposal.hash.clone(),
+            proposal.op.clone(),
+            proposal.target.clone(),
+        ));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Approves everyone after letting other tasks run, so that concurrent
+/// applies interleave.
+struct YieldingApprover;
+
+impl Approver for YieldingApprover {
+    fn approve<'a>(
+        &'a self,
+        _actor: &'a str,
+        _proposal: &'a Proposal,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async {
+            tokio::task::yield_now().await;
+            Ok(())
+        })
+    }
+}
+
+/// Approves after discarding the proposal, as a concurrent discard would.
+struct DiscardingApprover<'g> {
+    gate: &'g Gate<agplatform::TestClock>,
+}
+
+impl Approver for DiscardingApprover<'_> {
+    fn approve<'a>(
+        &'a self,
+        _actor: &'a str,
+        proposal: &'a Proposal,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.gate
+                .discard(&proposal.hash)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+mod gate {
+    use super::*;
+
+    mod apply {
+        use super::*;
+
+        #[tokio::test]
+        async fn apply_should_send_each_step_once_with_placeholders_filled() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert_eq!(f.create.sent().len(), 1);
+            assert_eq!(
+                f.update.sent(),
+                [json!({"action": "update", "input": {"key": "K-1", "status": "In Progress"}})]
+            );
+            assert_eq!(applied.steps[1].output["key"], "K-1");
+            assert_eq!(applied.claimed_by, "alice");
+            assert_eq!(f.gate.show(&proposal.hash).await.unwrap(), applied);
+        }
+
+        #[tokio::test]
+        async fn apply_same_request_again_should_return_the_result_without_sending() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let first = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            let again = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let other = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            assert_eq!(again, first);
+            assert_eq!(other, Err(GateError::Refused(Refusal::AlreadyApplied)));
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_mismatched_request_should_refuse() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let mut wrong_op = apply(&proposal, "alice", "k1");
+            wrong_op.op = "investigation-outcome";
+            let mut wrong_target = apply(&proposal, "alice", "k1");
+            wrong_target.target = "OTHER";
+
+            assert_eq!(
+                f.gate.apply(&wrong_op).await,
+                Err(GateError::Refused(Refusal::OpMismatch))
+            );
+            assert_eq!(
+                f.gate.apply(&wrong_target).await,
+                Err(GateError::Refused(Refusal::TargetMismatch))
+            );
+            assert_eq!(
+                f.gate.apply(&apply(&proposal, "mallory", "k1")).await,
+                Err(GateError::Refused(Refusal::Approver(
+                    "not the owner".into()
+                )))
+            );
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_tampered_proposal_should_refuse() {
+            // GIVEN a stored request changed after it was shown
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let mut steps = proposal.steps.clone();
+            steps[0].request = json!({"action": "create", "input": {"summary": "Other"}});
+            f.overwrite(
+                PROPOSAL,
+                proposal.hash.as_str().into(),
+                vec![("steps", json!(steps).to_string()).into()],
+            )
+            .await;
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN it is refused and nothing is sent
+            assert_eq!(result, Err(GateError::Refused(Refusal::HashMismatch)));
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_after_ttl_should_refuse() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.clock.advance(Duration::from_secs(30 * 60 + 1));
+
+            assert_eq!(
+                f.gate.apply(&apply(&proposal, "alice", "k1")).await,
+                Err(GateError::Refused(Refusal::Expired))
+            );
+        }
+
+        #[tokio::test]
+        async fn apply_claimed_proposal_should_refuse() {
+            // GIVEN a proposal claimed by bob with request k1 for 5 minutes
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.overwrite(
+                PROPOSAL,
+                proposal.hash.as_str().into(),
+                vec![
+                    ("status", "applying").into(),
+                    ("claimed_by", "bob").into(),
+                    ("idempotency_key", "k1").into(),
+                    ("lease_until", 5 * 60 * 1000_u64).into(),
+                    ("version", 1_u64).into(),
+                ],
+            )
+            .await;
+
+            // WHEN it is applied by the same request, by alice, and by
+            // alice after the lease
+            let same = f.gate.apply(&apply(&proposal, "bob", "k1")).await;
+            let other = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+            f.clock.advance(Duration::from_secs(5 * 60 + 1));
+            let expired = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            // THEN each is refused
+            assert_eq!(same, Err(GateError::Refused(Refusal::InProgress)));
+            assert_eq!(
+                other,
+                Err(GateError::Refused(Refusal::Claimed { by: "bob".into() }))
+            );
+            assert_eq!(
+                expired,
+                Err(GateError::Refused(Refusal::ClaimExpired {
+                    by: "bob".into()
+                }))
+            );
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_own_expired_claim_should_resolve_the_step_in_flight() {
+            // GIVEN alice's apply crashed while sending the create step
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let mut steps = proposal.steps.clone();
+            steps[0].state = StepState::Sending;
+            f.overwrite(
+                PROPOSAL,
+                proposal.hash.as_str().into(),
+                vec![
+                    ("status", "applying").into(),
+                    ("claimed_by", "alice").into(),
+                    ("idempotency_key", "k1").into(),
+                    ("lease_until", 1_u64).into(),
+                    ("version", 1_u64).into(),
+                    ("steps", json!(steps).to_string()).into(),
+                ],
+            )
+            .await;
+            f.clock.advance(Duration::from_millis(2));
+            f.create.set(|s| s.lookup = Some(json!({"key": "K-9"})));
+
+            // WHEN she applies again
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k2"))
+                .await
+                .unwrap();
+
+            // THEN the created ticket is found instead of created again
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert!(f.create.sent().is_empty());
+            assert_eq!(f.update.sent()[0]["input"]["key"], "K-9");
+            assert_eq!(f.gate.audit(&proposal.hash).await.unwrap().len(), 2);
+        }
+
+        /// Leaves the create step sending under alice's expired claim, as
+        /// her apply crashing.
+        async fn left_sending(f: &common::Fixture, proposal: &Proposal) {
+            let mut steps = proposal.steps.clone();
+            steps[0].state = StepState::Sending;
+            f.overwrite(
+                PROPOSAL,
+                proposal.hash.as_str().into(),
+                vec![
+                    ("status", "applying").into(),
+                    ("claimed_by", "alice").into(),
+                    ("idempotency_key", "k1").into(),
+                    ("lease_until", 1_u64).into(),
+                    ("version", 1_u64).into(),
+                    ("steps", json!(steps).to_string()).into(),
+                ],
+            )
+            .await;
+            f.clock.advance(Duration::from_millis(2));
+        }
+
+        #[tokio::test]
+        async fn apply_own_expired_claim_with_the_step_in_flight_and_confirmation_should_mark_it_unknown()
+         {
+            // GIVEN alice's apply crashed while sending the create step, which
+            // cannot be found
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            left_sending(&f, &proposal).await;
+
+            // WHEN she applies again confirming that unknown steps were not
+            // sent
+            let mut confirmed = apply(&proposal, "alice", "k2");
+            confirmed.confirm_not_sent = true;
+            let result = f.gate.apply(&confirmed).await;
+
+            // THEN the step becomes unknown instead of being sent again
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::UnknownStep {
+                    step: "create".into()
+                }))
+            );
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.steps[0].state, StepState::Unknown);
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_own_expired_claim_with_the_step_in_flight_not_found_and_failing_store_should_fail()
+         {
+            // GIVEN alice's apply crashed while sending the create step, which
+            // cannot be found, and the store fails recording it
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            left_sending(&f, &proposal).await;
+            // WHY: calls 1 to 3 show, allocate the claim and claim; call 4
+            // records the step.
+            f.store.fault(4, Fault::Fail);
+
+            // WHEN she applies again
+            let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            // THEN the store error is reported and nothing is sent
+            assert!(matches!(result, Err(GateError::Store(_))));
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_own_expired_claim_with_the_step_in_flight_not_found_should_mark_it_unknown()
+        {
+            // GIVEN alice's apply crashed while sending the create step, which
+            // cannot be found
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            left_sending(&f, &proposal).await;
+
+            // WHEN she applies again
+            let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            // THEN the step is unknown, audited and not sent
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::UnknownStep {
+                    step: "create".into()
+                }))
+            );
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.status, ProposalStatus::Stopped);
+            assert_eq!(shown.steps[0].state, StepState::Unknown);
+            assert_eq!(
+                shown.steps[0].error.as_deref(),
+                Some("left sending by an earlier apply; not found")
+            );
+            let audit = f.gate.audit(&proposal.hash).await.unwrap();
+            assert_eq!(audit.len(), 1);
+            assert_eq!(audit[0].status, StepState::Unknown);
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_after_failed_step_should_resume_from_it() {
+            // GIVEN the update step fails once
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.update
+                .set(|s| s.outcomes.push_back(Outcome::Failed("409 conflict".into())));
+
+            // WHEN the bundle is applied, then applied again
+            let stopped = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let resumed = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k2"))
+                .await
+                .unwrap();
+
+            // THEN it stops at the failed step and resumes from it only
+            assert_eq!(stopped.status, ProposalStatus::Stopped);
+            assert_eq!(stopped.claimed_by, "");
+            assert_eq!(stopped.steps[1].state, StepState::Failed);
+            assert_eq!(stopped.steps[1].error.as_deref(), Some("409 conflict"));
+            assert_eq!(resumed.status, ProposalStatus::Done);
+            assert_eq!(f.create.sent().len(), 1);
+            assert_eq!(f.update.sent().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn apply_unknown_result_should_stop_until_confirmed_not_sent() {
+            // GIVEN the create step times out and cannot be found
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+
+            // WHEN applied, applied again, and applied with confirmation
+            let stopped = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let refused = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+            f.create.set(|s| s.lookup_error = true);
+            let refused_again = f.gate.apply(&apply(&proposal, "alice", "k3")).await;
+            let lookup_error = f.gate.show(&proposal.hash).await.unwrap().steps[0]
+                .error
+                .clone();
+            let mut unchecked = apply(&proposal, "alice", "k4");
+            unchecked.confirm_not_sent = true;
+            let refused_unchecked = f.gate.apply(&unchecked).await;
+            f.create.set(|s| s.lookup_error = false);
+            let mut confirmed = apply(&proposal, "alice", "k5");
+            confirmed.confirm_not_sent = true;
+            let done = f.gate.apply(&confirmed).await.unwrap();
+
+            // THEN it is resent only after a confirmation the lookup agrees
+            // with
+            assert_eq!(stopped.steps[0].state, StepState::Unknown);
+            assert_eq!(stopped.status, ProposalStatus::Stopped);
+            let unknown = Err(GateError::Refused(Refusal::UnknownStep {
+                step: "create".into(),
+            }));
+            assert_eq!(refused, unknown);
+            assert_eq!(refused_again, unknown);
+            assert_eq!(refused_unchecked, unknown);
+            assert_eq!(
+                lookup_error.as_deref(),
+                Some("lookup failed: lookup failed")
+            );
+            assert_eq!(done.status, ProposalStatus::Done);
+            assert_eq!(f.create.sent().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn apply_repeated_confirmation_after_another_unknown_result_should_send_nothing() {
+            // GIVEN a confirmed resend of an unknown step times out again
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create.set(|s| {
+                s.outcomes.push_back(Outcome::Unknown("timeout".into()));
+                s.outcomes.push_back(Outcome::Unknown("timeout".into()));
+            });
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let mut confirmed = apply(&proposal, "alice", "k2");
+            confirmed.confirm_not_sent = true;
+            f.gate.apply(&confirmed).await.unwrap();
+
+            // WHEN the confirmed request is repeated
+            let repeated = f.gate.apply(&confirmed).await.unwrap();
+
+            // THEN the stopped proposal is returned and nothing is sent again
+            assert_eq!(repeated.status, ProposalStatus::Stopped);
+            assert_eq!(repeated.steps[0].state, StepState::Unknown);
+            assert_eq!(f.create.sent().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn apply_repeated_after_a_failed_step_should_send_nothing() {
+            // GIVEN the update step failed
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.update
+                .set(|s| s.outcomes.push_back(Outcome::Failed("409".into())));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // WHEN the same request is repeated
+            let repeated = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // THEN the stopped proposal is returned and nothing is sent again
+            assert_eq!(repeated.status, ProposalStatus::Stopped);
+            assert_eq!(f.update.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_empty_idempotency_key_should_fail() {
+            // GIVEN a proposal
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+
+            // WHEN it is applied without an idempotency key
+            let result = f.gate.apply(&apply(&proposal, "alice", "")).await;
+
+            // THEN it is refused as invalid and nothing is sent
+            assert!(matches!(result, Err(GateError::Invalid(_))));
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_unknown_result_with_failing_lookup_should_record_both() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create.set(|s| {
+                s.outcomes.push_back(Outcome::Unknown("timeout".into()));
+                s.lookup_error = true;
+            });
+
+            let stopped = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            assert_eq!(stopped.steps[0].state, StepState::Unknown);
+            assert_eq!(
+                stopped.steps[0].error.as_deref(),
+                Some("timeout; lookup failed: lookup failed")
+            );
+        }
+
+        #[tokio::test]
+        async fn apply_unknown_result_found_by_lookup_should_count_as_done() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create.set(|s| {
+                s.outcomes.push_back(Outcome::Unknown("timeout".into()));
+                s.lookup = Some(json!({"key": "K-7"}));
+            });
+
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert_eq!(f.update.sent()[0]["input"]["key"], "K-7");
+        }
+
+        fn changed() -> GateError {
+            GateError::Refused(Refusal::PreconditionChanged {
+                step: "create".into(),
+            })
+        }
+
+        async fn assert_stopped_before_sending(
+            current: Value,
+            change: impl FnOnce(&mut common::FakeState),
+            expected: GateError,
+        ) {
+            // GIVEN the remote state changes after the proposal is shown
+            let f = fixture().await;
+            f.create.set(|s| s.current = current);
+            let proposal = f.proposal().await;
+            f.create.set(change);
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN nothing is sent and the claim is released
+            assert_eq!(result, Err(expected));
+            assert!(f.create.sent().is_empty());
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.status, ProposalStatus::Stopped);
+            assert_eq!(shown.claimed_by, "");
+        }
+
+        #[tokio::test]
+        async fn apply_changed_precondition_should_refuse_before_sending() {
+            assert_stopped_before_sending(
+                json!({"duplicates": 0}),
+                |s| s.current = json!({"duplicates": 1}),
+                changed(),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn apply_failing_precondition_should_stop_with_the_error_before_sending() {
+            assert_stopped_before_sending(
+                json!({"duplicates": 0}),
+                |s| s.precondition_error = Some("unreachable".into()),
+                GateError::Action {
+                    step: "create".into(),
+                    message: "unreachable".into(),
+                },
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn apply_changed_null_precondition_should_refuse_before_sending() {
+            // WHY: "nothing there yet" is a state like any other.
+            assert_stopped_before_sending(
+                Value::Null,
+                |s| s.current = json!({"key": "K-1"}),
+                changed(),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn apply_after_failed_step_and_changed_precondition_should_record_why() {
+            let f = fixture().await;
+            f.create.set(|s| {
+                s.current = json!(0);
+                s.outcomes.push_back(Outcome::Failed("409".into()));
+            });
+            let proposal = f.proposal().await;
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            f.create.set(|s| s.current = json!(1));
+
+            let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::PreconditionChanged {
+                    step: "create".into()
+                }))
+            );
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.steps[0].state, StepState::Pending);
+            assert_eq!(
+                shown.steps[0].error.as_deref(),
+                Some("precondition changed")
+            );
+        }
+
+        #[tokio::test]
+        async fn apply_after_a_precondition_changed_back_should_clear_its_error() {
+            // GIVEN two steps without placeholders, an apply refused because
+            // the first step's precondition changed, which then changed back,
+            // and the second step's precondition changed
+            let f = fixture().await;
+            f.create.set(|s| s.current = json!(0));
+            f.update.set(|s| s.current = json!(0));
+            let session = f.session().await;
+            let draft = BundleDraft::new("investigation-start", "PROJ")
+                .step("create", "create", json!({"summary": "Investigate"}))
+                .step("update", "update", json!({"key": "K-1"}));
+            let proposal = f.gate.propose(session, &draft).await.unwrap();
+            f.create.set(|s| s.current = json!(1));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap_err();
+            f.create.set(|s| s.current = json!(0));
+            f.update.set(|s| s.current = json!(1));
+
+            // WHEN it is applied again
+            let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            // THEN only the second step keeps the reason
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::PreconditionChanged {
+                    step: "update".into()
+                }))
+            );
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.steps[0].error, None);
+            assert_eq!(
+                shown.steps[1].error.as_deref(),
+                Some("precondition changed")
+            );
+        }
+
+        #[tokio::test]
+        async fn apply_unchanged_precondition_should_send() {
+            let f = fixture().await;
+            f.create.set(|s| s.current = json!({"duplicates": 0}));
+            let proposal = f.proposal().await;
+
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_missing_placeholder_value_should_fail_the_step() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Done(json!({"id": 1}))));
+
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            assert_eq!(applied.status, ProposalStatus::Stopped);
+            assert_eq!(applied.steps[1].state, StepState::Failed);
+            assert!(
+                applied.steps[1]
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("not sent: ")
+            );
+            assert!(
+                applied.steps[1]
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .contains("has no value")
+            );
+            assert!(f.update.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_step_that_cannot_be_sent_should_fail_it_for_good() {
+            // GIVEN an action that finds the filled request cannot be sent
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create.set(|s| {
+                s.outcomes
+                    .push_back(Outcome::NotSent("out of scope".into()))
+            });
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN the step fails, nothing later is sent and applying again
+            // cannot help
+            assert_eq!(Next::of(&result), Next::Broken);
+            let applied = result.unwrap();
+            assert_eq!(applied.steps[0].state, StepState::Failed);
+            assert_eq!(applied.steps[0].issue, Some(StepIssue::NotSent));
+            assert_eq!(
+                applied.steps[0].error.as_deref(),
+                Some("not sent: out of scope")
+            );
+            assert!(f.update.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_without_the_action_should_fail_before_claiming() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let gate = Gate::new(f.store.clone(), f.clock.clone());
+
+            let result = gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            assert!(matches!(result, Err(GateError::NotFound(_))));
+            assert_eq!(
+                f.gate.show(&proposal.hash).await.unwrap().status,
+                ProposalStatus::Pending
+            );
+        }
+
+        #[tokio::test]
+        async fn apply_concurrent_change_should_refuse() {
+            for nth in [2, 3] {
+                // GIVEN another apply bumps the version before the claim
+                // (call 2) or before the first step is marked sending (3)
+                let f = fixture().await;
+                let proposal = f.proposal().await;
+                f.store.fault(
+                    nth,
+                    Fault::Before(vec![
+                        agdb::QueryBuilder::insert()
+                            .values_uniform([("version", 7_u64).into()])
+                            .search()
+                            .index(PROPOSAL)
+                            .value(proposal.hash.as_str())
+                            .query()
+                            .into(),
+                    ]),
+                );
+
+                // WHEN it is applied
+                let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+                // THEN it is refused and nothing is sent
+                assert_eq!(result, Err(GateError::Refused(Refusal::Changed)), "{nth}");
+                assert!(f.create.sent().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn apply_failing_store_should_fail() {
+            let errors = with_each_call_failing(
+                |f| Box::pin(async move { json!(f.proposal().await.hash) }),
+                |f, hash| {
+                    Box::pin(async move {
+                        let proposal = f.gate.show(hash.as_str().unwrap()).await?;
+                        f.gate.apply(&apply(&proposal, "alice", "k1")).await
+                    })
+                },
+            )
+            .await;
+
+            assert_eq!(errors.len(), 9);
+            assert!(errors.iter().all(|e| matches!(e, GateError::Store(_))));
+        }
+
+        /// Applies the proposal `hash`, which stops or is refused.
+        fn apply_until_stopped<'a>(
+            f: &'a common::Fixture,
+            hash: &'a Value,
+        ) -> agdb_gate::BoxFuture<'a, Result<(), GateError>> {
+            Box::pin(async move {
+                let proposal = f.gate.show(hash.as_str().unwrap()).await?;
+                match f.gate.apply(&apply(&proposal, "alice", "k1")).await {
+                    Err(GateError::Refused(_)) => Ok(()),
+                    Ok(p) if p.status == ProposalStatus::Stopped => Ok(()),
+                    Ok(_) => Err(GateError::Invalid("not stopped".into())),
+                    Err(error) => Err(error),
+                }
+            })
+        }
+
+        fn all_store_errors(errors: &[GateError]) -> bool {
+            !errors.is_empty() && errors.iter().all(|e| matches!(e, GateError::Store(_)))
+        }
+
+        #[tokio::test]
+        async fn apply_failing_store_while_refusing_a_changed_precondition_should_fail() {
+            let errors = with_each_call_failing(
+                |f| {
+                    Box::pin(async move {
+                        f.create.set(|s| s.current = json!(0));
+                        let proposal = f.proposal().await;
+                        f.create.set(|s| s.current = json!(1));
+                        json!(proposal.hash)
+                    })
+                },
+                apply_until_stopped,
+            )
+            .await;
+
+            assert!(all_store_errors(&errors), "{errors:?}");
+        }
+
+        #[tokio::test]
+        async fn apply_failing_store_while_refusing_an_unknown_step_should_fail() {
+            let errors = with_each_call_failing(
+                |f| {
+                    Box::pin(async move {
+                        f.create
+                            .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+                        let proposal = f.proposal().await;
+                        f.gate
+                            .apply(&apply(&proposal, "alice", "k0"))
+                            .await
+                            .unwrap();
+                        json!(proposal.hash)
+                    })
+                },
+                apply_until_stopped,
+            )
+            .await;
+
+            assert!(all_store_errors(&errors), "{errors:?}");
+        }
+
+        #[tokio::test]
+        async fn apply_failing_store_while_failing_a_placeholder_should_fail() {
+            let errors = with_each_call_failing(
+                |f| {
+                    Box::pin(async move {
+                        f.create
+                            .set(|s| s.outcomes.push_back(Outcome::Done(json!({}))));
+                        json!(f.proposal().await.hash)
+                    })
+                },
+                apply_until_stopped,
+            )
+            .await;
+
+            assert!(all_store_errors(&errors), "{errors:?}");
+        }
+
+        #[tokio::test]
+        async fn apply_lost_response_of_the_claim_should_continue() {
+            // GIVEN the claim commits but its response is lost
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.store.fault(3, Fault::FailAfterCommit);
+
+            // WHEN it is applied
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // THEN the claim counts as taken and the bundle is sent once
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_same_request_twice_at_once_should_send_once() {
+            // GIVEN two copies of one request in the same millisecond
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create.set(|s| s.yields = true);
+            let request = Apply {
+                approver: &YieldingApprover,
+                ..apply(&proposal, "alice", "k1")
+            };
+
+            // WHEN both are applied concurrently
+            let (first, second) = tokio::join!(f.gate.apply(&request), f.gate.apply(&request));
+
+            // THEN one sends the bundle once and the other is refused
+            let results = [first, second];
+            let done = results
+                .iter()
+                .filter(|r| matches!(r, Ok(p) if p.status == ProposalStatus::Done))
+                .count();
+            assert_eq!(done, 1, "{results:?}");
+            assert!(results.iter().any(|r| matches!(
+                r,
+                Err(GateError::Refused(Refusal::Changed | Refusal::InProgress))
+            )));
+            assert_eq!(f.create.sent().len(), 1);
+            assert_eq!(f.gate.audit(&proposal.hash).await.unwrap().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn apply_claim_lost_while_sending_should_still_audit_the_step() {
+            // GIVEN the claim is taken over while the first step is sent
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            // WHY: calls 1 to 4 show, allocate the claim, claim and mark the
+            // step sending; call 5 records it.
+            f.store.fault(
+                5,
+                Fault::Before(vec![
+                    QueryBuilder::insert()
+                        .values([[("version", 99_u64).into()]])
+                        .search()
+                        .index(PROPOSAL)
+                        .value(proposal.hash.as_str())
+                        .query()
+                        .into(),
+                ]),
+            );
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN it reports the lost claim and the sent step is audited
+            assert_eq!(result, Err(GateError::Refused(Refusal::Changed)));
+            assert_eq!(f.create.sent().len(), 1);
+            let audit = f.gate.audit(&proposal.hash).await.unwrap();
+            assert_eq!(audit.len(), 1);
+            assert_eq!(audit[0].status, StepState::Done);
+        }
+
+        /// Loses alice's claim while the create step is sent, so that only
+        /// the audit records it done, then lets her take over after the
+        /// lease, which marks the step unknown.
+        async fn audited_done_but_unknown(f: &common::Fixture, proposal: &Proposal) {
+            f.store.fault(
+                5,
+                Fault::Before(vec![
+                    QueryBuilder::insert()
+                        .values([[("version", 99_u64).into()]])
+                        .search()
+                        .index(PROPOSAL)
+                        .value(proposal.hash.as_str())
+                        .query()
+                        .into(),
+                ]),
+            );
+            f.gate
+                .apply(&apply(proposal, "alice", "k1"))
+                .await
+                .unwrap_err();
+            f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+            f.gate
+                .apply(&apply(proposal, "alice", "k2"))
+                .await
+                .unwrap_err();
+        }
+
+        #[tokio::test]
+        async fn apply_confirmed_step_audited_as_done_should_refuse() {
+            // GIVEN a step marked unknown that a lost apply audited as done
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            audited_done_but_unknown(&f, &proposal).await;
+
+            // WHEN a person confirms it was not sent
+            let mut confirmed = apply(&proposal, "alice", "k3");
+            confirmed.confirm_not_sent = true;
+            let result = f.gate.apply(&confirmed).await;
+
+            // THEN it is refused, not sent again and left to a person
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::AuditedDone {
+                    step: "create".into()
+                }))
+            );
+            assert_eq!(Next::of(&result), Next::Broken);
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(Next::of(&Ok(shown.clone())), Next::Broken);
+            assert_eq!(
+                shown.steps[0].error.as_deref(),
+                Some("not found, but audited as done by an apply that lost its claim")
+            );
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_confirmed_and_failing_audit_read_should_fail() {
+            // GIVEN a step marked unknown and a store that fails reading the
+            // audit
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            audited_done_but_unknown(&f, &proposal).await;
+            // WHY: calls 1 to 3 show, allocate the claim and claim; call 4
+            // reads the audit.
+            f.store.fault(4, Fault::Fail);
+
+            // WHEN a person confirms it was not sent
+            let mut confirmed = apply(&proposal, "alice", "k3");
+            confirmed.confirm_not_sent = true;
+            let result = f.gate.apply(&confirmed).await;
+
+            // THEN the store error is reported and nothing is sent again
+            assert!(matches!(result, Err(GateError::Store(_))));
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_failing_record_of_a_sent_step_should_still_audit_it() {
+            // GIVEN the store fails recording the sent create step
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            // WHY: calls 1 to 4 show, allocate the claim, claim and mark the
+            // step sending; call 5 records it.
+            f.store.fault(5, Fault::Fail);
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN the store error is reported and the sent step is audited
+            assert!(matches!(result, Err(GateError::Store(_))));
+            assert_eq!(f.create.sent().len(), 1);
+            let audit = f.gate.audit(&proposal.hash).await.unwrap();
+            assert_eq!(audit.len(), 1);
+            assert_eq!(audit[0].status, StepState::Done);
+        }
+
+        #[tokio::test]
+        async fn apply_claim_lost_and_failing_audit_should_fail() {
+            // GIVEN the claim is taken over while the first step is sent and
+            // the store fails when the step is audited after that
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.store.fault(
+                5,
+                Fault::Before(vec![
+                    QueryBuilder::insert()
+                        .values([[("version", 99_u64).into()]])
+                        .search()
+                        .index(PROPOSAL)
+                        .value(proposal.hash.as_str())
+                        .query()
+                        .into(),
+                ]),
+            );
+            // WHY: call 6 reads the proposal back after the refused write,
+            // call 7 inserts the audit entry.
+            f.store.fault(7, Fault::Fail);
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN it reports the store error
+            assert!(matches!(result, Err(GateError::Store(_))));
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_taking_over_with_a_copy_read_before_the_last_write_should_refuse() {
+            // GIVEN alice's first apply sends the create step beyond its
+            // lease and her second apply reads the proposal meanwhile
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let (sent, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            let (read, claim) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            let first_done = Arc::new(Notify::new());
+            f.create.set(|state| {
+                state.pause = Some((sent.clone(), resume.clone()));
+                state.lookup = Some(json!({"key": "K-1"}));
+            });
+            let first = apply(&proposal, "alice", "k1");
+            let second = apply(&proposal, "alice", "k2");
+
+            // WHEN the first apply finishes before the second one claims
+            let (first, second) = tokio::join!(
+                async {
+                    let result = f.gate.apply(&first).await;
+                    first_done.notify_one();
+                    result
+                },
+                async {
+                    sent.notified().await;
+                    f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+                    // WHY: call 1 reads the proposal, call 2 allocates the
+                    // claim id.
+                    f.store.fault(2, Fault::Wait(read.clone(), claim.clone()));
+                    let (second, ()) = tokio::join!(f.gate.apply(&second), async {
+                        read.notified().await;
+                        resume.notify_one();
+                        first_done.notified().await;
+                        claim.notify_one();
+                    });
+                    second
+                }
+            );
+
+            // THEN the second apply is refused and nothing is sent again
+            assert_eq!(first.unwrap().status, ProposalStatus::Done);
+            assert_eq!(second, Err(GateError::Refused(Refusal::Changed)));
+            assert_eq!(f.create.sent().len(), 1);
+            assert_eq!(f.update.sent().len(), 1);
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.status, ProposalStatus::Done);
+        }
+
+        #[tokio::test]
+        async fn apply_repeated_by_a_refused_actor_should_refuse() {
+            // GIVEN a done proposal
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // WHEN mallory repeats the request
+            let result = f.gate.apply(&apply(&proposal, "mallory", "k1")).await;
+
+            // THEN the approver refuses it before the proposal is returned
+            assert!(matches!(
+                result,
+                Err(GateError::Refused(Refusal::Approver(_)))
+            ));
+        }
+
+        #[tokio::test]
+        async fn apply_refused_before_sending_and_expired_should_refuse() {
+            // GIVEN an apply refused after its claim because the remote state
+            // changed, and the remote state changed back later
+            let f = fixture().await;
+            f.create.set(|s| s.current = json!(0));
+            let proposal = f.proposal().await;
+            f.create.set(|s| s.current = json!(1));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap_err();
+            f.create.set(|s| s.current = json!(0));
+            f.clock.advance(DEFAULT_TTL + Duration::from_millis(1));
+
+            // WHEN it is applied after the approval expired
+            let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            // THEN it is refused and nothing is sent
+            assert_eq!(result, Err(GateError::Refused(Refusal::Expired)));
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_failed_first_step_and_expired_should_refuse() {
+            // GIVEN the first step failed, so nothing took effect
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Failed("rejected".into())));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            f.clock.advance(DEFAULT_TTL + Duration::from_millis(1));
+
+            // WHEN it is applied after the approval expired
+            let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            // THEN it is refused and nothing more is sent
+            assert_eq!(result, Err(GateError::Refused(Refusal::Expired)));
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_failing_claim_and_read_back_should_fail() {
+            // GIVEN the claim fails and so does reading the proposal back
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.store.fault(3, Fault::Fail);
+            f.store.fault(4, Fault::Fail);
+
+            // WHEN it is applied
+            let error = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap_err();
+
+            // THEN the read error is reported and nothing is sent
+            assert!(matches!(error, GateError::Store(_)));
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_discarded_should_refuse() {
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+
+            let discarded = f.gate.discard(&proposal.hash).await.unwrap();
+            let applied = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            assert_eq!(discarded.status, ProposalStatus::Discarded);
+            assert_eq!(applied, Err(GateError::Refused(Refusal::Discarded)));
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_discarded_after_it_was_read_should_refuse() {
+            // GIVEN the proposal is discarded while its approver is asked
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let approver = DiscardingApprover { gate: &f.gate };
+
+            // WHEN it is applied
+            let result = f
+                .gate
+                .apply(&Apply {
+                    approver: &approver,
+                    ..apply(&proposal, "alice", "k1")
+                })
+                .await;
+
+            // THEN the claim is refused, nothing is sent and it stays discarded
+            assert_eq!(result, Err(GateError::Refused(Refusal::Changed)));
+            assert!(f.create.sent().is_empty());
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.status, ProposalStatus::Discarded);
+        }
+
+        #[tokio::test]
+        async fn apply_approver_should_be_asked_with_the_actor_and_the_stored_proposal() {
+            // GIVEN an approver recording what it is asked
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let approver = RecordingApprover::default();
+
+            // WHEN the proposal is applied
+            let applied = f
+                .gate
+                .apply(&Apply {
+                    approver: &approver,
+                    ..apply(&proposal, "alice", "k1")
+                })
+                .await
+                .unwrap();
+
+            // THEN it was asked once, about alice and the stored proposal
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert_eq!(
+                *approver.asked.lock().unwrap(),
+                vec![(
+                    "alice".to_string(),
+                    proposal.hash.clone(),
+                    proposal.op.clone(),
+                    proposal.target.clone()
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_should_move_the_session_in_the_write_that_marks_it_done() {
+            // GIVEN a bundle that starts its session
+            let f = fixture().await;
+            let session = f.session().await;
+            let proposal = f
+                .gate
+                .propose(session, &bundle().with_transition("start"))
+                .await
+                .unwrap();
+
+            // WHEN it is applied
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // THEN it is done and the session moved
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert_eq!(applied.event, "start");
+            assert_eq!(
+                f.gate.session(session).await.unwrap().state,
+                "investigating"
+            );
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_the_session_can_no_longer_take_should_refuse_before_sending()
+         {
+            // GIVEN a bundle that starts its session, which was started since
+            let f = fixture().await;
+            let session = f.session().await;
+            let proposal = f
+                .gate
+                .propose(session, &bundle().with_transition("start"))
+                .await
+                .unwrap();
+            f.gate.transition(session, "start", None).await.unwrap();
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN it is refused and nothing is sent
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::Transition {
+                    state: "investigating".into(),
+                    event: "start".into()
+                }))
+            );
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_refused_after_sending_should_stop_until_the_session_can_take_it()
+         {
+            // GIVEN the session is started by someone else while the steps
+            // are sent
+            let f = fixture().await;
+            let session = f.session().await;
+            let proposal = f
+                .gate
+                .propose(session, &bundle().with_transition("start"))
+                .await
+                .unwrap();
+            // WHY: calls 1 to 4 show, read the session, allocate the claim and
+            // claim; calls 5 to 8 send the two steps; call 9 reads the
+            // session to take the event.
+            f.store.fault(
+                9,
+                change_session(session, vec![("state", "investigating").into()]),
+            );
+
+            // WHEN it is applied, then applied again once the session is back
+            // in its initial state
+            let unfinished = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+            let stopped = f.gate.show(&proposal.hash).await.unwrap();
+            f.overwrite(SESSION, session.into(), vec![("state", "draft").into()])
+                .await;
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k2"))
+                .await
+                .unwrap();
+
+            // THEN it stops with its steps done, then completes without
+            // sending them again
+            assert_eq!(Next::of(&unfinished), Next::Unfinished);
+            assert_eq!(unfinished.unwrap().status, ProposalStatus::Stopped);
+            assert_eq!(stopped.status, ProposalStatus::Stopped);
+            assert!(stopped.steps.iter().all(|s| s.state == StepState::Done));
+            assert_eq!(applied.status, ProposalStatus::Done);
+            assert_eq!(
+                f.gate.session(session).await.unwrap().state,
+                "investigating"
+            );
+            assert_eq!(f.create.sent().len(), 1);
+            assert_eq!(f.update.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_and_the_session_changed_meanwhile_should_take_it_again() {
+            // GIVEN the session's data changes while the last write is made
+            let f = fixture().await;
+            let session = f.session().await;
+            let proposal = f
+                .gate
+                .propose(session, &bundle().with_transition("start"))
+                .await
+                .unwrap();
+            // WHY: call 9 reads the session, call 10 allocates the write id,
+            // call 11 writes the proposal and the session.
+            f.store.fault(
+                11,
+                change_session(
+                    session,
+                    vec![
+                        ("version", 7_u64).into(),
+                        ("data", "{\"topic\":\"u\"}").into(),
+                    ],
+                ),
+            );
+
+            // WHEN it is applied
+            let applied = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // THEN the event is taken on the changed session
+            assert_eq!(applied.status, ProposalStatus::Done);
+            let moved = f.gate.session(session).await.unwrap();
+            assert_eq!(moved.state, "investigating");
+            assert_eq!(moved.version, 8);
+            assert_eq!(moved.data, json!({"topic": "u"}));
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_and_failing_last_write_should_fail() {
+            // GIVEN the store fails the last write
+            let f = fixture().await;
+            let session = f.session().await;
+            let proposal = f
+                .gate
+                .propose(session, &bundle().with_transition("start"))
+                .await
+                .unwrap();
+            f.store.fault(11, Fault::Fail);
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN the store error is reported and the session did not move
+            assert!(matches!(result, Err(GateError::Store(_))));
+            assert_eq!(f.gate.session(session).await.unwrap().state, "draft");
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_refused_after_sending_and_failing_store_should_fail() {
+            // GIVEN the session is started by someone else while the steps
+            // are sent, and the store fails to stop the proposal
+            let f = fixture().await;
+            let session = f.session().await;
+            let proposal = f
+                .gate
+                .propose(session, &bundle().with_transition("start"))
+                .await
+                .unwrap();
+            // WHY: call 9 reads the session, call 10 writes the stopped
+            // proposal.
+            f.store.fault(
+                9,
+                change_session(session, vec![("state", "investigating").into()]),
+            );
+            f.store.fault(10, Fault::Fail);
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN the store error is reported
+            assert!(matches!(result, Err(GateError::Store(_))));
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_failing_last_write_and_session_read_should_fail() {
+            // GIVEN the store fails the last write and the read of the
+            // session after it
+            let f = fixture().await;
+            let session = f.session().await;
+            let proposal = f
+                .gate
+                .propose(session, &bundle().with_transition("start"))
+                .await
+                .unwrap();
+            // WHY: call 11 writes, call 12 reads the proposal back, call 13
+            // reads the session again.
+            f.store.fault(11, Fault::Fail);
+            f.store.fault(13, Fault::Fail);
+
+            // WHEN it is applied
+            let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+            // THEN the store error is reported and the session did not move
+            assert!(matches!(result, Err(GateError::Store(_))));
+            assert_eq!(f.gate.session(session).await.unwrap().state, "draft");
+        }
+
+        #[tokio::test]
+        async fn apply_with_a_transition_failing_store_should_fail() {
+            let errors = with_each_call_failing(
+                |f| {
+                    Box::pin(async move {
+                        let session = f.session().await;
+                        let bundle = bundle().with_transition("start");
+                        json!(f.gate.propose(session, &bundle).await.unwrap().hash)
+                    })
+                },
+                |f, hash| {
+                    Box::pin(async move {
+                        let proposal = f.gate.show(hash.as_str().unwrap()).await?;
+                        f.gate.apply(&apply(&proposal, "alice", "k1")).await
+                    })
+                },
+            )
+            .await;
+
+            assert_eq!(errors.len(), 12);
+            assert!(errors.iter().all(|e| matches!(e, GateError::Store(_))));
+        }
+    }
+}

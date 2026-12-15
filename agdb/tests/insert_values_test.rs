@@ -315,6 +315,53 @@ mod insert_values_query {
             }
 
             #[test]
+            fn process_search_empty_should_fail_and_roll_back_the_transaction() {
+                // WHY: compare-and-set relies on one row of values over a
+                // search whose condition no longer holds failing the query.
+                each_db!(|db| {
+                    db.exec_mut(QueryBuilder::insert().index("id").query(), 0);
+                    db.exec_mut(
+                        QueryBuilder::insert()
+                            .nodes()
+                            .values([[("id", 1).into(), ("version", 2).into()]])
+                            .query(),
+                        1,
+                    );
+
+                    let error = db.db.transaction_mut(|t| -> Result<(), DbError> {
+                        t.exec_mut(QueryBuilder::insert().nodes().aliases("a").query())?;
+                        t.exec_mut(
+                            QueryBuilder::insert()
+                                .values([[("version", 3).into()]])
+                                .search()
+                                .index("id")
+                                .value(1)
+                                .where_()
+                                .key("version")
+                                .value(1)
+                                .query(),
+                        )?;
+                        Ok(())
+                    });
+
+                    assert_eq!(error.unwrap_err().ty, DbErrorType::NotEnoughData);
+                    db.exec_error(
+                        QueryBuilder::select().ids("a").query(),
+                        "Alias 'a' not found",
+                    );
+                    db.exec_elements(
+                        QueryBuilder::select().values("version").ids(1).query(),
+                        &[DbElement {
+                            id: DbId(1),
+                            from: DbId::default(),
+                            to: DbId::default(),
+                            values: vec![("version", 2).into()],
+                        }],
+                    );
+                });
+            }
+
+            #[test]
             fn process_new_element_duplicate_key_should_keep_the_last_value() {
                 each_db!(|db| {
                     db.exec_mut(QueryBuilder::insert().index("key").query(), 0);

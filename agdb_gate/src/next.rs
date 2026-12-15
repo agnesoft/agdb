@@ -18,7 +18,7 @@ pub enum Next {
     Retry,
     /// A step may have taken effect: a person checks the target system and,
     /// if it did not, applies again with a new request (a new idempotency
-    /// key) and `confirm_not_sent`. The confirmation
+    /// key) and `confirm_not_sent: Some(reviewed.version)`. The confirmation
     /// is taken only once the step's lookup works again (its error then no
     /// longer says `lookup failed`).
     Check,
@@ -28,11 +28,15 @@ pub enum Next {
     /// event, e.g. another bundle moved it first: a person sorts out the
     /// session, then applies again with a new request or leaves it.
     Unfinished,
+    /// A precondition changed after earlier writes or a discarded proposal
+    /// may have taken effect. Reconcile outstanding writes and review completed steps
+    /// before proposing any remaining work. Replaying the bundle can duplicate writes.
+    Partial,
     /// It can no longer be applied (expired, discarded, or the remote state
     /// changed): propose again.
     ProposeAgain,
-    /// It is not allowed: the approver, the operation, the target or the
-    /// session's workflow refused it, or an expired claim of another actor
+    /// An outdated confirmation requires fresh review. Otherwise the approver,
+    /// operation, target or workflow refused it, or another actor
     /// holds it (that actor resumes it, or it is discarded).
     Refused,
     /// The records or the setup are wrong: a changed or corrupt record, an
@@ -62,6 +66,12 @@ impl Next {
 
         if proposal.status == ProposalStatus::Done {
             Self::Done
+        } else if proposal.status == ProposalStatus::Discarded {
+            if proposal.has_possible_effects() {
+                Self::Partial
+            } else {
+                Self::ProposeAgain
+            }
         } else if let Some(step) = unknown {
             if step.issue == Some(StepIssue::AuditedDone) {
                 Self::Broken
@@ -79,7 +89,15 @@ impl Next {
             .iter()
             .any(|step| step.issue == Some(StepIssue::PreconditionChanged))
         {
-            Self::ProposeAgain
+            if proposal
+                .steps
+                .iter()
+                .any(|step| step.state == StepState::Done)
+            {
+                Self::Partial
+            } else {
+                Self::ProposeAgain
+            }
         } else if proposal
             .steps
             .iter()
@@ -96,14 +114,16 @@ impl Next {
             GateError::Store(_) | GateError::Action { .. } | GateError::Runner(_) => Self::Retry,
             GateError::NotFound(_) | GateError::Invalid(_) | GateError::Corrupt(_) => Self::Broken,
             GateError::Refused(refusal) => match refusal {
+                Refusal::Partial { .. } | Refusal::DiscardedWithEffects => Self::Partial,
                 Refusal::AlreadyApplied => Self::Done,
-                Refusal::Changed => Self::Retry,
+                Refusal::Changed | Refusal::LeaseElapsed => Self::Retry,
                 Refusal::UnknownStep { .. } => Self::Check,
                 Refusal::InProgress | Refusal::Claimed { .. } => Self::Wait,
                 Refusal::Expired | Refusal::Discarded | Refusal::PreconditionChanged { .. } => {
                     Self::ProposeAgain
                 }
-                Refusal::ClaimExpired { .. }
+                Refusal::StaleConfirmation
+                | Refusal::ClaimExpired { .. }
                 | Refusal::Approver(_)
                 | Refusal::OpMismatch
                 | Refusal::TargetMismatch

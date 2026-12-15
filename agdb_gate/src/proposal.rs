@@ -28,7 +28,7 @@ pub struct StepDraft {
     /// The step's name, unique in the bundle. Later steps refer to its
     /// output with `{steps.<name>.<field>}`.
     pub name: String,
-    /// The name of the [`Action`].
+    /// The name of the [`Action`](crate::Action).
     pub action: String,
     /// The input the action renders its request from.
     pub input: Value,
@@ -374,6 +374,15 @@ impl Proposal {
         }))
     }
 
+    pub(crate) fn has_possible_effects(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(
+                step.state,
+                StepState::Done | StepState::Unknown | StepState::Sending
+            )
+        })
+    }
+
     pub(crate) fn outputs(&self) -> HashMap<String, Value> {
         self.steps
             .iter()
@@ -424,7 +433,7 @@ impl<C: Clock> Gate<C> {
         let mut steps = Vec::new();
 
         for draft in &bundle.steps {
-            let action = self.action(&draft.action)?;
+            let action = self.action(&draft.action)?.as_action();
             let step_error = |message| GateError::Action {
                 step: draft.name.clone(),
                 message,

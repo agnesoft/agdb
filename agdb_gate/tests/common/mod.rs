@@ -10,6 +10,7 @@ use agdb_gate::Approver;
 use agdb_gate::BoxFuture;
 use agdb_gate::BundleDraft;
 use agdb_gate::EmbeddedStore;
+use agdb_gate::ExecutionContext;
 use agdb_gate::Gate;
 use agdb_gate::GateError;
 use agdb_gate::GateStore;
@@ -44,6 +45,10 @@ pub enum Fault {
     Empty,
     /// Runs the queries first, as another process would, then the batch.
     Before(Vec<QueryType>),
+    /// Delays a successful write response after the transaction commits.
+    HoldCommit(Arc<Notify>, Arc<Notify>),
+    /// Holds a completed read until another worker has changed the store.
+    HoldRead(Arc<Notify>, Arc<Notify>),
     /// Signals the first, then waits for the second before the batch.
     Wait(Arc<Notify>, Arc<Notify>),
 }
@@ -104,6 +109,20 @@ impl FlakyStore {
                 self.inner.exec_mut(&batch).await?;
                 run.await
             }
+            Some(Fault::HoldCommit(reached, resume)) => {
+                assert!(mutable);
+                let result = run.await?;
+                reached.notify_one();
+                resume.notified().await;
+                Ok(result)
+            }
+            Some(Fault::HoldRead(reached, resume)) => {
+                assert!(!mutable, "expected a read before the sending write");
+                let snapshot = run.await?;
+                reached.notify_one();
+                resume.notified().await;
+                Ok(snapshot)
+            }
             Some(Fault::Wait(reached, resume)) => {
                 reached.notify_one();
                 resume.notified().await;
@@ -135,6 +154,7 @@ pub struct FakeState {
     pub render_error: Option<String>,
     pub current: Value,
     pub precondition_error: Option<String>,
+    pub validation_error: Option<String>,
     pub outcomes: VecDeque<Outcome>,
     pub lookup: Option<Value>,
     pub lookup_error: bool,
@@ -144,6 +164,7 @@ pub struct FakeState {
     pub yields: bool,
     /// Signals the first, then waits for the second, once, after sending.
     pub pause: Option<(Arc<Notify>, Arc<Notify>)>,
+    pub contexts: Vec<ExecutionContext>,
     pub sent: Vec<Value>,
 }
 
@@ -200,10 +221,22 @@ impl Action for FakeAction {
         })
     }
 
-    fn execute<'a>(&'a self, request: &'a Value) -> BoxFuture<'a, Outcome> {
+    fn validate(&self, _: &Value) -> Result<(), String> {
+        match &self.state.lock().unwrap().validation_error {
+            Some(message) => Err(message.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
             let outcome = {
                 let mut state = self.state.lock().unwrap();
+                state.contexts.push(context.clone());
                 state.sent.push(request.clone());
                 let n = state.sent.len();
                 let outcome = state.outcomes.pop_front().unwrap_or_else(|| {
@@ -229,10 +262,12 @@ impl Action for FakeAction {
 
     fn lookup_unknown<'a>(
         &'a self,
+        context: &'a ExecutionContext,
         _request: &'a Value,
     ) -> BoxFuture<'a, Result<Option<Value>, String>> {
         Box::pin(async move {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            state.contexts.push(context.clone());
             if state.lookup_error {
                 Err("lookup failed".to_string())
             } else {
@@ -414,7 +449,7 @@ pub fn apply<'a>(proposal: &'a Proposal, actor: &'a str, key: &'a str) -> Apply<
         actor,
         idempotency_key: key,
         approver: &FakeApprover,
-        confirm_not_sent: false,
+        confirm_not_sent: None,
     }
 }
 

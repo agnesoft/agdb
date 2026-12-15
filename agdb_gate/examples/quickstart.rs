@@ -9,6 +9,7 @@ use agdb_gate::Approver;
 use agdb_gate::BoxFuture;
 use agdb_gate::BundleDraft;
 use agdb_gate::EmbeddedStore;
+use agdb_gate::ExecutionContext;
 use agdb_gate::Gate;
 use agdb_gate::Next;
 use agdb_gate::Outcome;
@@ -25,6 +26,7 @@ use std::sync::Mutex;
 
 /// A ticket of the tracker.
 struct Ticket {
+    operation: String,
     key: String,
     summary: String,
     label: String,
@@ -37,8 +39,8 @@ struct Tracker {
     tickets: Mutex<Vec<Ticket>>,
 }
 
-/// The request of [`CreateTicket`]. The label is unique to the step, so the
-/// ticket can be found again.
+/// The request of [`CreateTicket`]. The label is used for preflight,
+/// the operation key for deduplication and recovery.
 #[derive(Serialize, Deserialize)]
 struct NewTicket {
     summary: String,
@@ -80,11 +82,25 @@ impl TypedAction for CreateTicket {
         })
     }
 
-    fn execute<'a>(&'a self, request: &'a NewTicket) -> BoxFuture<'a, Outcome<Created>> {
+    fn execute<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a NewTicket,
+    ) -> BoxFuture<'a, Outcome<Created>> {
         Box::pin(async move {
             let mut tickets = self.0.tickets.lock().unwrap();
+            if let Some(ticket) = tickets
+                .iter()
+                .find(|t| t.operation == context.idempotency_key)
+            {
+                return Outcome::Done(Created {
+                    key: ticket.key.clone(),
+                    url: format!("https://tracker.example/{}", ticket.key),
+                });
+            }
             let key = format!("T-{}", tickets.len() + 1);
             tickets.push(Ticket {
+                operation: context.idempotency_key.clone(),
                 key: key.clone(),
                 summary: request.summary.clone(),
                 label: request.label.clone(),
@@ -99,13 +115,14 @@ impl TypedAction for CreateTicket {
 
     fn lookup_unknown<'a>(
         &'a self,
-        request: &'a NewTicket,
+        context: &'a ExecutionContext,
+        _request: &'a NewTicket,
     ) -> BoxFuture<'a, Result<Option<Created>, String>> {
         Box::pin(async move {
             let tickets = self.0.tickets.lock().unwrap();
             Ok(tickets
                 .iter()
-                .find(|t| t.label == request.label)
+                .find(|t| t.operation == context.idempotency_key)
                 .map(|t| Created {
                     key: t.key.clone(),
                     url: format!("https://tracker.example/{}", t.key),
@@ -141,7 +158,11 @@ impl TypedAction for MoveTicket {
         Box::pin(async { Ok(()) })
     }
 
-    fn execute<'a>(&'a self, request: &'a StatusChange) -> BoxFuture<'a, Outcome<()>> {
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        request: &'a StatusChange,
+    ) -> BoxFuture<'a, Outcome<()>> {
         Box::pin(async move {
             let mut tickets = self.0.tickets.lock().unwrap();
             match tickets.iter_mut().find(|t| t.key == request.key) {
@@ -156,6 +177,7 @@ impl TypedAction for MoveTicket {
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         _request: &'a StatusChange,
     ) -> BoxFuture<'a, Result<Option<()>, String>> {
         Box::pin(async { Ok(None) })
@@ -235,7 +257,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         actor: "alice",
         idempotency_key: "request-1",
         approver: &Owner(session.owner.clone()),
-        confirm_not_sent: false,
+        confirm_not_sent: None,
     };
     let applied = gate.apply(&request).await;
     println!("applied: {:?}", Next::of(&applied));

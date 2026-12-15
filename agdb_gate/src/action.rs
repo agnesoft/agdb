@@ -3,6 +3,28 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+/// The identity of one approved operation, shared by execution and lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionContext {
+    /// Hash of the approved proposal.
+    pub proposal_hash: String,
+    /// Unique name of the step within the proposal.
+    pub step_name: String,
+    /// Stable within one database across claims, restarts and retries, independent
+    /// of the caller's [`Apply::idempotency_key`](crate::Apply::idempotency_key).
+    pub idempotency_key: String,
+}
+
+impl ExecutionContext {
+    pub(crate) fn new(proposal_hash: &str, step_name: &str) -> Self {
+        Self {
+            proposal_hash: proposal_hash.into(),
+            step_name: step_name.into(),
+            idempotency_key: crate::canonical::hash(&serde_json::json!([proposal_hash, step_name])),
+        }
+    }
+}
+
 /// What happened when a step was sent. The output is JSON for an
 /// [`Action`] and the action's own type for a [`TypedAction`].
 #[derive(Clone, Debug, PartialEq)]
@@ -50,23 +72,37 @@ pub trait Action: Send + Sync {
     /// Reads the current remote state the `request` depends on, e.g. the
     /// current fields of the ticket it updates, or whether a ticket with
     /// its label already exists. It is read when proposing (shown as the
-    /// current state) and again before applying, and the bundle is refused
+    /// current state), at preflight and before sending. Execution stops
     /// if it changed, also when an apply resumes after a failed step. It
     /// must therefore not depend on the effects of earlier steps of the
     /// bundle (e.g. count the tickets an earlier step creates), or a
-    /// resumed bundle is refused. Only called for requests without
+    /// later step may be refused. Only called for requests without
     /// placeholders anywhere, so keep text from elsewhere free of them with
     /// [`literal`](crate::literal).
     fn precondition<'a>(&'a self, request: &'a Value) -> BoxFuture<'a, Result<Value, String>>;
 
-    /// Sends the filled `request` once.
-    fn execute<'a>(&'a self, request: &'a Value) -> BoxFuture<'a, Outcome>;
+    /// Checks resolvable requests during bundle preflight and each filled
+    /// request before the gate marks it sending. Reject
+    /// targets or content outside the permitted scope with an error.
+    /// The default allows every request. This check must have no side effects.
+    fn validate(&self, _request: &Value) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Sends the filled `request` once. Forward `context.idempotency_key`
+    /// if the service supports deduplication.
+    fn execute<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> BoxFuture<'a, Outcome>;
 
     /// Looks up whether a `request` whose result was not seen took effect,
-    /// e.g. by searching for a label it set. Returns its output if it did,
+    /// using the same operation key or a request label. Returns its output if it did,
     /// `None` if it cannot be found.
     fn lookup_unknown<'a>(
         &'a self,
+        context: &'a ExecutionContext,
         request: &'a Value,
     ) -> BoxFuture<'a, Result<Option<Value>, String>>;
 }
@@ -105,12 +141,22 @@ pub trait TypedAction: Send + Sync + 'static {
         request: &'a Self::Request,
     ) -> BoxFuture<'a, Result<Self::Current, String>>;
 
+    /// See [`Action::validate`].
+    fn validate(&self, _request: &Self::Request) -> Result<(), String> {
+        Ok(())
+    }
+
     /// See [`Action::execute`].
-    fn execute<'a>(&'a self, request: &'a Self::Request) -> BoxFuture<'a, Outcome<Self::Output>>;
+    fn execute<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Self::Request,
+    ) -> BoxFuture<'a, Outcome<Self::Output>>;
 
     /// See [`Action::lookup_unknown`].
     fn lookup_unknown<'a>(
         &'a self,
+        context: &'a ExecutionContext,
         request: &'a Self::Request,
     ) -> BoxFuture<'a, Result<Option<Self::Output>, String>>;
 }
@@ -137,14 +183,81 @@ impl<A: TypedAction> Action for Typed<A> {
         })
     }
 
-    fn execute<'a>(&'a self, request: &'a Value) -> BoxFuture<'a, Outcome> {
-        Box::pin(async move {
-            let request = match decode::<A::Request>("request", request) {
-                Ok(request) => request,
-                Err(error) => return Outcome::NotSent(error),
-            };
+    fn validate(&self, request: &Value) -> Result<(), String> {
+        self.0.validate(&decode("request", request)?)
+    }
 
-            match self.0.execute(&request).await {
+    fn execute<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> BoxFuture<'a, Outcome> {
+        match self.prepare(context, request) {
+            Ok(send) => send,
+            Err(error) => Box::pin(async move { Outcome::NotSent(error) }),
+        }
+    }
+
+    fn lookup_unknown<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> BoxFuture<'a, Result<Option<Value>, String>> {
+        Box::pin(async move {
+            match self
+                .0
+                .lookup_unknown(context, &decode("request", request)?)
+                .await?
+            {
+                Some(output) => Ok(Some(encode("output", &output)?)),
+                None => Ok(None),
+            }
+        })
+    }
+}
+
+/// Only the gate prepares writes. The future remains inert until the
+/// sending state has been persisted.
+pub(crate) trait RegisteredAction: Send + Sync {
+    fn as_action(&self) -> &dyn Action;
+    fn prepare<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> Result<BoxFuture<'a, Outcome>, String>;
+}
+
+impl RegisteredAction for std::sync::Arc<dyn Action> {
+    fn as_action(&self) -> &dyn Action {
+        self.as_ref()
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> Result<BoxFuture<'a, Outcome>, String> {
+        self.validate(request)?;
+        Ok(Box::pin(
+            async move { self.execute(context, request).await },
+        ))
+    }
+}
+
+impl<A: TypedAction> RegisteredAction for Typed<A> {
+    fn as_action(&self) -> &dyn Action {
+        self
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> Result<BoxFuture<'a, Outcome>, String> {
+        let request = decode::<A::Request>("request", request)?;
+        self.0.validate(&request)?;
+        Ok(Box::pin(async move {
+            match self.0.execute(context, &request).await {
                 // WHY: the request was sent, so an output that cannot be
                 // stored leaves its result unknown rather than failed.
                 Outcome::Done(output) => match encode("output", &output) {
@@ -155,19 +268,7 @@ impl<A: TypedAction> Action for Typed<A> {
                 Outcome::NotSent(reason) => Outcome::NotSent(reason),
                 Outcome::Unknown(reason) => Outcome::Unknown(reason),
             }
-        })
-    }
-
-    fn lookup_unknown<'a>(
-        &'a self,
-        request: &'a Value,
-    ) -> BoxFuture<'a, Result<Option<Value>, String>> {
-        Box::pin(async move {
-            match self.0.lookup_unknown(&decode("request", request)?).await? {
-                Some(output) => Ok(Some(encode("output", &output)?)),
-                None => Ok(None),
-            }
-        })
+        }))
     }
 }
 
@@ -186,6 +287,23 @@ mod tests {
     use serde::Serializer;
     use serde_json::json;
     use std::sync::Mutex;
+
+    mod execution_context {
+        use super::*;
+
+        mod new {
+            use super::*;
+
+            #[test]
+            fn new_should_preserve_the_external_key_format() {
+                let context = ExecutionContext::new("hash", "step");
+                assert_eq!(
+                    context.idempotency_key,
+                    "18640b50c2eaccf5b21c99a8ab8060e55d9e312e73eab2b4fd38c38bd8bf822a"
+                );
+            }
+        }
+    }
 
     /// Text that fails to serialize when it is `unstorable`.
     #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -242,7 +360,11 @@ mod tests {
             Box::pin(async move { self.result(request.clone()) })
         }
 
-        fn execute<'a>(&'a self, request: &'a Text) -> BoxFuture<'a, Outcome<Text>> {
+        fn execute<'a>(
+            &'a self,
+            _context: &'a ExecutionContext,
+            request: &'a Text,
+        ) -> BoxFuture<'a, Outcome<Text>> {
             Box::pin(async move {
                 self.sent.lock().unwrap().push(request.clone());
                 self.outcome
@@ -253,6 +375,7 @@ mod tests {
 
         fn lookup_unknown<'a>(
             &'a self,
+            _context: &'a ExecutionContext,
             _request: &'a Text,
         ) -> BoxFuture<'a, Result<Option<Text>, String>> {
             Box::pin(async move { self.result(self.found.clone()) })
@@ -271,6 +394,18 @@ mod tests {
                 #[test]
                 fn name_should_be_the_typed_name() {
                     assert_eq!(Typed(Echo::default()).name(), "echo");
+                }
+            }
+
+            mod validate {
+                use super::*;
+
+                #[test]
+                fn validate_invalid_request_should_reject_before_execution() {
+                    let action = Typed(Echo::default());
+                    let error = action.validate(&json!(1)).unwrap_err();
+                    assert!(error.starts_with("invalid request: "));
+                    assert!(action.0.sent.lock().unwrap().is_empty());
                 }
             }
 
@@ -355,7 +490,9 @@ mod tests {
                 async fn execute_should_send_the_typed_request_and_return_the_output_as_json() {
                     let action = Typed(Echo::default());
 
-                    let outcome = action.execute(&json!("hi")).await;
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert_eq!(outcome, Outcome::Done(json!("hi")));
                     assert_eq!(*action.0.sent.lock().unwrap(), vec![Text("hi".into())]);
@@ -365,7 +502,9 @@ mod tests {
                 async fn execute_invalid_request_should_fail_without_sending() {
                     let action = Typed(Echo::default());
 
-                    let outcome = action.execute(&json!(1)).await;
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!(1))
+                        .await;
 
                     assert!(
                         matches!(outcome, Outcome::NotSent(reason) if reason.starts_with("invalid request: "))
@@ -380,7 +519,9 @@ mod tests {
                         ..Echo::default()
                     });
 
-                    let outcome = action.execute(&json!("hi")).await;
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert_eq!(outcome, Outcome::NotSent("out of scope".into()));
                 }
@@ -392,7 +533,9 @@ mod tests {
                         ..Echo::default()
                     });
 
-                    let outcome = action.execute(&json!("hi")).await;
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert_eq!(outcome, Outcome::Failed("409".into()));
                 }
@@ -404,7 +547,9 @@ mod tests {
                         ..Echo::default()
                     });
 
-                    let outcome = action.execute(&json!("hi")).await;
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert_eq!(outcome, Outcome::Unknown("timeout".into()));
                 }
@@ -416,7 +561,9 @@ mod tests {
                         ..Echo::default()
                     });
 
-                    let outcome = action.execute(&json!("hi")).await;
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert!(
                         matches!(outcome, Outcome::Unknown(reason) if reason.starts_with("the output cannot be stored: "))
@@ -434,28 +581,36 @@ mod tests {
                         ..Echo::default()
                     });
 
-                    let found = action.lookup_unknown(&json!("hi")).await;
+                    let found = action
+                        .lookup_unknown(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert_eq!(found, Ok(Some(json!("found"))));
                 }
 
                 #[tokio::test]
                 async fn lookup_unknown_not_found_should_return_none() {
-                    let found = Typed(Echo::default()).lookup_unknown(&json!("hi")).await;
+                    let found = Typed(Echo::default())
+                        .lookup_unknown(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert_eq!(found, Ok(None));
                 }
 
                 #[tokio::test]
                 async fn lookup_unknown_invalid_request_should_fail() {
-                    let found = Typed(Echo::default()).lookup_unknown(&json!(1)).await;
+                    let found = Typed(Echo::default())
+                        .lookup_unknown(&ExecutionContext::new("hash", "step"), &json!(1))
+                        .await;
 
                     assert!(found.unwrap_err().starts_with("invalid request: "));
                 }
 
                 #[tokio::test]
                 async fn lookup_unknown_refused_should_fail() {
-                    let found = Typed(Echo::failing()).lookup_unknown(&json!("hi")).await;
+                    let found = Typed(Echo::failing())
+                        .lookup_unknown(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert_eq!(found, Err("refused".to_string()));
                 }
@@ -467,7 +622,9 @@ mod tests {
                         ..Echo::default()
                     });
 
-                    let found = action.lookup_unknown(&json!("hi")).await;
+                    let found = action
+                        .lookup_unknown(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
 
                     assert!(
                         found

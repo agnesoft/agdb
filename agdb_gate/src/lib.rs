@@ -8,9 +8,9 @@
 //! - **Approvals** ([`Gate::propose`], [`Gate::show`],
 //!   [`Gate::apply`]): a fixed bundle of writes is rendered by the
 //!   consumer's [`Action`]s (or [`TypedAction`]s, with their own serde
-//!   types) into exact requests, stored and hashed. Apply
-//!   checks the hash, claims the proposal once, re-checks the remote state
-//!   and sends each step once, filling in `{steps.<name>.<field>}`
+//!   types) into requests or templates, stored and hashed. Apply
+//!   checks the hash, claims the proposal, re-checks the remote state
+//!   and skips completed steps, filling in `{steps.<name>.<field>}`
 //!   placeholders from the outputs of earlier steps. Writes are never
 //!   retried automatically; a write whose result was not seen is looked
 //!   up. A bundle can move its session ([`BundleDraft::with_transition`])
@@ -43,10 +43,10 @@
 //!     fn precondition<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
 //!         Box::pin(async { Ok(json!({})) })
 //!     }
-//!     fn execute<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Outcome> {
+//!     fn execute<'a>(&'a self, _context: &'a ExecutionContext, _: &'a Value) -> BoxFuture<'a, Outcome> {
 //!         Box::pin(async { Outcome::Done(json!({"id": 1})) })
 //!     }
-//!     fn lookup_unknown<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Option<Value>, String>> {
+//!     fn lookup_unknown<'a>(&'a self, _context: &'a ExecutionContext, _: &'a Value) -> BoxFuture<'a, Result<Option<Value>, String>> {
 //!         Box::pin(async { Ok(None) })
 //!     }
 //! }
@@ -79,7 +79,7 @@
 //!         actor: "alice",
 //!         idempotency_key: "request-1",
 //!         approver: &Anyone,
-//!         confirm_not_sent: false,
+//!         confirm_not_sent: None,
 //!     })
 //!     .await
 //!     .unwrap();
@@ -103,6 +103,7 @@ mod template;
 mod workflow;
 
 pub use action::Action;
+pub use action::ExecutionContext;
 pub use action::Outcome;
 pub use action::TypedAction;
 pub use apply::Apply;

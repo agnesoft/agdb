@@ -1,12 +1,14 @@
 mod common;
 
 use agdb::QueryBuilder;
+use agdb_gate::Action;
 use agdb_gate::Apply;
 use agdb_gate::Approver;
 use agdb_gate::BoxFuture;
 use agdb_gate::BundleDraft;
 use agdb_gate::DEFAULT_LEASE;
 use agdb_gate::DEFAULT_TTL;
+use agdb_gate::ExecutionContext;
 use agdb_gate::Gate;
 use agdb_gate::GateError;
 use agdb_gate::Next;
@@ -26,6 +28,39 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
+
+/// A JSON action relying on the default validation policy.
+struct Echo;
+
+impl Action for Echo {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
+    fn render<'a>(&'a self, input: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Ok(input.clone()) })
+    }
+
+    fn precondition<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _: &'a ExecutionContext,
+        request: &'a Value,
+    ) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move { Outcome::Done(request.clone()) })
+    }
+
+    fn lookup_unknown<'a>(
+        &'a self,
+        _: &'a ExecutionContext,
+        _: &'a Value,
+    ) -> BoxFuture<'a, Result<Option<Value>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
 
 const PROPOSAL: &str = "gate_hash";
 const SESSION: &str = "gate_session";
@@ -323,7 +358,7 @@ mod gate {
             // WHEN she applies again confirming that unknown steps were not
             // sent
             let mut confirmed = apply(&proposal, "alice", "k2");
-            confirmed.confirm_not_sent = true;
+            confirmed.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
             let result = f.gate.apply(&confirmed).await;
 
             // THEN the step becomes unknown instead of being sent again
@@ -421,6 +456,33 @@ mod gate {
         }
 
         #[tokio::test]
+        async fn apply_should_reuse_the_operation_key_only_for_the_same_proposal_step() {
+            // GIVEN a create that times out and an identical draft proposed separately
+            let f = fixture().await;
+            let first = f.proposal().await;
+            let second = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+
+            // WHEN immediate lookup and recovery miss and a person confirms a retry
+            f.gate.apply(&apply(&first, "alice", "k1")).await.unwrap();
+            let mut retry = apply(&first, "alice", "k2");
+            retry.confirm_not_sent = Some(f.gate.show(&first.hash).await.unwrap().version);
+            f.gate.apply(&retry).await.unwrap();
+            f.gate.apply(&apply(&second, "alice", "k1")).await.unwrap();
+
+            // THEN both sends and both lookups share the first operation's identity
+            let create = &f.create.state.lock().unwrap().contexts;
+            let update = &f.update.state.lock().unwrap().contexts;
+            assert_eq!(create.len(), 5);
+            assert_eq!(create[0].proposal_hash, first.hash);
+            assert_eq!(create[0].step_name, "create");
+            assert!(create[..4].iter().all(|context| context == &create[0]));
+            assert_ne!(create[0].idempotency_key, create[4].idempotency_key);
+            assert_ne!(create[0].idempotency_key, update[0].idempotency_key);
+        }
+
+        #[tokio::test]
         async fn apply_unknown_result_should_stop_until_confirmed_not_sent() {
             // GIVEN the create step times out and cannot be found
             let f = fixture().await;
@@ -441,11 +503,11 @@ mod gate {
                 .error
                 .clone();
             let mut unchecked = apply(&proposal, "alice", "k4");
-            unchecked.confirm_not_sent = true;
+            unchecked.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
             let refused_unchecked = f.gate.apply(&unchecked).await;
             f.create.set(|s| s.lookup_error = false);
             let mut confirmed = apply(&proposal, "alice", "k5");
-            confirmed.confirm_not_sent = true;
+            confirmed.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
             let done = f.gate.apply(&confirmed).await.unwrap();
 
             // THEN it is resent only after a confirmation the lookup agrees
@@ -480,7 +542,7 @@ mod gate {
                 .await
                 .unwrap();
             let mut confirmed = apply(&proposal, "alice", "k2");
-            confirmed.confirm_not_sent = true;
+            confirmed.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
             f.gate.apply(&confirmed).await.unwrap();
 
             // WHEN the confirmed request is repeated
@@ -1021,6 +1083,123 @@ mod gate {
         }
 
         #[tokio::test]
+        async fn apply_delayed_confirmation_after_intervening_attempt_should_refuse() {
+            // GIVEN a confirmed resend that also timed out
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create.set(|s| {
+                s.outcomes.extend([
+                    Outcome::Unknown("first".into()),
+                    Outcome::Unknown("second".into()),
+                ])
+            });
+            let original = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let mut confirmation = apply(&proposal, "alice", "k2");
+            confirmation.confirm_not_sent = Some(original.version);
+            f.gate.apply(&confirmation).await.unwrap();
+
+            // WHEN a different request intervenes before a delayed duplicate arrives
+            f.gate
+                .apply(&apply(&proposal, "alice", "k3"))
+                .await
+                .unwrap_err();
+            let before = f.gate.show(&proposal.hash).await.unwrap();
+            let result = f.gate.apply(&confirmation).await;
+
+            // THEN the duplicate cannot claim the proposal or send a third request
+            assert_eq!(result, Err(GateError::Refused(Refusal::StaleConfirmation)));
+            assert_eq!(f.gate.show(&proposal.hash).await.unwrap(), before);
+            assert_eq!(f.create.sent().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn apply_confirmation_with_wrong_version_should_require_fresh_review() {
+            // GIVEN an unknown step and a confirmation for a future version
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("lost".into())));
+            let stopped = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let mut retry = apply(&proposal, "alice", "k2");
+            retry.confirm_not_sent = Some(stopped.version + 1);
+
+            // WHEN it is applied
+            let result = f.gate.apply(&retry).await;
+
+            // THEN the caller must review the current proposal
+            assert_eq!(result, Err(GateError::Refused(Refusal::StaleConfirmation)));
+            assert_eq!(Next::of(&result), Next::Refused);
+            assert_eq!(f.gate.show(&proposal.hash).await.unwrap(), stopped);
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_audited_success_should_remain_broken_until_lookup_succeeds() {
+            // GIVEN an audited success that confirmation could not reconcile
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            audited_done_but_unknown(&f, &proposal).await;
+            let mut confirmed = apply(&proposal, "alice", "k3");
+            confirmed.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
+            assert_eq!(Next::of(&f.gate.apply(&confirmed).await), Next::Broken);
+
+            // WHEN lookup misses and then fails without another confirmation
+            for (key, fails) in [("k4", false), ("k5", true)] {
+                f.create.set(|s| s.lookup_error = fails);
+                let result = f.gate.apply(&apply(&proposal, "alice", key)).await;
+                assert_eq!(Next::of(&result), Next::Broken);
+                assert_eq!(Next::of(&f.gate.show(&proposal.hash).await), Next::Broken);
+            }
+
+            // THEN only a successful lookup resolves the conflict
+            f.create.set(|s| {
+                s.lookup_error = false;
+                s.lookup = Some(json!({"key":"K-1"}));
+            });
+            let done = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k6"))
+                .await
+                .unwrap();
+            assert_eq!(done.status, ProposalStatus::Done);
+            assert_eq!(done.steps[0].issue, None);
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_delayed_sending_commit_should_not_execute_after_lease_expiry() {
+            // GIVEN the fourth call commits Sending but delays its response
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let (committed, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            f.store
+                .fault(4, Fault::HoldCommit(committed.clone(), resume.clone()));
+            let request = apply(&proposal, "alice", "k1");
+
+            // WHEN the response arrives after lease expiry
+            let (result, ()) = tokio::join!(f.gate.apply(&request), async {
+                committed.notified().await;
+                f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+                resume.notify_one();
+            });
+
+            // THEN execution never starts and recovery reconciles the recorded send
+            assert_eq!(result, Err(GateError::Refused(Refusal::LeaseElapsed)));
+            assert_eq!(Next::of(&result), Next::Retry);
+            let recovered = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+            assert_eq!(Next::of(&recovered), Next::Check);
+            assert!(f.create.sent().is_empty());
+        }
+
+        #[tokio::test]
         async fn apply_confirmed_step_audited_as_done_should_refuse() {
             // GIVEN a step marked unknown that a lost apply audited as done
             let f = fixture().await;
@@ -1029,7 +1208,7 @@ mod gate {
 
             // WHEN a person confirms it was not sent
             let mut confirmed = apply(&proposal, "alice", "k3");
-            confirmed.confirm_not_sent = true;
+            confirmed.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
             let result = f.gate.apply(&confirmed).await;
 
             // THEN it is refused, not sent again and left to a person
@@ -1058,11 +1237,12 @@ mod gate {
             audited_done_but_unknown(&f, &proposal).await;
             // WHY: calls 1 to 3 show, allocate the claim and claim; call 4
             // reads the audit.
+            let version = f.gate.show(&proposal.hash).await.unwrap().version;
             f.store.fault(4, Fault::Fail);
 
             // WHEN a person confirms it was not sent
             let mut confirmed = apply(&proposal, "alice", "k3");
-            confirmed.confirm_not_sent = true;
+            confirmed.confirm_not_sent = Some(version);
             let result = f.gate.apply(&confirmed).await;
 
             // THEN the store error is reported and nothing is sent again
@@ -1118,6 +1298,443 @@ mod gate {
             // THEN it reports the store error
             assert!(matches!(result, Err(GateError::Store(_))));
             assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_precondition_changed_during_send_should_stop_before_next_step() {
+            // GIVEN two concrete requests and a slow first write
+            let f = fixture().await;
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create", json!({}))
+                .step("update", "update", json!({"key": "K-1"}));
+            let proposal = f.gate.propose(f.session().await, &draft).await.unwrap();
+            let (sent, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            f.create
+                .set(|s| s.pause = Some((sent.clone(), resume.clone())));
+
+            // WHEN the second request becomes stale after preflight
+            let request = apply(&proposal, "alice", "k1");
+            let (result, ()) = tokio::join!(f.gate.apply(&request), async {
+                sent.notified().await;
+                f.update.set(|s| s.current = json!(1));
+                resume.notify_one();
+            });
+
+            // THEN the first write stays done and the second is refused
+            assert_eq!(Next::of(&result), Next::Partial);
+            assert_eq!(Next::of(&f.gate.show(&proposal.hash).await), Next::Partial);
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::Partial {
+                    step: "update".into()
+                }))
+            );
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.status, ProposalStatus::Stopped);
+            assert_eq!(shown.steps[0].state, StepState::Done);
+            assert!(f.update.sent().is_empty());
+        }
+
+        async fn concrete_bundle(f: &common::Fixture) -> Proposal {
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create", json!({}))
+                .step("update", "update", json!({"key":"K-1"}));
+            f.gate.propose(f.session().await, &draft).await.unwrap()
+        }
+
+        async fn fail_confirmed_preflight(f: &common::Fixture, proposal: &Proposal) {
+            f.update
+                .set(|s| s.precondition_error = Some("offline".into()));
+            let mut retry = apply(proposal, "alice", "confirmed");
+            retry.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
+            let result = f.gate.apply(&retry).await;
+            assert_eq!(Next::of(&result), Next::Check);
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.steps[0].state, StepState::Unknown);
+            assert_eq!(
+                shown.steps[1].error.as_deref(),
+                Some("precondition failed: offline")
+            );
+            assert_eq!(Next::of(&Ok(shown)), Next::Check);
+            f.update.set(|s| s.precondition_error = None);
+        }
+
+        #[tokio::test]
+        async fn apply_after_interrupted_confirmation_should_reconcile_before_sending() {
+            // GIVEN a lost response and a confirmed retry stopped by a later precondition
+            let f = fixture().await;
+            let proposal = concrete_bundle(&f).await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            fail_confirmed_preflight(&f, &proposal).await;
+
+            // WHEN another attempt misses the write and a later lookup finds it
+            let missed = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+            f.create.set(|s| s.lookup = Some(json!({"key":"K-1"})));
+            let found = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k3"))
+                .await
+                .unwrap();
+
+            // THEN the earlier confirmation did not authorize another send
+            assert_eq!(Next::of(&missed), Next::Check);
+            assert_eq!(found.status, ProposalStatus::Done);
+            assert_eq!(f.create.sent().len(), 1);
+            assert_eq!(f.update.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_discard_after_interrupted_confirmation_should_require_review() {
+            // GIVEN a confirmed retry stopped before sending
+            let f = fixture().await;
+            let proposal = concrete_bundle(&f).await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            fail_confirmed_preflight(&f, &proposal).await;
+
+            // WHEN the proposal is discarded
+            let discarded = f.gate.discard(&proposal.hash).await;
+
+            // THEN the original operation still requires review
+            assert_eq!(Next::of(&discarded), Next::Partial);
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_late_success_after_failed_preflight_should_block_another_confirmation() {
+            // GIVEN a slow worker whose write is still invisible to lookup
+            let f = fixture().await;
+            let proposal = concrete_bundle(&f).await;
+            let first = apply(&proposal, "alice", "k1");
+            let (sent, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            f.create
+                .set(|s| s.pause = Some((sent.clone(), resume.clone())));
+
+            // WHEN the worker succeeds after a confirmed retry failed preflight
+            let (late, ()) = tokio::join!(f.gate.apply(&first), async {
+                sent.notified().await;
+                f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+                f.gate
+                    .apply(&apply(&proposal, "alice", "k2"))
+                    .await
+                    .unwrap_err();
+                fail_confirmed_preflight(&f, &proposal).await;
+                resume.notify_one();
+            });
+            let mut retry = apply(&proposal, "alice", "k3");
+            retry.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
+            let result = f.gate.apply(&retry).await;
+
+            // THEN the late audit prevents a duplicate
+            assert_eq!(late, Err(GateError::Refused(Refusal::Changed)));
+            assert_eq!(
+                result,
+                Err(GateError::Refused(Refusal::AuditedDone {
+                    step: "create".into()
+                }))
+            );
+            assert_eq!(f.create.sent().len(), 1);
+            assert!(f.update.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_rejected_confirmation_should_preserve_the_original_uncertainty() {
+            // GIVEN a lost response and a scope check that now rejects the request
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            f.create
+                .set(|s| s.validation_error = Some("outside scope".into()));
+
+            // WHEN a confirmed retry fails validation and the scope is later restored
+            let mut retry = apply(&proposal, "alice", "k2");
+            retry.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
+            let stopped = f.gate.apply(&retry).await.unwrap();
+            f.create.set(|s| s.validation_error = None);
+            let result = f.gate.apply(&apply(&proposal, "alice", "k3")).await;
+
+            // THEN the rejected attempt is audited but the first send remains unresolved
+            assert_eq!(stopped.steps[0].state, StepState::Unknown);
+            assert_eq!(
+                f.gate
+                    .audit(&proposal.hash)
+                    .await
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .status,
+                StepState::Failed
+            );
+            assert_eq!(Next::of(&result), Next::Check);
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_takeover_during_final_audit_should_fence_the_confirmed_retry() {
+            // GIVEN a confirmed retry waiting for the final audit read
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let mut retry = apply(&proposal, "alice", "k2");
+            retry.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
+            let (reading, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            // WHY: the fifth store call follows show, allocation, claim and the first audit.
+            f.store
+                .fault(5, Fault::HoldRead(reading.clone(), resume.clone()));
+
+            // WHEN the lease expires and another worker takes over during that read
+            let (stale, recovery) = tokio::join!(f.gate.apply(&retry), async {
+                reading.notified().await;
+                f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+                let recovery = f.gate.apply(&apply(&proposal, "alice", "k3")).await;
+                resume.notify_one();
+                recovery
+            });
+
+            // THEN the old worker loses the version check before execution
+            assert_eq!(stale, Err(GateError::Refused(Refusal::Changed)));
+            assert_eq!(Next::of(&recovery), Next::Check);
+            assert_eq!(f.create.sent().len(), 1);
+            assert!(f.update.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_default_validation_should_accept_the_filled_request() {
+            // GIVEN a consumer that uses the default JSON validation
+            let f = fixture().await;
+            let gate = Gate::new(f.store.clone(), f.clock.clone())
+                .with_workflow(common::workflow())
+                .with_action(f.create.clone())
+                .with_action(Arc::new(Echo));
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create", json!({}))
+                .step("echo", "echo", json!({"ticket":"{steps.create.key}"}));
+            let proposal = gate.propose(f.session().await, &draft).await.unwrap();
+
+            // WHEN the template is resolved and validated
+            let done = gate.apply(&apply(&proposal, "alice", "k1")).await.unwrap();
+
+            // THEN the action receives the resolved target
+            assert_eq!(done.steps[1].output, json!({"ticket":"K-1"}));
+        }
+
+        #[tokio::test]
+        async fn apply_rejected_filled_request_should_stop_before_sending_the_update() {
+            // GIVEN an update whose target is unknown until the create completes
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.update
+                .set(|s| s.validation_error = Some("outside scope".into()));
+
+            // WHEN the filled update fails its scope check
+            let stopped = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // THEN the gate retains the create and records the unsent update
+            assert_eq!(stopped.status, ProposalStatus::Stopped);
+            assert_eq!(stopped.steps[0].state, StepState::Done);
+            assert_eq!(stopped.steps[1].issue, Some(StepIssue::NotSent));
+            assert!(f.update.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_failing_store_recording_validation_rejection_should_never_send() {
+            // GIVEN either a single request or a multi-step preflight rejection
+            for multiple in [false, true] {
+                let f = fixture().await;
+                let mut draft =
+                    BundleDraft::new("start", "tracker").step("create", "create", json!({}));
+                if multiple {
+                    draft = draft.step("update", "update", json!({}));
+                }
+                let proposal = f.gate.propose(f.session().await, &draft).await.unwrap();
+                f.create
+                    .set(|s| s.validation_error = Some("outside scope".into()));
+                // WHY: the fourth call records the refusal after show, allocation and claim.
+                f.store.fault(4, Fault::Fail);
+
+                // WHEN persisting the rejection fails
+                let result = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+
+                // THEN the fallback audit records the rejection without any external writes
+                assert!(matches!(result, Err(GateError::Store(_))));
+                assert!(f.create.sent().is_empty());
+                assert!(f.update.sent().is_empty());
+                let audit = f.gate.audit(&proposal.hash).await.unwrap();
+                assert_eq!(audit.len(), 1);
+                assert_eq!(audit[0].status, StepState::Failed);
+            }
+        }
+
+        #[tokio::test]
+        async fn apply_failing_final_audit_should_keep_the_original_write_unknown() {
+            // GIVEN a confirmed retry whose second audit read fails
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+            let stopped = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+            let mut retry = apply(&proposal, "alice", "k2");
+            retry.confirm_not_sent = Some(stopped.version);
+            f.store.fault(5, Fault::Fail);
+
+            // WHEN the first audit succeeds but the final check fails
+            let result = f.gate.apply(&retry).await;
+
+            // THEN the original write remains unresolved and is never resent
+            assert!(matches!(result, Err(GateError::Store(_))));
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.steps[0].state, StepState::Unknown);
+            assert_eq!(f.create.sent().len(), 1);
+            assert!(f.update.sent().is_empty());
+        }
+
+        async fn retry_during_late_success(
+            fail_record: bool,
+        ) -> (common::Fixture, Proposal, Result<Proposal, GateError>) {
+            // GIVEN a worker still sending after recovery marked its step unknown
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let first = apply(&proposal, "alice", "k1");
+            let (sent, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            let (checked, proceed) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            f.create
+                .set(|s| s.pause = Some((sent.clone(), resume.clone())));
+
+            // WHEN the worker records success after the retry's first audit read
+            let (late, retry) = tokio::join!(
+                async {
+                    let late = f.gate.apply(&first).await;
+                    if fail_record {
+                        // WHY: the paused audit already took its call number. The next call stores the conflict.
+                        f.store.fault(1, Fault::Fail);
+                    }
+                    proceed.notify_one();
+                    late
+                },
+                async {
+                    sent.notified().await;
+                    f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+                    f.gate
+                        .apply(&apply(&proposal, "alice", "k2"))
+                        .await
+                        .unwrap_err();
+                    let mut retry = apply(&proposal, "alice", "k3");
+                    retry.confirm_not_sent =
+                        Some(f.gate.show(&proposal.hash).await.unwrap().version);
+                    // WHY: show, allocate, claim and the first audit precede the final audit.
+                    f.store
+                        .fault(5, Fault::Wait(checked.clone(), proceed.clone()));
+                    let (result, ()) = tokio::join!(f.gate.apply(&retry), async {
+                        checked.notified().await;
+                        resume.notify_one();
+                    });
+                    result
+                }
+            );
+
+            assert_eq!(late, Err(GateError::Refused(Refusal::Changed)));
+            (f, proposal, retry)
+        }
+
+        #[tokio::test]
+        async fn apply_failing_store_recording_late_success_conflict_should_block_the_resend() {
+            // WHEN the final audit finds success but the conflict cannot be stored
+            let (f, proposal, result) = retry_during_late_success(true).await;
+
+            // THEN the store error leaves the original audit intact and nothing is resent
+            assert!(matches!(result, Err(GateError::Store(_))));
+            assert!(
+                f.gate
+                    .audit(&proposal.hash)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry.status == StepState::Done)
+            );
+            assert_eq!(f.create.sent().len(), 1);
+            assert!(f.update.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_success_audited_after_confirmation_should_block_the_resend() {
+            let (f, proposal, retry) = retry_during_late_success(false).await;
+
+            // THEN the final audit check prevents a duplicate external write
+            assert_eq!(
+                retry,
+                Err(GateError::Refused(Refusal::AuditedDone {
+                    step: "create".into()
+                }))
+            );
+            assert_eq!(Next::of(&f.gate.show(&proposal.hash).await), Next::Broken);
+            assert_eq!(f.create.sent().len(), 1);
+            assert!(f.update.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_takeover_during_send_should_audit_late_success_without_resending() {
+            // GIVEN an external write still in flight
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let (sent, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            f.create
+                .set(|s| s.pause = Some((sent.clone(), resume.clone())));
+            let first = apply(&proposal, "alice", "k1");
+
+            // WHEN recovery finds nothing before the first write returns
+            let (late, recovery) = tokio::join!(f.gate.apply(&first), async {
+                sent.notified().await;
+                f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+                let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+                resume.notify_one();
+                result
+            });
+
+            // THEN the late success is audited and blocks a confirmed retry
+            assert_eq!(late, Err(GateError::Refused(Refusal::Changed)));
+            assert_eq!(
+                recovery,
+                Err(GateError::Refused(Refusal::UnknownStep {
+                    step: "create".into()
+                }))
+            );
+            let mut retry = apply(&proposal, "alice", "k3");
+            retry.confirm_not_sent = Some(f.gate.show(&proposal.hash).await.unwrap().version);
+            assert_eq!(
+                f.gate.apply(&retry).await,
+                Err(GateError::Refused(Refusal::AuditedDone {
+                    step: "create".into()
+                }))
+            );
+            assert_eq!(f.create.sent().len(), 1);
+            assert!(f.update.sent().is_empty());
         }
 
         #[tokio::test]
@@ -1253,6 +1870,119 @@ mod gate {
         }
 
         #[tokio::test]
+        async fn apply_discarded_during_send_should_require_review_even_after_late_success() {
+            // GIVEN a worker whose external write is still in flight
+            let f = fixture().await;
+            let proposal = f.proposal().await;
+            let (sent, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            f.create
+                .set(|s| s.pause = Some((sent.clone(), resume.clone())));
+            let first = apply(&proposal, "alice", "k1");
+
+            // WHEN the proposal is discarded after the lease expires
+            let (late, discarded) = tokio::join!(f.gate.apply(&first), async {
+                sent.notified().await;
+                f.clock.advance(DEFAULT_LEASE + Duration::from_millis(1));
+                let discarded = f.gate.discard(&proposal.hash).await;
+                resume.notify_one();
+                discarded
+            });
+
+            // THEN the discarded record and later apply both warn of possible writes
+            assert_eq!(late, Err(GateError::Refused(Refusal::Changed)));
+            assert_eq!(Next::of(&discarded), Next::Partial);
+            let retry = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+            assert_eq!(Next::of(&retry), Next::Partial);
+            assert_eq!(f.create.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_missing_output_on_resume_should_stop_before_retrying_the_middle_step() {
+            // GIVEN a completed step without the requested field and a failed middle step
+            let f = fixture().await;
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create", json!({}))
+                .step("middle", "update", json!({}))
+                .step("last", "update", json!({"key":"{steps.create.missing}"}));
+            let proposal = f.gate.propose(f.session().await, &draft).await.unwrap();
+            f.update
+                .set(|s| s.outcomes.push_back(Outcome::Failed("offline".into())));
+            f.gate
+                .apply(&apply(&proposal, "alice", "k1"))
+                .await
+                .unwrap();
+
+            // WHEN preflight has the create output available
+            let stopped = f
+                .gate
+                .apply(&apply(&proposal, "alice", "k2"))
+                .await
+                .unwrap();
+
+            // THEN filling the last request fails before any additional writes
+            assert_eq!(stopped.steps[2].issue, Some(StepIssue::NotSent));
+            assert_eq!(f.update.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn apply_discarded_after_possible_writes_should_require_review() {
+            for unknown in [false, true] {
+                // GIVEN a discarded bundle with an uncertain or completed first write
+                let f = fixture().await;
+                let proposal = f.proposal().await;
+                if unknown {
+                    f.create
+                        .set(|s| s.outcomes.push_back(Outcome::Unknown("timeout".into())));
+                } else {
+                    f.update
+                        .set(|s| s.outcomes.push_back(Outcome::Failed("blocked".into())));
+                }
+                f.gate
+                    .apply(&apply(&proposal, "alice", "k1"))
+                    .await
+                    .unwrap();
+                let discarded = f.gate.discard(&proposal.hash).await;
+
+                // WHEN someone tries to apply it again
+                let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+                // THEN both responses require review before proposing more work
+                assert_eq!(Next::of(&discarded), Next::Partial);
+                assert_eq!(
+                    result,
+                    Err(GateError::Refused(Refusal::DiscardedWithEffects))
+                );
+                assert_eq!(Next::of(&result), Next::Partial);
+                assert_eq!(f.create.sent().len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn apply_earlier_read_failure_should_clear_a_later_stale_issue() {
+            // GIVEN a prior refusal caused by the second step
+            let f = fixture().await;
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create", json!({}))
+                .step("update", "update", json!({}));
+            let proposal = f.gate.propose(f.session().await, &draft).await.unwrap();
+            f.update.set(|s| s.current = json!(1));
+            let stale = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
+            assert_eq!(Next::of(&stale), Next::ProposeAgain);
+
+            // WHEN the next attempt cannot read the first precondition
+            f.create
+                .set(|s| s.precondition_error = Some("offline".into()));
+            let result = f.gate.apply(&apply(&proposal, "alice", "k2")).await;
+
+            // THEN both the result and persisted state describe this attempt
+            assert_eq!(Next::of(&result), Next::Retry);
+            let shown = f.gate.show(&proposal.hash).await.unwrap();
+            assert_eq!(shown.steps[1].issue, None);
+            assert_eq!(shown.steps[1].error, None);
+            assert_eq!(Next::of(&Ok(shown)), Next::Retry);
+        }
+
+        #[tokio::test]
         async fn apply_discarded_should_refuse() {
             let f = fixture().await;
             let proposal = f.proposal().await;
@@ -1261,6 +1991,7 @@ mod gate {
             let applied = f.gate.apply(&apply(&proposal, "alice", "k1")).await;
 
             assert_eq!(discarded.status, ProposalStatus::Discarded);
+            assert_eq!(Next::of(&Ok(discarded)), Next::ProposeAgain);
             assert_eq!(applied, Err(GateError::Refused(Refusal::Discarded)));
             assert!(f.create.sent().is_empty());
         }

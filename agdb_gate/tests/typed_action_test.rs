@@ -2,6 +2,7 @@ mod common;
 
 use agdb_gate::BoxFuture;
 use agdb_gate::BundleDraft;
+use agdb_gate::ExecutionContext;
 use agdb_gate::Gate;
 use agdb_gate::GateError;
 use agdb_gate::Outcome;
@@ -29,6 +30,9 @@ struct Created {
 
 #[derive(Serialize, Deserialize)]
 struct MoveTicket {
+    // WHY: a second deserialization would lose the validation marker.
+    #[serde(skip)]
+    validated: std::sync::atomic::AtomicBool,
     key: String,
     status: String,
 }
@@ -52,7 +56,11 @@ impl TypedAction for Create {
         Box::pin(async { Ok(()) })
     }
 
-    fn execute<'a>(&'a self, _request: &'a NewTicket) -> BoxFuture<'a, Outcome<Created>> {
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        _request: &'a NewTicket,
+    ) -> BoxFuture<'a, Outcome<Created>> {
         Box::pin(async move {
             let mut count = self.0.lock().unwrap();
             *count += 1;
@@ -64,9 +72,64 @@ impl TypedAction for Create {
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         _request: &'a NewTicket,
     ) -> BoxFuture<'a, Result<Option<Created>, String>> {
         Box::pin(async { Ok(None) })
+    }
+}
+
+/// A service that commits the first request but loses its response.
+#[derive(Default)]
+struct Service {
+    calls: Vec<ExecutionContext>,
+    tickets: std::collections::HashMap<String, String>,
+}
+
+struct RemoteCreate(Arc<Mutex<Service>>);
+
+impl TypedAction for RemoteCreate {
+    const NAME: &'static str = "remote-create";
+    type Input = NewTicket;
+    type Request = NewTicket;
+    type Current = ();
+    type Output = Created;
+
+    fn render(&self, input: NewTicket) -> BoxFuture<'_, Result<NewTicket, String>> {
+        Box::pin(async move { Ok(input) })
+    }
+
+    fn precondition<'a>(&'a self, _: &'a NewTicket) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        _: &'a NewTicket,
+    ) -> BoxFuture<'a, Outcome<Created>> {
+        Box::pin(async move {
+            let mut service = self.0.lock().unwrap();
+            service.calls.push(context.clone());
+            if let Some(key) = service.tickets.get(&context.idempotency_key) {
+                return Outcome::Done(Created { key: key.clone() });
+            }
+            service
+                .tickets
+                .insert(context.idempotency_key.clone(), "T-1".into());
+            Outcome::Unknown("timeout".into())
+        })
+    }
+
+    fn lookup_unknown<'a>(
+        &'a self,
+        context: &'a ExecutionContext,
+        _: &'a NewTicket,
+    ) -> BoxFuture<'a, Result<Option<Created>, String>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().calls.push(context.clone());
+            Ok(None)
+        })
     }
 }
 
@@ -89,8 +152,24 @@ impl TypedAction for Move {
         Box::pin(async { Ok(()) })
     }
 
-    fn execute<'a>(&'a self, request: &'a MoveTicket) -> BoxFuture<'a, Outcome<()>> {
+    fn validate(&self, request: &MoveTicket) -> Result<(), String> {
+        if request.key == "T-1" {
+            request
+                .validated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        } else {
+            Err("ticket outside scope".into())
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        request: &'a MoveTicket,
+    ) -> BoxFuture<'a, Outcome<()>> {
         Box::pin(async move {
+            assert!(request.validated.load(std::sync::atomic::Ordering::Relaxed));
             self.0
                 .lock()
                 .unwrap()
@@ -101,6 +180,7 @@ impl TypedAction for Move {
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         _request: &'a MoveTicket,
     ) -> BoxFuture<'a, Result<Option<()>, String>> {
         Box::pin(async { Ok(None) })
@@ -118,6 +198,7 @@ fn bundle() -> BundleDraft {
         .typed_step::<Move>(
             "move",
             &MoveTicket {
+                validated: Default::default(),
                 key: placeholder("create", "key"),
                 status: "in progress".into(),
             },
@@ -169,6 +250,162 @@ mod bundle_draft {
                 bundle.steps[1].input,
                 json!({"key": "{steps.create.key}", "status": "in progress"})
             );
+        }
+    }
+}
+
+mod gate {
+    use super::*;
+
+    mod apply {
+        use super::*;
+
+        #[tokio::test]
+        async fn apply_confirmed_retry_should_let_the_service_deduplicate_the_write() {
+            // GIVEN a lost response and a service whose lookup is stale
+            let f = fixture().await;
+            let service = Arc::new(Mutex::new(Service::default()));
+            let gate = Gate::new(f.store.clone(), f.clock.clone())
+                .with_typed_action(RemoteCreate(service.clone()))
+                .with_workflow(common::workflow());
+            let draft = BundleDraft::new("start", "tracker").typed_step::<RemoteCreate>(
+                "create",
+                &NewTicket {
+                    summary: "Investigate".into(),
+                },
+            );
+            let proposal = gate.propose(f.session().await, &draft).await.unwrap();
+            let stopped = gate.apply(&apply(&proposal, "alice", "k1")).await.unwrap();
+            assert_eq!(stopped.status, ProposalStatus::Stopped);
+
+            // WHEN a person mistakenly confirms a retry
+            let mut retry = apply(&proposal, "alice", "k2");
+            retry.confirm_not_sent = Some(stopped.version);
+            let done = gate.apply(&retry).await.unwrap();
+
+            // THEN both lookups and sends used one key and only one ticket exists
+            assert_eq!(done.status, ProposalStatus::Done);
+            let service = service.lock().unwrap();
+            assert_eq!(service.calls.len(), 4);
+            assert!(service.calls.iter().all(|call| call == &service.calls[0]));
+            assert_eq!(service.tickets.len(), 1);
+            assert_eq!(done.steps[0].output_as::<Created>().unwrap().key, "T-1");
+        }
+
+        #[tokio::test]
+        async fn apply_invalid_concrete_target_should_audit_the_refusal_before_any_send() {
+            // GIVEN a later concrete request outside the permitted project
+            let f = fixture().await;
+            let moved = Arc::new(Mutex::new(Vec::new()));
+            let gate = Gate::new(f.store.clone(), f.clock.clone())
+                .with_action(f.create.clone())
+                .with_typed_action(Move(moved.clone()))
+                .with_workflow(common::workflow());
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create", json!({}))
+                .step("move", "move-ticket", json!({"key":"X-1","status":"open"}));
+            let proposal = gate.propose(f.session().await, &draft).await.unwrap();
+
+            // WHEN the bundle is checked
+            let stopped = gate.apply(&apply(&proposal, "alice", "k1")).await.unwrap();
+
+            // THEN neither action ran and only the refusal was audited
+            assert_eq!(stopped.status, ProposalStatus::Stopped);
+            assert_eq!(stopped.steps[1].issue, Some(agdb_gate::StepIssue::NotSent));
+            assert!(f.create.sent().is_empty());
+            assert!(moved.lock().unwrap().is_empty());
+            let audit = gate.audit(&proposal.hash).await.unwrap();
+            assert_eq!(audit.len(), 1);
+            assert_eq!(audit[0].step, "move");
+            assert_eq!(audit[0].status, agdb_gate::StepState::Failed);
+            assert_eq!(audit[0].actor, "alice");
+        }
+
+        #[tokio::test]
+        async fn apply_resumed_template_should_validate_before_retrying_an_earlier_write() {
+            // GIVEN a completed create and a failed middle step
+            let f = fixture().await;
+            let moved = Arc::new(Mutex::new(Vec::new()));
+            let gate = Gate::new(f.store.clone(), f.clock.clone())
+                .with_typed_action(Create(Mutex::new(1)))
+                .with_action(f.update.clone())
+                .with_typed_action(Move(moved.clone()))
+                .with_workflow(common::workflow());
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create-ticket", json!({"summary":"Investigate"}))
+                .step("update", "update", json!({}))
+                .step(
+                    "move",
+                    "move-ticket",
+                    json!({"key":"{steps.create.key}","status":"open"}),
+                );
+            let proposal = gate.propose(f.session().await, &draft).await.unwrap();
+            f.update
+                .set(|s| s.outcomes.push_back(Outcome::Failed("offline".into())));
+            gate.apply(&apply(&proposal, "alice", "k1")).await.unwrap();
+
+            // WHEN recovery can resolve the last target to T-2
+            let stopped = gate.apply(&apply(&proposal, "alice", "k2")).await.unwrap();
+
+            // THEN preflight rejects the target without retrying the middle step
+            assert_eq!(stopped.steps[2].issue, Some(agdb_gate::StepIssue::NotSent));
+            assert_eq!(f.update.sent().len(), 1);
+            assert!(moved.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_numeric_ticket_key_should_reject_the_resolved_typed_request() {
+            // GIVEN a create step that returns a number where the move expects a string
+            let f = fixture().await;
+            f.create
+                .set(|s| s.outcomes.push_back(Outcome::Done(json!({"key":42}))));
+            let moved = Arc::new(Mutex::new(Vec::new()));
+            let gate = Gate::new(f.store.clone(), f.clock.clone())
+                .with_action(f.create.clone())
+                .with_typed_action(Move(moved.clone()))
+                .with_workflow(common::workflow());
+            let draft = BundleDraft::new("start", "tracker")
+                .step("create", "create", json!({}))
+                .step(
+                    "move",
+                    "move-ticket",
+                    json!({"key":"{steps.create.key}","status":"open"}),
+                );
+            let proposal = gate.propose(f.session().await, &draft).await.unwrap();
+
+            // WHEN the output fills the ticket key
+            let stopped = gate.apply(&apply(&proposal, "alice", "k1")).await.unwrap();
+
+            // THEN decoding fails before the move is sent
+            assert_eq!(stopped.steps[1].issue, Some(agdb_gate::StepIssue::NotSent));
+            assert!(
+                stopped.steps[1]
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .contains("invalid request")
+            );
+            assert!(moved.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn apply_unauthorized_resolved_ticket_should_stop_without_moving_it() {
+            // GIVEN a create action that returns T-2 outside the allowed scope
+            let f = fixture().await;
+            let moved = Arc::new(Mutex::new(Vec::new()));
+            let gate = Gate::new(f.store.clone(), f.clock.clone())
+                .with_typed_action(Create(Mutex::new(1)))
+                .with_typed_action(Move(moved.clone()))
+                .with_workflow(common::workflow());
+            let proposal = gate.propose(f.session().await, &bundle()).await.unwrap();
+
+            // WHEN the move target is filled from the create output
+            let applied = gate.apply(&apply(&proposal, "alice", "k1")).await.unwrap();
+
+            // THEN validation stops the move before execution
+            assert_eq!(applied.status, ProposalStatus::Stopped);
+            assert_eq!(applied.steps[1].issue, Some(agdb_gate::StepIssue::NotSent));
+            assert!(moved.lock().unwrap().is_empty());
         }
     }
 }

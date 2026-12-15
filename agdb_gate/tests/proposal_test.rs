@@ -3,6 +3,7 @@ mod common;
 use agdb_gate::BoxFuture;
 use agdb_gate::BundleDraft;
 use agdb_gate::DEFAULT_LEASE;
+use agdb_gate::ExecutionContext;
 use agdb_gate::GateError;
 use agdb_gate::Outcome;
 use agdb_gate::ProposalStatus;
@@ -54,12 +55,17 @@ impl TypedAction for CreateUnstorable {
         Box::pin(async { Err("not run".to_string()) })
     }
 
-    fn execute<'a>(&'a self, _request: &'a Value) -> BoxFuture<'a, Outcome<Value>> {
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        _request: &'a Value,
+    ) -> BoxFuture<'a, Outcome<Value>> {
         Box::pin(async { Outcome::Failed("not run".to_string()) })
     }
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         _request: &'a Value,
     ) -> BoxFuture<'a, Result<Option<Value>, String>> {
         Box::pin(async { Ok(None) })
@@ -213,6 +219,20 @@ mod gate {
             assert_eq!(proposal.steps[0].current, json!({"duplicates": 0}));
             assert_eq!(proposal.steps[1].current, Value::Null);
             assert_eq!(f.gate.show(&proposal.hash).await.unwrap(), proposal);
+        }
+
+        #[tokio::test]
+        async fn propose_identical_history_in_separate_stores_should_reproduce_the_hash() {
+            // GIVEN independent databases with the same initial state
+            let first = fixture().await;
+            let second = fixture().await;
+
+            // WHEN each proposes the same first bundle
+            let a = first.proposal().await;
+            let b = second.proposal().await;
+
+            // THEN proposal identity is local to the database
+            assert_eq!(a.hash, b.hash);
         }
 
         #[tokio::test]

@@ -52,11 +52,17 @@ pub enum Refusal {
     Expired,
     /// The proposal was discarded.
     Discarded,
+    /// A discarded proposal has completed or potentially in-flight writes.
+    DiscardedWithEffects,
     /// The proposal was already applied with another idempotency key.
     AlreadyApplied,
     /// The proposal is being applied by the same request (same
     /// idempotency key) right now.
     InProgress,
+    /// The proposal changed since the unknown outcome was reviewed.
+    StaleConfirmation,
+    /// The sending write returned after the worker's lease elapsed.
+    LeaseElapsed,
     /// The proposal is being applied by someone else.
     Claimed {
         /// Who holds the claim.
@@ -72,6 +78,11 @@ pub enum Refusal {
     Approver(String),
     /// The remote state of a step changed since the proposal was shown.
     PreconditionChanged {
+        /// The step whose precondition changed.
+        step: String,
+    },
+    /// A precondition changed after earlier steps took effect.
+    Partial {
         /// The step whose precondition changed.
         step: String,
     },
@@ -109,8 +120,17 @@ impl Display for Refusal {
             Refusal::TargetMismatch => f.write_str("the target does not match the proposal"),
             Refusal::HashMismatch => f.write_str("the proposal does not match its hash"),
             Refusal::Expired => f.write_str("the proposal expired"),
+            Refusal::DiscardedWithEffects => f.write_str(
+                "discarded after possible writes, review the target before proposing more work",
+            ),
             Refusal::Discarded => f.write_str("the proposal was discarded"),
             Refusal::AlreadyApplied => f.write_str("the proposal was already applied"),
+            Refusal::StaleConfirmation => {
+                f.write_str("the proposal changed, review it again before confirming")
+            }
+            Refusal::LeaseElapsed => {
+                f.write_str("the lease elapsed before execution, resume the proposal")
+            }
             Refusal::InProgress => f.write_str("the proposal is being applied"),
             Refusal::Claimed { by } => write!(f, "the proposal is being applied by {by}"),
             Refusal::ClaimExpired { by } => write!(
@@ -121,6 +141,10 @@ impl Display for Refusal {
             Refusal::PreconditionChanged { step } => {
                 write!(f, "the state of step '{step}' changed, propose again")
             }
+            Refusal::Partial { step } => write!(
+                f,
+                "the state of step '{step}' changed after earlier writes, review completed steps"
+            ),
             Refusal::UnknownStep { step } => write!(
                 f,
                 "the result of step '{step}' is unknown, check it and confirm it was not sent"
@@ -246,8 +270,11 @@ mod tests {
                     (Refusal::TargetMismatch, "target does not match"),
                     (Refusal::HashMismatch, "does not match its hash"),
                     (Refusal::Expired, "expired"),
+                    (Refusal::DiscardedWithEffects, "review the target"),
                     (Refusal::Discarded, "discarded"),
                     (Refusal::AlreadyApplied, "already applied"),
+                    (Refusal::StaleConfirmation, "review it again"),
+                    (Refusal::LeaseElapsed, "lease elapsed"),
                     (Refusal::InProgress, "is being applied"),
                     (Refusal::Claimed { by: "bob".into() }, "applied by bob"),
                     (
@@ -262,6 +289,10 @@ mod tests {
                     (
                         Refusal::PreconditionChanged { step: "s".into() },
                         "step 's' changed",
+                    ),
+                    (
+                        Refusal::Partial { step: "s".into() },
+                        "review completed steps",
                     ),
                     (
                         Refusal::UnknownStep { step: "s".into() },

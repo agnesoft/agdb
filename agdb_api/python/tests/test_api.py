@@ -4231,6 +4231,65 @@ def test_db_exec_test_query_error() -> None:
     assert error.description == "Alias 'root' not found"
 
 
+def test_db_exec_test_compare_and_set_batch() -> None:
+    server = TestServer.new()
+    owner = next_user_name()
+    db = next_db_name()
+    server.api.user_login("admin", "admin")
+    server.api.admin_user_add(owner, owner)
+    server.api.user_login(owner, owner)
+    server.api.db_add(owner, db, DbKind.Mapped)
+    setup = [
+        QueryBuilder.insert().index("id").query(),
+        QueryBuilder.insert()
+        .nodes()
+        .values([[into_DbKeyValue(("id", 1)), into_DbKeyValue(("version", 1))]])
+        .query(),
+    ]
+    server.api.db_exec_mut(owner, db, setup)
+    first_swap = [
+        QueryBuilder.insert().nodes().aliases("attempt:1").query(),
+        QueryBuilder.insert()
+        .values([[into_DbKeyValue(("version", 2))]])
+        .search()
+        .index("id")
+        .value(1)
+        .where()
+        .key("version")
+        .value(1)
+        .query(),
+    ]
+    stale_swap = [
+        QueryBuilder.insert().nodes().aliases("attempt:2").query(),
+        QueryBuilder.insert()
+        .values([[into_DbKeyValue(("version", 2))]])
+        .search()
+        .index("id")
+        .value(1)
+        .where()
+        .key("version")
+        .value(1)
+        .query(),
+    ]
+    tuple1 = server.api.db_exec_mut(owner, db, first_swap)
+    status = tuple1[0]
+    stale = unwrap_err(
+        lambda: server.api.db_exec_mut(owner, db, stale_swap), AgdbApiError
+    )
+    assert status == 200
+    assert stale.status == 470
+    assert stale.description == "Ids (0) must match values (1)"
+    check = [
+        QueryBuilder.select().values("version").search().index("id").value(1).query(),
+        QueryBuilder.select().aliases().query(),
+    ]
+    tuple2 = server.api.db_exec(owner, db, check)
+    results = tuple2[1]
+    assert results[0].elements[0].values == [into_DbKeyValue(("version", 2))]
+    assert len(results[1].elements) == 1
+    assert results[1].elements[0].values == [into_DbKeyValue(("alias", "attempt:1"))]
+
+
 def test_db_exec_test_permission_denied() -> None:
     server = TestServer.new()
     owner = next_user_name()

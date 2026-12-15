@@ -1,0 +1,23 @@
+[package]
+name = "agdb_gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "Human-approved agent workflows on agdb: workflow state, approve-once writes, agent runs and audit"
+keywords = ["agdb", "workflow", "agent", "approval", "audit"]
+categories = ["database"]
+include = ["examples/**/*", "src/**/*", "README.md"]
+
+[dependencies]
+# serde: QueryType, the batches a GateStore runs, exists only with it.
+agdb = { workspace = true, features = ["serde"] }
+agplatform = { workspace = true, features = ["fs", "interceptor"] }
+ring.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+agplatform = { workspace = true, features = ["fs", "interceptor", "testing"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }

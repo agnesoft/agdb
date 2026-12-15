@@ -1,6 +1,6 @@
 ---
 title: "Guides"
-description: "Guides for agdb: concepts, quickstarts, data modelling, server deployment and production, studio, and troubleshooting"
+description: "Guides for agdb: concepts, quickstarts, data modelling, agent workflows, server deployment and production, studio, and troubleshooting"
 ---
 
 The following guides walk you through using `agdb` step by step:
@@ -10,6 +10,8 @@ The following guides walk you through using `agdb` step by step:
 - [Quickstart](/docs/guides/quickstart) - embedded database in a Rust application.
 
 - [Data modelling](/docs/guides/data-modelling) - designing your data as a graph of nodes, edges, aliases and indexes, coming from SQL.
+
+- [Agent workflows](/docs/guides/agent-workflows) - human-approved writes of AI agents with `agdb_gate`: workflow state, propose/show/apply for every write, agent runs and audit.
 
 - [Quickstart - Rust client](/api-docs/rust) - talking to the `agdb_server` from Rust. See also the [TypeScript](/api-docs/typescript), [PHP](/api-docs/php) and [Python](/api-docs/python) clients.
 

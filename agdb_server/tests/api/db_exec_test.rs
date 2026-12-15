@@ -650,6 +650,90 @@ async fn query_error() -> Result<(), TestError> {
     Ok(())
 }
 
+async fn compare_and_set_batch() -> Result<(), TestError> {
+    let mut server = TestServer::new().await?;
+    let owner = &next_user_name();
+    let db = &next_db_name();
+    server.api.user_login(ADMIN, ADMIN).await?;
+    server.api.admin_user_add(owner, owner).await?;
+    server.api.user_login(owner, owner).await?;
+    server.api.db_add(owner, db, DbKind::Mapped).await?;
+    let setup: &[QueryType] = &[
+        QueryBuilder::insert().index("id").query().into(),
+        QueryBuilder::insert()
+            .nodes()
+            .values([[("id", 1).into(), ("version", 1).into()]])
+            .query()
+            .into(),
+    ];
+    server.api.db_exec_mut(owner, db, setup).await?;
+    // WHY: the alias insert runs first so that the failing batch has a
+    // change to roll back; each attempt has its own alias.
+    let first_swap: &[QueryType] = &[
+        QueryBuilder::insert()
+            .nodes()
+            .aliases("attempt:1")
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .values([[("version", 2).into()]])
+            .search()
+            .index("id")
+            .value(1)
+            .where_()
+            .key("version")
+            .value(1)
+            .query()
+            .into(),
+    ];
+    let stale_swap: &[QueryType] = &[
+        QueryBuilder::insert()
+            .nodes()
+            .aliases("attempt:2")
+            .query()
+            .into(),
+        QueryBuilder::insert()
+            .values([[("version", 2).into()]])
+            .search()
+            .index("id")
+            .value(1)
+            .where_()
+            .key("version")
+            .value(1)
+            .query()
+            .into(),
+    ];
+
+    let (status, _) = server.api.db_exec_mut(owner, db, first_swap).await?;
+    let stale = server
+        .api
+        .db_exec_mut(owner, db, stale_swap)
+        .await
+        .unwrap_err();
+
+    assert_eq!(status, 200);
+    assert_eq!(stale.status, Some(470));
+    assert_eq!(stale.description, "Ids (0) must match values (1)");
+    let check: &[QueryType] = &[
+        QueryBuilder::select()
+            .values("version")
+            .search()
+            .index("id")
+            .value(1)
+            .query()
+            .into(),
+        QueryBuilder::select().aliases().query().into(),
+    ];
+    let (_, results) = server.api.db_exec(owner, db, check).await?;
+    assert_eq!(results[0].elements[0].values, vec![("version", 2).into()]);
+    assert_eq!(results[1].elements.len(), 1);
+    assert_eq!(
+        results[1].elements[0].values,
+        vec![("alias", "attempt:1").into()]
+    );
+    Ok(())
+}
+
 async fn permission_denied() -> Result<(), TestError> {
     let mut server = TestServer::new().await?;
     let owner = &next_user_name();
@@ -740,6 +824,7 @@ pub(super) const TESTS: &[Test] = tests![
     use_result_bad_query,
     use_result_out_of_bounds,
     query_error,
+    compare_and_set_batch,
     permission_denied,
     db_not_found,
     someone_elses_db,

@@ -9,6 +9,7 @@ The Agnesoft Graph Database (aka agdb) is an embedded/server graph database writ
 | `agdb_server` | HTTP server wrapping `agdb` with REST API, auth, multi-tenancy, backup/restore, and optional Raft cluster |
 | `agdb_api`    | Rust client SDK for `agdb_server` (also ships shared request/response types used by all language clients) |
 | `agdb_memory` | Long-term graph memory for AI agents on `agdb` (library) and its stdio MCP server (`mcp` feature)         |
+| `agdb_gate`   | Human-approved agent workflows on `agdb`: workflow state, approve-once writes, agent runs, audit          |
 
 API client packages are available for Rust, TypeScript, PHP and Python. The OpenAPI specification is located at `agdb_server/openapi.json`.
 
@@ -22,9 +23,9 @@ The repository also hosts crates outside the agdb ecosystem, each documented in 
 | `agtestcheck` | `cargo test-check` subcommand enforcing the structure of Rust tests (module paths, names, comments)          |
 | `agci`        | The repository's CI tool: project detection, affected checks, releases (see `agci/README.md`)                |
 
-For code in `agplatform`, `agbench`, `agsource` and `agtestcheck`:
+For code in `agplatform`, `agbench`, `agsource`, `agtestcheck` and `agdb_gate`:
 
-- Code built on `agplatform` (e.g. `agtestcheck`) never calls `std::env`, `std::fs`, `std::process` or `reqwest` directly but goes through the platform (see the cheat sheet in `agplatform/README.md`).
+- Code built on `agplatform` (e.g. `agtestcheck`, `agdb_gate`) never calls `std::env`, `std::fs`, `std::process` or `reqwest` directly but goes through the platform (see the cheat sheet in `agplatform/README.md`).
 - Tests follow the rules in `agtestcheck/README.md`: `type → method` modules, `<module>[_<args>]_should_<behaviour>` names, only `GIVEN`/`WHEN`/`THEN`/`AND`/`WHY` comments, 100 % coverage.
 
 Tests of `agdb_memory` follow the same `agtestcheck` rules (checked by `testcheck`), without the coverage requirement.
@@ -103,6 +104,7 @@ The packages are curated lists of main packages. They contain exact names of pac
 - agdb_server
 - agdb_api
 - agdb_memory
+- agdb_gate
 - agplatform
 - agsource
 - agtestcheck

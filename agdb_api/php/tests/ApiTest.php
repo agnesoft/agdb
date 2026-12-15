@@ -5513,6 +5513,86 @@ final class ApiTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals('Alias \'root\' not found', $error->description);
     }
 
+    public function testDbExecTestCompareAndSetBatch(): void
+    {
+        $server = TestServer::new();
+        $owner = next_user_name();
+        $db = next_db_name();
+        $server->api->user_login("admin", "admin");
+        $server->api->admin_user_add($owner, $owner);
+        $server->api->user_login($owner, $owner);
+        $server->api->db_add($owner, $db, DbKind::Mapped);
+        $setup = [
+            QueryBuilder::insert()->index("id")->query(),
+            QueryBuilder::insert()
+                ->nodes()
+                ->values([
+                    [
+                        into_DbKeyValue(["id", 1]),
+                        into_DbKeyValue(["version", 1]),
+                    ],
+                ])
+                ->query(),
+        ];
+        $server->api->db_exec_mut($owner, $db, $setup);
+        $first_swap = [
+            QueryBuilder::insert()->nodes()->aliases("attempt:1")->query(),
+            QueryBuilder::insert()
+                ->values([[into_DbKeyValue(["version", 2])]])
+                ->search()
+                ->index("id")
+                ->value(1)
+                ->where()
+                ->key("version")
+                ->value(1)
+                ->query(),
+        ];
+        $stale_swap = [
+            QueryBuilder::insert()->nodes()->aliases("attempt:2")->query(),
+            QueryBuilder::insert()
+                ->values([[into_DbKeyValue(["version", 2])]])
+                ->search()
+                ->index("id")
+                ->value(1)
+                ->where()
+                ->key("version")
+                ->value(1)
+                ->query(),
+        ];
+        $tuple1 = $server->api->db_exec_mut($owner, $db, $first_swap);
+        $status = $tuple1[0];
+        $stale = unwrap_err(
+            fn() => $server->api->db_exec_mut($owner, $db, $stale_swap),
+            AgdbApiError::class
+        );
+        $this->assertEquals(200, $status);
+        $this->assertEquals(470, $stale->status);
+        $this->assertEquals(
+            "Ids (0) must match values (1)",
+            $stale->description
+        );
+        $check = [
+            QueryBuilder::select()
+                ->values("version")
+                ->search()
+                ->index("id")
+                ->value(1)
+                ->query(),
+            QueryBuilder::select()->aliases()->query(),
+        ];
+        $tuple2 = $server->api->db_exec($owner, $db, $check);
+        $results = $tuple2[1];
+        $this->assertEquals(
+            [into_DbKeyValue(["version", 2])],
+            $results[0]->elements[0]->values
+        );
+        $this->assertEquals(1, count($results[1]->elements));
+        $this->assertEquals(
+            [into_DbKeyValue(["alias", "attempt:1"])],
+            $results[1]->elements[0]->values
+        );
+    }
+
     public function testDbExecTestPermissionDenied(): void
     {
         $server = TestServer::new();

@@ -205,6 +205,10 @@ Long-term graph memory for AI agents, see its [README](https://github.com/agneso
 | serde   | no      | Enables serialization and deserialization of the memory types (`Memo`, `Message`, `Entity`, `Fact`, `Remembered`) via `serde`. |
 | mcp     | no      | Builds the `agdb_memory_mcp` stdio MCP server so that agents such as Claude Code can use the memory as tools. Implies `serde`. |
 
+### agdb_gate
+
+Human-approved agent workflows on agdb: workflow state, approve-once writes, agent runs and audit, see its [README](https://github.com/agnesoft/agdb/tree/main/agdb_gate). It has no optional features.
+
 ### agdb_server
 
 | Feature | Default | Description                                                                    |

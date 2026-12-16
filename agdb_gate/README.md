@@ -17,7 +17,7 @@
 
 ## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agnesoft logo">&nbsp;&nbsp;Agnesoft Graph Database Gate
 
-The agdb gate (aka _agdb_gate_) is the engine behind tools that let AI agents investigate and draft while people approve every write to the outside world. An agent proposes a fixed bundle of writes (create a ticket, then move it, then comment on it), a person reviews the requests or templates, and execution requires approval. Everything the gate knows is kept in an [agdb](https://agdb.agnesoft.com) database: embedded in a file for a local tool, or on an agdb server for a service.
+The agdb gate (aka _agdb_gate_) is the engine behind tools that let AI agents investigate and draft while people approve every write to the outside world. An agent proposes a fixed bundle of writes (create a ticket, then move it, then comment on it), a person sees exactly what will be sent (or, for a step that uses an earlier step's output, its template), and only an approval sends it, once (see [Execution guarantees](#execution-guarantees) for what "once" can promise). Everything the gate knows is kept in an [agdb](https://agdb.agnesoft.com) database: embedded in a file for a local tool, or on an agdb server for a service.
 
 The gate knows nothing about the systems written to. You supply the actions (e.g. a ticket tracker or a code host client), their scope checks and who may approve.
 
@@ -65,26 +65,21 @@ apply(hash, op, target, actor, idempotency key, approver)
 | Applied by another actor while claimed           | Refused: claimed                                                                                       |
 | The process died while sending                   | After the lease, the actor who claimed it applies again (or anyone discards it); the step is looked up |
 | The remote state changed since the proposal      | Refused at preflight or before the affected step. Earlier completed writes stand                       |
-| A step's result was not seen and cannot be found | Stopped; applied again only with `confirm_not_sent`                                                    |
+| A step's result was not seen and cannot be found | Stopped; applied again only with `confirm_not_sent_version`                                            |
 | Proposed twice with the same content             | Two proposals with different hashes                                                                    |
 
 Proposals expire after 30 minutes and claims after 5 (`Gate::with_ttl`, `Gate::with_lease`).
 
 ### Execution guarantees
 
-The apply key identifies a caller's attempt. It cannot guarantee exactly-once effects in an external service. A lease can expire while a request is still in flight. An empty lookup may mean the result is still pending or invisible. Set a request timeout below the lease and only use `confirm_not_sent` when you know the original request cannot take effect. Use `confirm_not_sent: None` normally. After a person checks the unknown operation, submit a new apply key and `confirm_not_sent: Some(reviewed.version)` from the exact proposal they inspected. A delayed confirmation for a superseded version returns `Refusal::StaleConfirmation`. Show the proposal again for fresh review. Never refresh the version automatically.
+The gate sends each step at most once on its own: it never retries a write. It cannot make a remote system apply a write exactly once, so it gives you what you need to come close:
 
-Confirmation applies to one attempt. If preflight stops the retry, the original step remains unknown and must be reconciled again. The gate checks the audit at confirmation and again before renewing the lease and recording the sending state with a version check. If the store responds after the renewed lease expires, the gate returns `Refusal::LeaseElapsed` without executing. Resume with `None` to reconcile the persisted sending state. A late success can still arrive after the final audit check. An established `AuditedDone` conflict survives empty or failed lookups until a successful lookup resolves it. External deduplication depends on the service and how long it retains keys.
-
-Both `execute` and `lookup_unknown` receive an `&ExecutionContext` before the request. Forward `context.idempotency_key` as the service's idempotency header where supported. Use the same key for reconciliation. The gate derives it as the lowercase SHA-256 hex digest of the canonical JSON array `[proposal_hash, step_name]`. Changing the apply key or restarting the gate preserves it. A new proposal in the same database or a different step gets a different key. Independent databases with identical histories can generate the same key. If they share an external account, prefix the key with a stable database identifier in both execution and lookup.
-
-On recovery, preflight also fills and validates templates whose dependencies are complete. The gate checks concrete requests together before writing and again before each write in a multi-step bundle. Preflight uses a separate check. For each typed send, the final validation and execution share one decoded request. Keep preconditions independent of earlier writes. State can still change between a read and a write. Use a conditional write with the approved version or ETag where possible.
-
-Discarding a proposal prevents further execution by the gate. It cannot cancel an external request already in flight. If a discarded proposal has completed, sending or unknown steps, `Next::Partial` calls for manual reconciliation. Only a discard without possible effects yields `Next::ProposeAgain`.
-
-If a precondition changes after earlier steps completed, `Next::Partial` signals that a person should review the completed writes. Inspect the proposal with `Gate::show` before proposing only the remaining work. Recreating the full bundle assigns new keys and risks duplicating completed writes.
-
-For a template, the approver authorizes the substitution itself. Restrict placeholders to permitted fields in `render`. Implement `Action::validate` or `TypedAction::validate` to check the filled request, for example to reject a ticket outside the approved project. Both hooks allow all requests by default. A rejection stops the bundle with `StepIssue::NotSent` before `execute` runs.
+- **Idempotency key per step**: `execute` and `lookup_unknown` get an `ExecutionContext`. Its `idempotency_key` is the SHA-256 of the proposal hash and the step name: the same for every apply of the step, and unique across databases, as the hash covers a random nonce of the proposal. Send it as the service's idempotency key where it has one, and look the step up by it. A service that stores failed responses per key returns the same failure when a `Failed` step is applied again: for such a service return `Outcome::Unknown` for errors it may have stored, or do not send it the key. The key deduplicates requests, it does not authenticate them: anyone who can see the proposal hash can compute it, so do not treat a lookup match as proof of who wrote the record.
+- **Unknown results**: a step whose response was lost is looked up, never sent again on a guess. If it is not found, the bundle stops (`Next::Check`). A person checks the remote system and, if the write did not happen, applies again with a new idempotency key and `confirm_not_sent_version: Some(version)`, the `Proposal::version` they reviewed. A confirmation of an older version is refused (`Refusal::StaleConfirmation`): show the proposal again rather than filling in the current version. An empty lookup can also mean the write is still in flight or not yet visible, so keep the action's request timeout below the lease.
+- **Leases**: a claim is held for the lease (5 minutes by default). If storing a step as sending returns only after the lease ran out, that step is not sent (`Refusal::LeaseElapsed`, `Next::Retry`; earlier steps of the same apply may be done). It goes back to what it was: pending, or still unknown for a confirmed retry, which then gives `Refusal::UnknownStep` (`Next::Check`) and needs the proposal shown and confirmed again, as its version changed. If another apply took the claim meanwhile, it stays sending and the next apply looks it up. A request still in flight when the lease runs out is not stopped; the next apply looks it up too.
+- **Preconditions and validation**: in a bundle with several pending steps, every precondition is read and every request that can be filled is validated before anything is sent, and each step is checked again just before it is sent (so preconditions are read twice per apply). State can still change between that read and the write: use a conditional write (a version or ETag) where the service has one.
+- **Templates**: the approval covers the template, not the value filled in from an earlier step. Keep placeholders to fields that may vary in `render`, and check the filled request in `Action::validate` (e.g. that the ticket is in the approved project). `ValidationError::Refused` stops the bundle with `StepIssue::NotSent` before `execute` runs; `ValidationError::Unavailable` (the check could not be made) leaves the step as it was, to be checked again by the next apply. On a confirmed retry the step stays unknown and the version changes, so the proposal is shown and confirmed again.
+- **Partial bundles**: if a precondition changes after earlier steps were done, or a discarded proposal has steps done, sending or unknown, `Next::Partial` asks a person to review the writes done and propose only the rest. Proposing the whole bundle again would repeat them. Discarding stops the gate from sending more, but cannot cancel a request already in flight.
 
 ## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agnesoft logo">&nbsp;&nbsp;Usage
 
@@ -166,7 +161,7 @@ let result = gate
         actor: "alice",
         idempotency_key: "request-1",
         approver: &OwnerOnly,
-        confirm_not_sent: None,
+        confirm_not_sent_version: None,
     })
     .await;
 

@@ -10,6 +10,7 @@ use crate::ProposalStatus;
 use crate::Refusal;
 use crate::StepIssue;
 use crate::StepState;
+use crate::ValidationError;
 use crate::action::RegisteredAction;
 use crate::proposal::proposal_alias;
 use crate::template::fill;
@@ -46,10 +47,11 @@ pub struct Apply<'a> {
     pub idempotency_key: &'a str,
     /// Decides whether the actor may apply it.
     pub approver: &'a dyn Approver,
-    /// Set to the proposal version a person reviewed when confirming an
-    /// unknown write had no effect. Use None for ordinary attempts. Never
-    /// substitute a newer version without a fresh review.
-    pub confirm_not_sent: Option<u64>,
+    /// `None` normally. After a person checked that an unknown step did not
+    /// take effect, the [`Proposal::version`] they reviewed: the step is then
+    /// sent again if its lookup still finds nothing. A newer version is
+    /// refused, so never fill in the current one without a new review.
+    pub confirm_not_sent_version: Option<u64>,
 }
 
 struct StepResult {
@@ -97,6 +99,9 @@ const NOT_SENT: &str = "not sent";
 /// that lost its claim: only a person can repair it.
 const AUDITED_DONE: &str = "not found, but audited as done by an apply that lost its claim";
 
+/// The error of a step not sent as the lease ran out before it.
+const LEASE_ELAPSED: &str = "not sent, the lease elapsed before sending";
+
 struct Pending<'a> {
     index: usize,
     action: &'a dyn RegisteredAction,
@@ -104,46 +109,61 @@ struct Pending<'a> {
 }
 
 impl<C: Clock> Gate<C> {
-    /// Applies the proposal of the `request`: checks it, claims it once,
-    /// re-checks the preconditions and sends each pending step once, in
-    /// order, filling in the placeholders from the earlier steps' outputs.
+    /// Applies the proposal of the `request`: checks it, claims it, and
+    /// sends each pending step once, in order, filling in the placeholders
+    /// from the earlier steps' outputs.
+    ///
+    /// Before anything is sent, a bundle with several pending steps is
+    /// checked as a whole (the preflight): the precondition of every step
+    /// without placeholders is read and every request that can be filled is
+    /// validated ([`Action::validate`]). Each step is then checked again
+    /// just before it is sent, so a precondition is read twice per apply
+    /// in such a bundle.
     ///
     /// A step that fails or whose result is unknown stops the bundle and
     /// releases the claim; applying it again (with a new approval) resumes
-    /// with pending steps in order. An unknown step is first looked up
+    /// from the first step not done. An unknown step is first looked up
     /// with [`Action::lookup_unknown`], and is sent again only with
-    /// [`Apply::confirm_not_sent`].
+    /// [`Apply::confirm_not_sent_version`].
     ///
-    /// With [`BundleDraft::with_transition`](crate::BundleDraft::with_transition), the session takes the event in
-    /// the write that marks the proposal done. If the session can no longer
-    /// take it once the steps are sent (e.g. another bundle moved it in the
-    /// meantime), the proposal is returned stopped with every step done
+    /// With [`BundleDraft::with_transition`](crate::BundleDraft::with_transition),
+    /// the session takes the event in the write that marks the proposal
+    /// done. If the session can no longer take it once the steps are sent
+    /// (e.g. another bundle moved it in the meantime), the proposal is
+    /// returned stopped with every step done
     /// ([`Next::Unfinished`](crate::Next::Unfinished)); applying it again
     /// when the session can take it sends nothing and completes it.
     ///
     /// Returns the proposal as it is after the apply: done, stopped at a
-    /// failed or unknown step, or stopped with every step done.
-    /// [`Next::of`](crate::Next::of) tells what to do with any result.
+    /// failed, refused or unknown step, or stopped with every step done. A
+    /// request its action refuses to validate stops the bundle with
+    /// [`StepIssue::NotSent`]. [`Next::of`](crate::Next::of) tells what to
+    /// do with any result.
     ///
     /// # Errors
     ///
     /// `NotFound` if the proposal or one of its actions does not exist,
     /// `Invalid` if the idempotency key is empty, `Action` if a precondition
-    /// cannot be read, `Store` if the store fails and `Corrupt` if a record
-    /// cannot be read. A precondition read or store operation can fail
-    /// after earlier writes. Resume the same proposal to skip completed steps.
-    /// A changed precondition after earlier writes returns [`Refusal::Partial`].
-    /// An unresolved earlier send takes precedence over a precondition
-    /// failure and returns [`Refusal::UnknownStep`].
+    /// cannot be read or a validation cannot be made
+    /// ([`ValidationError::Unavailable`]), `Store` if the store fails and
+    /// `Corrupt` if a record cannot be read. Except for `NotFound` and `Invalid`, these can happen
+    /// after earlier steps were sent; applying the proposal again skips the
+    /// steps done.
     ///
-    /// Refused, with nothing sent, if the operation or target differ, the
-    /// stored proposal does not match its hash, it expired while none of its
-    /// steps took effect, it was discarded or applied with another
+    /// Refused before anything is sent if the operation or target differ,
+    /// the stored proposal does not match its hash, it expired while none
+    /// of its steps took effect, it was discarded or applied with another
     /// idempotency key, it is claimed (or its claim by another actor
-    /// expired), the approver refuses, the session cannot take the bundle's
-    /// event at preflight, a precondition changed before any writes, or
-    /// an earlier send is still unknown. Validation failures return a
-    /// stopped proposal with [`StepIssue::NotSent`].
+    /// expired), the approver refuses, the confirmation is of an older
+    /// version, the session cannot take the bundle's event at the
+    /// preflight, or a step is still unknown.
+    ///
+    /// Refused at a step, with earlier steps of this or an earlier apply
+    /// possibly done, if its precondition changed ([`Refusal::Partial`] if
+    /// earlier steps are done, which takes a person's review), the lease
+    /// ran out before the step was sent, or an earlier send is still
+    /// unknown, which takes precedence over a changed precondition, a
+    /// validation that cannot be made and an elapsed lease.
     pub async fn apply(&self, request: &Apply<'_>) -> Result<Proposal, GateError> {
         let mut proposal = self.show(request.hash).await?;
 
@@ -166,6 +186,18 @@ impl<C: Clock> Gate<C> {
 
         self.claim(&mut proposal, request).await?;
 
+        // WHY: the refusals of an earlier apply no longer hold. They are
+        // cleared before an unknown step is resolved, which may stop this
+        // apply, so that a stale one never classifies the proposal.
+        for step in &mut proposal.steps {
+            if matches!(step.state, StepState::Pending | StepState::Failed) {
+                step.state = StepState::Pending;
+                step.output = Value::Null;
+                step.error = None;
+                step.issue = None;
+            }
+        }
+
         let mut pending = Vec::new();
         for (index, action) in actions.into_iter().enumerate() {
             let state = proposal.steps[index].state;
@@ -173,16 +205,8 @@ impl<C: Clock> Gate<C> {
                 self.resolve(&mut proposal, index, action.as_action(), request)
                     .await?;
             }
-            let step = &mut proposal.steps[index];
+            let step = &proposal.steps[index];
             if step.state != StepState::Done {
-                // WHY: confirmation authorizes this attempt only. If preflight
-                // stops it, the next attempt must reconcile the original write.
-                if step.state != StepState::Unknown {
-                    step.state = StepState::Pending;
-                    step.output = Value::Null;
-                    step.error = None;
-                    step.issue = None;
-                }
                 pending.push(Pending {
                     index,
                     action,
@@ -296,7 +320,7 @@ impl<C: Clock> Gate<C> {
         // WHY: a duplicate of the latest attempt can return its result
         // above. An older confirmation cannot authorize a different attempt.
         // The claim compares this same version if another worker intervenes.
-        if let Some(version) = request.confirm_not_sent
+        if let Some(version) = request.confirm_not_sent_version
             && version != proposal.version
         {
             return Err(Refusal::StaleConfirmation.into());
@@ -388,7 +412,7 @@ impl<C: Clock> Gate<C> {
             // for a step a person could see as unknown: one left sending may
             // still be in flight.
             Ok(None)
-                if request.confirm_not_sent.is_some()
+                if request.confirm_not_sent_version.is_some()
                     && proposal.steps[index].state == StepState::Unknown =>
             {
                 // WHY: an apply that lost its claim while sending audits the
@@ -428,8 +452,10 @@ impl<C: Clock> Gate<C> {
         }
     }
 
-    /// Check every request that can already be filled, including templates
-    /// whose dependencies completed during a previous attempt.
+    /// Checks the pending steps before any is sent: reads the preconditions
+    /// and validates every request that can be filled, also templates whose
+    /// steps were done by an earlier apply. Returns `false` if a request
+    /// was refused, which stops the proposal.
     async fn preflight(
         &self,
         proposal: &mut Proposal,
@@ -454,9 +480,12 @@ impl<C: Clock> Gate<C> {
             };
             let (rejected, message) = match ready {
                 Err(message) => (request.clone(), message),
-                Ok(value) => match step.action.as_action().validate(&value) {
+                Ok(value) => match step.action.as_action().validate(&value).await {
                     Ok(()) => continue,
-                    Err(message) => (value.into_owned(), message),
+                    Err(ValidationError::Refused(message)) => (value.into_owned(), message),
+                    Err(ValidationError::Unavailable(message)) => {
+                        return Err(self.unavailable(proposal, step.index, message).await);
+                    }
                 },
             };
             self.record(
@@ -515,10 +544,48 @@ impl<C: Clock> Gate<C> {
             ),
         };
 
+        Err(self.stop(proposal, index, error, reason, issue).await)
+    }
+
+    /// Stops the proposal at step `index`, as a validation could not be
+    /// made, and returns the error to report.
+    async fn unavailable(
+        &self,
+        proposal: &mut Proposal,
+        index: usize,
+        message: String,
+    ) -> GateError {
+        let error = GateError::Action {
+            step: proposal.steps[index].name.clone(),
+            message: message.clone(),
+        };
+        self.stop(
+            proposal,
+            index,
+            error,
+            format!("validation failed: {message}"),
+            None,
+        )
+        .await
+    }
+
+    /// Stops the proposal at step `index` with the `reason` and `issue`
+    /// without sending it, and returns the error to report: the `error`,
+    /// the store's if it fails, or the step still unknown.
+    async fn stop(
+        &self,
+        proposal: &mut Proposal,
+        index: usize,
+        error: GateError,
+        reason: String,
+        issue: Option<StepIssue>,
+    ) -> GateError {
         proposal.steps[index].error = Some(reason);
         proposal.steps[index].issue = issue;
         proposal.release(ProposalStatus::Stopped);
-        self.write(proposal, vec![]).await?;
+        if let Err(store) = self.write(proposal, vec![]).await {
+            return store;
+        }
         // WHY: the outstanding write takes precedence over a stale or
         // unreadable precondition, just as it does when reopening the proposal.
         if let Some(unknown) = proposal
@@ -526,12 +593,12 @@ impl<C: Clock> Gate<C> {
             .iter()
             .find(|step| step.state == StepState::Unknown)
         {
-            return Err(Refusal::UnknownStep {
+            return Refusal::UnknownStep {
                 step: unknown.name.clone(),
             }
-            .into());
+            .into();
         }
-        Err(error)
+        error
     }
 
     /// Sends a pending step. Returns whether it is done.
@@ -560,9 +627,12 @@ impl<C: Clock> Gate<C> {
         };
 
         let context = ExecutionContext::new(&proposal.hash, &proposal.steps[index].name);
-        let send = match action.prepare(&context, &filled) {
+        let send = match action.prepare(&context, &filled).await {
             Ok(send) => send,
-            Err(message) => {
+            Err(ValidationError::Unavailable(message)) => {
+                return Err(self.unavailable(proposal, index, message).await);
+            }
+            Err(ValidationError::Refused(message)) => {
                 self.record(
                     proposal,
                     index,
@@ -593,22 +663,49 @@ impl<C: Clock> Gate<C> {
         }
 
         let step = &mut proposal.steps[index];
-        step.state = StepState::Sending;
+        let unsent = std::mem::replace(&mut step.state, StepState::Sending);
         step.error = None;
         step.issue = None;
         proposal.lease_until = self.later(self.lease);
         self.write(proposal, vec![]).await?;
 
-        // WHY: the store may have committed promptly but delivered its
-        // response after takeover. Leave Sending for the next reconciliation.
+        // WHY: the store may have answered only after the lease ran out, so
+        // another apply may hold the claim by now: nothing is sent. The step
+        // goes back to what it was; if another apply took the claim, the
+        // version fence refuses that write and the step stays sending, to be
+        // looked up, as does a failing store. Both are the safe side.
         if self.now() > proposal.lease_until {
-            return Err(Refusal::LeaseElapsed.into());
+            proposal.steps[index].state = unsent;
+            // WHY: only this retry was not sent; the earlier send of a step
+            // confirmed as not sent is still unknown.
+            proposal.steps[index].error = Some(if unsent == StepState::Unknown {
+                format!("{LEASE_ELAPSED}; the earlier send is still unknown")
+            } else {
+                LEASE_ELAPSED.to_string()
+            });
+            proposal.release(ProposalStatus::Stopped);
+            let _reverted = self.write(proposal, vec![]).await;
+            // WHY: as at every other stop, a step still unknown takes
+            // precedence: it needs checking before anything is applied.
+            return Err(if unsent == StepState::Unknown {
+                Refusal::UnknownStep {
+                    step: context.step_name.clone(),
+                }
+            } else {
+                Refusal::LeaseElapsed
+            }
+            .into());
         }
 
         let result = match send.await {
             Outcome::Done(output) => StepResult::done(output),
             Outcome::Failed(message) => StepResult::not_done(StepState::Failed, message),
-            Outcome::NotSent(message) => StepResult::not_sent(message),
+            Outcome::NotSent(message) => {
+                // WHY: nothing was sent, so the step stays as it was before
+                // and a confirmed retry keeps the earlier send unknown.
+                proposal.steps[index].state = unsent;
+                StepResult::not_sent(message)
+            }
             Outcome::Unknown(message) => {
                 match action.as_action().lookup_unknown(&context, &filled).await {
                     Ok(Some(output)) => StepResult::done(output),
@@ -683,13 +780,14 @@ impl<C: Clock> Gate<C> {
         ];
 
         match self.write(proposal, audit.clone()).await {
-            // WHY: the step was sent even though this apply lost its claim
-            // (e.g. its lease expired during the send), so it is audited.
+            // WHY: the step was sent, or refused before sending, even though
+            // this apply lost its claim (e.g. its lease expired meanwhile),
+            // so its outcome is audited.
             Err(GateError::Refused(Refusal::Changed)) => {
                 self.store.exec_mut(&audit).await?;
                 Err(Refusal::Changed.into())
             }
-            // WHY: the step was sent but could not be recorded; its audit
+            // WHY: the outcome could not be recorded; its audit
             // entry is tried on its own once so the outcome is not lost, and
             // the first store error is reported either way.
             Err(GateError::Store(error)) => {

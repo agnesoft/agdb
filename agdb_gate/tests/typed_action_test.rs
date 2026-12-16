@@ -8,6 +8,7 @@ use agdb_gate::GateError;
 use agdb_gate::Outcome;
 use agdb_gate::ProposalStatus;
 use agdb_gate::TypedAction;
+use agdb_gate::ValidationError;
 use agdb_gate::literal;
 use agdb_gate::placeholder;
 use common::apply;
@@ -152,15 +153,20 @@ impl TypedAction for Move {
         Box::pin(async { Ok(()) })
     }
 
-    fn validate(&self, request: &MoveTicket) -> Result<(), String> {
-        if request.key == "T-1" {
-            request
-                .validated
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            Ok(())
-        } else {
-            Err("ticket outside scope".into())
-        }
+    fn validate<'a>(
+        &'a self,
+        request: &'a MoveTicket,
+    ) -> BoxFuture<'a, Result<(), ValidationError>> {
+        Box::pin(async move {
+            if request.key == "T-1" {
+                request
+                    .validated
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            } else {
+                Err(ValidationError::Refused("ticket outside scope".into()))
+            }
+        })
     }
 
     fn execute<'a>(
@@ -280,7 +286,7 @@ mod gate {
 
             // WHEN a person mistakenly confirms a retry
             let mut retry = apply(&proposal, "alice", "k2");
-            retry.confirm_not_sent = Some(stopped.version);
+            retry.confirm_not_sent_version = Some(stopped.version);
             let done = gate.apply(&retry).await.unwrap();
 
             // THEN both lookups and sends used one key and only one ticket exists

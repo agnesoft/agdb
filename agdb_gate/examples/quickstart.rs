@@ -257,7 +257,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         actor: "alice",
         idempotency_key: "request-1",
         approver: &Owner(session.owner.clone()),
-        confirm_not_sent: None,
+        confirm_not_sent_version: None,
     };
     let applied = gate.apply(&request).await;
     println!("applied: {:?}", Next::of(&applied));

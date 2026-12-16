@@ -580,7 +580,7 @@ async fn approve(
                 actor,
                 idempotency_key: &key,
                 approver: &Owner(actor.to_string()),
-                confirm_not_sent: None,
+                confirm_not_sent_version: None,
             })
             .await;
 

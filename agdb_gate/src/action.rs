@@ -10,8 +10,15 @@ pub struct ExecutionContext {
     pub proposal_hash: String,
     /// Unique name of the step within the proposal.
     pub step_name: String,
-    /// Stable within one database across claims, restarts and retries, independent
-    /// of the caller's [`Apply::idempotency_key`](crate::Apply::idempotency_key).
+    /// The SHA-256 of the proposal hash and the step name, in lower case
+    /// hex. The same for every apply of the step (whatever its
+    /// [`Apply::idempotency_key`](crate::Apply::idempotency_key)), and
+    /// unique to it across databases, as the hash covers the proposal's
+    /// random [`Proposal::nonce`](crate::Proposal::nonce). A service that
+    /// stores failed responses per key returns the same failure when a
+    /// failed step is applied again: for such a service return
+    /// [`Outcome::Unknown`] for errors it may have stored, or do not send
+    /// it the key.
     pub idempotency_key: String,
 }
 
@@ -21,6 +28,29 @@ impl ExecutionContext {
             proposal_hash: proposal_hash.into(),
             step_name: step_name.into(),
             idempotency_key: crate::canonical::hash(&serde_json::json!([proposal_hash, step_name])),
+        }
+    }
+}
+
+/// Why [`Action::validate`] did not accept a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValidationError {
+    /// The request is outside the permitted scope: checking it again gives
+    /// the same answer, so the step stops as not sent
+    /// ([`StepIssue::NotSent`](crate::StepIssue::NotSent)).
+    Refused(String),
+    /// The check could not be made, e.g. a remote read timed out: the step
+    /// stays as it was and applying again checks it again, as when a
+    /// precondition cannot be read.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ValidationError::Refused(message) | ValidationError::Unavailable(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -72,25 +102,32 @@ pub trait Action: Send + Sync {
     /// Reads the current remote state the `request` depends on, e.g. the
     /// current fields of the ticket it updates, or whether a ticket with
     /// its label already exists. It is read when proposing (shown as the
-    /// current state), at preflight and before sending. Execution stops
-    /// if it changed, also when an apply resumes after a failed step. It
-    /// must therefore not depend on the effects of earlier steps of the
-    /// bundle (e.g. count the tickets an earlier step creates), or a
-    /// later step may be refused. Only called for requests without
+    /// current state) and just before the step is sent; in a bundle with
+    /// several pending steps also at the preflight, so twice per apply.
+    /// The step is refused if it changed, also when an apply resumes after
+    /// a failed step. It must therefore not depend on the effects of
+    /// earlier steps of the bundle (e.g. count the tickets an earlier step
+    /// creates), or a later step is refused. Only called for requests without
     /// placeholders anywhere, so keep text from elsewhere free of them with
     /// [`literal`](crate::literal).
     fn precondition<'a>(&'a self, request: &'a Value) -> BoxFuture<'a, Result<Value, String>>;
 
-    /// Checks resolvable requests during bundle preflight and each filled
-    /// request before the gate marks it sending. Reject
-    /// targets or content outside the permitted scope with an error.
-    /// The default allows every request. This check must have no side effects.
-    fn validate(&self, _request: &Value) -> Result<(), String> {
-        Ok(())
+    /// Checks a request whose placeholders are filled before it is sent:
+    /// at the preflight of a bundle with several pending steps, and again
+    /// just before the gate marks the step sending. Refuse targets or
+    /// content outside the permitted scope with an error, e.g. a ticket of
+    /// another project filled in from an earlier step's output, with
+    /// [`ValidationError::Refused`]. It may read remote state (e.g. whether
+    /// an assignee may be assigned) but must not write; a read that fails
+    /// is [`ValidationError::Unavailable`]. It runs while the claim is
+    /// held, so keep it well below the lease. The default allows every
+    /// request.
+    fn validate<'a>(&'a self, _request: &'a Value) -> BoxFuture<'a, Result<(), ValidationError>> {
+        Box::pin(async { Ok(()) })
     }
 
     /// Sends the filled `request` once. Forward `context.idempotency_key`
-    /// if the service supports deduplication.
+    /// if the service deduplicates requests by a key.
     fn execute<'a>(
         &'a self,
         context: &'a ExecutionContext,
@@ -98,8 +135,8 @@ pub trait Action: Send + Sync {
     ) -> BoxFuture<'a, Outcome>;
 
     /// Looks up whether a `request` whose result was not seen took effect,
-    /// using the same operation key or a request label. Returns its output if it did,
-    /// `None` if it cannot be found.
+    /// e.g. by `context.idempotency_key` or a label the request set.
+    /// Returns its output if it did, `None` if it cannot be found.
     fn lookup_unknown<'a>(
         &'a self,
         context: &'a ExecutionContext,
@@ -142,8 +179,11 @@ pub trait TypedAction: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Self::Current, String>>;
 
     /// See [`Action::validate`].
-    fn validate(&self, _request: &Self::Request) -> Result<(), String> {
-        Ok(())
+    fn validate<'a>(
+        &'a self,
+        _request: &'a Self::Request,
+    ) -> BoxFuture<'a, Result<(), ValidationError>> {
+        Box::pin(async { Ok(()) })
     }
 
     /// See [`Action::execute`].
@@ -183,8 +223,12 @@ impl<A: TypedAction> Action for Typed<A> {
         })
     }
 
-    fn validate(&self, request: &Value) -> Result<(), String> {
-        self.0.validate(&decode("request", request)?)
+    fn validate<'a>(&'a self, request: &'a Value) -> BoxFuture<'a, Result<(), ValidationError>> {
+        Box::pin(async move {
+            let request =
+                decode::<A::Request>("request", request).map_err(ValidationError::Refused)?;
+            self.0.validate(&request).await
+        })
     }
 
     fn execute<'a>(
@@ -192,10 +236,16 @@ impl<A: TypedAction> Action for Typed<A> {
         context: &'a ExecutionContext,
         request: &'a Value,
     ) -> BoxFuture<'a, Outcome> {
-        match self.prepare(context, request) {
-            Ok(send) => send,
-            Err(error) => Box::pin(async move { Outcome::NotSent(error) }),
-        }
+        Box::pin(async move {
+            match self.prepare(context, request).await {
+                Ok(send) => send.await,
+                Err(ValidationError::Refused(message)) => Outcome::NotSent(message),
+                // WHY: nothing was sent and checking again may pass. The
+                // gate itself validates through `prepare` and stops the
+                // apply instead; this is for callers of the trait.
+                Err(ValidationError::Unavailable(message)) => Outcome::Failed(message),
+            }
+        })
     }
 
     fn lookup_unknown<'a>(
@@ -216,15 +266,16 @@ impl<A: TypedAction> Action for Typed<A> {
     }
 }
 
-/// Only the gate prepares writes. The future remains inert until the
-/// sending state has been persisted.
+/// An action as the gate holds it. [`RegisteredAction::prepare`] validates
+/// a request and returns its send, which stays inert until the gate has
+/// stored the step as sending.
 pub(crate) trait RegisteredAction: Send + Sync {
     fn as_action(&self) -> &dyn Action;
     fn prepare<'a>(
         &'a self,
         context: &'a ExecutionContext,
         request: &'a Value,
-    ) -> Result<BoxFuture<'a, Outcome>, String>;
+    ) -> BoxFuture<'a, Result<BoxFuture<'a, Outcome>, ValidationError>>;
 }
 
 impl RegisteredAction for std::sync::Arc<dyn Action> {
@@ -236,11 +287,13 @@ impl RegisteredAction for std::sync::Arc<dyn Action> {
         &'a self,
         context: &'a ExecutionContext,
         request: &'a Value,
-    ) -> Result<BoxFuture<'a, Outcome>, String> {
-        self.validate(request)?;
-        Ok(Box::pin(
-            async move { self.execute(context, request).await },
-        ))
+    ) -> BoxFuture<'a, Result<BoxFuture<'a, Outcome>, ValidationError>> {
+        Box::pin(async move {
+            self.validate(request).await?;
+            let send: BoxFuture<'a, Outcome> =
+                Box::pin(async move { self.execute(context, request).await });
+            Ok(send)
+        })
     }
 }
 
@@ -253,22 +306,27 @@ impl<A: TypedAction> RegisteredAction for Typed<A> {
         &'a self,
         context: &'a ExecutionContext,
         request: &'a Value,
-    ) -> Result<BoxFuture<'a, Outcome>, String> {
-        let request = decode::<A::Request>("request", request)?;
-        self.0.validate(&request)?;
-        Ok(Box::pin(async move {
-            match self.0.execute(context, &request).await {
-                // WHY: the request was sent, so an output that cannot be
-                // stored leaves its result unknown rather than failed.
-                Outcome::Done(output) => match encode("output", &output) {
-                    Ok(output) => Outcome::Done(output),
-                    Err(error) => Outcome::Unknown(error),
-                },
-                Outcome::Failed(reason) => Outcome::Failed(reason),
-                Outcome::NotSent(reason) => Outcome::NotSent(reason),
-                Outcome::Unknown(reason) => Outcome::Unknown(reason),
-            }
-        }))
+    ) -> BoxFuture<'a, Result<BoxFuture<'a, Outcome>, ValidationError>> {
+        Box::pin(async move {
+            let request =
+                decode::<A::Request>("request", request).map_err(ValidationError::Refused)?;
+            self.0.validate(&request).await?;
+            // WHY: the request validated is the one sent, decoded once.
+            let send: BoxFuture<'a, Outcome> = Box::pin(async move {
+                match self.0.execute(context, &request).await {
+                    // WHY: the request was sent, so an output that cannot be
+                    // stored leaves its result unknown rather than failed.
+                    Outcome::Done(output) => match encode("output", &output) {
+                        Ok(output) => Outcome::Done(output),
+                        Err(error) => Outcome::Unknown(error),
+                    },
+                    Outcome::Failed(reason) => Outcome::Failed(reason),
+                    Outcome::NotSent(reason) => Outcome::NotSent(reason),
+                    Outcome::Unknown(reason) => Outcome::Unknown(reason),
+                }
+            });
+            Ok(send)
+        })
     }
 }
 
@@ -287,6 +345,20 @@ mod tests {
     use serde::Serializer;
     use serde_json::json;
     use std::sync::Mutex;
+
+    mod validation_error {
+        use super::*;
+
+        mod std_fmt_display {
+            use super::*;
+
+            #[test]
+            fn std_fmt_display_should_show_the_message() {
+                assert_eq!(ValidationError::Refused("a".into()).to_string(), "a");
+                assert_eq!(ValidationError::Unavailable("b".into()).to_string(), "b");
+            }
+        }
+    }
 
     mod execution_context {
         use super::*;
@@ -326,6 +398,7 @@ mod tests {
         error: Option<String>,
         outcome: Option<Outcome<Text>>,
         found: Option<Text>,
+        validation: Option<ValidationError>,
         sent: Mutex<Vec<Text>>,
     }
 
@@ -358,6 +431,13 @@ mod tests {
 
         fn precondition<'a>(&'a self, request: &'a Text) -> BoxFuture<'a, Result<Text, String>> {
             Box::pin(async move { self.result(request.clone()) })
+        }
+
+        fn validate<'a>(
+            &'a self,
+            _request: &'a Text,
+        ) -> BoxFuture<'a, Result<(), ValidationError>> {
+            Box::pin(async move { self.validation.clone().map_or(Ok(()), Err) })
         }
 
         fn execute<'a>(
@@ -400,11 +480,19 @@ mod tests {
             mod validate {
                 use super::*;
 
-                #[test]
-                fn validate_invalid_request_should_reject_before_execution() {
+                #[tokio::test]
+                async fn validate_valid_request_should_pass() {
                     let action = Typed(Echo::default());
-                    let error = action.validate(&json!(1)).unwrap_err();
-                    assert!(error.starts_with("invalid request: "));
+                    assert_eq!(action.validate(&json!("hi")).await, Ok(()));
+                }
+
+                #[tokio::test]
+                async fn validate_invalid_request_should_reject_before_execution() {
+                    let action = Typed(Echo::default());
+                    let error = action.validate(&json!(1)).await.unwrap_err();
+                    assert!(
+                        matches!(error, ValidationError::Refused(message) if message.starts_with("invalid request: "))
+                    );
                     assert!(action.0.sent.lock().unwrap().is_empty());
                 }
             }
@@ -496,6 +584,35 @@ mod tests {
 
                     assert_eq!(outcome, Outcome::Done(json!("hi")));
                     assert_eq!(*action.0.sent.lock().unwrap(), vec![Text("hi".into())]);
+                }
+
+                #[tokio::test]
+                async fn execute_unavailable_validation_should_fail_without_sending() {
+                    let action = Typed(Echo {
+                        validation: Some(ValidationError::Unavailable("timeout".into())),
+                        ..Echo::default()
+                    });
+
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
+
+                    assert_eq!(outcome, Outcome::Failed("timeout".into()));
+                    assert!(action.0.sent.lock().unwrap().is_empty());
+                }
+
+                #[tokio::test]
+                async fn execute_refused_validation_should_not_be_sent() {
+                    let action = Typed(Echo {
+                        validation: Some(ValidationError::Refused("outside scope".into())),
+                        ..Echo::default()
+                    });
+
+                    let outcome = action
+                        .execute(&ExecutionContext::new("hash", "step"), &json!("hi"))
+                        .await;
+
+                    assert_eq!(outcome, Outcome::NotSent("outside scope".into()));
                 }
 
                 #[tokio::test]

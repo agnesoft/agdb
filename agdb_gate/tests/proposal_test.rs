@@ -222,7 +222,7 @@ mod gate {
         }
 
         #[tokio::test]
-        async fn propose_identical_history_in_separate_stores_should_reproduce_the_hash() {
+        async fn propose_identical_history_in_separate_stores_should_give_different_hashes() {
             // GIVEN independent databases with the same initial state
             let first = fixture().await;
             let second = fixture().await;
@@ -231,8 +231,12 @@ mod gate {
             let a = first.proposal().await;
             let b = second.proposal().await;
 
-            // THEN proposal identity is local to the database
-            assert_eq!(a.hash, b.hash);
+            // THEN the nonces keep the proposals and their steps' keys apart
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.nonce.len(), 32);
+            assert!(a.nonce.chars().all(|c| c.is_ascii_hexdigit()));
+            assert_ne!(a.nonce, b.nonce);
+            assert_ne!(a.hash, b.hash);
         }
 
         #[tokio::test]

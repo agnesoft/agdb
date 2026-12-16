@@ -10,7 +10,7 @@
 //!   consumer's [`Action`]s (or [`TypedAction`]s, with their own serde
 //!   types) into requests or templates, stored and hashed. Apply
 //!   checks the hash, claims the proposal, re-checks the remote state
-//!   and skips completed steps, filling in `{steps.<name>.<field>}`
+//!   and sends each pending step once, skipping those done, filling in `{steps.<name>.<field>}`
 //!   placeholders from the outputs of earlier steps. Writes are never
 //!   retried automatically; a write whose result was not seen is looked
 //!   up. A bundle can move its session ([`BundleDraft::with_transition`])
@@ -79,7 +79,7 @@
 //!         actor: "alice",
 //!         idempotency_key: "request-1",
 //!         approver: &Anyone,
-//!         confirm_not_sent: None,
+//!         confirm_not_sent_version: None,
 //!     })
 //!     .await
 //!     .unwrap();
@@ -106,6 +106,7 @@ pub use action::Action;
 pub use action::ExecutionContext;
 pub use action::Outcome;
 pub use action::TypedAction;
+pub use action::ValidationError;
 pub use apply::Apply;
 pub use apply::Approver;
 pub use audit::AuditEntry;

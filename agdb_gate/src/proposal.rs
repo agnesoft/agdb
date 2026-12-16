@@ -227,10 +227,14 @@ pub struct Proposal {
     /// The bundle's target.
     pub target: String,
     /// The SHA-256 of the canonical JSON of the session, the id, the
-    /// operation, the target, the event and the steps' names, actions,
-    /// requests and current states. Proposing the same content again gives
-    /// a new hash.
+    /// nonce, the operation, the target, the event and the steps' names,
+    /// actions, requests and current states. Proposing the same content
+    /// again gives a new hash.
     pub hash: String,
+    /// Random, so proposals of different databases with the same history
+    /// never share a hash, nor the [`ExecutionContext::idempotency_key`](crate::ExecutionContext::idempotency_key)
+    /// of their steps.
+    pub nonce: String,
     /// The steps.
     pub steps: Vec<ProposedStep>,
     /// The event of the session's workflow taken when it is done, empty for
@@ -283,12 +287,32 @@ impl ProposedStep {
     }
 }
 
+/// 16 bytes from the operating system's random source, in lower case hex.
+/// Not a secret: it only keeps apart proposals that would otherwise hash
+/// alike.
+// WHY: agplatform has no random source; the nonce only needs to differ
+// between databases, so it is read from the system directly.
+fn nonce() -> Result<String, GateError> {
+    hex(
+        ring::rand::generate::<[u8; 16]>(&ring::rand::SystemRandom::new())
+            .map(|random| random.expose()),
+    )
+}
+
+fn hex(random: Result<[u8; 16], ring::error::Unspecified>) -> Result<String, GateError> {
+    let bytes = random.or(Err(GateError::Invalid(
+        "the system has no random source".to_string(),
+    )))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// A [`Proposal`] as stored, with its steps as JSON.
 #[derive(DbType)]
 struct StoredProposal {
     // WHY: the key of the proposal index, `PROPOSAL_KEY`.
     #[agdb(rename = "gate_hash")]
     hash: String,
+    nonce: String,
     id: u64,
     session: u64,
     op: String,
@@ -310,6 +334,7 @@ impl Proposal {
     fn values(&self) -> Vec<DbKeyValue> {
         StoredProposal {
             hash: self.hash.clone(),
+            nonce: self.nonce.clone(),
             id: self.id,
             session: self.session,
             op: self.op.clone(),
@@ -337,6 +362,7 @@ impl Proposal {
             op: stored.op,
             target: stored.target,
             hash: stored.hash,
+            nonce: stored.nonce,
             steps: json("steps", &stored.steps)?,
             event: stored.event,
             status: ProposalStatus::parse(&stored.status)?,
@@ -367,6 +393,7 @@ impl Proposal {
         hash(&json!({
             "session": self.session,
             "proposal": self.id,
+            "nonce": self.nonce,
             "op": self.op,
             "target": self.target,
             "event": self.event,
@@ -413,7 +440,8 @@ impl<C: Clock> Gate<C> {
     /// Fails if the session or an action does not exist, the bundle has no
     /// steps or repeats a name, a placeholder refers to a step that is not
     /// an earlier one, an action fails to render, or the session cannot take
-    /// the bundle's event.
+    /// the bundle's event. Fails with [`GateError::Invalid`] if the system
+    /// has no random source for the proposal's nonce.
     pub async fn propose(&self, session: u64, bundle: &BundleDraft) -> Result<Proposal, GateError> {
         let session = self.session(session).await?;
 
@@ -482,7 +510,11 @@ impl<C: Clock> Gate<C> {
             });
         }
 
-        let id = self.next_id().await?;
+        let random = nonce();
+        let (id, nonce) = self
+            .next_id()
+            .await
+            .and_then(|id| random.map(|nonce| (id, nonce)))?;
         let now = self.now();
         let mut proposal = Proposal {
             id,
@@ -490,6 +522,7 @@ impl<C: Clock> Gate<C> {
             op: bundle.op.clone(),
             target: bundle.target.clone(),
             hash: String::new(),
+            nonce,
             steps,
             event: bundle.event.clone(),
             status: ProposalStatus::Pending,
@@ -607,6 +640,30 @@ impl<C: Clock> Gate<C> {
             Ok(())
         } else {
             Err(Refusal::Changed.into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod hex {
+        use super::*;
+
+        #[test]
+        fn hex_should_encode_the_bytes() {
+            assert_eq!(hex(Ok([0xab; 16])).unwrap(), "ab".repeat(16));
+        }
+
+        #[test]
+        fn hex_without_random_bytes_should_fail() {
+            assert_eq!(
+                hex(Err(ring::error::Unspecified)),
+                Err(GateError::Invalid(
+                    "the system has no random source".to_string()
+                ))
+            );
         }
     }
 }

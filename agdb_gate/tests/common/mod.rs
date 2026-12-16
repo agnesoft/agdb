@@ -20,6 +20,7 @@ use agdb_gate::RunStatus;
 use agdb_gate::Runner;
 use agdb_gate::StoreError;
 use agdb_gate::Transition;
+use agdb_gate::ValidationError;
 use agdb_gate::Workflow;
 use agplatform::TestClock;
 use agplatform::test_platform::TestPlatform;
@@ -154,7 +155,7 @@ pub struct FakeState {
     pub render_error: Option<String>,
     pub current: Value,
     pub precondition_error: Option<String>,
-    pub validation_error: Option<String>,
+    pub validation_error: Option<ValidationError>,
     pub outcomes: VecDeque<Outcome>,
     pub lookup: Option<Value>,
     pub lookup_error: bool,
@@ -221,11 +222,13 @@ impl Action for FakeAction {
         })
     }
 
-    fn validate(&self, _: &Value) -> Result<(), String> {
-        match &self.state.lock().unwrap().validation_error {
-            Some(message) => Err(message.clone()),
-            None => Ok(()),
-        }
+    fn validate<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<(), ValidationError>> {
+        Box::pin(async move {
+            match &self.state.lock().unwrap().validation_error {
+                Some(message) => Err(message.clone()),
+                None => Ok(()),
+            }
+        })
     }
 
     fn execute<'a>(
@@ -449,7 +452,7 @@ pub fn apply<'a>(proposal: &'a Proposal, actor: &'a str, key: &'a str) -> Apply<
         actor,
         idempotency_key: key,
         approver: &FakeApprover,
-        confirm_not_sent: None,
+        confirm_not_sent_version: None,
     }
 }
 

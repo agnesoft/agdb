@@ -11,6 +11,7 @@ use agdb_gate::Approver;
 use agdb_gate::BoxFuture;
 use agdb_gate::BundleDraft;
 use agdb_gate::EmbeddedStore;
+use agdb_gate::ExecutionContext;
 use agdb_gate::Gate;
 use agdb_gate::GateError;
 use agdb_gate::Next;
@@ -170,7 +171,11 @@ impl TypedAction for CreateTicket {
         Box::pin(async move { Ok(self.0.with_label(&request.label).is_some()) })
     }
 
-    fn execute<'a>(&'a self, request: &'a NewTicket) -> BoxFuture<'a, Outcome<Created>> {
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        request: &'a NewTicket,
+    ) -> BoxFuture<'a, Outcome<Created>> {
         Box::pin(async move {
             self.0.write(Self::NAME, |tickets| {
                 let created = Created::of(&format!("INV-{}", tickets.len() + 1));
@@ -190,6 +195,7 @@ impl TypedAction for CreateTicket {
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         request: &'a NewTicket,
     ) -> BoxFuture<'a, Result<Option<Created>, String>> {
         Box::pin(async move { Ok(self.0.with_label(&request.label)) })
@@ -224,7 +230,11 @@ impl TypedAction for MoveTicket {
         Box::pin(async move { Ok(self.0.status(&request.key)) })
     }
 
-    fn execute<'a>(&'a self, request: &'a StatusChange) -> BoxFuture<'a, Outcome<()>> {
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        request: &'a StatusChange,
+    ) -> BoxFuture<'a, Outcome<()>> {
         Box::pin(async move {
             self.0.write(Self::NAME, |tickets| {
                 ticket(tickets, &request.key)?.status = request.status;
@@ -235,6 +245,7 @@ impl TypedAction for MoveTicket {
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         request: &'a StatusChange,
     ) -> BoxFuture<'a, Result<Option<()>, String>> {
         Box::pin(
@@ -268,7 +279,11 @@ impl TypedAction for LinkTickets {
         Box::pin(async { Ok(()) })
     }
 
-    fn execute<'a>(&'a self, request: &'a Link) -> BoxFuture<'a, Outcome<()>> {
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        request: &'a Link,
+    ) -> BoxFuture<'a, Outcome<()>> {
         Box::pin(async move {
             self.0.write(Self::NAME, |tickets| {
                 let link = format!("{:?} {}", request.kind, request.to);
@@ -280,6 +295,7 @@ impl TypedAction for LinkTickets {
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         _request: &'a Link,
     ) -> BoxFuture<'a, Result<Option<()>, String>> {
         Box::pin(async { Ok(None) })
@@ -309,7 +325,11 @@ impl TypedAction for CommentTicket {
         Box::pin(async { Ok(()) })
     }
 
-    fn execute<'a>(&'a self, request: &'a Comment) -> BoxFuture<'a, Outcome<()>> {
+    fn execute<'a>(
+        &'a self,
+        _context: &'a ExecutionContext,
+        request: &'a Comment,
+    ) -> BoxFuture<'a, Outcome<()>> {
         Box::pin(async move {
             self.0.write(Self::NAME, |tickets| {
                 ticket(tickets, &request.key)?
@@ -322,6 +342,7 @@ impl TypedAction for CommentTicket {
 
     fn lookup_unknown<'a>(
         &'a self,
+        _context: &'a ExecutionContext,
         _request: &'a Comment,
     ) -> BoxFuture<'a, Result<Option<()>, String>> {
         Box::pin(async { Ok(None) })
@@ -559,7 +580,7 @@ async fn approve(
                 actor,
                 idempotency_key: &key,
                 approver: &Owner(actor.to_string()),
-                confirm_not_sent: false,
+                confirm_not_sent_version: None,
             })
             .await;
 

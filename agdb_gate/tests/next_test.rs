@@ -184,6 +184,8 @@ mod next {
                     }),
                     Next::Check,
                 ),
+                (refused(Refusal::StaleConfirmation), Next::Refused),
+                (refused(Refusal::LeaseElapsed), Next::Retry),
                 (refused(Refusal::InProgress), Next::Wait),
                 (refused(Refusal::Claimed { by: "bob".into() }), Next::Wait),
                 (refused(Refusal::Expired), Next::ProposeAgain),

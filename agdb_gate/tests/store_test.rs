@@ -42,6 +42,39 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 mod embedded_store {
     use super::*;
 
+    #[tokio::test]
+    async fn embedded_store_should_recover_the_same_operation_key_after_reopening() {
+        // GIVEN a write whose result was lost before the gate closed
+        let dir = TestDir::temp();
+        let path = dir.path().join("gate.agdb").display().to_string();
+        let (proposal, original) = {
+            let (gate, create) = gate(&path);
+            gate.migrate().await.unwrap();
+            let session = gate
+                .create_session("investigation", "alice", json!({}))
+                .await
+                .unwrap();
+            let proposal = gate.propose(session.id, &bundle()).await.unwrap();
+            create.set(|s| {
+                s.outcomes
+                    .push_back(agdb_gate::Outcome::Unknown("timeout".into()))
+            });
+            gate.apply(&apply(&proposal, "alice", "k1")).await.unwrap();
+            let original = create.state.lock().unwrap().contexts[0].clone();
+            (proposal, original)
+        };
+
+        // WHEN another gate opens the file and finds the external write
+        let (gate, create) = gate(&path);
+        create.set(|s| s.lookup = Some(json!({"key":"K-1"})));
+        let done = gate.apply(&apply(&proposal, "alice", "k2")).await.unwrap();
+
+        // THEN the lookup used the original identity without sending again
+        assert_eq!(done.status, ProposalStatus::Done);
+        assert!(create.sent().is_empty());
+        assert_eq!(create.state.lock().unwrap().contexts, vec![original]);
+    }
+
     #[test]
     fn embedded_store_should_let_one_of_two_processes_apply() {
         // WHY: each thread opens the file with its own store, and the file

@@ -3,6 +3,7 @@ use crate::GateError;
 use crate::GateStore;
 use crate::TypedAction;
 use crate::Workflow;
+use crate::action::RegisteredAction;
 use crate::action::Typed;
 use crate::node::Node;
 use crate::node::nodes;
@@ -53,7 +54,7 @@ pub const DEFAULT_LEASE: Duration = Duration::from_secs(5 * 60);
 pub struct Gate<C: Clock> {
     pub(crate) store: Arc<dyn GateStore>,
     pub(crate) clock: C,
-    pub(crate) actions: HashMap<String, Arc<dyn Action>>,
+    pub(crate) actions: HashMap<String, Arc<dyn RegisteredAction>>,
     pub(crate) workflows: HashMap<String, Workflow>,
     pub(crate) ttl: Duration,
     pub(crate) lease: Duration,
@@ -75,13 +76,16 @@ impl<C: Clock> Gate<C> {
 
     /// Registers the `action` under its [`Action::name`].
     pub fn with_action(mut self, action: Arc<dyn Action>) -> Self {
-        self.actions.insert(action.name().to_string(), action);
+        self.actions
+            .insert(action.name().to_string(), Arc::new(action));
         self
     }
 
     /// Registers the typed `action` under its [`TypedAction::NAME`].
-    pub fn with_typed_action<A: TypedAction>(self, action: A) -> Self {
-        self.with_action(Arc::new(Typed(action)))
+    pub fn with_typed_action<A: TypedAction>(mut self, action: A) -> Self {
+        self.actions
+            .insert(A::NAME.to_string(), Arc::new(Typed(action)));
+        self
     }
 
     /// Registers the `workflow` under its name.
@@ -155,10 +159,10 @@ impl<C: Clock> Gate<C> {
         self.now().saturating_add(millis)
     }
 
-    pub(crate) fn action(&self, name: &str) -> Result<Arc<dyn Action>, GateError> {
+    pub(crate) fn action(&self, name: &str) -> Result<&dyn RegisteredAction, GateError> {
         self.actions
             .get(name)
-            .cloned()
+            .map(Arc::as_ref)
             .ok_or_else(|| GateError::NotFound(format!("action '{name}'")))
     }
 

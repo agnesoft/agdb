@@ -339,15 +339,16 @@ flowchart TD;
 
 The following are planned features:
 
-| Feature               | Description                                                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Java Client           | Convenience client using bindings generated from OpenAPI.                                                                                            |
-| C# Client             | Convenience client using bindings generated from OpenAPI.                                                                                            |
-| C Client              | Convenience client using bindings generated from OpenAPI.                                                                                            |
-| C++ Client            | Convenience client using bindings generated from OpenAPI.                                                                                            |
-| Agdb Playground       | Free public cloud-based playground to tinker with `agdb`.                                                                                            |
-| #\[no_std]            | The `agdb` does not require any dependencies and thus should be (in theory) `no_std` friendly but it will likely require some development & testing. |
-| Public Cloud Offering | Commercial & supported `agdb` instance hosted in a public cloud.                                                                                     |
+| Feature               | Description                                                                      |
+| --------------------- | -------------------------------------------------------------------------------- |
+| C# Client             | Client generated from the Rust API, like the TypeScript, PHP and Python clients. |
+| Go Client             | Client generated from the Rust API, like the TypeScript, PHP and Python clients. |
+| Java Client           | Client generated from the Rust API, like the TypeScript, PHP and Python clients. |
+| Kotlin Client         | Client generated from the Rust API, like the TypeScript, PHP and Python clients. |
+| Ruby Client           | Client generated from the Rust API, like the TypeScript, PHP and Python clients. |
+| Swift Client          | Client generated from the Rust API, like the TypeScript, PHP and Python clients. |
+| Agdb Playground       | Free public cloud-based playground to tinker with `agdb`.                        |
+| Public Cloud Offering | Commercial & supported `agdb` instance hosted in a public cloud.                 |
 
 </details>
 

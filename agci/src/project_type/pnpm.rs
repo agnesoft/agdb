@@ -218,7 +218,15 @@ impl ProjectType for Pnpm {
                         step(UV, &["build"], &package.dir),
                         step(
                             UV,
-                            &["publish", "--trusted-publishing", "always"],
+                            &[
+                                "publish",
+                                "--trusted-publishing",
+                                "always",
+                                "--preview-features",
+                                "pypi-attestations",
+                                "--attestations",
+                                "always",
+                            ],
                             &package.dir,
                         ),
                     ],
@@ -380,7 +388,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 "py> AGCI_VERSION=9.9.9 uv build",
-                "py> AGCI_VERSION=9.9.9 uv publish --trusted-publishing always"
+                "py> AGCI_VERSION=9.9.9 uv publish --trusted-publishing always --preview-features pypi-attestations --attestations always"
             ]
         );
 

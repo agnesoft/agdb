@@ -187,7 +187,7 @@ jobs:
     permissions:
       contents: write # GitHub releases and tags
       packages: write # GHCR
-      id-token: write # npm provenance, PyPI trusted publishing (OIDC)
+      id-token: write # npm and PyPI provenance, PyPI trusted publishing (OIDC)
     steps:
       - uses: actions/checkout@v6
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -197,6 +197,8 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
       - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.14.0" # Supports the pypi-attestations preview feature.
       - uses: actions/download-artifact@v8
         with:
           name: agci-linux

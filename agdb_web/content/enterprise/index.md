@@ -1,18 +1,20 @@
 ---
-title: "Enterprise"
-description: "Enterprise options for agdb: support, sponsorships, consultation, and cloud hosting"
+title: "Support and services"
+description: "Work directly with the agdb maintainers on self-hosted pilots, integration, and ongoing support."
 ---
 
-The `agdb` is open-source software provided as-is under [Apache 2.0 license](/license). You can obtain a commercial license that would grant you access to various services like a cloud hosted database, support for self-hosted solutions and direct general support.
+You can use agdb in your business and self-host it under the [Apache 2.0 license](/license). If you’d like help evaluating, deploying, or operating agdb, you can work directly with the maintainers.
 
-You can also consider [sponsoring](/enterprise/sponsors) the development of `agdb` and get mentioned on the homepage and in the repository!
+## Self-hosted pilot
 
-- [Technical Consultation](/enterprise/consultation)
+We agree on one workflow and what a successful pilot should demonstrate. For example, a platform team could connect a shared CI pipeline to its service catalog and use Studio to see which services depend on the pipeline and who owns them. We scope the integration, deployment in your environment, and handover before quoting a fixed price.
 
-- [Self-hosted](/enterprise/self-hosted)
+## Ongoing support
 
-- [Cloud](/enterprise/cloud)
+For teams running agdb, we can agree on annual support covering private technical questions, upgrade planning, and bug triage. See what to include in a [support inquiry](/enterprise/support).
 
-- [Support](/enterprise/support)
+## Talk to a maintainer
 
-- [Sponsors](/enterprise/sponsors)
+[Email us about your project](mailto:agnesoft@agnesoft.com?subject=agdb%20project%20inquiry) with what you’re building, where it will run, and what you’d like help with. The [first 30 minutes](/enterprise/consultation) are free.
+
+You can also find the [self-hosting guides](/enterprise/self-hosted), [ask about managed hosting](/enterprise/cloud), or [sponsor agdb development](/enterprise/sponsors).

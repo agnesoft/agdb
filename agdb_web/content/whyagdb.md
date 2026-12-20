@@ -49,7 +49,7 @@ The `agdb` redefines how databases are used in applications akin to how DevOps r
 
 ### Where to next?
 
-- Intrigued or unsure? Book a [technical consultation](/enterprise/consultation) with our experts.
+- Discuss your project with an agdb maintainer in a [free technical consultation](/enterprise/consultation).
 
 - Want to learn more? Head to our [documentation](/docs).
 

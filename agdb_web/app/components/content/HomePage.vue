@@ -94,7 +94,7 @@ const products = [
   {
     icon: "i-lucide-cloud",
     title: "Cloud",
-    description: "Hosted agdb, managed for you. Available on request.",
+    description: "Self-host in your cloud or ask us about managed hosting.",
     to: "/enterprise/cloud",
   },
 ] satisfies PageCardProps[];
@@ -106,7 +106,7 @@ const ctaLinks = [
     size: "lg",
   },
   {
-    label: "Enterprise",
+    label: "Support and services",
     to: "/enterprise",
     size: "lg",
     color: "neutral",
@@ -166,8 +166,8 @@ const ctaLinks = [
 
     <UPageSection>
       <UPageCTA
-        title="Not sure agdb fits your project?"
-        description="Talk to the people who build it. We help with architecture, performance tuning and integration. The first 30 minutes are free."
+        title="Talk to an agdb maintainer"
+        description="Get help evaluating agdb, planning a self-hosted pilot, or supporting a deployment. The first 30 minutes are free."
         :links="ctaLinks"
         variant="subtle"
       />

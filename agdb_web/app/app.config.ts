@@ -38,7 +38,7 @@ export default defineAppConfig({
     internalLinks: [
       { label: "API", to: "/api-docs/openapi" },
       { label: "Docs", to: "/docs/guides/quickstart" },
-      { label: "Enterprise", to: "/enterprise" },
+      { label: "Support and services", to: "/enterprise" },
       { label: "Blog", to: "/blog" },
     ],
     links: [

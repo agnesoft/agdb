@@ -32,20 +32,12 @@
     <a href="https://github.com/agnesoft/agdb/actions/workflows/agdb.yaml"><img src="https://github.com/agnesoft/agdb/actions/workflows/agdb.yaml/badge.svg" alt="agdb"></a>
 </p>
 
-<p align="center">
-    <a href="https://github.com/agnesoft/agdb/tree/main/agplatform"><img src="https://img.shields.io/badge/agplatform-platform-555?style=for-the-badge" alt="agplatform"></a>
-    <a href="https://github.com/agnesoft/agdb/tree/main/agbench"><img src="https://img.shields.io/badge/agbench-benchmarks-555?style=for-the-badge" alt="agbench"></a>
-    <a href="https://github.com/agnesoft/agdb/tree/main/agtestcheck"><img src="https://img.shields.io/badge/agtestcheck-test_structure-555?style=for-the-badge" alt="agtestcheck"></a>
-</p>
-
 <!-- <p align="center">
     <img width="25" src="https://agdb.agnesoft.com/images/reddit.png" alt="reddit"> &nbsp;
     <img width="25" src="https://agdb.agnesoft.com/images/x.png" alt="x"> &nbsp;
     <img width="25" src="https://agdb.agnesoft.com/images/linkedin.png" alt="lkinkedin"> &nbsp;
     <img width="25" src="https://agdb.agnesoft.com/images/stackoverflow.png" alt="stackoverflow"> &nbsp;
 </p> -->
-
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Agnesoft Graph Database
 
 <p align="center">
     <a href="https://agdb.agnesoft.com/docs/guides/quickstart">Quickstart Db</a> | <a href="https://agdb.agnesoft.com/api-docs/rust">Quickstart Client</a> | <a href="https://agdb.agnesoft.com/docs/references/queries">QUERIES</a> | <a href="#decision-tree">DECISION TREE</a>
@@ -54,17 +46,23 @@
     <a href="https://agdb.agnesoft.com/blog">Why not SQL?</a>
 </p>
 
+<details open>
+<summary><strong>Agnesoft Graph Database</strong></summary>
+
 The Agnesoft Graph Database (aka _agdb_) is application native database without compromises. It is persistent, optionally memory mapped graph database with native object 'no-text' queries. It can be used as a main persistent storage, data analytics platform as well as fast in-memory cache. Its typed schema-less data store allows for flexible and seamless data updates with no downtime or costly migrations. All queries are constructed via a builder pattern or directly as objects with no special language or text parsing.
+
+</details>
 
 - [Key Features](#key-features)
 - [At a glance](#at-a-glance-db)
-- [Crate Features](#crate-features)
-- [Agnesoft Crates](#agnesoft-crates)
+- [Crates and Cargo features](#crate-features)
 - [Decision Tree](#decision-tree)
 - [Roadmap](#roadmap)
 - [Reference](#reference)
 
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Key Features
+<a name="key-features"></a>
+<details>
+<summary><strong>Key Features</strong></summary>
 
 - The `agdb` is application native database.
 - No query language, queries are written in the same language as the application.
@@ -88,7 +86,11 @@ Technical features:
 - [Cloud](https://agdb.agnesoft.com/enterprise/cloud) hosted database (available on request)
 - _Db itself has no third-party runtime dependencies_
 
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;At a glance [Db]
+</details>
+
+<a name="at-a-glance-db"></a>
+<details>
+<summary><strong>At a glance [Db]</strong></summary>
 
 ```
 cargo add agdb
@@ -179,54 +181,140 @@ let users: Vec<User> = db
 
 For database concepts and primitive data types see [concepts](https://agdb.agnesoft.com/docs/guides/concepts). For comprehensive overview of all queries see the [queries](https://agdb.agnesoft.com/docs/references/queries) reference or continue with more in-depth [efficient agdb](https://agdb.agnesoft.com/docs/references/efficient-agdb).
 
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Crate Features
+</details>
 
-### agdb
+<a name="crate-features"></a>
+<a name="agnesoft-crates"></a>
+<details>
+<summary><strong>Crates and Cargo features</strong></summary>
 
-| Feature | Default | Description                                                                                                               |
-| ------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
-| derive  | yes     | Enables the `DbType`, `DbElement`, `DbValue`, and related derive macros for user-defined graph data.                      |
-| openapi | no      | Enables `utoipa` `ToSchema` support so query structs can be exported to OpenAPI/Swagger schema JSON.                      |
-| serde   | no      | Enables serialization/deserialization of queries and `QueryResult` using [`serde`](https://github.com/serde-rs/serde).    |
-| regex   | no      | Enables regex comparisons for string matching in `where_().key(...).regex(...)` conditions (`Comparison::Regex` variant). |
+The workspace crates have empty Cargo default feature sets.
 
-### agdb_api
+<details>
+<summary><code>agdb</code></summary>
 
-| Feature | Default | Description                                                                                               |
-| ------- | ------- | --------------------------------------------------------------------------------------------------------- |
-| tls     | no      | Enables TLS (HTTPS) support in the underlying [`reqwest`](https://github.com/seanmonstar/reqwest) client. |
+The [embedded graph database](./agdb) provides storage, transactions and native query builders. It re-exports the derive macros from `agdb_derive`.
 
-### agdb_memory
+| Feature | Description |
+| ------- | ----------- |
+| `openapi` | Adds `utoipa::ToSchema` support for OpenAPI schema generation. |
+| `regex` | Adds regular expression matching to query conditions. |
+| `serde` | Adds Serde serialization for query and result types. |
 
-Long-term graph memory for AI agents, see its [README](https://github.com/agnesoft/agdb/tree/main/agdb_memory).
+</details>
 
-| Feature | Default | Description                                                                                                                    |
-| ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| serde   | no      | Enables serialization and deserialization of the memory types (`Memo`, `Message`, `Entity`, `Fact`, `Remembered`) via `serde`. |
-| mcp     | no      | Builds the `agdb_memory_mcp` stdio MCP server so that agents such as Claude Code can use the memory as tools. Implies `serde`. |
+<details>
+<summary><code>agdb_api</code></summary>
 
-### agdb_gate
+The [Rust API client](./agdb_api) provides HTTP access to agdb and shares request and response types with the server.
 
-Human-approved agent workflows on agdb: workflow state, approve-once writes, agent runs and audit, see its [README](https://github.com/agnesoft/agdb/tree/main/agdb_gate). It has no optional features.
+| Feature | Description |
+| ------- | ----------- |
+| `tls` | Enables HTTPS through reqwest's default TLS backend. |
 
-### agdb_server
+</details>
 
-| Feature | Default | Description                                                                    |
-| ------- | ------- | ------------------------------------------------------------------------------ |
-| tls     | no      | Enables TLS support via `rustls`. On Windows requires MSVC and CMake to build. |
-| studio  | no      | Embeds the `agdb_studio` UI into the server at the `/studio/` route.           |
+<details>
+<summary><code>agdb_benchmark</code></summary>
 
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Agnesoft Crates
+The [workspace benchmark tool](./agdb_benchmark) compares agdb performance against a Git baseline. It has no Cargo feature flags.
 
-Standalone crates developed in this repository, independent of agdb:
+</details>
 
-| Crate                                                                 | Version                                                                                           | Description                                                                             |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| [agplatform](https://github.com/agnesoft/agdb/tree/main/agplatform)   | [![crates.io](https://img.shields.io/crates/v/agplatform)](https://crates.io/crates/agplatform)   | Env, fs, process and HTTP you can test: one injectable platform with in-memory doubles. |
-| [agbench](https://github.com/agnesoft/agdb/tree/main/agbench)         | [![crates.io](https://img.shields.io/crates/v/agbench)](https://crates.io/crates/agbench)         | Benchmarks against a baseline, usable as a CI gate.                                     |
-| [agtestcheck](https://github.com/agnesoft/agdb/tree/main/agtestcheck) | [![crates.io](https://img.shields.io/crates/v/agtestcheck)](https://crates.io/crates/agtestcheck) | `cargo test-check`: Rust tests that mirror the code.                                    |
+<details>
+<summary><code>agdb_derive</code></summary>
 
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Decision Tree
+The [procedural macro crate](./agdb_derive) provides the `DbType`, `DbElement`, `DbValue`, `DbSerialize` and `DbTypeMarker` derives. It has no Cargo feature flags.
+
+</details>
+
+<details>
+<summary><code>agdb_gate</code></summary>
+
+[Human-approved agent workflows](./agdb_gate) on agdb include workflow state, approve-once writes, agent runs and audit. The crate has no Cargo feature flags.
+
+</details>
+
+<details>
+<summary><code>agdb_memory</code></summary>
+
+[Long-term graph memory for AI agents](./agdb_memory) stores messages, entities and facts on agdb.
+
+| Feature | Description |
+| ------- | ----------- |
+| `mcp` | Builds the `agdb_memory_mcp` stdio MCP server and enables `serde`. |
+| `serde` | Adds Serde serialization for memory types such as `Memo`, `Message`, `Entity`, `Fact` and `Remembered`. |
+
+</details>
+
+<details>
+<summary><code>agdb_server</code></summary>
+
+The [HTTP server](./agdb_server) adds user and database management, backups and Raft replication.
+
+| Feature | Description |
+| ------- | ----------- |
+| `studio` | Embeds the agdb Studio UI and serves it at `/studio/`. |
+| `tls` | Enables TLS for the server and its outbound HTTP clients. Building with TLS requires CMake and also MSVC on Windows. |
+
+</details>
+
+<details>
+<summary><code>agbench</code></summary>
+
+The [benchmark harness](./agbench) compares targets against a baseline and can enforce performance thresholds in CI. It has no Cargo feature flags. [![crates.io](https://img.shields.io/crates/v/agbench)](https://crates.io/crates/agbench)
+
+</details>
+
+<details>
+<summary><code>agci</code></summary>
+
+The [repository CI tool](./agci) discovers workspace projects, runs affected checks and manages releases. It has no Cargo feature flags.
+
+</details>
+
+<details>
+<summary><code>agplatform</code></summary>
+
+The [injectable platform](./agplatform) wraps environment, clock, filesystem, process and HTTP operations. [![crates.io](https://img.shields.io/crates/v/agplatform)](https://crates.io/crates/agplatform)
+
+| Feature | Description |
+| ------- | ----------- |
+| `env` | Enables `Env`, `Clock`, `Platform` and `platform()`. |
+| `fs` | Enables filesystem operations and activates `env`. |
+| `interceptor` | Exposes the interception API used by `process` and `request`. |
+| `native-tls` | Enables `request` with reqwest's native TLS backend. |
+| `process` | Enables subprocess execution and activates `env` and `interceptor`. |
+| `request` | Enables blocking HTTP requests and activates `env` and `interceptor`. |
+| `testing` | Exposes test doubles for enabled platform capabilities and test file and directory helpers. |
+| `tls` | Enables `request` with reqwest's rustls backend. |
+| `tokio` | Adds async process and HTTP methods when the corresponding features are enabled. |
+
+</details>
+
+<details>
+<summary><code>agsource</code></summary>
+
+The [Rust source model](./agsource) parses crates with syn and follows modules, conditional compilation, name resolution and macro calls.
+
+| Feature | Description |
+| ------- | ----------- |
+| `codegen` | Lowers parsed Rust items to an intermediate representation for Rust rewriting and TypeScript generation. |
+
+</details>
+
+<details>
+<summary><code>agtestcheck</code></summary>
+
+The [`cargo test-check` subcommand](./agtestcheck) checks Rust test module structure, names and comments. It has no Cargo feature flags. [![crates.io](https://img.shields.io/crates/v/agtestcheck)](https://crates.io/crates/agtestcheck)
+
+</details>
+
+</details>
+
+<a name="decision-tree"></a>
+<details>
+<summary><strong>Decision Tree</strong></summary>
 
 ```mermaid
 flowchart TD;
@@ -243,7 +331,11 @@ flowchart TD;
     Hosting --> Cloud[<a href='https://agdb.agnesoft.com/enterprise/cloud'>Cloud</a>]
 ```
 
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Roadmap
+</details>
+
+<a name="roadmap"></a>
+<details>
+<summary><strong>Roadmap</strong></summary>
 
 The following are planned features:
 
@@ -257,7 +349,11 @@ The following are planned features:
 | #\[no_std]            | The `agdb` does not require any dependencies and thus should be (in theory) `no_std` friendly but it will likely require some development & testing. |
 | Public Cloud Offering | Commercial & supported `agdb` instance hosted in a public cloud.                                                                                     |
 
-## <img width="25" src="https://agdb.agnesoft.com/images/logo.svg" alt="agdb logo">&nbsp;&nbsp;Reference
+</details>
+
+<a name="reference"></a>
+<details>
+<summary><strong>Reference</strong></summary>
 
 - [API](https://agdb.agnesoft.com/api-docs/openapi)
 
@@ -282,3 +378,5 @@ The following are planned features:
 - [Studio](https://agdb.agnesoft.com/docs/references/studio)
 
 - [Troubleshooting](https://agdb.agnesoft.com/docs/guides/troubleshooting)
+
+</details>
